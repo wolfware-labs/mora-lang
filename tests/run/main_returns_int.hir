@@ -1,0 +1,4 @@
+fn App.Main() {
+    Console{external}.WriteLine{external}("before");
+    return 7;
+}

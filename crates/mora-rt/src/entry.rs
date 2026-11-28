@@ -38,4 +38,20 @@ mod tests {
             assert_eq!(run_entry(Box::new([]), || code), code);
         }
     }
+
+    /// Unix keeps the low 8 bits of an exit code, so the `int` result 300
+    /// ends the process with 44 (§4.6).
+    #[cfg(unix)]
+    #[test]
+    fn an_exit_code_out_of_the_os_range_is_truncated() {
+        let out = crate::test_util::child("entry::tests::child_returns_300");
+        assert_eq!(out.status.code(), Some(44), "{out:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_returns_300() {
+        crate::test_util::only_in_child(|| std::process::exit(run_entry(Box::new([]), || 300)));
+    }
 }
