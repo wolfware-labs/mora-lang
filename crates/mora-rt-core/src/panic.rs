@@ -77,6 +77,13 @@ pub fn panicking_for_out_of_memory() -> bool {
     OUT_OF_MEMORY.load(Ordering::Relaxed)
 }
 
+/// Whether a panic has been raised. A stack overflow while it is printed
+/// ends the process without a second message (§11.4). One atomic load, so
+/// a signal handler may call it.
+pub fn panicking() -> bool {
+    PANICKING.load(Ordering::Relaxed)
+}
+
 /// Writes `text` as it is formatted and ends the process through
 /// `mora_pal_panic`; `out_of_memory` says whether the panic is for out of
 /// memory. A second panic aborts at once, without writing anything, since
@@ -151,6 +158,31 @@ mod tests {
             ending(move || panic_without_location(format_args!("{message}"))),
             panicked(&expected, false)
         );
+    }
+
+    /// What [`panicking`] said before the panic and while its text was
+    /// formatted.
+    static SEEN: [AtomicBool; 2] = [AtomicBool::new(true), AtomicBool::new(false)];
+
+    /// Records what [`panicking`] says while it is printed.
+    struct RecordsPanicking;
+
+    impl fmt::Display for RecordsPanicking {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            SEEN[1].store(panicking(), Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panic_is_seen_from_when_it_is_raised() {
+        let ending = ending(|| {
+            SEEN[0].store(panicking(), Ordering::Relaxed);
+            panic_without_location(format_args!("boom{RecordsPanicking}"))
+        });
+        assert_eq!(ending, panicked("panic: boom\n", false));
+        assert!(!SEEN[0].load(Ordering::Relaxed), "a panic before the first");
+        assert!(SEEN[1].load(Ordering::Relaxed), "no panic while printing");
     }
 
     #[test]

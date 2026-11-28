@@ -14,6 +14,8 @@ use std::mem::MaybeUninit;
 use std::ptr;
 use std::sync::{Once, OnceLock};
 
+use mora_rt_core::panic::panicking;
+
 use super::MESSAGE;
 use crate::panic::PANIC_EXIT_CODE;
 
@@ -90,11 +92,14 @@ extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut 
     unsafe { pass_on(signal, info, context) };
 }
 
-/// Writes [`MESSAGE`] to stderr in one write and ends the process at once.
+/// Writes [`MESSAGE`] to stderr in one write and ends the process at once;
+/// an overflow while a panic is printed writes nothing more (§11.4).
 fn report() -> ! {
-    // SAFETY: `MESSAGE` is readable for its length. Nothing is left to
-    // report a failed write to.
-    let _ = unsafe { libc::write(libc::STDERR_FILENO, MESSAGE.as_ptr().cast(), MESSAGE.len()) };
+    if !panicking() {
+        // SAFETY: `MESSAGE` is readable for its length. Nothing is left to
+        // report a failed write to.
+        let _ = unsafe { libc::write(libc::STDERR_FILENO, MESSAGE.as_ptr().cast(), MESSAGE.len()) };
+    }
     // SAFETY: `_exit` has no preconditions.
     unsafe { libc::_exit(PANIC_EXIT_CODE) }
 }
@@ -404,9 +409,11 @@ impl Drop for AltStack {
 mod tests {
     use std::os::unix::process::ExitStatusExt;
 
+    use mora_rt_core::panic::panic_without_location;
+
     use super::*;
     use crate::entry::run_entry;
-    use crate::test_util::{child, only_in_child};
+    use crate::test_util::{child, child_with_backtraces, only_in_child};
 
     /// What the handler installed before the runtime's writes to stderr.
     const PREVIOUS_LINE: &[u8] = b"previous handler\n";
@@ -544,6 +551,37 @@ mod tests {
         assert_eq!(alt_stack_size(2048, 0x1000), 64 * 1024);
         assert_eq!(alt_stack_size(70_000, 0x1000), 73_728);
         assert_eq!(alt_stack_size(64 * 1024 + 1, 0x4000), 80 * 1024);
+    }
+
+    /// The panic the overflow test raises, whose backtrace overflows.
+    const FIRST: &str = "panic: first\n";
+
+    #[test]
+    fn an_overflow_while_a_panic_prints_writes_nothing_more() {
+        let out = child_with_backtraces(
+            "stack_overflow::unix::tests::child_overflows_printing_a_backtrace",
+        );
+        assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE), "{}", out.status);
+        // The backtrace is written in one write once formatted, so the
+        // overflow while it is formatted leaves only the panic's text.
+        assert_eq!(String::from_utf8_lossy(&out.stderr), FIRST);
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_overflows_printing_a_backtrace() {
+        only_in_child(|| {
+            // Too little stack to symbolize a backtrace.
+            let thread = std::thread::Builder::new()
+                .stack_size(48 * 1024)
+                .spawn(|| {
+                    run_entry(Box::new([]), || {
+                        panic_without_location(format_args!("first"))
+                    })
+                })
+                .unwrap();
+            let _ = thread.join();
+        });
     }
 
     /// A `/proc/self/maps` with the main thread's stack, a line that is not

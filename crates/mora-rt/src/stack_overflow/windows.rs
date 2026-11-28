@@ -5,6 +5,7 @@
 
 use std::sync::Once;
 
+use mora_rt_core::panic::panicking;
 use windows_sys::Win32::Foundation::EXCEPTION_STACK_OVERFLOW;
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
@@ -52,19 +53,22 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
     EXCEPTION_CONTINUE_SEARCH
 }
 
-/// Writes [`MESSAGE`] to stderr in one write and ends the process at once.
+/// Writes [`MESSAGE`] to stderr in one write and ends the process at once;
+/// an overflow while a panic is printed writes nothing more (§11.4).
 fn report() -> ! {
-    let mut written = 0;
-    // SAFETY: `MESSAGE` is readable for its length and `written` valid for
-    // writes. Nothing is left to report a failed write to.
-    unsafe {
-        WriteFile(
-            GetStdHandle(STD_ERROR_HANDLE),
-            MESSAGE.as_ptr(),
-            MESSAGE.len() as u32,
-            &mut written,
-            std::ptr::null_mut(),
-        );
+    if !panicking() {
+        let mut written = 0;
+        // SAFETY: `MESSAGE` is readable for its length and `written` valid
+        // for writes. Nothing is left to report a failed write to.
+        unsafe {
+            WriteFile(
+                GetStdHandle(STD_ERROR_HANDLE),
+                MESSAGE.as_ptr(),
+                MESSAGE.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            );
+        }
     }
     // SAFETY: ending the calling process has no preconditions.
     unsafe { TerminateProcess(GetCurrentProcess(), PANIC_EXIT_CODE as u32) };
