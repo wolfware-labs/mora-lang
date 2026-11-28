@@ -50,6 +50,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn stdout_is_written_out_when_main_returns() {
+        let out = crate::test_util::child("entry::tests::child_writes_and_returns");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        // The test harness writes its own lines first.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.ends_with("tail"), "{stdout}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_writes_and_returns() {
+        crate::test_util::only_in_child(|| {
+            let code = run_entry(Box::new([]), || {
+                // No newline: only a flush gets the text out of the buffer.
+                crate::output::write_stdout(b"tail");
+                0
+            });
+            // `_exit` skips the flush a normal exit makes.
+            crate::pal::write_coverage_counts!();
+            // SAFETY: `_exit` has no preconditions.
+            unsafe { libc::_exit(code) }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
     #[ignore = "runs in a child process"]
     fn child_returns_300() {
         crate::test_util::only_in_child(|| std::process::exit(run_entry(Box::new([]), || 300)));
