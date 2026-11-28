@@ -4,6 +4,7 @@
 
 pub mod args;
 mod backtraces;
+mod coverage;
 mod entry;
 pub mod output;
 mod pal;
@@ -27,4 +28,8 @@ pub use pal::block_prefix;
 // release runtime.
 #[doc(hidden)]
 pub use pal::{alloc_recorded, free_recorded, realloc_recorded};
+// What the first `run_entry` on a thread reads, for the benchmarks.
+#[cfg(unix)]
+#[doc(hidden)]
+pub use stack_overflow::guard_of_this_thread;
 pub use symbols::jit_symbols;

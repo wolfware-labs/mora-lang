@@ -36,7 +36,7 @@ std::thread_local! {
 /// Aborts the process when the calling thread forbade allocating.
 fn check_allowed() {
     if FORBIDDEN.try_with(Cell::get).unwrap_or(false) {
-        crate::pal::write_coverage_counts!();
+        crate::coverage::write_coverage_counts!();
         std::process::abort();
     }
 }
@@ -178,7 +178,7 @@ fn read_all(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8
 }
 
 /// Runs `command`, and returns what it wrote and how it ended.
-fn output(mut command: Command) -> Output {
+fn collect_output(mut command: Command) -> Output {
     let mut process = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -197,7 +197,7 @@ fn output(mut command: Command) -> Output {
 /// Runs the ignored test `test` of this crate in a child process, and
 /// returns what it wrote and how it ended.
 pub(crate) fn child(test: &str) -> Output {
-    output(child_command(test))
+    collect_output(child_command(test))
 }
 
 /// Runs the ignored test `test` of this crate in a child process started
@@ -205,7 +205,7 @@ pub(crate) fn child(test: &str) -> Output {
 pub(crate) fn child_with_backtraces(test: &str) -> Output {
     let mut command = child_command(test);
     command.env(BACKTRACE_SETTING, "1");
-    output(command)
+    collect_output(command)
 }
 
 /// Runs the ignored test `test` of this crate in a child process whose
@@ -356,7 +356,7 @@ mod tests {
             loop {
                 // The parent stops this process, so its counts are written
                 // here.
-                crate::pal::write_coverage_counts!();
+                crate::coverage::write_coverage_counts!();
                 std::thread::sleep(Duration::from_secs(1));
             }
         });

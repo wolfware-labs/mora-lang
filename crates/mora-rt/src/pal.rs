@@ -342,29 +342,6 @@ fn usable_size(size: usize, _align: usize) -> usize {
     size
 }
 
-/// Writes the counts of a build instrumented for coverage, which it writes
-/// only when the process exits, before the process ends another way: by an
-/// abort, `_exit` or a signal. The tests of those paths run them in child
-/// processes. The writer is not async-signal-safe; a signal handler calls
-/// it all the same, which only instrumented builds do. A macro, which
-/// cargo-mutants leaves alone, since no `cargo test` build compiles its body.
-macro_rules! write_coverage_counts {
-    () => {
-        #[cfg(coverage)]
-        {
-            unsafe extern "C" {
-                /// The profiler runtime's writer of the counts, linked into
-                /// every instrumented build.
-                fn __llvm_profile_write_file() -> i32;
-            }
-            // SAFETY: the writer has no preconditions; a failure loses
-            // only counts.
-            let _ = unsafe { __llvm_profile_write_file() };
-        }
-    };
-}
-pub(crate) use write_coverage_counts;
-
 /// Aborts the process; see [`mora_rt_core::pal::abort`].
 #[unsafe(no_mangle)]
 pub extern "C" fn mora_pal_abort() -> ! {
@@ -377,7 +354,7 @@ fn abort_process() -> ! {
     // The tests read how many writes came before the abort.
     #[cfg(test)]
     crate::test_util::print_diagnostic_writes();
-    crate::pal::write_coverage_counts!();
+    crate::coverage::write_coverage_counts!();
     process::abort()
 }
 
@@ -402,7 +379,7 @@ pub unsafe extern "C" fn mora_pal_panic(text: *const u8, len: usize) -> ! {
 #[inline]
 unsafe fn exit_for_panic(text: *const u8, len: usize) -> ! {
     // SAFETY: the caller's contract is the same.
-    unsafe { write_stderr(text, len) };
+    unsafe { write_after_stdout(text, len) };
     if backtraces::wanted() {
         backtraces::print();
     }
@@ -417,17 +394,17 @@ unsafe fn exit_for_panic(text: *const u8, len: usize) -> ! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mora_pal_write_diagnostic(ptr: *const u8, len: usize) {
     // SAFETY: the caller's contract is the same.
-    unsafe { write_stderr(ptr, len) }
+    unsafe { write_after_stdout(ptr, len) }
 }
 
 /// The body of [`mora_pal_write_diagnostic`]; see [`alloc_block`] for why it
-/// is apart.
+/// is apart. Writes to stderr after what stdout holds.
 ///
 /// # Safety
 ///
 /// As for [`mora_pal_write_diagnostic`].
 #[inline]
-unsafe fn write_stderr(ptr: *const u8, len: usize) {
+unsafe fn write_after_stdout(ptr: *const u8, len: usize) {
     // The tests check that an internal error takes one write.
     #[cfg(test)]
     crate::test_util::count_diagnostic_write();

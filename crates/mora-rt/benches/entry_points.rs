@@ -15,6 +15,17 @@
 //!   alternate stack once a thread, so after the first call this measures
 //!   the checks that find them in place; the arguments of a later call are
 //!   dropped, as only the first call keeps them.
+//! - `stack-guard/main-thread` times how the first `run_entry` on a thread
+//!   finds the guard region of its stack, on the thread a program starts
+//!   on: on Linux the end of the `[stack]` mapping in `/proc/self/maps` and
+//!   the stack's size limit. On Unix only: Windows has no guard region to
+//!   find.
+//! - `thread-setup/spawn-run-entry` times a new thread that calls
+//!   `run_entry` with a `main` that returns 0, so it pays for the setup of
+//!   a thread's first call (on Unix its guard region and alternate signal
+//!   stack, on Windows the stack set aside for the handler);
+//!   `thread-setup/spawn` times the same thread without it, the cost to
+//!   take away.
 //! - `args/*` times the conversion of 64 process arguments to text: from
 //!   `argc` and `argv`, all valid UTF-8 or each with one invalid byte, and
 //!   from UTF-16, as Windows gives them.
@@ -258,10 +269,47 @@ fn output(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(unix)]
+fn stack_guard(c: &mut Criterion) {
+    // Criterion runs each benchmark on the thread that calls it, the main
+    // one.
+    c.bench_function("stack-guard/main-thread", |b| {
+        b.iter(|| black_box(mora_rt::guard_of_this_thread()));
+    });
+}
+
+/// Windows has no guard region to find.
+#[cfg(not(unix))]
+fn stack_guard(_: &mut Criterion) {}
+
+fn thread_setup(c: &mut Criterion) {
+    let mut group = c.benchmark_group("thread-setup");
+    group.bench_function("spawn", |b| {
+        b.iter(|| std::thread::spawn(|| black_box(0)).join().unwrap());
+    });
+    group.bench_function("spawn-run-entry", |b| {
+        b.iter(|| {
+            std::thread::spawn(|| mora_rt::run_entry(Box::new([]), || black_box(0)))
+                .join()
+                .unwrap()
+        });
+    });
+    group.finish();
+}
+
 /// The output benchmarks point stdout and stderr at the null device, which
 /// they do on Unix only.
 #[cfg(not(unix))]
 fn output(_: &mut Criterion) {}
 
-criterion_group!(benches, alloc_free, string_concat, entry, args, output);
+criterion_group!(
+    benches,
+    alloc_free,
+    string_concat,
+    entry,
+    stack_guard,
+    thread_setup,
+    args,
+    output
+);
 criterion_main!(benches);

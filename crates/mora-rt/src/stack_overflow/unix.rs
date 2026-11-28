@@ -17,7 +17,7 @@ use std::sync::{Once, OnceLock};
 use mora_rt_core::panic::panicking;
 
 use super::MESSAGE;
-use crate::pal::write_coverage_counts;
+use crate::coverage::write_coverage_counts;
 use crate::panic::PANIC_EXIT_CODE;
 
 /// The least room the handler gets to run in (§13.10), when the system asks
@@ -165,7 +165,7 @@ fn guard_region(low: usize, guard: usize, page: usize) -> (usize, usize) {
 
 /// The guard region of the calling thread's stack, or an empty one when the
 /// system does not say where the stack is.
-fn guard_of_this_thread() -> (usize, usize) {
+pub fn guard_of_this_thread() -> (usize, usize) {
     stack_of_this_thread().map_or((0, 0), |(low, guard)| guard_region(low, guard, page_size()))
 }
 
@@ -239,7 +239,7 @@ struct Mapping<'a> {
     end: usize,
     /// Read, write, execute and private or shared, as `rw-p`.
     permissions: &'a str,
-    /// The file, or a name such as `[stack]`; empty for none.
+    /// The file up to its first space, or a name such as `[stack]`; empty for none.
     name: &'a str,
 }
 

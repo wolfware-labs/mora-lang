@@ -69,7 +69,7 @@ mod tests {
                 0
             });
             // `_exit` skips the flush a normal exit makes.
-            crate::pal::write_coverage_counts!();
+            crate::coverage::write_coverage_counts!();
             // SAFETY: `_exit` has no preconditions.
             unsafe { libc::_exit(code) }
         });

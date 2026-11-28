@@ -18,6 +18,12 @@ pub(crate) use unix::prepare_thread;
 #[cfg(windows)]
 pub(crate) use windows::prepare_thread;
 
+/// The start and end of the guard region of the calling thread's stack,
+/// which `prepare_thread` finds the first time a thread calls it; empty
+/// when the system does not say where the stack is.
+#[cfg(unix)]
+pub use unix::guard_of_this_thread;
+
 /// What the handler writes to stderr.
 const MESSAGE: &[u8] = b"panic: stack overflow\n";
 
