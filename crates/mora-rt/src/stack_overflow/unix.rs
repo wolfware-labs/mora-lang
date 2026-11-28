@@ -17,6 +17,7 @@ use std::sync::{Once, OnceLock};
 use mora_rt_core::panic::panicking;
 
 use super::MESSAGE;
+use crate::pal::write_coverage_counts;
 use crate::panic::PANIC_EXIT_CODE;
 
 /// The least room the handler gets to run in (§13.10), when the system asks
@@ -100,6 +101,7 @@ fn report() -> ! {
         // report a failed write to.
         let _ = unsafe { libc::write(libc::STDERR_FILENO, MESSAGE.as_ptr().cast(), MESSAGE.len()) };
     }
+    write_coverage_counts!();
     // SAFETY: `_exit` has no preconditions.
     unsafe { libc::_exit(PANIC_EXIT_CODE) }
 }
@@ -124,6 +126,9 @@ unsafe fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_voi
     };
     match previous.sa_sigaction {
         libc::SIG_DFL | libc::SIG_IGN => {
+            // The fault comes again under that action, which ends the
+            // process.
+            write_coverage_counts!();
             // SAFETY: `previous` is an action the system handed back.
             unsafe { libc::sigaction(signal, previous, ptr::null_mut()) };
         }
@@ -344,16 +349,22 @@ impl AltStack {
         let mut current = MaybeUninit::<libc::stack_t>::zeroed();
         // SAFETY: a null new stack only reads the current one into
         // `current`, which is valid for writes.
-        if unsafe { libc::sigaltstack(ptr::null(), current.as_mut_ptr()) } != 0 {
-            return None;
-        }
+        succeeded(unsafe { libc::sigaltstack(ptr::null(), current.as_mut_ptr()) })?;
         // SAFETY: the call filled `current`.
-        let current = unsafe { current.assume_init() };
-        if current.ss_flags & libc::SS_DISABLE == 0 {
+        if unsafe { current.assume_init() }.ss_flags & libc::SS_DISABLE == 0 {
             return None;
         }
+        let stack = AltStack::map(alt_stack_size(minimum_signal_stack(), page_size()))?;
+        // SAFETY: the stack's bytes are writable and live until `stack`
+        // drops, which takes them back from the system first.
+        succeeded(unsafe { libc::sigaltstack(&stack.signal_stack(), ptr::null_mut()) })?;
+        Some(stack)
+    }
+
+    /// Maps `size` bytes for a stack, with a guard page below them; `None`
+    /// when no memory is left to map them.
+    fn map(size: usize) -> Option<AltStack> {
         let page = page_size();
-        let size = alt_stack_size(minimum_signal_stack(), page);
         let len = size + page;
         // SAFETY: a new private anonymous mapping touches no memory in use.
         let map = unsafe {
@@ -371,36 +382,43 @@ impl AltStack {
         }
         let stack = AltStack { map, len };
         // SAFETY: the first page of the mapping is the runtime's.
-        if unsafe { libc::mprotect(map, page, libc::PROT_NONE) } != 0 {
-            return None;
-        }
-        let new = libc::stack_t {
-            // SAFETY: `page` is inside the mapping of `len` bytes.
-            ss_sp: unsafe { map.cast::<u8>().add(page) }.cast(),
-            ss_flags: 0,
-            ss_size: size,
-        };
-        // SAFETY: `new` describes `size` writable bytes that live until
-        // `stack` drops, which takes them back from the system first.
-        if unsafe { libc::sigaltstack(&new, ptr::null_mut()) } != 0 {
-            return None;
-        }
+        succeeded(unsafe { libc::mprotect(map, page, libc::PROT_NONE) })?;
         Some(stack)
+    }
+
+    /// The stack as `sigaltstack` takes it: the mapping above its guard
+    /// page.
+    fn signal_stack(&self) -> libc::stack_t {
+        let page = page_size();
+        libc::stack_t {
+            // SAFETY: `page` is inside the mapping of `len` bytes.
+            ss_sp: unsafe { self.map.cast::<u8>().add(page) }.cast(),
+            ss_flags: 0,
+            ss_size: self.len - page,
+        }
     }
 }
 
 impl Drop for AltStack {
     fn drop(&mut self) {
-        let off = libc::stack_t {
-            ss_sp: ptr::null_mut(),
-            ss_flags: libc::SS_DISABLE,
-            ss_size: 0,
-        };
-        // SAFETY: disabling the alternate stack has no preconditions; the
-        // thread is ending, so no handler of its runs on the stack again.
-        unsafe { libc::sigaltstack(&off, ptr::null_mut()) };
-        // SAFETY: `map` and `len` are the mapping `give_if_missing` made,
-        // and nothing uses it any more.
+        let mut current = MaybeUninit::<libc::stack_t>::zeroed();
+        // SAFETY: a null new stack only reads the current one. A failure
+        // leaves a null stack, which is not this one.
+        unsafe { libc::sigaltstack(ptr::null(), current.as_mut_ptr()) };
+        // SAFETY: zeroed is a valid `stack_t`, and the call filled it.
+        if unsafe { current.assume_init() }.ss_sp == self.signal_stack().ss_sp {
+            let off = libc::stack_t {
+                ss_sp: ptr::null_mut(),
+                ss_flags: libc::SS_DISABLE,
+                ss_size: 0,
+            };
+            // SAFETY: disabling the alternate stack has no preconditions;
+            // the thread is ending, so no handler of its runs on the stack
+            // again.
+            unsafe { libc::sigaltstack(&off, ptr::null_mut()) };
+        }
+        // SAFETY: `map` and `len` are the mapping `map` made, and nothing
+        // uses it any more.
         unsafe { libc::munmap(self.map, self.len) };
     }
 }
@@ -429,16 +447,17 @@ mod tests {
 
     /// A handler installed before the runtime's.
     extern "C" fn previous(_: c_int) {
-        // SAFETY: the line is readable for its length; `_exit` has no
-        // preconditions.
+        // SAFETY: the line is readable for its length.
         unsafe {
             libc::write(
                 libc::STDERR_FILENO,
                 PREVIOUS_LINE.as_ptr().cast(),
                 PREVIOUS_LINE.len(),
-            );
-            libc::_exit(PREVIOUS_CODE);
-        }
+            )
+        };
+        write_coverage_counts!();
+        // SAFETY: `_exit` has no preconditions.
+        unsafe { libc::_exit(PREVIOUS_CODE) }
     }
 
     /// Sets the action of [`SIGNALS`] to `handler` with `flags`, before the
@@ -635,12 +654,177 @@ not a mapping
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_main_stack_reaches_below_where_it_is_now() {
+    fn the_main_stack_reaches_its_size_limit_below_where_it_is_now() {
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
         let now = mappings(&maps).find(|m| m.name == "[stack]").unwrap();
-        let (low, guard) = main_thread_stack().unwrap();
-        assert!(low < now.start, "{low:#x} not below {:#x}", now.start);
-        assert_eq!(guard, 0);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is valid for writes.
+        let code = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) };
+        assert_eq!(code, 0);
+        // No limit, no region.
+        let expected = (limit.rlim_cur != libc::RLIM_INFINITY)
+            .then(|| (now.end - usize::try_from(limit.rlim_cur).unwrap(), 0));
+        assert_eq!(main_thread_stack(), expected);
+        assert!(
+            expected.is_none_or(|(low, _)| low < now.start),
+            "{expected:x?}"
+        );
+    }
+
+    /// The calling thread's alternate signal stack, as `sigaltstack`
+    /// reports it.
+    fn current_signal_stack() -> libc::stack_t {
+        let mut current = MaybeUninit::<libc::stack_t>::zeroed();
+        // SAFETY: a null new stack only reads the current one.
+        let code = unsafe { libc::sigaltstack(ptr::null(), current.as_mut_ptr()) };
+        assert_eq!(code, 0);
+        // SAFETY: the call filled it.
+        unsafe { current.assume_init() }
+    }
+
+    /// Makes `stack` the calling thread's alternate signal stack.
+    fn set_signal_stack(stack: &libc::stack_t) {
+        // SAFETY: `stack` is one `sigaltstack` reported, or disables it.
+        assert_eq!(unsafe { libc::sigaltstack(stack, ptr::null_mut()) }, 0);
+    }
+
+    /// Takes the calling thread's alternate signal stack away, and returns
+    /// it, to be set again.
+    fn disable_signal_stack() -> libc::stack_t {
+        let had = current_signal_stack();
+        set_signal_stack(&libc::stack_t {
+            ss_sp: ptr::null_mut(),
+            ss_flags: libc::SS_DISABLE,
+            ss_size: 0,
+        });
+        had
+    }
+
+    /// Whether the page at `address` is mapped.
+    fn is_mapped(address: *mut c_void) -> bool {
+        let mut resident = [0; 1];
+        // SAFETY: `resident` holds the one page asked about.
+        unsafe { libc::mincore(address, page_size(), resident.as_mut_ptr().cast()) == 0 }
+    }
+
+    #[test]
+    fn a_thread_that_has_an_alternate_stack_keeps_it() {
+        std::thread::spawn(|| {
+            let before = current_signal_stack();
+            assert_eq!(before.ss_flags & libc::SS_DISABLE, 0, "no stack to keep");
+            prepare_thread();
+            assert_eq!(current_signal_stack().ss_sp, before.ss_sp);
+            assert_eq!(
+                ALT_STACK.with(|slot| slot.get().map(Option::is_none)),
+                Some(true)
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn dropping_an_alternate_stack_unmaps_it_and_takes_it_back_only_from_its_thread() {
+        // In a child process, where no other test maps the pages again
+        // before they are checked.
+        let out = child("stack_overflow::unix::tests::child_drops_alternate_stacks");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_drops_alternate_stacks() {
+        only_in_child(|| {
+            std::thread::spawn(|| {
+                let had = disable_signal_stack();
+                let stack = AltStack::give_if_missing().unwrap();
+                let given = current_signal_stack();
+                assert_eq!(given.ss_flags, 0);
+                assert_eq!(given.ss_sp, stack.signal_stack().ss_sp);
+                drop(stack);
+                assert_ne!(current_signal_stack().ss_flags & libc::SS_DISABLE, 0);
+                assert!(!is_mapped(given.ss_sp));
+                set_signal_stack(&had);
+
+                // A stack the thread does not use leaves the one it does.
+                let stack = AltStack::map(HANDLER_STACK).unwrap();
+                let unused = stack.signal_stack().ss_sp;
+                drop(stack);
+                assert_eq!(current_signal_stack().ss_sp, had.ss_sp);
+                assert_eq!(current_signal_stack().ss_flags, had.ss_flags);
+                assert!(!is_mapped(unused));
+            })
+            .join()
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn an_alternate_stack_is_its_size_above_one_guard_page() {
+        let stack = AltStack::map(HANDLER_STACK).unwrap();
+        assert_eq!(stack.len, HANDLER_STACK + page_size());
+        let signal = stack.signal_stack();
+        assert_eq!(signal.ss_size, HANDLER_STACK);
+        assert_eq!(signal.ss_sp as usize, stack.map as usize + page_size());
+        assert_eq!(signal.ss_flags, 0);
+    }
+
+    #[test]
+    fn no_alternate_stack_is_mapped_when_no_memory_is_left() {
+        assert!(AltStack::map(1 << 62).is_none());
+    }
+
+    #[test]
+    fn the_system_minimum_and_the_page_size_are_real() {
+        assert!(minimum_signal_stack() >= libc::MINSIGSTKSZ);
+        let page = page_size();
+        assert!(page.is_power_of_two() && page >= 4096, "{page}");
+    }
+
+    #[test]
+    fn a_thread_without_an_alternate_stack_gets_one_and_still_reports() {
+        let out = child("stack_overflow::unix::tests::child_overflows_without_an_alternate_stack");
+        assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE), "{}", out.status);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "panic: stack overflow\n"
+        );
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_overflows_without_an_alternate_stack() {
+        only_in_child(|| {
+            disable_signal_stack();
+            run_entry(Box::new([]), || {
+                let given = current_signal_stack();
+                assert_eq!(given.ss_flags, 0);
+                assert_eq!(
+                    given.ss_size,
+                    alt_stack_size(minimum_signal_stack(), page_size())
+                );
+                assert!(given.ss_size >= HANDLER_STACK);
+                #[cfg(target_os = "linux")]
+                {
+                    let below = given.ss_sp as usize - 1;
+                    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+                    let guard = mappings(&maps)
+                        .find(|m| (m.start..m.end).contains(&below))
+                        .unwrap();
+                    assert_eq!(guard.permissions, "---p");
+                    assert_eq!(guard.end - guard.start, page_size());
+                }
+                crate::stack_overflow::tests::recurse(0)
+            });
+        });
     }
 
     #[test]

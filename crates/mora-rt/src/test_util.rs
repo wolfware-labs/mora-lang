@@ -8,8 +8,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::io::{Read, Write};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::panic::PANIC_EXIT_CODE;
 use crate::{BACKTRACE_SETTING, DEBUG, block_prefix};
@@ -34,6 +36,7 @@ std::thread_local! {
 /// Aborts the process when the calling thread forbade allocating.
 fn check_allowed() {
     if FORBIDDEN.try_with(Cell::get).unwrap_or(false) {
+        crate::pal::write_coverage_counts!();
         std::process::abort();
     }
 }
@@ -138,34 +141,86 @@ fn child_command(test: &str) -> Command {
     command
 }
 
+/// How long a child process may run: a fault handler that returns to the
+/// instruction that faulted, as a mutant of one does, faults again for
+/// ever, and the test fails once this has passed instead of hanging. Under
+/// cargo-mutants' shortest time limit for a whole test run, 20 seconds.
+const CHILD_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// Waits for `process` to end, for `limit` at most; stops it and returns
+/// `None` when it is still running then.
+fn wait_within(process: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if let Some(status) = process.try_wait().unwrap() {
+            return Some(status);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    process.kill().unwrap();
+    process.wait().unwrap();
+    None
+}
+
+/// Waits for `process` to end within [`CHILD_TIME_LIMIT`].
+fn wait_for(process: &mut Child) -> ExitStatus {
+    wait_within(process, CHILD_TIME_LIMIT).expect("the child process ended in time")
+}
+
+/// Reads all of `stream` on a thread of its own, so that a child process
+/// never waits for room in a full pipe.
+fn read_all(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        bytes
+    })
+}
+
+/// Runs `command`, and returns what it wrote and how it ended.
+fn output(mut command: Command) -> Output {
+    let mut process = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = read_all(process.stdout.take().unwrap());
+    let stderr = read_all(process.stderr.take().unwrap());
+    let status = wait_for(&mut process);
+    Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
+}
+
 /// Runs the ignored test `test` of this crate in a child process, and
 /// returns what it wrote and how it ended.
 pub(crate) fn child(test: &str) -> Output {
-    child_command(test).output().unwrap()
+    output(child_command(test))
 }
 
 /// Runs the ignored test `test` of this crate in a child process started
 /// with `MORA_BACKTRACE=1`, and returns what it wrote and how it ended.
 pub(crate) fn child_with_backtraces(test: &str) -> Output {
-    child_command(test)
-        .env(BACKTRACE_SETTING, "1")
-        .output()
-        .unwrap()
+    let mut command = child_command(test);
+    command.env(BACKTRACE_SETTING, "1");
+    output(command)
 }
 
 /// Runs the ignored test `test` of this crate in a child process whose
 /// stdout and stderr are one pipe, and returns how it ended and what it
 /// wrote to either, in the order the writes reached the pipe.
 pub(crate) fn child_with_one_stream(test: &str) -> (ExitStatus, String) {
-    let (mut reader, writer) = std::io::pipe().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
     let mut command = child_command(test);
     command.stdout(writer.try_clone().unwrap()).stderr(writer);
     let mut process = command.spawn().unwrap();
     // The pipe ends only once no process holds its writing end.
     drop(command);
-    let mut written = String::new();
-    reader.read_to_string(&mut written).unwrap();
-    (process.wait().unwrap(), written)
+    let written = read_all(reader);
+    let status = wait_for(&mut process);
+    (status, String::from_utf8(written.join().unwrap()).unwrap())
 }
 
 /// The line a backtrace starts with, after the panic's text.
@@ -282,6 +337,29 @@ mod tests {
     #[test]
     fn a_child_body_does_not_run_in_the_parent() {
         only_in_child(|| panic!("ran outside a child process"));
+    }
+
+    #[test]
+    fn a_child_that_does_not_end_is_stopped_at_the_time_limit() {
+        let mut process = child_command("test_util::tests::child_never_ends")
+            .spawn()
+            .unwrap();
+        assert!(wait_within(&mut process, Duration::from_millis(200)).is_none());
+        // Stopped: it is gone once waited for.
+        assert!(process.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_never_ends() {
+        only_in_child(|| {
+            loop {
+                // The parent stops this process, so its counts are written
+                // here.
+                crate::pal::write_coverage_counts!();
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
     }
 
     #[test]
