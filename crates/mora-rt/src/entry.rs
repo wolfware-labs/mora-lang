@@ -15,6 +15,7 @@ use std::io::Write;
 /// buffer, and on targets whose locks are not futexes, such as macOS, the
 /// first lock of each stream allocates the lock itself.
 pub fn run_entry(args: Box<[Box<str>]>, main: impl FnOnce() -> i32) -> i32 {
+    crate::stack_overflow::prepare_thread();
     crate::args::keep(args);
     let mut stdout = std::io::stdout();
     drop(stdout.lock());

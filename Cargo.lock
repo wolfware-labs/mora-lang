@@ -1091,7 +1091,9 @@ version = "0.0.0"
 dependencies = [
  "backtrace",
  "codspeed-criterion-compat",
+ "libc",
  "mora-rt-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,0 +1,68 @@
+//! Stack overflow (§13.10): a fault in the guard page of a thread's stack
+//! is a panic. Its handler writes [`MESSAGE`] to stderr in one write and
+//! ends the process at once with [`crate::panic::PANIC_EXIT_CODE`]: it
+//! allocates nothing, does not flush stdout and prints no backtrace, since
+//! the overflow can strike in the middle of any operation, a change to the
+//! heap or to stdout's buffer included.
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+/// Sets up the calling thread, and the process the first time, to report a
+/// stack overflow. Every thread that runs the program calls it before the
+/// program runs: it is cheap the second time on a thread.
+#[cfg(unix)]
+pub(crate) use unix::prepare_thread;
+#[cfg(windows)]
+pub(crate) use windows::prepare_thread;
+
+/// What the handler writes to stderr.
+const MESSAGE: &[u8] = b"panic: stack overflow\n";
+
+#[cfg(test)]
+mod tests {
+    use std::hint::black_box;
+
+    use crate::entry::run_entry;
+    use crate::panic::PANIC_EXIT_CODE;
+    use crate::test_util::{child, forbid_allocation, only_in_child};
+
+    /// Recurses until the stack runs out.
+    fn recurse(depth: u32) -> i32 {
+        let frame = black_box([depth; 32]);
+        if black_box(true) {
+            recurse(frame[0] + 1).wrapping_add(frame[1].cast_signed())
+        } else {
+            0
+        }
+    }
+
+    #[test]
+    fn an_overflow_is_a_panic_that_allocates_nothing_and_flushes_nothing() {
+        let out = child("stack_overflow::tests::child_overflows");
+        assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE), "{}", out.status);
+        // No backtrace in any runtime, and the output the program buffered
+        // stays in its buffer.
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "panic: stack overflow\n"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("before"), "{stdout}");
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_overflows() {
+        only_in_child(|| {
+            run_entry(Box::new([]), || {
+                // No newline: only a flush gets the text out of the buffer.
+                print!("before");
+                forbid_allocation();
+                recurse(0)
+            });
+        });
+    }
+}

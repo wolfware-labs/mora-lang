@@ -1,0 +1,6 @@
+// exit: 101
+// stderr: panic: stack overflow
+// Each call waits for the next one, so the stack grows until it runs out.
+Console.WriteLine(Deeper(0));
+
+Deeper(depth: int): int => Deeper(depth + 1) + 1;

@@ -2,7 +2,8 @@
 //! the process, as a panic does, or writes to stdout, runs in a child
 //! process that re-executes the test binary. The test binary's allocator
 //! records the layout of the last block each thread asked for, the last
-//! block it resized and the last block it freed.
+//! block it resized and the last block it freed, and aborts the process when
+//! a thread that forbade allocating asks for memory.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -26,15 +27,33 @@ std::thread_local! {
     static LAST_RESIZE: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
     /// The address, size and alignment of the last block this thread freed.
     static LAST_FREE: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
+    /// Whether this thread forbade allocating, see [`forbid_allocation`].
+    static FORBIDDEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Aborts the process when the calling thread forbade allocating.
+fn check_allowed() {
+    if FORBIDDEN.try_with(Cell::get).unwrap_or(false) {
+        std::process::abort();
+    }
+}
+
+/// Makes every later request for memory from this thread abort the process,
+/// for the tests of the paths that must not allocate. An abort ends the
+/// process before any output a test expects.
+pub(crate) fn forbid_allocation() {
+    FORBIDDEN.set(true);
 }
 
 /// The system allocator, recording the layout of each block it hands out,
-/// the old layout of each block it resizes and of each block it takes back.
+/// the old layout of each block it resizes and of each block it takes back,
+/// and refusing a thread that forbade allocating.
 struct Recording;
 
 // SAFETY: every call goes to `System` as it came.
 unsafe impl GlobalAlloc for Recording {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        check_allowed();
         // A thread being torn down has no record to keep.
         let _ = LAST_ALLOCATION.try_with(|last| last.set((layout.size(), layout.align())));
         // SAFETY: the caller's contract for `alloc` is `System`'s.
@@ -42,12 +61,14 @@ unsafe impl GlobalAlloc for Recording {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        check_allowed();
         let _ = LAST_ALLOCATION.try_with(|last| last.set((layout.size(), layout.align())));
         // SAFETY: the caller's contract for `alloc_zeroed` is `System`'s.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        check_allowed();
         let _ = LAST_ALLOCATION.try_with(|last| last.set((new_size, layout.align())));
         let _ = LAST_RESIZE.try_with(|last| last.set(memory(ptr, layout)));
         // SAFETY: the block came from `System` with this layout, and the
@@ -264,5 +285,23 @@ mod tests {
     #[test]
     fn a_child_body_does_not_run_in_the_parent() {
         only_in_child(|| panic!("ran outside a child process"));
+    }
+
+    #[test]
+    fn a_thread_that_forbade_allocating_aborts_when_it_allocates() {
+        let out = child("test_util::tests::child_allocates_after_forbidding");
+        assert!(aborted(out.status), "{}", out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("allocated"), "{stdout}");
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_allocates_after_forbidding() {
+        only_in_child(|| {
+            forbid_allocation();
+            let block = std::hint::black_box(Box::new(1u8));
+            print!("allocated {block}");
+        });
     }
 }
