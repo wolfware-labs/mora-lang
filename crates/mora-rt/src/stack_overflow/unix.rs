@@ -108,6 +108,7 @@ fn report() -> ! {
 ///
 /// The arguments are the ones the system passed to [`on_fault`].
 unsafe fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    // The handler is installed for `SIGNALS` only, so the signal is found.
     let index = SIGNALS.iter().position(|s| *s == signal).unwrap_or(0);
     let Some(previous) = PREVIOUS.get().map(|actions| &actions[index]) else {
         // Not reached: the previous actions are kept before the handler is
@@ -193,6 +194,8 @@ fn guard_of_this_thread() -> (usize, usize) {
 fn page_size() -> usize {
     // SAFETY: `sysconf` has no preconditions.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    // `-1` is a failure, which no supported system reports for the page
+    // size; the smallest page of the supported targets stands in for it.
     usize::try_from(size).unwrap_or(4096)
 }
 

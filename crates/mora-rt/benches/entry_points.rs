@@ -28,7 +28,8 @@
 //! The panic and stack-overflow handlers run once and end the process, so
 //! they have no benchmark.
 //!
-//! `cargo bench -p mora-rt --bench entry_points`.
+//! `cargo bench -p mora-rt --bench entry_points`, or `cargo xtask
+//! bench-compare` to compare a branch with `origin/main`.
 
 // Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]

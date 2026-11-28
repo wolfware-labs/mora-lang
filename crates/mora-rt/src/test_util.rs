@@ -12,7 +12,7 @@ use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::panic::PANIC_EXIT_CODE;
-use crate::{DEBUG, block_prefix};
+use crate::{BACKTRACE_SETTING, DEBUG, block_prefix};
 
 mod abort_status;
 
@@ -134,7 +134,7 @@ fn child_command(test: &str) -> Command {
         ])
         .env(CHILD_ENV, "1")
         // Only the tests that ask for backtraces get them.
-        .env_remove("MORA_BACKTRACE");
+        .env_remove(BACKTRACE_SETTING);
     command
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn child(test: &str) -> Output {
 /// with `MORA_BACKTRACE=1`, and returns what it wrote and how it ended.
 pub(crate) fn child_with_backtraces(test: &str) -> Output {
     child_command(test)
-        .env("MORA_BACKTRACE", "1")
+        .env(BACKTRACE_SETTING, "1")
         .output()
         .unwrap()
 }
@@ -229,7 +229,8 @@ pub(crate) fn count_diagnostic_write() {
 }
 
 /// Prints the writes to the diagnostic stream so far on stdout, as the
-/// process is about to abort, for [`aborts_with`] to read.
+/// process is about to abort, for [`aborts_with`] and [`aborts_silently`]
+/// to read.
 pub(crate) fn print_diagnostic_writes() {
     let mut stdout = std::io::stdout();
     let writes = DIAGNOSTIC_WRITES.load(Ordering::Relaxed);
@@ -242,32 +243,28 @@ pub(crate) fn print_diagnostic_writes() {
 /// single write so that no other output lands inside it, as the runtime
 /// reports its own bugs (§10.11).
 pub(crate) fn aborts_with(test: &str, message: &str) {
-    let out = child(test);
-    assert!(aborted(out.status), "{test}: {}", out.status);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        format!("{message}\n"),
-        "{test}"
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let writes = stdout
-        .rsplit_once(WRITES_LINE)
-        .map(|(_, count)| count.trim_end());
-    assert_eq!(writes, Some("1"), "{test}: {stdout}");
+    aborts_after(test, &format!("{message}\n"), "1");
 }
 
 /// Runs the ignored test `test` of this crate in a child process, and
 /// checks that it aborts without writing to stderr and without a write to
 /// the diagnostic stream, as a second panic does (§11.4).
 pub(crate) fn aborts_silently(test: &str) {
+    aborts_after(test, "", "0");
+}
+
+/// Runs the ignored test `test` of this crate in a child process, and
+/// checks that it aborts after writing exactly `stderr`, in `writes` writes
+/// to the diagnostic stream.
+fn aborts_after(test: &str, stderr: &str, writes: &str) {
     let out = child(test);
     assert!(aborted(out.status), "{test}: {}", out.status);
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{test}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), stderr, "{test}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let writes = stdout
+    let counted = stdout
         .rsplit_once(WRITES_LINE)
         .map(|(_, count)| count.trim_end());
-    assert_eq!(writes, Some("0"), "{test}: {stdout}");
+    assert_eq!(counted, Some(writes), "{test}: {stdout}");
 }
 
 /// Runs `body` in the child process of [`child`] only, so that the ignored

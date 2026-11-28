@@ -203,7 +203,7 @@ fn child_command(test: &str) -> std::process::Command {
             "--test-threads=1",
         ])
         .env(CHILD_ENV, "1")
-        .env_remove("MORA_BACKTRACE");
+        .env_remove(mora_rt::BACKTRACE_SETTING);
     command
 }
 
@@ -219,11 +219,10 @@ mod tests {
     #[test]
     fn a_child_runs_without_the_developers_backtrace_setting() {
         let command = child_command("test");
-        let backtrace = command
-            .get_envs()
-            .find(|(name, _)| *name == "MORA_BACKTRACE");
+        let setting = mora_rt::BACKTRACE_SETTING;
+        let backtrace = command.get_envs().find(|(name, _)| *name == setting);
         // Removed, so a test's exact stderr does not depend on it.
-        assert_eq!(backtrace, Some(("MORA_BACKTRACE".as_ref(), None)));
+        assert_eq!(backtrace, Some((setting.as_ref(), None)));
     }
 
     /// Runs `f` on a heap string of `ab` whose object has room for 4 bytes.

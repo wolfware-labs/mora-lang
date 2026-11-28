@@ -19,6 +19,7 @@ mod symbols;
 #[cfg(test)]
 mod test_util;
 
+pub use backtraces::BACKTRACE_SETTING;
 pub use entry::run_entry;
 pub use mora_rt_core::DEBUG;
 pub use pal::block_prefix;

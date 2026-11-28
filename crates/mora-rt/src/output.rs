@@ -11,11 +11,6 @@ pub(crate) fn write_stdout(bytes: &[u8]) {
     let _ = std::io::stdout().write_all(bytes);
 }
 
-/// Writes `bytes` to stderr. Nothing is left to report a failed write to.
-pub(crate) fn write_stderr(bytes: &[u8]) {
-    let _ = std::io::stderr().write_all(bytes);
-}
-
 /// Writes the `len` UTF-8 bytes at `ptr` to stdout.
 ///
 /// # Safety
@@ -35,7 +30,9 @@ pub unsafe extern "C" fn mora_rt_write_stdout(ptr: *const u8, len: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mora_rt_write_stderr(ptr: *const u8, len: usize) {
     // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
-    write_stderr(unsafe { bytes(ptr, len) });
+    let text = unsafe { bytes(ptr, len) };
+    // Nothing is left to report a failed write to.
+    let _ = std::io::stderr().write_all(text);
 }
 
 /// Writes out what stdout holds.

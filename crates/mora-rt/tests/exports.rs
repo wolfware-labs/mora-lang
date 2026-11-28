@@ -13,7 +13,7 @@
 // Calls into `mora-rt`, a crate allowed `unsafe` code (CONTRIBUTING.md).
 #![allow(unsafe_code)]
 
-use std::process::Command;
+use std::process::{Command, Output};
 
 use mora_rt_core::pal;
 // Defines the `mora_pal_*` functions the core calls.
@@ -50,18 +50,20 @@ fn the_clock_reads_across_a_wait() {
     assert!(pal::now().unwrap() >= first);
 }
 
+/// Runs the ignored test `test` of this file in a child process, with
+/// `MORA_BACKTRACE` cleared, and returns what it wrote and how it ended.
+fn child(test: &str) -> Output {
+    Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--ignored", "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .env_remove(mora_rt::BACKTRACE_SETTING)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn a_diagnostic_then_an_abort_end_the_process() {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "child_writes_and_aborts",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env(CHILD_ENV, "1")
-        .output()
-        .unwrap();
+    let out = child("child_writes_and_aborts");
     assert!(aborted(out.status), "{}", out.status);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "written\n");
 }
@@ -77,12 +79,7 @@ fn child_writes_and_aborts() {
 
 #[test]
 fn a_panic_ends_the_process_with_101() {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["child_panics", "--exact", "--ignored", "--nocapture"])
-        .env(CHILD_ENV, "1")
-        .env_remove("MORA_BACKTRACE")
-        .output()
-        .unwrap();
+    let out = child("child_panics");
     assert_eq!(out.status.code(), Some(101));
     let stderr = String::from_utf8_lossy(&out.stderr);
     // The debug runtime prints a backtrace after the text.

@@ -10,8 +10,9 @@ use backtrace::Backtrace;
 use mora_rt_core::DEBUG;
 use mora_rt_core::panic::panicking_for_out_of_memory;
 
-/// The environment variable that asks for backtraces.
-const SETTING: &str = "MORA_BACKTRACE";
+/// The environment variable that asks for backtraces (§11.4); tests that
+/// expect a panic's exact text clear it in the processes they start.
+pub const BACKTRACE_SETTING: &str = "MORA_BACKTRACE";
 
 /// Whether the process started with backtraces asked for. Stored by
 /// [`read_setting`] before the program runs, and every thread that panics
@@ -22,7 +23,7 @@ static REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Reads `MORA_BACKTRACE` once, as the process starts (§13.1): a change
 /// the program makes to its environment later does not count.
 pub(crate) fn read_setting() {
-    let value = std::env::var_os(SETTING);
+    let value = std::env::var_os(BACKTRACE_SETTING);
     REQUESTED.store(requested(value.as_deref()), Ordering::Relaxed);
 }
 
@@ -57,6 +58,13 @@ mod tests {
     use crate::entry::run_entry;
     use crate::panic::PANIC_EXIT_CODE;
     use crate::test_util::{child, child_with_backtraces, only_in_child, panic_text};
+
+    #[test]
+    fn the_setting_is_the_variable_the_spec_names() {
+        // Every test that starts a process reads the name from the
+        // constant, so this is the one check of the name itself (§11.4).
+        assert_eq!(BACKTRACE_SETTING, "MORA_BACKTRACE");
+    }
 
     #[test]
     fn only_the_value_1_asks_for_backtraces() {

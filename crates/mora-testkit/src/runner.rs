@@ -204,7 +204,7 @@ fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
     let mut command = Command::new(runner);
     command
         .args([path, profile_name(profile)])
-        .env_remove("MORA_BACKTRACE");
+        .env_remove(mora_rt::BACKTRACE_SETTING);
     command
 }
 
@@ -259,11 +259,10 @@ mod tests {
     #[test]
     fn the_runner_runs_without_the_developers_backtrace_setting() {
         let command = runner_command(Path::new("jit-runner"), "a.mr", Profile::Release);
-        let backtrace = command
-            .get_envs()
-            .find(|(name, _)| *name == "MORA_BACKTRACE");
+        let setting = mora_rt::BACKTRACE_SETTING;
+        let backtrace = command.get_envs().find(|(name, _)| *name == setting);
         // Removed, so a case's exact stderr does not depend on it.
-        assert_eq!(backtrace, Some(("MORA_BACKTRACE".as_ref(), None)));
+        assert_eq!(backtrace, Some((setting.as_ref(), None)));
     }
 
     #[test]

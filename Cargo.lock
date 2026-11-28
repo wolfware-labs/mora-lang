@@ -1141,6 +1141,7 @@ dependencies = [
  "mora-driver",
  "mora-hir",
  "mora-mir",
+ "mora-rt",
  "mora-span",
  "salsa",
 ]
