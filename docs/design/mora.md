@@ -453,7 +453,7 @@ A `Main` declared with another return type, or top-level statements whose first 
 | Returns normally, `()` or `Ok(())` | 0 | |
 | Returns `int` or `Ok(int)` | that value, truncated to the OS range | |
 | Returns `Err(e)` | 1 | `error: {e}` on stderr, using `e`'s `IDisplay` (§8.6) |
-| Panics | 101 | Panic message, location and, in debug builds, a backtrace on stderr (§11.4) |
+| Panics | 101 | Panic message on stderr, with its location and a backtrace when §11.4 gives them |
 | `Environment.Exit(code)` | `code` | Destructors of live values do not run |
 
 Having both top-level statements and a `Main`, or more than one `Main`, is error `MR0124`. Top-level statements in a library, or in an app's file other than the entry file, are error `MR0125`.
@@ -1809,9 +1809,9 @@ A panic happens on:
 | Out of memory | `out of memory allocating N bytes` |
 | A string that would be longer than `int.MaxValue` bytes (§13.4) | `string too long` |
 
-A panic prints `panic at src/Store.mr:42:17: <message>` to stderr and, in debug builds or when `MORA_BACKTRACE=1`, a symbolized backtrace; the runtime reads `MORA_BACKTRACE` once, at startup (§13.1). The runtime flushes buffered stdout first, so the `panic at` line follows every line the program wrote; compiled code reaches the runtime through its `mora_rt_panic` entry points, which take the location from the source of the failing operation. A panic the runtime raises without a source location prints `panic: <message>`. It then **exits** the process with code 101 without unwinding (D-26): destructors do not run. A panic inside a destructor, or a second panic raised while the first is being printed, ends the process at once, without a second message.
+A panic prints `panic at src/Store.mr:42:17: <message>` to stderr and, in debug builds or when `MORA_BACKTRACE=1`, a symbolized backtrace; the runtime reads `MORA_BACKTRACE` once, at startup (§13.1). The runtime flushes buffered stdout first, so the `panic at` line follows every line the program wrote; compiled code reaches the runtime through its `mora_rt_panic` entry points, which take the location from the source of the failing operation. A panic the runtime raises without a source location prints `panic: <message>`. It then **exits** the process with code 101 without unwinding (D-26): destructors do not run. A panic inside a destructor, or a second panic raised while the first is being printed, a stack overflow included, ends the process at once, without a second message.
 
-The runtime formats a panic's text as it writes it, into a fixed buffer on the stack that goes to stderr each time it fills. A panic therefore uses no heap, works when memory has run out, and prints its whole message, however long it is. An out-of-memory panic prints no backtrace, since symbolizing one needs the heap. A stack overflow is a panic too, which its own handler reports (§13.10).
+The runtime formats a panic's text as it writes it, into a fixed buffer on the stack that goes to stderr each time it fills. A panic therefore uses no heap, works when memory has run out, and prints its whole message, however long it is. An out-of-memory panic prints no backtrace, since symbolizing one needs the heap. For any other panic the backtrace is best effort: when the heap is exhausted, printing it may end the process by an abort, after the panic's text is out. A stack overflow is a panic too, which its own handler reports (§13.10).
 
 `panic`, `Unreachable` and `Todo` are expressions of the never type, which converts to any type, so `let x = cond ? 1 : panic("no");` compiles. The never type cannot be named in source.
 
