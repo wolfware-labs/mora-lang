@@ -28,6 +28,10 @@ const HANDLER_STACK: usize = 64 * 1024;
 /// `SIGBUS` or `SIGSEGV` on macOS.
 const SIGNALS: [c_int; 2] = [libc::SIGSEGV, libc::SIGBUS];
 
+/// The system's default action, with no flags.
+// SAFETY: zeroed is a valid `sigaction`, and `SIG_DFL` is 0.
+const DEFAULT_ACTION: libc::sigaction = unsafe { MaybeUninit::zeroed().assume_init() };
+
 /// Installs the handler the first time.
 static INSTALL: Once = Once::new();
 
@@ -117,13 +121,11 @@ fn report() -> ! {
 unsafe fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     // The handler is installed for `SIGNALS` only, so the signal is found.
     let index = SIGNALS.iter().position(|s| *s == signal).unwrap_or(0);
-    let Some(previous) = PREVIOUS.get().map(|actions| &actions[index]) else {
-        // Not reached: the previous actions are kept before the handler is
-        // installed. The default action is the safe one.
-        // SAFETY: restoring the default action has no preconditions.
-        unsafe { libc::signal(signal, libc::SIG_DFL) };
-        return;
-    };
+    // The previous actions are kept before the handler is installed, so
+    // they are there; the default action is the safe one if not.
+    let previous = PREVIOUS
+        .get()
+        .map_or(&DEFAULT_ACTION, |actions| &actions[index]);
     match previous.sa_sigaction {
         libc::SIG_DFL | libc::SIG_IGN => {
             // The fault comes again under that action, which ends the
@@ -731,12 +733,8 @@ not a mapping
         // In a child process, where no other test maps the pages again
         // before they are checked.
         let out = child("stack_overflow::unix::tests::child_drops_alternate_stacks");
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Every `mora_pal_*` function of the hosted layer, called through the core
-//! from a binary that links `mora-rt` as a dependency, as a program does.
+//! from a binary that links `mora-rt` as a dependency, as a program does,
+//! and the output entry points compiled code calls.
 //!
 //! The unit tests of `mora-rt` call the same functions from a build of the
 //! crate of their own. A coverage report keeps, for each exported function,
@@ -48,6 +49,18 @@ fn the_clock_reads_across_a_wait() {
     let first = pal::now().unwrap();
     pal::wait(Some(0));
     assert!(pal::now().unwrap() >= first);
+}
+
+#[test]
+fn the_output_entry_points_take_an_empty_write_and_a_flush() {
+    // Nothing to write: the pointer is not read, and the streams of the test
+    // get nothing. What reaches each stream is tested in `mora-rt`.
+    // SAFETY: a length of 0.
+    unsafe {
+        mora_rt::output::mora_rt_write_stdout(std::ptr::null(), 0);
+        mora_rt::output::mora_rt_write_stderr(std::ptr::null(), 0);
+    }
+    mora_rt::output::mora_rt_flush();
 }
 
 /// Runs the ignored test `test` of this file in a child process, with

@@ -29,14 +29,13 @@ mod tests {
     use crate::panic::PANIC_EXIT_CODE;
     use crate::test_util::{child, forbid_allocation, only_in_child};
 
-    /// Recurses until the stack runs out.
+    /// Recurses until the stack runs out. The call goes through a pointer
+    /// the compiler cannot see through, so it is neither a loop nor
+    /// recursion it can prove endless.
     pub(super) fn recurse(depth: u32) -> i32 {
         let frame = black_box([depth; 32]);
-        if black_box(true) {
-            recurse(frame[0] + 1).wrapping_add(frame[1].cast_signed())
-        } else {
-            0
-        }
+        let deeper: fn(u32) -> i32 = black_box(recurse);
+        deeper(frame[0] + 1).wrapping_add(frame[1].cast_signed())
     }
 
     #[test]

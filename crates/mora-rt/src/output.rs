@@ -30,14 +30,27 @@ pub unsafe extern "C" fn mora_rt_write_stdout(ptr: *const u8, len: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mora_rt_write_stderr(ptr: *const u8, len: usize) {
     // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
-    let text = unsafe { bytes(ptr, len) };
+    write_stderr(unsafe { bytes(ptr, len) });
+}
+
+/// The body of [`mora_rt_write_stderr`], apart from it for the reason
+/// `mora_pal_alloc`'s body is (`pal.rs`): `tests/exports.rs` calls each
+/// export.
+#[inline]
+fn write_stderr(bytes: &[u8]) {
     // Nothing is left to report a failed write to.
-    let _ = std::io::stderr().write_all(text);
+    let _ = std::io::stderr().write_all(bytes);
 }
 
 /// Writes out what stdout holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn mora_rt_flush() {
+    flush_stdout();
+}
+
+/// The body of [`mora_rt_flush`]; see [`write_stderr`] for why it is apart.
+#[inline]
+fn flush_stdout() {
     // Nothing is left to report a failed write to.
     let _ = std::io::stdout().flush();
 }
@@ -61,18 +74,6 @@ mod tests {
     fn err(text: &str) {
         // SAFETY: the pointer and length come from a live string slice.
         unsafe { mora_rt_write_stderr(text.as_ptr(), text.len()) }
-    }
-
-    #[test]
-    fn the_entry_points_take_an_empty_write_and_a_flush_in_this_process() {
-        // Nothing to write: the pointer is not read, and the streams of the
-        // test process get nothing.
-        // SAFETY: a length of 0.
-        unsafe {
-            mora_rt_write_stdout(std::ptr::null(), 0);
-            mora_rt_write_stderr(std::ptr::null(), 0);
-        }
-        mora_rt_flush();
     }
 
     #[test]

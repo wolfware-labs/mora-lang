@@ -54,12 +54,12 @@ exclude_re = [
     # At an alignment of `RECORD` both arms are `RECORD`.
     '^crates/mora-rt/src/pal\.rs:38:14: replace > with >= in record_prefix$',
     # Flags of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:74:40: replace \| with \^ in install$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:374:33: replace \| with \^ in AltStack::map$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:375:35: replace \| with \^ in AltStack::map$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:78:40: replace \| with \^ in install$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:376:33: replace \| with \^ in AltStack::map$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:377:35: replace \| with \^ in AltStack::map$',
     # Linux ignores the descriptor of an anonymous mapping, so `1` maps the
     # same memory as `-1`.
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:376:17: delete - in AltStack::map$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:378:17: delete - in AltStack::map$',
 
     # Not equivalent, but checked outside `cargo test`, which is all that
     # cargo-mutants runs. CI's `runtime` job covers both:
@@ -79,13 +79,13 @@ exclude_re = [
     #   `platforms` job (macos-latest) runs the overflow tests, and its
     #   `runtime` job links the overflowing C program on both macOS
     #   targets.
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:287:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with None$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:287:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(0, 0\)\)$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:287:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(0, 1\)\)$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:287:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(1, 0\)\)$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:287:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(1, 1\)\)$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:294:15: replace - with \+ in stack_of_this_thread$',
-    '^crates/mora-rt/src/stack_overflow/unix\.rs:294:15: replace - with / in stack_of_this_thread$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:289:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with None$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:289:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(0, 0\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:289:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(0, 1\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:289:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(1, 0\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:289:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(1, 1\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:296:15: replace - with \+ in stack_of_this_thread$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:296:15: replace - with / in stack_of_this_thread$',
     # - Windows hosts only: the overflow handler there. CI's `platforms`
     #   job (windows-2025, windows-11-arm) runs the overflow tests, and its
     #   `runtime` job links the overflowing C program on both Windows
