@@ -153,32 +153,126 @@ fn guard_region(low: usize, guard: usize, page: usize) -> (usize, usize) {
 
 /// The guard region of the calling thread's stack, or an empty one when the
 /// system does not say where the stack is.
-#[cfg(target_os = "linux")]
 fn guard_of_this_thread() -> (usize, usize) {
+    stack_of_this_thread().map_or((0, 0), |(low, guard)| guard_region(low, guard, page_size()))
+}
+
+/// The lowest address of the calling thread's stack and the size of the
+/// guard the system put below it, or `None` when the system does not say.
+#[cfg(target_os = "linux")]
+fn stack_of_this_thread() -> Option<(usize, usize)> {
+    // SAFETY: neither call has preconditions.
+    let main = unsafe { libc::gettid() == libc::getpid() };
+    if main {
+        main_thread_stack()
+    } else {
+        other_thread_stack()
+    }
+}
+
+/// The main thread's stack: it grows on demand up to its size limit
+/// (`RLIMIT_STACK`) below the end of its mapping, the `[stack]` line of
+/// `/proc/self/maps`, which is where the system stops it. Some C libraries
+/// report only the part already in use as the main thread's stack, so the
+/// limit is read here instead. `None` when there is no limit, or the
+/// mapping cannot be read, see [`main_stack_low`].
+#[cfg(target_os = "linux")]
+fn main_thread_stack() -> Option<(usize, usize)> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let end = stack_end(&maps)?;
+    let mut limit = libc::rlimit {
+        rlim_cur: libc::RLIM_INFINITY,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: `limit` is valid for writes. A failure leaves no limit.
+    unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) };
+    Some((main_stack_low(end, limit.rlim_cur)?, 0))
+}
+
+/// The lowest address of the main thread's stack: `limit` bytes, its size
+/// limit, below `end`, the end of its mapping. With no limit the stack
+/// grows until it meets other memory, at an address no one can say in
+/// advance, so there is no guard region, and an overflow ends the process
+/// by the signal's previous action (§13.10).
+#[cfg(target_os = "linux")]
+fn main_stack_low(end: usize, limit: libc::rlim_t) -> Option<usize> {
+    if limit == libc::RLIM_INFINITY {
+        return None;
+    }
+    Some(end.saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX)))
+}
+
+/// The end of the main thread's stack mapping in `maps`, the text of
+/// `/proc/self/maps`.
+#[cfg(target_os = "linux")]
+fn stack_end(maps: &str) -> Option<usize> {
+    mappings(maps)
+        .find(|mapping| mapping.name == "[stack]")
+        .map(|mapping| mapping.end)
+}
+
+/// A line of `/proc/self/maps`.
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the tests read where a mapping starts and its protection"
+    )
+)]
+struct Mapping<'a> {
+    /// The first address.
+    start: usize,
+    /// The address after the last.
+    end: usize,
+    /// Read, write, execute and private or shared, as `rw-p`.
+    permissions: &'a str,
+    /// The file, or a name such as `[stack]`; empty for none.
+    name: &'a str,
+}
+
+/// The mappings `maps`, the text of `/proc/self/maps`, lists, in its order;
+/// a line that is not one is left out.
+#[cfg(target_os = "linux")]
+fn mappings(maps: &str) -> impl Iterator<Item = Mapping<'_>> {
+    maps.lines().filter_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        let (start, end) = fields.next()?.split_once('-')?;
+        let permissions = fields.next()?;
+        // The offset, the device and the inode come before the name.
+        let name = fields.nth(3).unwrap_or("");
+        Some(Mapping {
+            start: usize::from_str_radix(start, 16).ok()?,
+            end: usize::from_str_radix(end, 16).ok()?,
+            permissions,
+            name,
+        })
+    })
+}
+
+/// A thread other than the main one: the system made its stack whole, and
+/// says where it is.
+#[cfg(target_os = "linux")]
+fn other_thread_stack() -> Option<(usize, usize)> {
     let mut attr = MaybeUninit::<libc::pthread_attr_t>::zeroed();
     // SAFETY: `attr` is valid for writes; on success it is initialized and
     // destroyed below.
-    if unsafe { libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) } != 0 {
-        return (0, 0);
-    }
+    succeeded(unsafe { libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) })?;
     let (mut low, mut size, mut guard) = (ptr::null_mut(), 0, 0);
     // SAFETY: `attr` was initialized by `pthread_getattr_np`; the outputs
     // are valid for writes.
-    let found = unsafe { libc::pthread_attr_getstack(attr.as_ptr(), &mut low, &mut size) } == 0;
+    let found =
+        succeeded(unsafe { libc::pthread_attr_getstack(attr.as_ptr(), &mut low, &mut size) });
     // SAFETY: as above. A failure leaves `guard` at 0, a page below.
     unsafe { libc::pthread_attr_getguardsize(attr.as_ptr(), &mut guard) };
     // SAFETY: `attr` was initialized and is not used after.
     unsafe { libc::pthread_attr_destroy(attr.as_mut_ptr()) };
-    if found {
-        guard_region(low as usize, guard, page_size())
-    } else {
-        (0, 0)
-    }
+    found.map(|()| (low as usize, guard))
 }
 
-/// The guard region of the calling thread's stack.
+/// The lowest address of the calling thread's stack.
 #[cfg(target_os = "macos")]
-fn guard_of_this_thread() -> (usize, usize) {
+fn stack_of_this_thread() -> Option<(usize, usize)> {
     // SAFETY: both take the calling thread, which is alive.
     let (top, size) = unsafe {
         let thread = libc::pthread_self();
@@ -187,7 +281,13 @@ fn guard_of_this_thread() -> (usize, usize) {
             libc::pthread_get_stacksize_np(thread),
         )
     };
-    guard_region(top - size, 0, page_size())
+    Some((top - size, 0))
+}
+
+/// `Some` when `code`, what a call to the system returned, says it
+/// succeeded.
+fn succeeded(code: c_int) -> Option<()> {
+    if code == 0 { Some(()) } else { None }
 }
 
 /// The size of a memory page.
@@ -444,6 +544,72 @@ mod tests {
         assert_eq!(alt_stack_size(2048, 0x1000), 64 * 1024);
         assert_eq!(alt_stack_size(70_000, 0x1000), 73_728);
         assert_eq!(alt_stack_size(64 * 1024 + 1, 0x4000), 80 * 1024);
+    }
+
+    /// A `/proc/self/maps` with the main thread's stack, a line that is not
+    /// a mapping and a mapping with no name.
+    #[cfg(target_os = "linux")]
+    const MAPS: &str = "\
+55d0c0a00000-55d0c0a21000 r--p 00000000 08:02 1234      /usr/bin/program
+7ffc8e1f0000-7ffc8e212000 rw-p 00000000 00:00 0         [stack]
+not a mapping
+7ffc8e3fe000-7ffc8e400000 r-xp 00000000 00:00 0
+";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_main_stack_ends_where_its_mapping_does() {
+        assert_eq!(stack_end(MAPS), Some(0x7ffc_8e21_2000));
+        assert_eq!(stack_end(""), None);
+        assert_eq!(stack_end("7ffc8e1f0000-7ffc8e212000 rw-p 0 00:00 0"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_mapping_has_its_range_permissions_and_name() {
+        let found: Vec<_> = mappings(MAPS)
+            .map(|m| (m.start, m.end, m.permissions, m.name))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    0x55d0_c0a0_0000,
+                    0x55d0_c0a2_1000,
+                    "r--p",
+                    "/usr/bin/program"
+                ),
+                (0x7ffc_8e1f_0000, 0x7ffc_8e21_2000, "rw-p", "[stack]"),
+                (0x7ffc_8e3f_e000, 0x7ffc_8e40_0000, "r-xp", ""),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_main_stack_reaches_down_as_far_as_its_size_limit() {
+        let end = 0x7ffc_8e21_2000;
+        assert_eq!(main_stack_low(end, 8 << 20), Some(end - (8 << 20)));
+        assert_eq!(main_stack_low(0x1000, 0x2000), Some(0));
+        // No limit: no one can say where the stack stops.
+        assert_eq!(main_stack_low(end, libc::RLIM_INFINITY), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_main_stack_reaches_below_where_it_is_now() {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let now = mappings(&maps).find(|m| m.name == "[stack]").unwrap();
+        let (low, guard) = main_thread_stack().unwrap();
+        assert!(low < now.start, "{low:#x} not below {:#x}", now.start);
+        assert_eq!(guard, 0);
+    }
+
+    #[test]
+    fn a_call_succeeded_only_when_it_returned_0() {
+        assert_eq!(succeeded(0), Some(()));
+        assert_eq!(succeeded(-1), None);
+        assert_eq!(succeeded(libc::EINVAL), None);
     }
 
     #[test]
