@@ -480,15 +480,15 @@ impl Exit {
     ///
     /// # Panics
     ///
-    /// With an internal error for an entry point with parameters, which
-    /// M1.13 brings, one that returns a `Result`, whose exit codes M3.7
-    /// brings, and one with another result that is neither `int` nor
-    /// zero-sized, which the front end reports (`MR0120`): another type a
+    /// With an internal error for an entry point with parameters, whose
+    /// `args` M2.3 brings with arrays, one that returns a `Result`, whose
+    /// exit codes M3.7 brings, and one with another result that is neither
+    /// `int` nor zero-sized, which the front end reports (`MR0120`): another type a
     /// later milestone gives meaning to among them.
     fn of(entry: &Body, layouts: &Layouts<'_>) -> Exit {
         let result = &entry.locals[LocalId::RETURN.index()].ty;
         if entry.params != 0 {
-            function::fail(entry, "an entry point with parameters", "M1.13")
+            function::fail(entry, "an entry point with parameters", "M2.3")
         }
         match result.ty() {
             Ty::Primitive(Primitive::Int) => Exit::Int,
@@ -1402,7 +1402,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "an entry point with parameters")]
+    #[should_panic(expected = "an entry point with parameters is not lowered until M2.3")]
     fn an_entry_with_parameters_is_an_internal_error() {
         let db = TestDb::default();
         let project = app_of(&db, "F(a: int): int => 1;\n");
@@ -1414,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "an entry point with parameters")]
+    #[should_panic(expected = "an entry point with parameters is not lowered until M2.3")]
     fn an_entry_with_parameters_and_no_result_is_an_internal_error() {
         let db = TestDb::default();
         let project = app_of(&db, "F(a: int) {}\n");

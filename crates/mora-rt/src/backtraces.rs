@@ -91,7 +91,9 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_panics_after_startup() {
         only_in_child(|| {
-            run_entry(|| panic_without_location(format_args!("boom")));
+            run_entry(Box::new([]), || {
+                panic_without_location(format_args!("boom"))
+            });
         });
     }
 
@@ -109,7 +111,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_runs_out_of_memory() {
         only_in_child(|| {
-            run_entry(|| {
+            run_entry(Box::new([]), || {
                 // SAFETY: the size is not zero and the alignment a power of
                 // two; the platform refuses a request too large for a layout.
                 let _ = unsafe { mora_rt_alloc(usize::MAX - 4, 8) };

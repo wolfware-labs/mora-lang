@@ -2,6 +2,7 @@
 // One of the crates allowed to contain `unsafe` code (CONTRIBUTING.md).
 #![allow(unsafe_code)]
 
+pub mod args;
 mod backtraces;
 mod entry;
 mod pal;
