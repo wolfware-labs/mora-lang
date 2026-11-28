@@ -186,7 +186,15 @@ pub(crate) fn only_in_child(body: impl FnOnce()) {
 /// returns what it wrote and how it ended. The child test returns at once
 /// unless [`only_in_child`] runs it.
 pub(crate) fn child(test: &str) -> std::process::Output {
-    std::process::Command::new(std::env::current_exe().unwrap())
+    child_command(test).output().unwrap()
+}
+
+/// The command that runs the ignored test `test` of this crate in a child
+/// process, with `MORA_BACKTRACE` cleared, so that the stderr a test
+/// expects does not depend on the environment the tests run in (§11.4).
+fn child_command(test: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             test,
             "--exact",
@@ -195,8 +203,8 @@ pub(crate) fn child(test: &str) -> std::process::Output {
             "--test-threads=1",
         ])
         .env(CHILD_ENV, "1")
-        .output()
-        .unwrap()
+        .env_remove("MORA_BACKTRACE");
+    command
 }
 
 #[cfg(test)]
@@ -206,6 +214,16 @@ mod tests {
     #[test]
     fn a_child_body_does_not_run_in_the_parent() {
         only_in_child(|| panic!("ran outside a child process"));
+    }
+
+    #[test]
+    fn a_child_runs_without_the_developers_backtrace_setting() {
+        let command = child_command("test");
+        let backtrace = command
+            .get_envs()
+            .find(|(name, _)| *name == "MORA_BACKTRACE");
+        // Removed, so a test's exact stderr does not depend on it.
+        assert_eq!(backtrace, Some(("MORA_BACKTRACE".as_ref(), None)));
     }
 
     /// Runs `f` on a heap string of `ab` whose object has room for 4 bytes.
