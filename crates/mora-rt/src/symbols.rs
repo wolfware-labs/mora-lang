@@ -3,6 +3,7 @@
 
 use mora_rt_core::float::{mora_rt_fmod, mora_rt_fmodf};
 
+use crate::output::{mora_rt_flush, mora_rt_write_stderr, mora_rt_write_stdout};
 use crate::panic::{mora_rt_panic, mora_rt_panic_overflow};
 use crate::standin::*;
 use crate::string::{mora_rt_string_concat, mora_rt_string_eq};
@@ -20,6 +21,9 @@ pub fn jit_symbols() -> Vec<(&'static str, *const u8)> {
         ("mora_rt_fmodf", mora_rt_fmodf as *const u8),
         ("mora_rt_string_concat", mora_rt_string_concat as *const u8),
         ("mora_rt_string_eq", mora_rt_string_eq as *const u8),
+        ("mora_rt_write_stdout", mora_rt_write_stdout as *const u8),
+        ("mora_rt_write_stderr", mora_rt_write_stderr as *const u8),
+        ("mora_rt_flush", mora_rt_flush as *const u8),
         (
             "__mora_standin_write_line_i64",
             __mora_standin_write_line_i64 as *const u8,
@@ -94,6 +98,9 @@ mod tests {
             "mora_rt_fmodf",
             "mora_rt_string_concat",
             "mora_rt_string_eq",
+            "mora_rt_write_stdout",
+            "mora_rt_write_stderr",
+            "mora_rt_flush",
         ] {
             assert!(names.contains(&name), "{name}");
         }

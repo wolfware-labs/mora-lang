@@ -5,6 +5,7 @@
 pub mod args;
 mod backtraces;
 mod entry;
+pub mod output;
 mod pal;
 pub mod panic;
 mod stack_overflow;

@@ -6,10 +6,9 @@
 //! part longer than 15 bytes, and once more for the concatenation; M1.15
 //! brings the stack-buffer formatting.
 
-use std::io::Write;
-
 use mora_rt_core::string::MoraString;
 
+use crate::output::write_stdout;
 use crate::string::new_string;
 
 /// The text of `v`, in the shortest form that reads back as the same
@@ -37,12 +36,11 @@ fn bool_text(v: u32) -> &'static str {
     if v == 0 { "false" } else { "true" }
 }
 
-/// Writes `bytes` and a newline to stdout, which is flushed at exit and
-/// before a panic. Nothing is left to report a failed write to.
+/// Writes `bytes` and a newline to stdout, as `mora_rt_write_stdout` does
+/// (§13.1).
 fn write_line(bytes: &[u8]) {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(bytes);
-    let _ = out.write_all(b"\n");
+    write_stdout(bytes);
+    write_stdout(b"\n");
 }
 
 /// Prints `v` and a newline. Removed by M1.15 (#43).

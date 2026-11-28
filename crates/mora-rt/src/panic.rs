@@ -95,7 +95,7 @@ impl fmt::Display for Overflow {
 /// # Safety
 ///
 /// `ptr` points to `len` readable bytes, or `len` is 0.
-unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+pub(crate) unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 {
         return &[];
     }
