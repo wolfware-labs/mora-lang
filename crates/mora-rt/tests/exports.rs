@@ -80,10 +80,20 @@ fn a_panic_ends_the_process_with_101() {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["child_panics", "--exact", "--ignored", "--nocapture"])
         .env(CHILD_ENV, "1")
+        .env_remove("MORA_BACKTRACE")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(101));
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "panic: written\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The debug runtime prints a backtrace after the text.
+    if mora_rt::DEBUG {
+        assert!(
+            stderr.starts_with("panic: written\nbacktrace:\n"),
+            "{stderr}"
+        );
+    } else {
+        assert_eq!(stderr, "panic: written\n");
+    }
 }
 
 #[test]

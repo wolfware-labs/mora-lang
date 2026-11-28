@@ -15,6 +15,7 @@ crate-type = ["staticlib", "rlib"]
 workspace = true
 
 [dependencies]
+backtrace.workspace = true
 mora-rt-core.workspace = true
 
 [dev-dependencies]

@@ -10,6 +10,7 @@ use mora_rt_core::DEBUG;
 use mora_rt_core::line::Line;
 use mora_rt_core::pal::{FOREVER, NO_CLOCK, signatures};
 
+use crate::backtraces;
 use crate::panic::PANIC_EXIT_CODE;
 
 // The definitions must match the declarations the core links against.
@@ -383,8 +384,8 @@ pub unsafe extern "C" fn mora_pal_panic(text: *const u8, len: usize) -> ! {
 }
 
 /// The body of [`mora_pal_panic`]; see [`alloc_block`] for why it is apart.
-/// Writes the text after the output the program buffered, then exits with
-/// [`PANIC_EXIT_CODE`].
+/// Writes the text after the output the program buffered, then a backtrace
+/// when one is wanted, then exits with [`PANIC_EXIT_CODE`].
 ///
 /// # Safety
 ///
@@ -393,6 +394,9 @@ pub unsafe extern "C" fn mora_pal_panic(text: *const u8, len: usize) -> ! {
 unsafe fn exit_for_panic(text: *const u8, len: usize) -> ! {
     // SAFETY: the caller's contract is the same.
     unsafe { write_stderr(text, len) };
+    if backtraces::wanted() {
+        backtraces::print();
+    }
     process::exit(PANIC_EXIT_CODE)
 }
 

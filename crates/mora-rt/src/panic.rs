@@ -165,8 +165,9 @@ pub unsafe extern "C" fn mora_rt_panic_overflow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DEBUG;
     use crate::test_util::{
-        aborts_silently, child, child_with_one_stream, only_in_child, panics_with,
+        aborts_silently, child, child_with_one_stream, only_in_child, panic_text, panics_with,
     };
 
     #[test]
@@ -227,7 +228,7 @@ mod tests {
         let out = child("panic::tests::child_panics");
         assert_eq!(out.status.code(), Some(101));
         assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
+            panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
             "panic at src/Program.mr:3:9: boom\n"
         );
         assert!(String::from_utf8_lossy(&out.stdout).ends_with("before"));
@@ -275,7 +276,7 @@ mod tests {
         let out = child("panic::tests::child_overflows");
         assert_eq!(out.status.code(), Some(101));
         assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
+            panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
             "panic at a.mr:1:2: arithmetic overflow: 2147483647 + 1\n"
         );
     }
@@ -305,12 +306,12 @@ mod tests {
     fn an_overflow_panic_prints_signed_and_unsigned_operands() {
         let out = child("panic::tests::child_overflows_signed");
         assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
+            panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
             "panic at a.mr:1:2: arithmetic overflow: -1 - 5\n"
         );
         let out = child("panic::tests::child_overflows_unsigned");
         assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
+            panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
             "panic at a.mr:1:2: arithmetic overflow: 18446744073709551615 - 5\n"
         );
     }
@@ -358,7 +359,10 @@ mod tests {
         let (status, written) = child_with_one_stream("panic::tests::child_panics_at_length");
         assert_eq!(status.code(), Some(101));
         let expected = format!("before\u{20ac}panic at a.mr:1:2: {}\n", long_message());
-        assert!(written.ends_with(&expected), "{written}");
+        assert!(
+            panic_text(&written, DEBUG).ends_with(&expected),
+            "{written}"
+        );
     }
 
     #[test]

@@ -111,7 +111,9 @@ fn child_command(test: &str) -> Command {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env(CHILD_ENV, "1");
+        .env(CHILD_ENV, "1")
+        // Only the tests that ask for backtraces get them.
+        .env_remove("MORA_BACKTRACE");
     command
 }
 
@@ -119,6 +121,15 @@ fn child_command(test: &str) -> Command {
 /// returns what it wrote and how it ended.
 pub(crate) fn child(test: &str) -> Output {
     child_command(test).output().unwrap()
+}
+
+/// Runs the ignored test `test` of this crate in a child process started
+/// with `MORA_BACKTRACE=1`, and returns what it wrote and how it ended.
+pub(crate) fn child_with_backtraces(test: &str) -> Output {
+    child_command(test)
+        .env("MORA_BACKTRACE", "1")
+        .output()
+        .unwrap()
 }
 
 /// Runs the ignored test `test` of this crate in a child process whose
@@ -136,15 +147,50 @@ pub(crate) fn child_with_one_stream(test: &str) -> (ExitStatus, String) {
     (process.wait().unwrap(), written)
 }
 
+/// The line a backtrace starts with, after the panic's text.
+const BACKTRACE_LINE: &str = "\nbacktrace:\n";
+
+/// What a panicking process wrote, up to the end of the panic's text: the
+/// backtrace the debug runtime prints after it is left out. Checks that a
+/// backtrace follows the text exactly when the runtime prints one, which
+/// `backtrace` says.
+pub(crate) fn panic_text(written: &str, backtrace: bool) -> &str {
+    match written.split_once(BACKTRACE_LINE) {
+        Some((text, frames)) => {
+            assert!(backtrace, "a backtrace no one asked for: {written}");
+            assert!(!frames.is_empty(), "a backtrace with no frames: {written}");
+            // The split took the text's newline.
+            &written[..text.len() + 1]
+        }
+        None => {
+            assert!(!backtrace, "no backtrace: {written}");
+            written
+        }
+    }
+}
+
 /// Runs the ignored test `test` of this crate in a child process, and
 /// checks that it ends in a panic with no source location that prints
-/// `message`.
+/// `message`, then a backtrace in the debug runtime.
 pub(crate) fn panics_with(test: &str, message: &str) {
     let out = child(test);
     assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE), "{test}");
     assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
+        panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
         format!("panic: {message}\n"),
+        "{test}"
+    );
+}
+
+/// Runs the ignored test `test` of this crate in a child process, and
+/// checks that it ends in an out-of-memory panic for `size` bytes, which
+/// prints no backtrace in any runtime (§11.4).
+pub(crate) fn panics_for_out_of_memory(test: &str, size: usize) {
+    let out = child(test);
+    assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE), "{test}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("panic: out of memory allocating {size} bytes\n"),
         "{test}"
     );
 }

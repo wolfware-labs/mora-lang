@@ -110,7 +110,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_util::{last_allocation, memory_layout, only_in_child, panics_with};
+    use crate::test_util::{
+        last_allocation, memory_layout, only_in_child, panics_for_out_of_memory, panics_with,
+    };
 
     /// `a + b`, built by the entry point generated code calls.
     fn concat(parts: &[MoraString]) -> MoraString {
@@ -251,10 +253,7 @@ mod tests {
 
     #[test]
     fn an_allocation_the_platform_refuses_panics_with_its_size() {
-        panics_with(
-            "string::tests::child_out_of_memory",
-            &format!("out of memory allocating {} bytes", usize::MAX - 4),
-        );
+        panics_for_out_of_memory("string::tests::child_out_of_memory", usize::MAX - 4);
     }
 
     #[test]

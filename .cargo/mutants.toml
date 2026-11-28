@@ -52,7 +52,7 @@ exclude_re = [
     # `ALLOW` is empty, so the comparison never runs.
     '^xtask/src/target_names\.rs:344:62: replace == with != in check$',
     # At an alignment of `RECORD` both arms are `RECORD`.
-    '^crates/mora-rt/src/pal\.rs:33:14: replace > with >= in record_prefix$',
+    '^crates/mora-rt/src/pal\.rs:38:14: replace > with >= in record_prefix$',
 
     # Not equivalent, but checked outside `cargo test`, which is all that
     # cargo-mutants runs. CI's `runtime` job covers both:
@@ -67,5 +67,5 @@ exclude_re = [
     # The release runtime puts no prefix in front of a block, so only the
     # debug runtime's tests, which CI's `linux` and `platforms` jobs run
     # (`test (debug runtime)`), tell a prefix of 0 from the record's.
-    '^crates/mora-rt/src/pal\.rs:41:5: replace block_prefix -> usize with 0$',
+    '^crates/mora-rt/src/pal\.rs:46:5: replace block_prefix -> usize with 0$',
 ]

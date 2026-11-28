@@ -4,8 +4,8 @@
 use std::io::Write;
 
 /// Runs `main`, which calls the program's `__mora_main`, and returns its
-/// exit code. Stdout and stderr are set up before the program runs, and
-/// stdout is flushed after.
+/// exit code. Stdout and stderr are set up and `MORA_BACKTRACE` is read
+/// before the program runs, and stdout is flushed after.
 ///
 /// The panic path flushes stdout and writes to stderr, and must work when
 /// memory has run out, so whatever those first allocate is allocated here,
@@ -16,6 +16,7 @@ pub fn run_entry(main: impl FnOnce() -> i32) -> i32 {
     let mut stdout = std::io::stdout();
     drop(stdout.lock());
     drop(std::io::stderr().lock());
+    crate::backtraces::read_setting();
     let code = main();
     // Output the program buffered must not be lost, and nothing is left to
     // report it to if stdout is gone.
