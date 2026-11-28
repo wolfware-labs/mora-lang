@@ -39,6 +39,10 @@ criterion.workspace = true
 name = "pal"
 harness = false
 
+[[bench]]
+name = "entry_points"
+harness = false
+
 [features]
 # `main`, the process entry point, built into the static libraries only
 # (§13.2); a process that runs code through the JIT links without it.

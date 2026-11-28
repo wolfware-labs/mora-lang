@@ -1,0 +1,266 @@
+//! Benchmarks of the runtime's entry points that compiled code and process
+//! startup call (§13.1), on the runtime the benchmark is built with: the
+//! release runtime unless the `debug` feature is on.
+//!
+//! - `alloc-free/*` times `mora_rt_alloc`, which panics instead of returning
+//!   null, and the free of its block, at the block sizes of the `pal`
+//!   benchmarks.
+//! - `string-concat/*` times `mora_rt_string_concat` of two strings whose
+//!   result is longer than an inline string holds (15 bytes), so it is
+//!   built on the heap, and the free of the result.
+//! - `run-entry/64-args` times `run_entry` with a `main` that returns 0 and
+//!   64 arguments: the stack-overflow setup, keeping the arguments, the
+//!   first use of the streams, reading `MORA_BACKTRACE` and the flush after
+//!   `main`. The handler is installed once a process and a thread's
+//!   alternate stack once a thread, so after the first call this measures
+//!   the checks that find them in place; the arguments of a later call are
+//!   dropped, as only the first call keeps them.
+//! - `args/*` times the conversion of 64 process arguments to text: from
+//!   `argc` and `argv`, all valid UTF-8 or each with one invalid byte, and
+//!   from UTF-16, as Windows gives them.
+//! - `output/*` times `mora_rt_write_stdout` of a line and of text with no
+//!   newline, which stays in the buffer, `mora_rt_write_stderr`,
+//!   `mora_rt_flush` of an empty buffer, and the `Console.WriteLine`
+//!   stand-in, which writes through the stdout entry point. On Unix only:
+//!   stdout and stderr are pointed at the null device while each runs, so
+//!   the writes reach a real stream without filling the report.
+//!
+//! The panic and stack-overflow handlers run once and end the process, so
+//! they have no benchmark.
+//!
+//! `cargo bench -p mora-rt --bench entry_points`.
+
+// Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// A benchmark of `mora-rt`, a crate allowed `unsafe` code (CONTRIBUTING.md).
+#![allow(unsafe_code)]
+
+use std::ffi::{CString, c_char};
+use std::hint::black_box;
+use std::ptr::NonNull;
+
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use mora_rt::args::{collect_c, text_of_utf16};
+use mora_rt::string::{mora_rt_string_concat, new_string};
+use mora_rt_core::alloc::mora_rt_alloc;
+use mora_rt_core::pal;
+use mora_rt_core::string::{BYTES_OFFSET, INLINE_MAX, MoraString, OBJECT_ALIGN};
+
+/// The alignment of every block.
+const ALIGN: usize = 8;
+
+/// The block sizes, by name, those of the `pal` benchmarks.
+const SIZES: [(&str, usize); 3] = [("16", 16), ("256", 256), ("4096", 4096)];
+
+/// The number of process arguments: more than most programs get.
+const ARGS: usize = 64;
+
+fn alloc_free(c: &mut Criterion) {
+    let mut group = c.benchmark_group("alloc-free");
+    for (name, size) in SIZES {
+        group.bench_function(name, |b| {
+            // SAFETY: the size is not zero and the alignment a power of
+            // two; the block is freed with the size and alignment it was
+            // allocated with.
+            b.iter(|| unsafe {
+                let block = mora_rt_alloc(black_box(size), ALIGN);
+                pal::free(NonNull::new(black_box(block)).unwrap(), size, ALIGN);
+            });
+        });
+    }
+    group.finish();
+}
+
+/// Frees the object of the heap string `string`.
+fn free_string(string: MoraString) {
+    assert!(!string.is_inline());
+    let object = NonNull::new(string.object().cast_mut()).unwrap();
+    // SAFETY: the object came from `mora_rt_alloc` with this size and
+    // alignment, and nothing else refers to it.
+    unsafe { pal::free(object, BYTES_OFFSET + string.len(), OBJECT_ALIGN) };
+}
+
+fn string_concat(c: &mut Criterion) {
+    let mut group = c.benchmark_group("string-concat");
+    // Results of 16 bytes, the shortest on the heap, and of 512 bytes.
+    for (name, half) in [("16", 8), ("512", 256)] {
+        let text = "a".repeat(half);
+        let parts = [new_string(text.as_bytes()), new_string(text.as_bytes())];
+        let mut out = MoraString::EMPTY;
+        // SAFETY: both parts are alive and `out` is a string to write.
+        unsafe { mora_rt_string_concat(parts.as_ptr(), parts.len(), &mut out) };
+        assert!(out.len() > INLINE_MAX && out.len() == 2 * half);
+        free_string(out);
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut out = MoraString::EMPTY;
+                // SAFETY: as above.
+                unsafe {
+                    mora_rt_string_concat(black_box(parts.as_ptr()), parts.len(), &mut out);
+                }
+                free_string(black_box(out));
+            });
+        });
+        for part in parts.into_iter().filter(|part| !part.is_inline()) {
+            free_string(part);
+        }
+    }
+    group.finish();
+}
+
+/// `ARGS` arguments as a program gets them: the program's path, then
+/// options, each with `bad` inside when it is given.
+fn arg_texts(bad: Option<&[u8]>) -> Vec<Vec<u8>> {
+    (0..ARGS)
+        .map(|index| {
+            let mut arg = format!("--option-{index}=some/value/path").into_bytes();
+            if let Some(bad) = bad {
+                arg.splice(4..4, bad.iter().copied());
+            }
+            arg
+        })
+        .collect()
+}
+
+fn entry(c: &mut Criterion) {
+    let args: Box<[Box<str>]> = arg_texts(None)
+        .into_iter()
+        .map(|arg| String::from_utf8(arg).unwrap().into_boxed_str())
+        .collect();
+    assert_eq!(mora_rt::run_entry(args.clone(), || 7), 7);
+    c.bench_function("run-entry/64-args", |b| {
+        b.iter_batched(
+            || args.clone(),
+            |args| mora_rt::run_entry(args, || black_box(0)),
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn args(c: &mut Criterion) {
+    let mut group = c.benchmark_group("args");
+    for (name, bad) in [("bytes-valid", None), ("bytes-invalid", Some(&b"\xFF"[..]))] {
+        let args: Vec<CString> = arg_texts(bad)
+            .into_iter()
+            .map(|arg| CString::new(arg).unwrap())
+            .collect();
+        let mut argv: Vec<*const c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+        argv.push(std::ptr::null());
+        let argc = i32::try_from(ARGS).unwrap();
+        // SAFETY: `argv` holds `argc` pointers to strings that end with a 0
+        // byte, alive while the benchmark runs.
+        let collected = unsafe { collect_c(argc, argv.as_ptr()) };
+        assert_eq!(collected.len(), ARGS);
+        assert_eq!(collected[0].contains('\u{FFFD}'), bad.is_some());
+        group.bench_function(name, |b| {
+            // SAFETY: as above.
+            b.iter(|| unsafe { collect_c(argc, black_box(argv.as_ptr())) });
+        });
+    }
+    let units: Vec<Vec<u16>> = arg_texts(None)
+        .into_iter()
+        .map(|arg| String::from_utf8(arg).unwrap().encode_utf16().collect())
+        .collect();
+    group.bench_function("utf16", |b| {
+        b.iter(|| {
+            black_box(&units)
+                .iter()
+                .map(|arg| text_of_utf16(arg))
+                .collect::<Box<[Box<str>]>>()
+        });
+    });
+    group.finish();
+}
+
+#[cfg(unix)]
+mod silenced {
+    //! Stdout and stderr pointed at the null device for a while.
+
+    use std::ffi::c_int;
+
+    use mora_rt::output::mora_rt_flush;
+
+    /// While alive, stdout and stderr write to the null device; dropping it
+    /// writes out what stdout holds there and puts the streams back.
+    pub struct Silenced {
+        /// Copies of the descriptors of stdout and stderr.
+        saved: [c_int; 2],
+    }
+
+    /// The descriptors of stdout and stderr.
+    const STREAMS: [c_int; 2] = [1, 2];
+
+    impl Silenced {
+        pub fn new() -> Silenced {
+            mora_rt_flush();
+            // SAFETY: plain descriptor calls on a path and descriptors this
+            // process owns; each result is checked.
+            unsafe {
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+                assert!(null >= 0);
+                let saved = STREAMS.map(|fd| libc::dup(fd));
+                assert!(saved.iter().all(|&fd| fd >= 0));
+                for fd in STREAMS {
+                    assert!(libc::dup2(null, fd) >= 0);
+                }
+                libc::close(null);
+                Silenced { saved }
+            }
+        }
+    }
+
+    impl Drop for Silenced {
+        fn drop(&mut self) {
+            mora_rt_flush();
+            // SAFETY: the copies came from `dup` and are put back once.
+            unsafe {
+                for (fd, saved) in STREAMS.into_iter().zip(self.saved) {
+                    libc::dup2(saved, fd);
+                    libc::close(saved);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn output(c: &mut Criterion) {
+    use mora_rt::output::{mora_rt_flush, mora_rt_write_stderr, mora_rt_write_stdout};
+    use mora_rt::standin::__mora_standin_write_line_i64;
+    use silenced::Silenced;
+
+    /// A line of 32 bytes, newline included, and 32 bytes with none.
+    const LINE: &[u8; 32] = b"a line of output, as a program \n";
+    const TEXT: &[u8; 32] = b"text with no newline, buffered..";
+
+    let mut group = c.benchmark_group("output");
+    let cases: [(&str, unsafe extern "C" fn(*const u8, usize), &[u8]); 3] = [
+        ("stdout-line-32", mora_rt_write_stdout, LINE),
+        ("stdout-text-32", mora_rt_write_stdout, TEXT),
+        ("stderr-32", mora_rt_write_stderr, LINE),
+    ];
+    for (name, write, bytes) in cases {
+        group.bench_function(name, |b| {
+            let _silenced = Silenced::new();
+            // SAFETY: the pointer and length come from a live slice.
+            b.iter(|| unsafe { write(black_box(bytes.as_ptr()), bytes.len()) });
+        });
+    }
+    group.bench_function("flush-empty", |b| {
+        let _silenced = Silenced::new();
+        b.iter(|| mora_rt_flush());
+    });
+    group.bench_function("standin-write-line-i64", |b| {
+        let _silenced = Silenced::new();
+        b.iter(|| __mora_standin_write_line_i64(black_box(-1234567)));
+    });
+    group.finish();
+}
+
+/// The output benchmarks point stdout and stderr at the null device, which
+/// they do on Unix only.
+#[cfg(not(unix))]
+fn output(_: &mut Criterion) {}
+
+criterion_group!(benches, alloc_free, string_concat, entry, args, output);
+criterion_main!(benches);
