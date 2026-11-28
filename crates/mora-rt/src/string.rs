@@ -4,11 +4,10 @@
 use core::slice;
 
 use mora_rt_core::alloc::mora_rt_alloc;
+use mora_rt_core::panic::panic_without_location;
 use mora_rt_core::string::{
     BYTES_OFFSET, INLINE_MAX, MAX_LEN, MoraString, OBJECT_ALIGN, object_header,
 };
-
-use crate::panic::panic_without_location;
 
 /// The total length of strings of the lengths `lens`, or `None` when it is
 /// above `i32::MAX`, which `concat` and `new_string` report as a panic.

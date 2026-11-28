@@ -24,7 +24,8 @@ mod abort_status;
 
 use abort_status::aborted;
 
-/// Set in the child process of [`a_diagnostic_then_an_abort_end_the_process`].
+/// Set in the child processes of [`a_diagnostic_then_an_abort_end_the_process`]
+/// and [`a_panic_ends_the_process_with_101`].
 const CHILD_ENV: &str = "MORA_RT_EXPORTS_CHILD";
 
 #[test]
@@ -71,5 +72,24 @@ fn child_writes_and_aborts() {
     if std::env::var_os(CHILD_ENV).is_some() {
         pal::write_diagnostic(b"written\n");
         pal::abort();
+    }
+}
+
+#[test]
+fn a_panic_ends_the_process_with_101() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["child_panics", "--exact", "--ignored", "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(101));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "panic: written\n");
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn child_panics() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        pal::panic(b"panic: written\n");
     }
 }

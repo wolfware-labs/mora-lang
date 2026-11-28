@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use std::{fmt, mem, process, ptr, thread};
 
 use mora_rt_core::DEBUG;
+use mora_rt_core::line::Line;
 use mora_rt_core::pal::{FOREVER, NO_CLOCK, signatures};
+
+use crate::panic::PANIC_EXIT_CODE;
 
 // The definitions must match the declarations the core links against.
 const _: signatures::Alloc = mora_pal_alloc;
@@ -15,6 +18,7 @@ const _: signatures::Realloc = mora_pal_realloc;
 const _: signatures::Free = mora_pal_free;
 const _: signatures::GoodSize = mora_pal_good_size;
 const _: signatures::Abort = mora_pal_abort;
+const _: signatures::Panic = mora_pal_panic;
 const _: signatures::WriteDiagnostic = mora_pal_write_diagnostic;
 const _: signatures::Now = mora_pal_now;
 const _: signatures::Wait = mora_pal_wait;
@@ -131,63 +135,6 @@ fn misuse(message: fmt::Arguments<'_>) -> ! {
     let _ = fmt::Write::write_fmt(&mut line, format_args!("internal error: {message}"));
     mora_rt_core::pal::write_diagnostic(line.finish());
     mora_pal_abort()
-}
-
-/// The bytes of a [`Line`], its newline included.
-const LINE_BYTES: usize = 256;
-
-/// What ends a [`Line`] whose text did not fit, in place of the newline.
-const CUT: &str = "...\n";
-
-/// The bytes of text a [`Line`] holds, which leaves room for [`CUT`].
-const LINE_TEXT: usize = LINE_BYTES - CUT.len();
-
-/// A line of text formatted into a fixed buffer, with no heap. Text that
-/// does not fit is cut between two characters, and nothing is added after
-/// the cut.
-struct Line {
-    /// The text, then room for [`CUT`].
-    bytes: [u8; LINE_BYTES],
-    /// The bytes of text written.
-    len: usize,
-    /// Whether some text did not fit.
-    cut: bool,
-}
-
-impl Line {
-    /// An empty line.
-    const fn new() -> Self {
-        Self {
-            bytes: [0; LINE_BYTES],
-            len: 0,
-            cut: false,
-        }
-    }
-
-    /// The text, ended by a newline, or by [`CUT`] when some text did not
-    /// fit.
-    fn finish(&mut self) -> &[u8] {
-        let end: &[u8] = if self.cut { CUT.as_bytes() } else { b"\n" };
-        let len = self.len + end.len();
-        self.bytes[self.len..len].copy_from_slice(end);
-        &self.bytes[..len]
-    }
-}
-
-impl fmt::Write for Line {
-    /// Adds what fits of `text`; an error once some of it does not, which
-    /// stops the formatting.
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.cut {
-            return Err(fmt::Error);
-        }
-        let room = LINE_TEXT - self.len;
-        let fits = text.floor_char_boundary(room);
-        self.bytes[self.len..self.len + fits].copy_from_slice(&text.as_bytes()[..fits]);
-        self.len += fits;
-        self.cut = fits < text.len();
-        if self.cut { Err(fmt::Error) } else { Ok(()) }
-    }
 }
 
 /// Allocates from the global allocator; see [`mora_rt_core::pal::alloc`].
@@ -424,6 +371,31 @@ fn abort_process() -> ! {
     process::abort()
 }
 
+/// Ends the process for a panic; see [`mora_rt_core::pal::panic`].
+///
+/// # Safety
+///
+/// `text` and `len` describe readable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mora_pal_panic(text: *const u8, len: usize) -> ! {
+    // SAFETY: the caller's contract is the same.
+    unsafe { exit_for_panic(text, len) }
+}
+
+/// The body of [`mora_pal_panic`]; see [`alloc_block`] for why it is apart.
+/// Writes the text after the output the program buffered, then exits with
+/// [`PANIC_EXIT_CODE`].
+///
+/// # Safety
+///
+/// As for [`mora_pal_panic`].
+#[inline]
+unsafe fn exit_for_panic(text: *const u8, len: usize) -> ! {
+    // SAFETY: the caller's contract is the same.
+    unsafe { write_stderr(text, len) };
+    process::exit(PANIC_EXIT_CODE)
+}
+
 /// Writes to stderr; see [`mora_rt_core::pal::write_diagnostic`].
 ///
 /// # Safety
@@ -448,7 +420,9 @@ unsafe fn write_stderr(ptr: *const u8, len: usize) {
     crate::test_util::count_diagnostic_write();
     // SAFETY: the caller guarantees the bytes are readable.
     let text = unsafe { std::slice::from_raw_parts(ptr, len) };
-    // Nothing useful can be done when stderr is gone.
+    // What the program wrote comes first, as the contract says. Nothing
+    // useful can be done when either stream is gone.
+    let _ = std::io::stdout().flush();
     let _ = std::io::stderr().write_all(text);
 }
 
@@ -494,10 +468,34 @@ fn park_or_sleep(timeout_ns: u64) {
 mod tests {
     use mora_rt_core::pal;
 
+    use mora_rt_core::line::{CUT, LINE_BYTES, LINE_TEXT};
+
     use super::*;
     use crate::test_util::{
-        aborts_with, last_allocation, last_free, last_resize, memory_layout, only_in_child,
+        aborts_with, child_with_one_stream, last_allocation, last_free, last_resize, memory_layout,
+        only_in_child,
     };
+
+    #[test]
+    fn a_diagnostic_follows_the_output_the_program_buffered() {
+        let (status, written) =
+            child_with_one_stream("pal::tests::child_writes_a_diagnostic_after_output");
+        assert_eq!(status.code(), Some(0));
+        assert!(written.ends_with("before after\n"), "{written}");
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_writes_a_diagnostic_after_output() {
+        only_in_child(|| {
+            // No newline: only a flush gets the text out of the buffer.
+            print!("before ");
+            pal::write_diagnostic(b"after\n");
+            // Exiting would flush stdout last, after the diagnostic, had the
+            // diagnostic not flushed it first.
+            process::exit(0)
+        });
+    }
 
     /// Where the memory of `block`, aligned to `align`, starts, and its size
     /// and alignment when the block holds `size` bytes: what the global
@@ -714,59 +712,6 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_misuse() {
         only_in_child(|| misuse(format_args!("misused {} times", 3)));
-    }
-
-    /// The text of `line` once finished.
-    fn finished(mut line: Line) -> String {
-        String::from_utf8(line.finish().to_vec()).unwrap()
-    }
-
-    #[test]
-    fn a_line_that_fits_ends_with_a_newline() {
-        let mut line = Line::new();
-        fmt::Write::write_fmt(&mut line, format_args!("misused {} times", 3)).unwrap();
-        assert_eq!(finished(line), "misused 3 times\n");
-    }
-
-    #[test]
-    fn a_line_that_fills_the_buffer_exactly_is_not_cut() {
-        let text = "x".repeat(LINE_TEXT);
-        let mut line = Line::new();
-        fmt::Write::write_str(&mut line, &text).unwrap();
-        assert_eq!(finished(line), format!("{text}\n"));
-    }
-
-    #[test]
-    fn a_line_too_long_is_cut_and_marked() {
-        let mut line = Line::new();
-        assert!(fmt::Write::write_str(&mut line, &"x".repeat(LINE_TEXT + 1)).is_err());
-        assert_eq!(finished(line), format!("{}{CUT}", "x".repeat(LINE_TEXT)));
-    }
-
-    #[test]
-    fn nothing_is_added_to_a_line_once_it_is_cut() {
-        let mut line = Line::new();
-        let _ = fmt::Write::write_str(&mut line, &"x".repeat(LINE_TEXT - 2));
-        assert!(fmt::Write::write_str(&mut line, "yyy").is_err());
-        assert!(fmt::Write::write_str(&mut line, "z").is_err());
-        assert_eq!(
-            finished(line),
-            format!("{}yy{CUT}", "x".repeat(LINE_TEXT - 2))
-        );
-    }
-
-    #[test]
-    fn a_line_is_cut_between_characters() {
-        // A three-byte character that would straddle the end of the room.
-        let mut line = Line::new();
-        let _ = fmt::Write::write_str(&mut line, &"x".repeat(LINE_TEXT - 2));
-        assert!(fmt::Write::write_str(&mut line, "\u{20ac}").is_err());
-        // The two bytes left would hold this, but the line is cut.
-        assert!(fmt::Write::write_str(&mut line, "z").is_err());
-        assert_eq!(
-            finished(line),
-            format!("{}{CUT}", "x".repeat(LINE_TEXT - 2))
-        );
     }
 
     #[test]

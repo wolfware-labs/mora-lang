@@ -6,8 +6,8 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::io::Write;
-use std::process::{Command, Output};
+use std::io::{Read, Write};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::panic::PANIC_EXIT_CODE;
@@ -99,10 +99,11 @@ pub(crate) fn memory_layout(size: usize, align: usize) -> (usize, usize) {
 /// Set in the child process of a test.
 const CHILD_ENV: &str = "MORA_RT_CHILD";
 
-/// Runs the ignored test `test` of this crate in a child process, and
-/// returns what it wrote and how it ended.
-pub(crate) fn child(test: &str) -> Output {
-    Command::new(std::env::current_exe().unwrap())
+/// The command that runs the ignored test `test` of this crate in a child
+/// process.
+fn child_command(test: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             test,
             "--exact",
@@ -110,9 +111,29 @@ pub(crate) fn child(test: &str) -> Output {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env(CHILD_ENV, "1")
-        .output()
-        .unwrap()
+        .env(CHILD_ENV, "1");
+    command
+}
+
+/// Runs the ignored test `test` of this crate in a child process, and
+/// returns what it wrote and how it ended.
+pub(crate) fn child(test: &str) -> Output {
+    child_command(test).output().unwrap()
+}
+
+/// Runs the ignored test `test` of this crate in a child process whose
+/// stdout and stderr are one pipe, and returns how it ended and what it
+/// wrote to either, in the order the writes reached the pipe.
+pub(crate) fn child_with_one_stream(test: &str) -> (ExitStatus, String) {
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut command = child_command(test);
+    command.stdout(writer.try_clone().unwrap()).stderr(writer);
+    let mut process = command.spawn().unwrap();
+    // The pipe ends only once no process holds its writing end.
+    drop(command);
+    let mut written = String::new();
+    reader.read_to_string(&mut written).unwrap();
+    (process.wait().unwrap(), written)
 }
 
 /// Runs the ignored test `test` of this crate in a child process, and
@@ -166,6 +187,20 @@ pub(crate) fn aborts_with(test: &str, message: &str) {
         .rsplit_once(WRITES_LINE)
         .map(|(_, count)| count.trim_end());
     assert_eq!(writes, Some("1"), "{test}: {stdout}");
+}
+
+/// Runs the ignored test `test` of this crate in a child process, and
+/// checks that it aborts without writing to stderr and without a write to
+/// the diagnostic stream, as a second panic does (§11.4).
+pub(crate) fn aborts_silently(test: &str) {
+    let out = child(test);
+    assert!(aborted(out.status), "{test}: {}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{test}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let writes = stdout
+        .rsplit_once(WRITES_LINE)
+        .map(|(_, count)| count.trim_end());
+    assert_eq!(writes, Some("0"), "{test}: {stdout}");
 }
 
 /// Runs `body` in the child process of [`child`] only, so that the ignored

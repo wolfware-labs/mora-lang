@@ -1,7 +1,8 @@
 //! Panics (§11.4): the entry points compiled code calls when it must stop.
 
-use std::io::Write;
-use std::{fmt, process, slice};
+use std::{fmt, slice};
+
+use mora_rt_core::panic::{Location, Lossy, panic_at, panic_without_location};
 
 /// The exit code of a panic (§11.4, D-26).
 pub const PANIC_EXIT_CODE: i32 = 101;
@@ -35,68 +36,84 @@ const OPERATIONS: [(OverflowOp, &str); 6] = [
     (OverflowOp::Neg, "-"),
 ];
 
-/// What a panic prints: `panic at <file>:<line>:<column>: <message>`, or
-/// `panic: <message>` when it has no source location, which `file` being
-/// empty says.
-pub fn panic_text(file: &str, line: u32, column: u32, message: &str) -> String {
-    if file.is_empty() {
-        format!("panic: {message}\n")
-    } else {
-        format!("panic at {file}:{line}:{column}: {message}\n")
-    }
-}
-
 /// The message of an overflow of the operation `op` (an [`OverflowOp`]),
 /// the text constant evaluation reports too. Each operand arrives
 /// extended to 64 bits, and prints as an `i64` when `signed` and as a `u64`
-/// otherwise.
-pub fn overflow_message(op: u32, signed: bool, left: u64, right: u64) -> String {
-    let operand = |bits: u64| {
-        if signed {
-            (bits as i64).to_string()
+/// otherwise. Formatted with no heap, so that it prints when memory has run
+/// out.
+#[derive(Clone, Copy, Debug)]
+pub struct Overflow {
+    /// The operation, an [`OverflowOp`] as generated code passes it.
+    pub op: u32,
+    /// Whether the operands are signed.
+    pub signed: bool,
+    /// The left operand, or the only one.
+    pub left: u64,
+    /// The right operand; unused for a negation.
+    pub right: u64,
+}
+
+/// An operand of an [`Overflow`], extended to 64 bits.
+struct Operand {
+    /// The bits.
+    bits: u64,
+    /// Whether they print as an `i64`.
+    signed: bool,
+}
+
+impl fmt::Display for Operand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.signed {
+            write!(f, "{}", self.bits as i64)
         } else {
-            bits.to_string()
+            write!(f, "{}", self.bits)
         }
-    };
-    let (left, right) = (operand(left), operand(right));
-    let symbol = match OPERATIONS.iter().find(|(known, _)| *known as u32 == op) {
-        Some((OverflowOp::Neg, _)) => return format!("arithmetic overflow: -({left})"),
-        Some((_, symbol)) => symbol,
-        None => "?",
-    };
-    format!("arithmetic overflow: {left} {symbol} {right}")
+    }
 }
 
-/// Flushes stdout, prints `text` to stderr as it is formatted, and ends the
-/// process with [`PANIC_EXIT_CODE`]. Nothing is left to report a failed
-/// write to.
-fn raise(text: fmt::Arguments<'_>) -> ! {
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().lock().write_fmt(text);
-    process::exit(PANIC_EXIT_CODE)
+impl fmt::Display for Overflow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let operand = |bits| Operand {
+            bits,
+            signed: self.signed,
+        };
+        let (left, right) = (operand(self.left), operand(self.right));
+        let symbol = match OPERATIONS
+            .iter()
+            .find(|(known, _)| *known as u32 == self.op)
+        {
+            Some((OverflowOp::Neg, _)) => return write!(f, "arithmetic overflow: -({left})"),
+            Some((_, symbol)) => symbol,
+            None => "?",
+        };
+        write!(f, "arithmetic overflow: {left} {symbol} {right}")
+    }
 }
 
-/// Panics with `message`, which has no source location: prints
-/// `panic: <message>` as `message` is formatted, building nothing on the
-/// heap, so that it works when memory has run out ([`raise`]).
-pub(crate) fn panic_without_location(message: fmt::Arguments<'_>) -> ! {
-    raise(format_args!("panic: {message}\n"))
-}
-
-/// The text of `len` bytes at `ptr`; an invalid sequence becomes U+FFFD.
+/// The `len` bytes at `ptr`.
 ///
 /// # Safety
 ///
 /// `ptr` points to `len` readable bytes, or `len` is 0.
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> std::borrow::Cow<'a, str> {
+unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if len == 0 {
-        return std::borrow::Cow::Borrowed("");
+        return &[];
     }
     // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
-    String::from_utf8_lossy(unsafe { slice::from_raw_parts(ptr, len) })
+    unsafe { slice::from_raw_parts(ptr, len) }
 }
 
-/// Panics with `message` at the source location `file:line:column`.
+/// Panics with `message` at `file:line:column`, or with no location when
+/// `file` is empty (§11.4).
+fn raise(file: &[u8], line: u32, column: u32, message: fmt::Arguments<'_>) -> ! {
+    if file.is_empty() {
+        panic_without_location(message)
+    }
+    panic_at(Location { file, line, column }, message)
+}
+
+/// Panics with `message` at the source location `file:line:column`; an
+/// empty `file` means none. An invalid sequence in either prints as U+FFFD.
 ///
 /// # Safety
 ///
@@ -112,11 +129,8 @@ pub unsafe extern "C" fn mora_rt_panic(
     message_len: usize,
 ) -> ! {
     // SAFETY: the caller upholds the pointers and lengths.
-    let (file, message) = unsafe { (text(file, file_len), text(message, message_len)) };
-    raise(format_args!(
-        "{}",
-        panic_text(&file, line, column, &message)
-    ))
+    let (file, message) = unsafe { (bytes(file, file_len), bytes(message, message_len)) };
+    raise(file, line, column, format_args!("{}", Lossy(message)))
 }
 
 /// Panics with the overflow of the operation `op`, an [`OverflowOp`], on the
@@ -138,32 +152,34 @@ pub unsafe extern "C" fn mora_rt_panic_overflow(
     right: u64,
 ) -> ! {
     // SAFETY: the caller upholds the pointer and length.
-    let file = unsafe { text(file, file_len) };
-    let message = overflow_message(op, signed != 0, left, right);
-    raise(format_args!(
-        "{}",
-        panic_text(&file, line, column, &message)
-    ))
+    let file = unsafe { bytes(file, file_len) };
+    let overflow = Overflow {
+        op,
+        signed: signed != 0,
+        left,
+        right,
+    };
+    raise(file, line, column, format_args!("{overflow}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{child, only_in_child, panics_with};
-
-    #[test]
-    fn panic_text_names_the_location() {
-        assert_eq!(
-            panic_text("src/Program.mr", 3, 9, "boom"),
-            "panic at src/Program.mr:3:9: boom\n"
-        );
-        assert_eq!(panic_text("", 0, 0, "boom"), "panic: boom\n");
-    }
+    use crate::test_util::{
+        aborts_silently, child, child_with_one_stream, only_in_child, panics_with,
+    };
 
     #[test]
     fn overflow_messages_print_unsigned_and_64_bit_operands() {
-        let message =
-            |op: OverflowOp, signed, left, right| overflow_message(op as u32, signed, left, right);
+        let message = |op: OverflowOp, signed, left, right| {
+            Overflow {
+                op: op as u32,
+                signed,
+                left,
+                right,
+            }
+            .to_string()
+        };
         assert_eq!(
             message(OverflowOp::Add, true, 2147483647, 1),
             "arithmetic overflow: 2147483647 + 1"
@@ -197,10 +213,13 @@ mod tests {
             message(OverflowOp::Neg, true, (-2147483648i64) as u64, 0),
             "arithmetic overflow: -(-2147483648)"
         );
-        assert_eq!(
-            overflow_message(99, true, 1, 2),
-            "arithmetic overflow: 1 ? 2"
-        );
+        let unknown = Overflow {
+            op: 99,
+            signed: true,
+            left: 1,
+            right: 2,
+        };
+        assert_eq!(unknown.to_string(), "arithmetic overflow: 1 ? 2");
     }
 
     #[test]
@@ -325,5 +344,63 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_overflows_unsigned() {
         only_in_child(|| overflow_minus_one(0));
+    }
+
+    /// A message longer than the buffer a panic is formatted in.
+    fn long_message() -> String {
+        (0..1000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect()
+    }
+
+    #[test]
+    fn a_long_panic_prints_whole_after_the_output_before_it() {
+        let (status, written) = child_with_one_stream("panic::tests::child_panics_at_length");
+        assert_eq!(status.code(), Some(101));
+        let expected = format!("before\u{20ac}panic at a.mr:1:2: {}\n", long_message());
+        assert!(written.ends_with(&expected), "{written}");
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_panics_at_length() {
+        only_in_child(|| {
+            // No newline: only a flush gets the text out of the buffer.
+            print!("before\u{20ac}");
+            let (file, message) = ("a.mr", long_message());
+            // SAFETY: both pointers and lengths come from live strings.
+            unsafe {
+                mora_rt_panic(
+                    file.as_ptr(),
+                    file.len(),
+                    1,
+                    2,
+                    message.as_ptr(),
+                    message.len(),
+                )
+            }
+        });
+    }
+
+    /// Panics again when it is printed.
+    struct PanicsAgain;
+
+    impl std::fmt::Display for PanicsAgain {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            mora_rt_core::panic::panic_without_location(format_args!("second"))
+        }
+    }
+
+    #[test]
+    fn a_second_panic_while_the_first_is_printed_aborts_at_once() {
+        aborts_silently("panic::tests::child_panics_twice");
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_panics_twice() {
+        only_in_child(|| {
+            mora_rt_core::panic::panic_without_location(format_args!("first {PanicsAgain}"))
+        });
     }
 }
