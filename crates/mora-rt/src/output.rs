@@ -64,6 +64,18 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_points_take_an_empty_write_and_a_flush_in_this_process() {
+        // Nothing to write: the pointer is not read, and the streams of the
+        // test process get nothing.
+        // SAFETY: a length of 0.
+        unsafe {
+            mora_rt_write_stdout(std::ptr::null(), 0);
+            mora_rt_write_stderr(std::ptr::null(), 0);
+        }
+        mora_rt_flush();
+    }
+
+    #[test]
     fn each_stream_gets_what_is_written_to_it() {
         let out = child("output::tests::child_writes_to_both_streams");
         assert_eq!(out.status.code(), Some(0), "{out:?}");

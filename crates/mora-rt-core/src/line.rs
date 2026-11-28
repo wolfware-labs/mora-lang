@@ -139,6 +139,11 @@ mod tests {
     }
 
     #[test]
+    fn a_default_line_is_empty() {
+        assert_eq!(finished(Line::default()), "\n");
+    }
+
+    #[test]
     fn a_line_that_fills_the_buffer_exactly_is_not_cut() {
         let text = "x".repeat(LINE_TEXT);
         let mut line = Line::new();
