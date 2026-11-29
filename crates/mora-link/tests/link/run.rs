@@ -288,6 +288,13 @@ fn a_failing_linker_is_reported_with_its_errors() {
     assert_eq!(status.code(), Some(3));
     assert_eq!(stderr, "undefined symbol: x\n");
     assert!(err.to_string().ends_with(":\nundefined symbol: x"), "{err}");
+    // A linker that writes nothing gives the line alone.
+    fake::script(&line.program, "exit 3\n");
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("{} failed (exit status: 3)", line.program.display())
+    );
 }
 
 /// Set in the child process of `the_linker_reads_no_options_from_the_environment`.
