@@ -117,9 +117,10 @@ fn report() -> ! {
 }
 
 /// Hands a fault the runtime does not report to the action `signal` had
-/// before: calls its handler with the mask that action asks for, or, for the
-/// default action or none, restores it and returns, so that the faulting
-/// instruction runs again and faults under it.
+/// before: calls its handler as the system would have, see
+/// [`enter_handler_of`], or, for the default action or none, restores it
+/// and returns, so that the faulting instruction runs again and faults
+/// under it.
 ///
 /// # Safety
 ///
@@ -148,7 +149,8 @@ unsafe fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_voi
                     extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void),
                 >(handler)
             };
-            take_mask_of(signal, previous);
+            // SAFETY: `context` is the one the system passed.
+            enter_handler_of(signal, previous, unsafe { interrupted_mask(context) });
             handler(signal, info, context);
         }
         handler => {
@@ -156,20 +158,62 @@ unsafe fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_voi
             // alone.
             let handler =
                 unsafe { std::mem::transmute::<libc::sighandler_t, extern "C" fn(c_int)>(handler) };
-            take_mask_of(signal, previous);
+            // SAFETY: `context` is the one the system passed.
+            enter_handler_of(signal, previous, unsafe { interrupted_mask(context) });
             handler(signal);
         }
     }
 }
 
-/// Sets the calling thread's mask to the one the system would have set had
-/// it called the handler of `previous` for `signal` itself: the action's
-/// mask, and `signal` unless the action has `SA_NODEFER`. Without it, that
-/// handler runs with the runtime's full mask, which the thread keeps if the
-/// handler jumps out without restoring its mask. `pthread_sigmask` and
-/// `sigaddset` are async-signal-safe (signal-safety(7)).
-pub fn take_mask_of(signal: c_int, previous: &libc::sigaction) {
-    let mut mask = previous.sa_mask;
+/// One past the highest signal number the system has.
+#[cfg(target_os = "linux")]
+const SIGNAL_END: c_int = 65;
+/// One past the highest signal number the system has.
+#[cfg(target_os = "macos")]
+const SIGNAL_END: c_int = 32;
+
+/// Does what the system does on entry to the handler of `previous` when it
+/// delivers `signal` to a thread whose mask was `interrupted`, so that the
+/// handler sees what it would see had the system called it:
+///
+/// - The thread's mask becomes `interrupted`, the mask of the code the
+///   fault interrupted, with the action's mask added, and `signal` unless
+///   the action has `SA_NODEFER`. The runtime's handler runs with every
+///   signal blocked instead, which a handler that jumps out without
+///   restoring its mask would keep.
+/// - `SA_RESETHAND` sets the action of `signal` back to the default one,
+///   which also clears `SA_SIGINFO`, as POSIX asks.
+///
+/// The other flags need nothing more. `SA_SIGINFO` picks the arguments the
+/// handler is called with. With `SA_ONSTACK` the system runs the
+/// handler on the thread's alternate stack when it has one, which is where
+/// the runtime's handler and so this one already run; without it the
+/// system would run it on the stack that faulted, which the runtime cannot
+/// switch to cheaply and which a handler has no way to tell from another
+/// stack but `sigaltstack`. `SA_RESTART` restarts a system call the signal
+/// cut short, and a fault comes from an instruction, not a call.
+/// `SA_NOCLDSTOP` and `SA_NOCLDWAIT` are for `SIGCHLD` alone. Linux clears
+/// the tag bits of the fault's address before the runtime's handler sees
+/// it unless its own action has `SA_EXPOSE_TAGBITS`, so they cannot be
+/// given back to a handler whose action asked for them; `SA_RESTORER` is
+/// how the C library returns from a handler, which here returns to the
+/// runtime's.
+///
+/// `sigismember`, `sigaddset`, `pthread_sigmask` and `sigaction` are
+/// async-signal-safe (signal-safety(7)).
+pub fn enter_handler_of(signal: c_int, previous: &libc::sigaction, interrupted: libc::sigset_t) {
+    if previous.sa_flags & libc::SA_RESETHAND != 0 {
+        // SAFETY: the default action has no handler to check.
+        unsafe { libc::sigaction(signal, &DEFAULT_ACTION, ptr::null_mut()) };
+    }
+    let mut mask = interrupted;
+    for other in 1..SIGNAL_END {
+        // SAFETY: `sa_mask` is a valid signal set.
+        if unsafe { libc::sigismember(&previous.sa_mask, other) } == 1 {
+            // SAFETY: `mask` is a valid signal set.
+            unsafe { libc::sigaddset(&mut mask, other) };
+        }
+    }
     if previous.sa_flags & libc::SA_NODEFER == 0 {
         // SAFETY: `mask` is a valid signal set.
         unsafe { libc::sigaddset(&mut mask, signal) };
@@ -177,6 +221,48 @@ pub fn take_mask_of(signal: c_int, previous: &libc::sigaction) {
     // SAFETY: `mask` is a valid signal set; a null old set reads nothing
     // back.
     unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &mask, ptr::null_mut()) };
+}
+
+/// The mask of the code a signal interrupted, which the system keeps in
+/// the context it passes the handler, to put back when the handler
+/// returns.
+///
+/// # Safety
+///
+/// `context` is the context the system passed to an `SA_SIGINFO` handler.
+#[cfg(target_os = "linux")]
+unsafe fn interrupted_mask(context: *mut c_void) -> libc::sigset_t {
+    // SAFETY: the system passes a `ucontext_t`, as the caller promises. It
+    // fills the 64 signals it has of the mask and leaves the rest of the C
+    // library's larger set as it was, readable, which the C library never
+    // passes back to it.
+    unsafe { (*context.cast::<libc::ucontext_t>()).uc_sigmask }
+}
+
+/// The start of the context macOS passes a handler, `struct
+/// __darwin_ucontext` in `<sys/_types/_ucontext.h>`, as far as the mask:
+/// the libc crate has no type for it.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ContextStart {
+    /// Whether the handler runs on the alternate stack.
+    _onstack: c_int,
+    /// The mask of the code the signal interrupted.
+    sigmask: libc::sigset_t,
+}
+
+/// The mask of the code a signal interrupted, which the system keeps in
+/// the context it passes the handler, to put back when the handler
+/// returns.
+///
+/// # Safety
+///
+/// `context` is the context the system passed to an `SA_SIGINFO` handler.
+#[cfg(target_os = "macos")]
+unsafe fn interrupted_mask(context: *mut c_void) -> libc::sigset_t {
+    // SAFETY: the system passes a `__darwin_ucontext`, as the caller
+    // promises, which starts as `ContextStart` does.
+    unsafe { (*context.cast::<ContextStart>()).sigmask }
 }
 
 /// The guard region around `low`, the lowest address of a thread's stack:
@@ -592,7 +678,9 @@ mod tests {
 
     use super::*;
     use crate::entry::run_entry;
-    use crate::test_util::{child, child_with_backtraces, forbid_allocation, only_in_child};
+    #[cfg(target_os = "linux")]
+    use crate::test_util::forbid_allocation;
+    use crate::test_util::{child, child_with_backtraces, child_with_env, only_in_child};
 
     /// What the handler installed before the runtime's writes to stderr.
     const PREVIOUS_LINE: &[u8] = b"previous handler\n";
@@ -621,20 +709,30 @@ mod tests {
         unsafe { libc::_exit(PREVIOUS_CODE) }
     }
 
-    /// The line a handler installed before the runtime's writes from what
-    /// the thread blocks while it runs: `1` for a blocked signal, `0` for
-    /// one that is not.
-    fn mask_line(usr1: bool, fault: bool, term: bool) -> [u8; 22] {
-        let mut line = *b"usr1=? fault=? term=?\n";
-        for (at, blocked) in [(5, usr1), (13, fault), (20, term)] {
-            line[at] = if blocked { b'1' } else { b'0' };
+    /// What a handler installed before the runtime's sees while it runs,
+    /// with a `?` for each answer: whether the thread blocks `SIGUSR1`, the
+    /// signal and `SIGTERM`, and whether the signal's action is the
+    /// default one.
+    const SEEN: [u8; 32] = *b"usr1=? fault=? term=? default=?\n";
+
+    /// [`SEEN`] with each `?` replaced by `1` for yes and `0` for no, in
+    /// the order of `seen`.
+    fn seen_line(seen: [bool; 4]) -> [u8; 32] {
+        let mut line = SEEN;
+        let mut seen = seen.into_iter();
+        for byte in line.iter_mut().filter(|byte| **byte == b'?') {
+            *byte = if seen.next() == Some(true) {
+                b'1'
+            } else {
+                b'0'
+            };
         }
         line
     }
 
-    /// A handler installed before the runtime's that writes which of
-    /// `SIGUSR1`, `signal` and `SIGTERM` the thread blocks while it runs.
-    extern "C" fn previous_reporting_mask(signal: c_int) {
+    /// A handler installed before the runtime's that writes what it sees
+    /// ([`SEEN`]) and ends the process.
+    extern "C" fn previous_reporting(signal: c_int) {
         let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
         // SAFETY: a null new set only reads the thread's mask into `mask`,
         // which is valid for writes.
@@ -643,11 +741,18 @@ mod tests {
         let mask = unsafe { mask.assume_init() };
         // SAFETY: `mask` is a valid signal set.
         let blocked = |other| unsafe { libc::sigismember(&mask, other) } == 1;
-        let line = mask_line(
+        let mut action = MaybeUninit::<libc::sigaction>::zeroed();
+        // SAFETY: a null new action only reads the current one into
+        // `action`, which is valid for writes.
+        unsafe { libc::sigaction(signal, ptr::null(), action.as_mut_ptr()) };
+        // SAFETY: zeroed is a valid `sigaction`, and the call filled it.
+        let default = unsafe { action.assume_init() }.sa_sigaction == libc::SIG_DFL;
+        let line = seen_line([
             blocked(libc::SIGUSR1),
             blocked(signal),
             blocked(libc::SIGTERM),
-        );
+            default,
+        ]);
         // SAFETY: the line is readable for its length.
         unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
         write_coverage_counts!();
@@ -655,13 +760,13 @@ mod tests {
         unsafe { libc::_exit(PREVIOUS_CODE) }
     }
 
-    /// [`previous_reporting_mask`] with the `SA_SIGINFO` signature.
-    extern "C" fn previous_reporting_mask_with_info(
+    /// [`previous_reporting`] with the `SA_SIGINFO` signature.
+    extern "C" fn previous_reporting_with_info(
         signal: c_int,
         _: *mut libc::siginfo_t,
         _: *mut c_void,
     ) {
-        previous_reporting_mask(signal);
+        previous_reporting(signal);
     }
 
     /// Sets the action of [`SIGNALS`] to `handler` with `flags` and a mask
@@ -765,66 +870,147 @@ mod tests {
         fault_after(libc::SIG_DFL, 0, &[]);
     }
 
-    #[test]
-    fn the_previous_handler_runs_with_the_mask_its_action_asked_for() {
-        for (test, line) in [
-            (
-                "child_faults_after_a_handler_with_info_and_a_mask",
-                mask_line(true, true, false),
-            ),
-            (
-                "child_faults_after_a_handler_with_info_and_no_defer",
-                mask_line(true, false, false),
-            ),
-            (
-                "child_faults_after_a_handler_and_a_mask",
-                mask_line(true, true, false),
-            ),
-        ] {
-            let out = child(&format!("stack_overflow::unix::tests::{test}"));
-            assert_eq!(
-                out.status.code(),
-                Some(PREVIOUS_CODE),
-                "{test}: {}",
-                out.status
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&out.stderr),
-                String::from_utf8_lossy(&line),
-                "{test}"
-            );
+    /// How a program sets up the action a probe child finds, and what its
+    /// handler then sees.
+    struct Probe {
+        /// What the probe checks.
+        name: &'static str,
+        /// Whether the handler takes the `SA_SIGINFO` arguments.
+        info: bool,
+        /// The action's flags besides `SA_SIGINFO`.
+        flags: c_int,
+        /// The action's mask.
+        mask: &'static [c_int],
+        /// Whether the program blocks `SIGTERM` before the fault.
+        blocks_term: bool,
+        /// What the handler sees, in the order of [`SEEN`].
+        seen: [bool; 4],
+    }
+
+    /// The probes, by their index in the child's [`PROBE_ENV`].
+    const PROBES: [Probe; 6] = [
+        Probe {
+            name: "the program's mask and the action's",
+            info: true,
+            flags: 0,
+            mask: &[libc::SIGUSR1],
+            blocks_term: true,
+            seen: [true, true, true, false],
+        },
+        Probe {
+            name: "the program's mask and the action's, plain handler",
+            info: false,
+            flags: 0,
+            mask: &[libc::SIGUSR1],
+            blocks_term: true,
+            seen: [true, true, true, false],
+        },
+        Probe {
+            name: "no defer",
+            info: true,
+            flags: libc::SA_NODEFER,
+            mask: &[libc::SIGUSR1],
+            blocks_term: false,
+            seen: [true, false, false, false],
+        },
+        Probe {
+            name: "no defer, the signal in the action's mask",
+            info: false,
+            flags: libc::SA_NODEFER,
+            mask: &[libc::SIGUSR1, libc::SIGSEGV, libc::SIGBUS],
+            blocks_term: false,
+            seen: [true, true, false, false],
+        },
+        Probe {
+            name: "reset to the default",
+            info: true,
+            flags: libc::SA_RESETHAND,
+            mask: &[],
+            blocks_term: false,
+            seen: [false, true, false, true],
+        },
+        Probe {
+            name: "reset to the default, plain handler",
+            info: false,
+            flags: libc::SA_RESETHAND,
+            mask: &[],
+            blocks_term: true,
+            seen: [false, true, true, true],
+        },
+    ];
+
+    /// The environment variable that gives a probe child its probe.
+    const PROBE_ENV: &str = "MORA_RT_PROBE";
+
+    /// Sets up the probe [`PROBE_ENV`] names, as its program would.
+    fn set_up_probe() {
+        let index: usize = std::env::var(PROBE_ENV).unwrap().parse().unwrap();
+        let probe = &PROBES[index];
+        let handler = if probe.info {
+            let handler: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) =
+                previous_reporting_with_info;
+            handler as libc::sighandler_t
+        } else {
+            let handler: extern "C" fn(c_int) = previous_reporting;
+            handler as libc::sighandler_t
+        };
+        let info = if probe.info { libc::SA_SIGINFO } else { 0 };
+        set_previous(handler, info | probe.flags, probe.mask);
+        if probe.blocks_term {
+            // SAFETY: zeroed is a valid signal set.
+            let mut term: libc::sigset_t = unsafe { MaybeUninit::zeroed().assume_init() };
+            // SAFETY: `term` is a valid signal set; a null old set reads
+            // nothing back.
+            unsafe {
+                libc::sigemptyset(&mut term);
+                libc::sigaddset(&mut term, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &term, ptr::null_mut());
+            }
         }
     }
 
     #[test]
-    #[ignore = "runs in a child process"]
-    fn child_faults_after_a_handler_with_info_and_a_mask() {
-        let handler: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) =
-            previous_reporting_mask_with_info;
-        fault_after(
-            handler as libc::sighandler_t,
-            libc::SA_SIGINFO,
-            &[libc::SIGUSR1],
-        );
+    fn a_previous_handler_sees_what_it_sees_when_the_system_calls_it() {
+        // Every probe runs before the check, so a failure lists them all.
+        let (mut seen, mut expected) = (Vec::new(), Vec::new());
+        for (index, probe) in PROBES.iter().enumerate() {
+            let line = String::from_utf8_lossy(&seen_line(probe.seen)).into_owned();
+            for child in [
+                "child_probe_by_the_system",
+                "child_probe_through_the_runtime",
+            ] {
+                let out = child_with_env(
+                    &format!("stack_overflow::unix::tests::{child}"),
+                    PROBE_ENV,
+                    &index.to_string(),
+                );
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                seen.push((probe.name, child, out.status.code(), stderr));
+                expected.push((probe.name, child, Some(PREVIOUS_CODE), line.clone()));
+            }
+        }
+        assert_eq!(seen, expected);
     }
 
     #[test]
     #[ignore = "runs in a child process"]
-    fn child_faults_after_a_handler_with_info_and_no_defer() {
-        let handler: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) =
-            previous_reporting_mask_with_info;
-        fault_after(
-            handler as libc::sighandler_t,
-            libc::SA_SIGINFO | libc::SA_NODEFER,
-            &[libc::SIGUSR1],
-        );
+    fn child_probe_by_the_system() {
+        only_in_child(|| {
+            set_up_probe();
+            fault();
+        });
     }
 
     #[test]
     #[ignore = "runs in a child process"]
-    fn child_faults_after_a_handler_and_a_mask() {
-        let handler: extern "C" fn(c_int) = previous_reporting_mask;
-        fault_after(handler as libc::sighandler_t, 0, &[libc::SIGUSR1]);
+    fn child_probe_through_the_runtime() {
+        only_in_child(|| {
+            set_up_probe();
+            run_entry(Box::new([]), || {
+                fault();
+                0
+            });
+        });
     }
 
     #[test]

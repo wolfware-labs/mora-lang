@@ -203,8 +203,15 @@ pub(crate) fn child(test: &str) -> Output {
 /// Runs the ignored test `test` of this crate in a child process started
 /// with `MORA_BACKTRACE=1`, and returns what it wrote and how it ended.
 pub(crate) fn child_with_backtraces(test: &str) -> Output {
+    child_with_env(test, BACKTRACE_SETTING, "1")
+}
+
+/// Runs the ignored test `test` of this crate in a child process started
+/// with the environment variable `name` set to `value`, and returns what
+/// it wrote and how it ended.
+pub(crate) fn child_with_env(test: &str, name: &str, value: &str) -> Output {
     let mut command = child_command(test);
-    command.env(BACKTRACE_SETTING, "1");
+    command.env(name, value);
     collect_output(command)
 }
 

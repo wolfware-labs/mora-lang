@@ -41,5 +41,5 @@ pub use stack_overflow::read_stack_end;
 // runtime's, for the benchmarks.
 #[cfg(unix)]
 #[doc(hidden)]
-pub use stack_overflow::take_mask_of;
+pub use stack_overflow::enter_handler_of;
 pub use symbols::jit_symbols;

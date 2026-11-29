@@ -31,10 +31,10 @@ pub use unix::guard_of_this_thread;
 #[cfg(target_os = "linux")]
 pub use unix::read_stack_end;
 
-/// Sets the calling thread's mask to the one a handler installed before the
-/// runtime's asked for, as the handler does before it calls that handler.
+/// Does what the system does on entry to a handler installed before the
+/// runtime's, as the handler does before it calls that handler.
 #[cfg(unix)]
-pub use unix::take_mask_of;
+pub use unix::enter_handler_of;
 
 /// What the handler writes to stderr.
 const MESSAGE: &[u8] = b"panic: stack overflow\n";
