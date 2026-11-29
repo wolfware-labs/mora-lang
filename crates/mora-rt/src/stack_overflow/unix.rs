@@ -1274,13 +1274,8 @@ not a mapping
             // SAFETY: zeroed is a valid `sigaction`, and the call filled it.
             let action = unsafe { action.assume_init() };
             assert_eq!(action.sa_sigaction, handler as libc::sighandler_t);
-            for other in [
-                libc::SIGINT,
-                libc::SIGTERM,
-                libc::SIGUSR1,
-                libc::SIGALRM,
-                libc::SIGCHLD,
-            ] {
+            // Every standard signal but the two no mask can hold.
+            for other in (1..32).filter(|s| ![libc::SIGKILL, libc::SIGSTOP].contains(s)) {
                 // SAFETY: `sa_mask` is a valid signal set.
                 let blocked = unsafe { libc::sigismember(&action.sa_mask, other) };
                 assert_eq!(blocked, 1, "signal {other} while {signal} is handled");
