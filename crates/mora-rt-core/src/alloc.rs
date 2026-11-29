@@ -1,9 +1,10 @@
 //! The allocation entry point that compiled code calls (§13.1).
 
-use crate::pal;
+use crate::{pal, panic};
 
-/// Allocates `size` bytes aligned to `align`, or returns null when the
-/// platform is out of memory.
+/// Allocates `size` bytes aligned to `align`; never null: when the platform
+/// is out of memory, panics with `out of memory allocating <size> bytes`
+/// (§11.4). Inside the runtime, [`pal::alloc`] is the fallible allocation.
 ///
 /// The allocation counters of §13.1 are not kept yet.
 ///
@@ -15,7 +16,7 @@ pub unsafe extern "C" fn mora_rt_alloc(size: usize, align: usize) -> *mut u8 {
     // SAFETY: the caller upholds the platform's preconditions.
     match unsafe { pal::alloc(size, align) } {
         Some(block) => block.as_ptr(),
-        None => core::ptr::null_mut(),
+        None => panic::out_of_memory(size),
     }
 }
 
@@ -24,6 +25,7 @@ mod tests {
     use core::ptr::NonNull;
 
     use super::*;
+    use crate::pal::tests::{Ending, ending};
 
     #[test]
     fn mora_rt_alloc_returns_aligned_memory() {
@@ -38,9 +40,20 @@ mod tests {
     }
 
     #[test]
-    fn mora_rt_alloc_returns_null_when_out_of_memory() {
-        // SAFETY: the size is non-zero and the alignment a power of two;
-        // the fake platform refuses a request this large.
-        assert!(unsafe { mora_rt_alloc(usize::MAX - 4, 8) }.is_null());
+    fn mora_rt_alloc_panics_when_out_of_memory() {
+        extern crate std;
+        let size = usize::MAX - 4;
+        let ending = ending(move || {
+            // SAFETY: the size is non-zero and the alignment a power of two;
+            // the fake platform refuses a request this large.
+            let _ = unsafe { mora_rt_alloc(size, 8) };
+        });
+        assert_eq!(
+            ending,
+            Ending::Panic {
+                text: std::format!("panic: out of memory allocating {size} bytes\n").into_bytes(),
+                out_of_memory: true,
+            }
+        );
     }
 }

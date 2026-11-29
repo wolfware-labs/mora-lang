@@ -157,7 +157,7 @@ fn jit_program() -> i32 {
 
 /// The runtime's entry point, with an entry that builds the string itself.
 fn entry() -> i32 {
-    mora_rt::run_entry(|| {
+    mora_rt::run_entry(Box::new([]), || {
         ARMED.store(true, Ordering::SeqCst);
         let _ = mora_rt::string::new_string(&[b'a'; LEN]);
         0

@@ -4,11 +4,10 @@
 use core::slice;
 
 use mora_rt_core::alloc::mora_rt_alloc;
+use mora_rt_core::panic::panic_without_location;
 use mora_rt_core::string::{
     BYTES_OFFSET, INLINE_MAX, MAX_LEN, MoraString, OBJECT_ALIGN, object_header,
 };
-
-use crate::panic::panic_without_location;
 
 /// The total length of strings of the lengths `lens`, or `None` when it is
 /// above `i32::MAX`, which `concat` and `new_string` report as a panic.
@@ -21,16 +20,6 @@ pub fn concat_len(lens: impl IntoIterator<Item = usize>) -> Option<usize> {
 /// The total of `lens`; a string that would be too long panics.
 fn total_len(lens: impl IntoIterator<Item = usize>) -> usize {
     concat_len(lens).unwrap_or_else(|| panic_without_location(format_args!("string too long")))
-}
-
-/// `object`, which `mora_rt_alloc` returned for `size` bytes; a null one
-/// panics: the program is out of memory, so the message is written as it is
-/// formatted, with no allocation.
-fn checked(object: *mut u8, size: usize) -> *mut u8 {
-    if object.is_null() {
-        panic_without_location(format_args!("out of memory allocating {size} bytes"));
-    }
-    object
 }
 
 /// Copies `parts` one after the other into `to`, which is as long as they
@@ -55,8 +44,9 @@ fn join<'a>(total: usize, parts: impl Iterator<Item = &'a [u8]> + Clone) -> Mora
         return string;
     }
     let size = BYTES_OFFSET + total;
-    // SAFETY: the size is not zero and the alignment is a power of two.
-    let object = checked(unsafe { mora_rt_alloc(size, OBJECT_ALIGN) }, size);
+    // SAFETY: the size is not zero and the alignment is a power of two. Out
+    // of memory, the allocation panics instead of returning.
+    let object = unsafe { mora_rt_alloc(size, OBJECT_ALIGN) };
     // `total` is at most `i32::MAX`.
     let len = total as u32;
     let header = object_header(1, 1, len, cfg!(target_endian = "big"));
@@ -120,7 +110,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_util::{last_allocation, memory_layout, only_in_child, panics_with};
+    use crate::test_util::{
+        last_allocation, memory_layout, only_in_child, panics_for_out_of_memory, panics_with,
+    };
 
     /// `a + b`, built by the entry point generated code calls.
     fn concat(parts: &[MoraString]) -> MoraString {
@@ -260,30 +252,17 @@ mod tests {
     }
 
     #[test]
-    fn an_allocation_that_fails_panics_with_its_size() {
-        panics_with(
-            "string::tests::child_out_of_memory",
-            "out of memory allocating 52 bytes",
-        );
+    fn an_allocation_the_platform_refuses_panics_with_its_size() {
+        panics_for_out_of_memory("string::tests::child_out_of_memory", usize::MAX - 4);
     }
 
     #[test]
     #[ignore = "runs in a child process"]
     fn child_out_of_memory() {
         only_in_child(|| {
-            checked(std::ptr::null_mut(), 52);
+            // SAFETY: the size is not zero and the alignment is a power of
+            // two; the platform refuses a request too large for a layout.
+            let _ = unsafe { mora_rt_alloc(usize::MAX - 4, OBJECT_ALIGN) };
         });
-    }
-
-    #[test]
-    fn the_platform_refuses_a_request_too_large_for_a_layout() {
-        // SAFETY: the size is not zero and the alignment is a power of two.
-        assert!(unsafe { mora_rt_alloc(usize::MAX - 4, OBJECT_ALIGN) }.is_null());
-    }
-
-    #[test]
-    fn a_block_that_came_back_is_kept() {
-        let mut byte = 0u8;
-        assert_eq!(checked(&mut byte, 1), &raw mut byte);
     }
 }

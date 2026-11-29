@@ -159,8 +159,7 @@ pub(crate) fn run_child(
     profile: Profile,
     timeout: Duration,
 ) -> Result<Output, String> {
-    let mut child = Command::new(runner)
-        .args([path, profile_name(profile)])
+    let mut child = runner_command(runner, path, profile)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -196,6 +195,17 @@ pub(crate) fn run_child(
     let stdout = stdout.join().unwrap();
     let stderr = stderr.join().unwrap();
     output_of(status.code(), &stdout, &stderr)
+}
+
+/// The command that runs the case at `path` in a `runner` process, built in
+/// `profile`. `MORA_BACKTRACE` is cleared, so that the stderr a case
+/// expects does not depend on the environment the tests run in (§11.4).
+fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
+    let mut command = Command::new(runner);
+    command
+        .args([path, profile_name(profile)])
+        .env_remove(mora_rt::BACKTRACE_SETTING);
+    command
 }
 
 /// Everything `pipe` yields until it closes.
@@ -245,6 +255,15 @@ mod tests {
     use crate::Compiler;
     use crate::compiler::PROFILES;
     use crate::harness::{HOOK_MARK, assert_gives_the_hook_back};
+
+    #[test]
+    fn the_runner_runs_without_the_developers_backtrace_setting() {
+        let command = runner_command(Path::new("jit-runner"), "a.mr", Profile::Release);
+        let setting = mora_rt::BACKTRACE_SETTING;
+        let backtrace = command.get_envs().find(|(name, _)| *name == setting);
+        // Removed, so a case's exact stderr does not depend on it.
+        assert_eq!(backtrace, Some((setting.as_ref(), None)));
+    }
 
     #[test]
     fn output_passes_exit_codes_through() {

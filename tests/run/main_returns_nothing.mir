@@ -1,0 +1,12 @@
+fn App.Main() -> () {
+    let _0: ();
+
+    bb0: {
+        call Console.WriteLine{external}("done") -> bb1; // 5:5
+    }
+
+    bb1: {
+        _0 = (); // 6:1
+        return; // 6:1
+    }
+}

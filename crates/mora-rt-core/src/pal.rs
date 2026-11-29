@@ -17,6 +17,7 @@ pub mod signatures {
     pub type Free = unsafe extern "C" fn(ptr: *mut u8, size: usize, align: usize);
     pub type GoodSize = extern "C" fn(size: usize, align: usize) -> usize;
     pub type Abort = extern "C" fn() -> !;
+    pub type Panic = unsafe extern "C" fn(text: *const u8, len: usize) -> !;
     pub type WriteDiagnostic = unsafe extern "C" fn(ptr: *const u8, len: usize);
     pub type Now = extern "C" fn() -> u64;
     pub type Wait = extern "C" fn(timeout_ns: u64);
@@ -34,6 +35,7 @@ unsafe extern "C" {
     fn mora_pal_free(ptr: *mut u8, size: usize, align: usize);
     fn mora_pal_good_size(size: usize, align: usize) -> usize;
     fn mora_pal_abort() -> !;
+    fn mora_pal_panic(text: *const u8, len: usize) -> !;
     fn mora_pal_write_diagnostic(ptr: *const u8, len: usize);
     fn mora_pal_now() -> u64;
     fn mora_pal_wait(timeout_ns: u64);
@@ -93,8 +95,18 @@ pub fn abort() -> ! {
     unsafe { mora_pal_abort() }
 }
 
+/// Ends the process for a panic (§11.4): flushes buffered output, writes
+/// `text`, the end of the panic's text, then a backtrace when the platform
+/// prints them and [`crate::panic::panicking_for_out_of_memory`] is false,
+/// and exits with code 101. The text before `text` went out through
+/// [`write_diagnostic`].
+pub fn panic(text: &[u8]) -> ! {
+    // SAFETY: the pointer and length describe a live slice.
+    unsafe { mora_pal_panic(text.as_ptr(), text.len()) }
+}
+
 /// Writes text where panics and runtime errors go: stderr on hosted
-/// platforms.
+/// platforms, after any output the program buffered.
 pub fn write_diagnostic(text: &[u8]) {
     // SAFETY: the pointer and length describe a live slice.
     unsafe { mora_pal_write_diagnostic(text.as_ptr(), text.len()) }
@@ -118,11 +130,16 @@ pub fn wait(timeout_ns: Option<u64>) {
 
 /// The core's unit tests link against this fake platform instead of
 /// `mora-rt`. Each test thread has its own clock and records its own calls.
+/// A panic or an abort ends only the thread that raised it, which
+/// [`ending`] runs and reports on.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use std::cell::{Cell, RefCell};
+    use std::sync::mpsc::{self, Sender};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
     use std::vec::Vec;
 
     use super::*;
@@ -168,9 +185,73 @@ mod tests {
         size.next_multiple_of(16)
     }
 
+    /// How a thread that [`ending`] ran was ended.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum Ending {
+        /// By `mora_pal_panic`.
+        Panic {
+            /// What the thread wrote to the diagnostic stream, then the text
+            /// `mora_pal_panic` got.
+            text: Vec<u8>,
+            /// Whether the panic was for out of memory.
+            out_of_memory: bool,
+        },
+        /// By `mora_pal_abort`.
+        Abort {
+            /// What the thread wrote to the diagnostic stream.
+            written: Vec<u8>,
+        },
+    }
+
+    /// Where the thread [`ending`] runs reports how it ended.
+    static ENDINGS: Mutex<Option<Sender<Ending>>> = Mutex::new(None);
+
+    /// Reports `ending` to [`ending`] and parks the thread for good, which
+    /// is how the fake platform ends what a real one ends the process for.
+    fn end(ending: Ending) -> ! {
+        if let Some(report) = &*ENDINGS.lock().unwrap_or_else(PoisonError::into_inner) {
+            let _ = report.send(ending);
+        }
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// Runs `body` on a thread of its own, which it must end with a panic
+    /// or an abort, and returns how it ended. One at a time, since a panic
+    /// is process-wide; the panic state is reset after each.
+    pub(crate) fn ending(body: impl FnOnce() + Send + 'static) -> Ending {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (report, ended) = mpsc::channel();
+        *ENDINGS.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
+        std::thread::spawn(body);
+        let ending = ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the body ended its thread with a panic or an abort");
+        crate::panic::reset();
+        ending
+    }
+
     #[unsafe(no_mangle)]
     extern "C" fn mora_pal_abort() -> ! {
-        std::process::abort()
+        end(Ending::Abort {
+            written: WRITTEN.take(),
+        })
+    }
+
+    /// # Safety
+    ///
+    /// `text` and `len` describe readable memory.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn mora_pal_panic(text: *const u8, len: usize) -> ! {
+        let mut written = WRITTEN.take();
+        // SAFETY: the caller guarantees the bytes are readable.
+        written.extend_from_slice(unsafe { core::slice::from_raw_parts(text, len) });
+        end(Ending::Panic {
+            text: written,
+            out_of_memory: crate::panic::panicking_for_out_of_memory(),
+        })
     }
 
     /// # Safety

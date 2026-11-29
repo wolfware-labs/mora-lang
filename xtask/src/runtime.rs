@@ -1,6 +1,6 @@
 //! `cargo xtask runtime`: builds the runtime static libraries of §13.2 for
-//! each target into `target/runtime/<target>/`, and with `--test` links a C
-//! program against each one and checks its exit code.
+//! each target into `target/runtime/<target>/`, and with `--test` links C
+//! programs against each one and checks how they end.
 
 use std::env;
 use std::fs;
@@ -9,11 +9,32 @@ use std::process::Command;
 
 use crate::{paths, tools};
 
-/// The C program `--test` links: its `__mora_main` returns [`EXIT_CODE`].
-pub const TEST_PROGRAM: &str = "crates/mora-rt/tests/c/exit_code.c";
+/// A C program `--test` links against each runtime, and how it must end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TestProgram {
+    /// The source, from the repository's root.
+    pub path: &'static str,
+    /// The code the process exits with.
+    pub exit_code: i32,
+    /// What the process writes to stderr.
+    pub stderr: &'static str,
+}
 
-/// The code the test program's `__mora_main` returns.
-pub const EXIT_CODE: i32 = 42;
+/// The C programs `--test` links: one whose `__mora_main` returns 42, which
+/// must be the process's exit code, and one that overflows its stack, which
+/// the runtime reports as a panic (§13.10).
+pub const TEST_PROGRAMS: [TestProgram; 2] = [
+    TestProgram {
+        path: "crates/mora-rt/tests/c/exit_code.c",
+        exit_code: 42,
+        stderr: "",
+    },
+    TestProgram {
+        path: "crates/mora-rt/tests/c/stack_overflow.c",
+        exit_code: 101,
+        stderr: "panic: stack overflow\n",
+    },
+];
 
 /// One build of the runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,24 +127,39 @@ pub fn build(root: &Path, target: &str, variant: Variant) -> Result<Built, Strin
     Ok(Built { lib, native_libs })
 }
 
-/// Links [`TEST_PROGRAM`] against `built` with `$CC` (`cc` by default) and
-/// the flags in `$CFLAGS`, runs it and checks that it exits with
-/// [`EXIT_CODE`]. The host must be able to run programs for `target`.
+/// Links each of [`TEST_PROGRAMS`] against `built` and checks how it ends;
+/// see [`test_program`]. The host must be able to run programs for `target`.
 pub fn test(root: &Path, target: &str, built: &Built) -> Result<(), String> {
+    TEST_PROGRAMS
+        .iter()
+        .try_for_each(|program| test_program(root, target, built, program))
+}
+
+/// Links `program` against `built` with `$CC` (`cc` by default) and the
+/// flags in `$CFLAGS`, runs it and checks its exit code and stderr.
+fn test_program(
+    root: &Path,
+    target: &str,
+    built: &Built,
+    program: &TestProgram,
+) -> Result<(), String> {
     let cc = tools::cc();
-    let stem = built
-        .lib
-        .file_stem()
-        .map_or_else(Default::default, |s| s.to_string_lossy());
-    let exe = built
-        .lib
-        .with_file_name(format!("{stem}_test{}", env::consts::EXE_SUFFIX));
+    let stem = |path: &Path| {
+        path.file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+    };
+    let exe = built.lib.with_file_name(format!(
+        "{}_{}{}",
+        stem(&built.lib),
+        stem(Path::new(program.path)),
+        env::consts::EXE_SUFFIX
+    ));
     let mut command = Command::new(&cc);
     let cflags = env::var("CFLAGS").unwrap_or_default();
     command
         .current_dir(root)
         .args(cflags.split_whitespace())
-        .arg(TEST_PROGRAM)
+        .arg(program.path)
         .arg(&built.lib)
         .arg("-o")
         .arg(&exe);
@@ -144,15 +180,20 @@ pub fn test(root: &Path, target: &str, built: &Built) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let status = Command::new(&exe)
-        .status()
+    let output = Command::new(&exe)
+        .output()
         .map_err(|err| format!("cannot run {}: {err}", exe.display()))?;
-    match status.code() {
-        Some(EXIT_CODE) => Ok(()),
-        code => Err(format!(
-            "{}: exited with {code:?}, expected {EXIT_CODE}",
-            exe.display()
-        )),
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() == Some(program.exit_code) && stderr == program.stderr {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: ended with {} and stderr {stderr:?}, expected exit code {} and stderr {:?}",
+            exe.display(),
+            output.status,
+            program.exit_code,
+            program.stderr
+        ))
     }
 }
 
@@ -186,8 +227,21 @@ mod tests {
     }
 
     #[test]
-    fn the_test_program_returns_the_expected_code() {
-        let program = fs::read_to_string(paths::root().join(TEST_PROGRAM)).unwrap();
-        assert!(program.contains(&format!("return {EXIT_CODE};")));
+    fn the_test_programs_define_the_program_entry() {
+        for program in TEST_PROGRAMS {
+            let text = fs::read_to_string(paths::root().join(program.path)).unwrap();
+            assert!(
+                text.contains("int32_t __mora_main(void)"),
+                "{}",
+                program.path
+            );
+        }
+    }
+
+    #[test]
+    fn the_exit_code_program_returns_the_expected_code() {
+        let program = TEST_PROGRAMS[0];
+        let text = fs::read_to_string(paths::root().join(program.path)).unwrap();
+        assert!(text.contains(&format!("return {};", program.exit_code)));
     }
 }

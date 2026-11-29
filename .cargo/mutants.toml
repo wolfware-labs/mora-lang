@@ -52,14 +52,27 @@ exclude_re = [
     # `ALLOW` is empty, so the comparison never runs.
     '^xtask/src/target_names\.rs:344:62: replace == with != in check$',
     # At an alignment of `RECORD` both arms are `RECORD`.
-    '^crates/mora-rt/src/pal\.rs:33:14: replace > with >= in record_prefix$',
+    '^crates/mora-rt/src/pal\.rs:38:14: replace > with >= in record_prefix$',
+    # Flags of distinct bits: `|` and `^` give the same bits.
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:81:40: replace \| with \^ in install$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:636:33: replace \| with \^ in AltStack::map$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:637:35: replace \| with \^ in AltStack::map$',
+    # `O_RDONLY` is 0, so `^` gives the same flags as `|`, and `&` gives
+    # `O_RDONLY` alone, without `O_CLOEXEC`: that differs only when the
+    # process starts another program while the handler has the maps file
+    # open, which it closes before it returns and no test can time.
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:378:28: replace \| with \^ in read_stack_end$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:378:28: replace \| with & in read_stack_end$',
+    # Linux ignores the descriptor of an anonymous mapping, so `1` maps the
+    # same memory as `-1`.
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:638:17: delete - in AltStack::map$',
 
     # Not equivalent, but checked outside `cargo test`, which is all that
     # cargo-mutants runs. CI's `runtime` job covers both:
     # - `main` is built only into the runtime library; `cargo xtask runtime
     #   --test` links a C program whose `__mora_main` returns 42 and checks
     #   the process exits with 42.
-    '^crates/mora-rt/src/start\.rs:15:5: replace main -> c_int with Default::default\(\)$',
+    '^crates/mora-rt/src/start\.rs:16:5: replace main -> c_int with Default::default\(\)$',
     # - Windows hosts only; the Windows legs run `cargo xtask sysroot`,
     #   which installs llvm-mingw and checks the linker it copied.
     '^xtask/src/sysroot\.rs:291:18: replace == with != in install_llvm_mingw$',
@@ -67,5 +80,24 @@ exclude_re = [
     # The release runtime puts no prefix in front of a block, so only the
     # debug runtime's tests, which CI's `linux` and `platforms` jobs run
     # (`test (debug runtime)`), tell a prefix of 0 from the record's.
-    '^crates/mora-rt/src/pal\.rs:41:5: replace block_prefix -> usize with 0$',
+    '^crates/mora-rt/src/pal\.rs:46:5: replace block_prefix -> usize with 0$',
+    # - macOS hosts only: the stack bounds of a thread there. CI's
+    #   `platforms` job (macos-latest) runs the overflow tests, and its
+    #   `runtime` job links the overflowing C program on both macOS
+    #   targets.
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:539:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with None$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:539:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(0, 0\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:539:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(0, 1\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:539:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(1, 0\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:539:5: replace stack_of_this_thread -> Option<\(usize, usize\)> with Some\(\(1, 1\)\)$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:546:15: replace - with \+ in stack_of_this_thread$',
+    '^crates/mora-rt/src/stack_overflow/unix\.rs:546:15: replace - with / in stack_of_this_thread$',
+    # - Windows hosts only: the overflow handler there. CI's `platforms`
+    #   job (windows-2025, windows-11-arm) runs the overflow tests, and its
+    #   `runtime` job links the overflowing C program on both Windows
+    #   targets.
+    '^crates/mora-rt/src/stack_overflow/windows\.rs:23:31: replace \* with \+$',
+    '^crates/mora-rt/src/stack_overflow/windows\.rs:23:31: replace \* with /$',
+    '^crates/mora-rt/src/stack_overflow/windows\.rs:30:5: replace prepare_thread with \(\)$',
+    '^crates/mora-rt/src/stack_overflow/windows\.rs:59:8: delete ! in report$',
 ]

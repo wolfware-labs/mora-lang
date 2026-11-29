@@ -1,0 +1,6 @@
+// expect: done
+// exit: 0
+// A `Main` with no return type exits with 0 (§4.6).
+Main() {
+    Console.WriteLine("done");
+}

@@ -26,14 +26,14 @@ impl JitProgram {
     }
 
     /// Runs `__mora_main` and returns the exit code, through the runtime's
-    /// entry as the process entry point runs it.
+    /// entry as the process entry point runs it, with no process arguments.
     pub fn run_main(&self) -> i32 {
         let main = self.function(MAIN);
         // SAFETY: `__mora_main` is defined with the signature `() -> i32` in
         // the host's C convention, which `extern "C"` names, and its code
         // lives as long as `self`, which this call borrows.
         let main = unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> i32>(main) };
-        mora_rt::run_entry(|| main())
+        mora_rt::run_entry(Box::new([]), || main())
     }
 
     /// The address of the finalized function `symbol`.

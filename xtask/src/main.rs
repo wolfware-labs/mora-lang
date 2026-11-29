@@ -112,7 +112,7 @@ fn run_spec_examples() -> CommandResult {
 }
 
 /// Builds both runtime variants for each target, the host when none is
-/// given, and with `--test` checks each with the C test program.
+/// given, and with `--test` checks each with the C test programs.
 fn run_runtime(args: &[&str]) -> CommandResult {
     let test = args.contains(&"--test");
     let mut targets: Vec<String> = args

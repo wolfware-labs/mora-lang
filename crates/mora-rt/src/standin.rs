@@ -6,10 +6,9 @@
 //! part longer than 15 bytes, and once more for the concatenation; M1.15
 //! brings the stack-buffer formatting.
 
-use std::io::Write;
-
 use mora_rt_core::string::MoraString;
 
+use crate::output::write_stdout_line;
 use crate::string::new_string;
 
 /// The text of `v`, in the shortest form that reads back as the same
@@ -37,48 +36,40 @@ fn bool_text(v: u32) -> &'static str {
     if v == 0 { "false" } else { "true" }
 }
 
-/// Writes `bytes` and a newline to stdout, which is flushed at exit and
-/// before a panic. Nothing is left to report a failed write to.
-fn write_line(bytes: &[u8]) {
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(bytes);
-    let _ = out.write_all(b"\n");
-}
-
 /// Prints `v` and a newline. Removed by M1.15 (#43).
 #[unsafe(no_mangle)]
 pub extern "C" fn __mora_standin_write_line_i64(v: i64) {
-    write_line(v.to_string().as_bytes());
+    write_stdout_line(v.to_string().as_bytes());
 }
 
 /// Prints `v` and a newline. Removed by M1.15 (#43).
 #[unsafe(no_mangle)]
 pub extern "C" fn __mora_standin_write_line_u64(v: u64) {
-    write_line(v.to_string().as_bytes());
+    write_stdout_line(v.to_string().as_bytes());
 }
 
 /// Prints `v` and a newline. Removed by M1.15 (#43).
 #[unsafe(no_mangle)]
 pub extern "C" fn __mora_standin_write_line_f32(v: f32) {
-    write_line(format_f32(v).as_bytes());
+    write_stdout_line(format_f32(v).as_bytes());
 }
 
 /// Prints `v` and a newline. Removed by M1.15 (#43).
 #[unsafe(no_mangle)]
 pub extern "C" fn __mora_standin_write_line_f64(v: f64) {
-    write_line(format_f64(v).as_bytes());
+    write_stdout_line(format_f64(v).as_bytes());
 }
 
 /// Prints `true` or `false` and a newline. Removed by M1.15 (#43).
 #[unsafe(no_mangle)]
 pub extern "C" fn __mora_standin_write_line_bool(v: u32) {
-    write_line(bool_text(v).as_bytes());
+    write_stdout_line(bool_text(v).as_bytes());
 }
 
 /// Prints the `char` `v`, in UTF-8, and a newline. Removed by M1.15 (#43).
 #[unsafe(no_mangle)]
 pub extern "C" fn __mora_standin_write_line_char(v: u32) {
-    write_line(char_text(v).as_bytes());
+    write_stdout_line(char_text(v).as_bytes());
 }
 
 /// Prints the text of `s` and a newline. Removed by M1.15 (#43).
@@ -89,7 +80,7 @@ pub extern "C" fn __mora_standin_write_line_char(v: u32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __mora_standin_write_line_string(s: *const MoraString) {
     // SAFETY: the caller guarantees the string and its object.
-    write_line(unsafe { (*s).as_bytes() });
+    write_stdout_line(unsafe { (*s).as_bytes() });
 }
 
 /// Writes to `out` the string of the text `text`.
@@ -247,6 +238,39 @@ mod tests {
             let name = new_string(b"Ada");
             // SAFETY: `name` is an inline string.
             unsafe { __mora_standin_write_line_string(&name) };
+        });
+    }
+
+    /// The lines each thread of [`child_writes_lines_from_two_threads`]
+    /// writes: enough that a newline written apart from its text lands
+    /// after the other thread's text in nearly every run.
+    const LINES_PER_THREAD: usize = 20_000;
+
+    #[test]
+    fn lines_written_from_two_threads_never_mix() {
+        let out = child("standin::tests::child_writes_lines_from_two_threads");
+        assert!(out.status.success(), "{}", out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // The test harness writes its own lines too, and the first of the
+        // child's lines lands after its `test <name> ... `. A newline
+        // written apart from its text leaves one line with both threads'
+        // text, which ends with only one of them.
+        let count = |text| stdout.lines().filter(|l| l.ends_with(text)).count();
+        assert_eq!(
+            (count("111111"), count("222222")),
+            (LINES_PER_THREAD, LINES_PER_THREAD)
+        );
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_writes_lines_from_two_threads() {
+        only_in_child(|| {
+            let lines =
+                |v| move || (0..LINES_PER_THREAD).for_each(|_| __mora_standin_write_line_i64(v));
+            let other = std::thread::spawn(lines(222_222));
+            lines(111_111)();
+            other.join().unwrap();
         });
     }
 }

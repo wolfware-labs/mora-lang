@@ -1,0 +1,12 @@
+fn App.Main() -> int {
+    let _0: int;
+
+    bb0: {
+        call Console.WriteLine{external}("before") -> bb1; // 5:5
+    }
+
+    bb1: {
+        _0 = 7; // 6:12
+        return; // 6:5
+    }
+}
