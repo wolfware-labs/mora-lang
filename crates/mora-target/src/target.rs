@@ -458,22 +458,40 @@ impl Target {
     }
 }
 
-/// The longest `name` or `triple`, in bytes (§19.4 rule 1).
+/// The longest `name` or `triple`, and the longest project name, in bytes
+/// (§17.2, §19.4 rule 1).
 const MAX_COMPONENT_BYTES: usize = 64;
 
+/// Whether `name` can be one file name on every host, as far as device names
+/// and length go: it is no device name Windows reserves in every folder
+/// (`con`, `prn`, `aux`, `nul`, `com0` to `com9` or `lpt0` to `lpt9`, in any
+/// case, alone or before a `.`) and is at most 64 bytes long (§19.4 rule 1).
+/// The characters are left to the caller's own rule, as for a target's
+/// `name` and `triple` or a project's name (§17.2).
+pub fn is_portable_file_name(name: &str) -> bool {
+    !is_reserved_device(name) && name.len() <= MAX_COMPONENT_BYTES
+}
+
 /// Checks `value`, the description's `key`, as a path component and a linker
-/// argument: it is no device name Windows reserves, starts with a lowercase
-/// letter or a digit and holds only those and `extra` (spelled `allowed` in
-/// the message), does not end in `.`, which Windows drops from a file name,
-/// and is at most [`MAX_COMPONENT_BYTES`] long. The device names are checked
-/// first, in any case, so that `COM1` is reported as one.
+/// argument: it is a portable file name ([`is_portable_file_name`]), starts
+/// with a lowercase letter or a digit and holds only those and `extra`
+/// (spelled `allowed` in the message), and does not end in `.`, which Windows
+/// drops from a file name. Portability is checked first, so that `COM1` is
+/// reported as a device name rather than as upper case.
 fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Result<(), String> {
-    if is_reserved_device(value) {
-        return Err(format!(
-            "`{key}` must not be a device name Windows reserves (`con`, `prn`, `aux`, `nul`, \
-             `com0` to `com9` or `lpt0` to `lpt9`, in any case, with or without an \
-             extension), not {value:?}"
-        ));
+    if !is_portable_file_name(value) {
+        return Err(if is_reserved_device(value) {
+            format!(
+                "`{key}` must not be a device name Windows reserves (`con`, `prn`, `aux`, \
+                 `nul`, `com0` to `com9` or `lpt0` to `lpt9`, in any case, with or without \
+                 an extension), not {value:?}"
+            )
+        } else {
+            format!(
+                "`{key}` must be at most {MAX_COMPONENT_BYTES} bytes, not {}",
+                value.len()
+            )
+        });
     }
     if !is_component(value, extra) {
         return Err(format!(
@@ -483,12 +501,6 @@ fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Res
     }
     if value.ends_with('.') {
         return Err(format!("`{key}` must not end in `.`, not {value:?}"));
-    }
-    if value.len() > MAX_COMPONENT_BYTES {
-        return Err(format!(
-            "`{key}` must be at most {MAX_COMPONENT_BYTES} bytes, not {}",
-            value.len()
-        ));
     }
     Ok(())
 }

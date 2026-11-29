@@ -16,8 +16,9 @@
 //!   measured.
 //! - `project-name/<case>` runs [`mora_driver::is_project_name`], the check
 //!   `mora_driver::build` makes before it names any file after the project:
-//!   on a short valid name, on a valid name of 255 bytes, and on a refused
-//!   one that reaches out of the output folder, `../x`.
+//!   on a short valid name, on a valid name of 64 bytes, the longest a
+//!   project name may be, and on a refused one that reaches out of the
+//!   output folder, `../x`.
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -224,7 +225,7 @@ fn cold(c: &mut Criterion) {
 }
 
 fn project_name(c: &mut Criterion) {
-    let long = "a-".repeat(127) + "a";
+    let long = "a-".repeat(31) + "aa";
     let cases = [
         ("short", "users-api", true),
         ("long", long.as_str(), true),

@@ -12,7 +12,7 @@ use mora_codegen::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Pro
 use mora_diag::Diagnostic;
 use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_span::{Db, Project};
-use mora_target::{ObjectFormat, RuntimeBuild, Target};
+use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
 /// The diagnostics of `project`, in the order the passes report them.
 ///
@@ -126,14 +126,17 @@ pub fn build(
 }
 
 /// Whether `name` is a project name of the manifest (§17.2): lowercase
-/// ASCII letters, digits and `-`, never empty. Such a name is one plain
-/// file name, which no path separator, `.` or `..` can turn into a path out
-/// of the folder it is joined to, so [`build`] names its files after it.
+/// ASCII letters, ASCII digits and `-`, never empty, no device name Windows
+/// reserves and at most 64 bytes ([`is_portable_file_name`]). Such a name is
+/// one plain file name on every host, which no path separator, `.` or `..`
+/// can turn into a path out of the folder it is joined to, so [`build`] names
+/// its files after it.
 pub fn is_project_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && is_portable_file_name(name)
 }
 
 /// The file name of the executable of the project `name` in the object
@@ -182,7 +185,8 @@ pub enum BuildError {
     /// The executable could not be linked.
     Link(LinkError),
     /// The project's name, which names the files the build writes, is not
-    /// lowercase ASCII letters, digits and `-` (§17.2).
+    /// lowercase ASCII letters, ASCII digits and `-`, is empty, is a device
+    /// name Windows reserves or is longer than 64 bytes (§17.2).
     ProjectName(String),
 }
 
@@ -351,6 +355,18 @@ mod tests {
             assert!(is_project_name(name), "{name}");
         }
         for name in ["", "Users", "a_b", "a.b", "a b", "a/b", "é"] {
+            assert!(!is_project_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_project_name_is_no_reserved_device_and_at_most_64_bytes() {
+        let at_limit = "a".repeat(64);
+        for name in ["coma", "com10", at_limit.as_str()] {
+            assert!(is_project_name(name), "{name}");
+        }
+        let over = "a".repeat(65);
+        for name in ["con", "nul", "com1", "lpt9", over.as_str()] {
             assert!(!is_project_name(name), "{name}");
         }
     }

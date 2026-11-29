@@ -136,16 +136,27 @@ fn build_named(name: &str, out_dir: &Path) -> Result<PathBuf, BuildError> {
 }
 
 /// The project's name becomes the names of the files the build writes, so
-/// a name that is not lowercase letters, digits and `-` (§17.2), such as one
-/// that would reach out of the output folder, is refused before anything
-/// is written.
+/// a name that is not one plain file name on every host (§17.2), such as one
+/// that would reach out of the output folder, a device name Windows reserves
+/// or one longer than 64 bytes, is refused before anything is written.
 #[test]
 fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
     let dir = scratch("bad-name");
     let out_dir = dir.join("out");
     fs::create_dir(&out_dir).unwrap();
     let absolute = dir.join("abs").display().to_string();
-    for name in ["../x", absolute.as_str(), "a/b", "a\\b", "..", "", "Users"] {
+    let long = "a".repeat(65);
+    for name in [
+        "../x",
+        absolute.as_str(),
+        "a/b",
+        "a\\b",
+        "..",
+        "",
+        "Users",
+        "con",
+        long.as_str(),
+    ] {
         let error = build_named(name, &out_dir).err();
         assert!(
             matches!(&error, Some(BuildError::ProjectName(refused)) if refused == name),

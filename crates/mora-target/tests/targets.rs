@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use mora_target::{
     Capability, Endian, Error, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
-    builtin_names, is_library_name,
+    builtin_names, is_library_name, is_portable_file_name,
 };
 
 fn repo() -> PathBuf {
@@ -387,6 +387,35 @@ fn a_library_name_is_one_file_name_and_one_argument() {
         "é",
     ] {
         assert!(!is_library_name(name), "{name:?}");
+    }
+}
+
+/// A name the toolchain makes one file name of, such as a project's, is no
+/// device name Windows reserves and is at most 64 bytes, on every host.
+#[test]
+fn a_portable_file_name_is_no_reserved_device_and_at_most_64_bytes() {
+    let at_limit = "a".repeat(64);
+    for name in [
+        "users-api",
+        "coma",
+        "com10",
+        "lpt",
+        "nuls",
+        at_limit.as_str(),
+    ] {
+        assert!(is_portable_file_name(name), "{name:?}");
+    }
+    let over = "a".repeat(65);
+    for name in [
+        "con",
+        "nul",
+        "com1",
+        "lpt9",
+        "COM1",
+        "aux.txt",
+        over.as_str(),
+    ] {
+        assert!(!is_portable_file_name(name), "{name:?}");
     }
 }
 
