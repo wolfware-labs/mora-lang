@@ -2929,7 +2929,7 @@ Exit codes: 0 success, 1 build or test failure or output that could not be writt
 
 ```toml
 [project]
-name = "users-api"          # lowercase, digits, '-'
+name = "users-api"          # lowercase ASCII letters, ASCII digits, '-'
 version = "0.1.0"           # semver
 kind = "app"                # "app" or "lib"
 namespace = "UsersApi"      # root namespace (§4.2); defaults to the PascalCase name
@@ -2951,7 +2951,7 @@ boxing = "allow"            # "allow", "warn", "deny"
 prefer-let = "warn"
 ```
 
-Unknown keys are error `MR0500` so that typos fail loudly. `mora.lock` is written in the MVP with path dependencies only, so that its format exists before packages need it (§18.5).
+The project's `name` names the files the build writes (`users-api.o` and the executable), so it is never empty and, like a target's `name` (§19.4 rule 1), is no device name Windows reserves (`con`, `prn`, `aux`, `nul`, `com0` to `com9` and `lpt0` to `lpt9`) and is at most 64 bytes, on every host. Unknown keys are error `MR0500` so that typos fail loudly. `mora.lock` is written in the MVP with path dependencies only, so that its format exists before packages need it (§18.5).
 
 `@Cfg` conditions (§6.11) know `Os` (`linux`, `macos`, `windows`), `Arch` (`x86_64`, `aarch64`, `riscv64`, `wasm32`), both taken from the target description (§19.4), `Debug` (`true` in the dev profile), `Test` (`true` under `mora test`) and `Feature`.
 
