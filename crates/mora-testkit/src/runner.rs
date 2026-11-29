@@ -3,6 +3,11 @@
 //! `jit-runner` process of its own and reads what it printed. An executable
 //! built ahead of time runs through the same helpers.
 //!
+//! A program built in the debug profile runs with the debug runtime and one
+//! built in the release profile with the release runtime (§13.2), so each
+//! profile has a runner of its own, [`Runners`]: `jit-runner`, and
+//! `jit-runner-debug`, the same program with the debug runtime.
+//!
 //! The protocol is `jit-runner <shown path> <profile>`, the profile being
 //! `debug` or `release`, with the text of the case on standard input. The
 //! runner's standard output and error and its exit code are the program's,
@@ -10,6 +15,7 @@
 //! exits with [`COMPILE_ERROR_EXIT`] and writes [`COMPILE_ERROR_PREFIX`] and
 //! the diagnostics.
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -17,6 +23,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cargo_metadata::Message;
 use mora_codegen::{JitProgram, Profile};
 
 use crate::Aot;
@@ -48,6 +55,103 @@ pub const INTERNAL_ERROR_EXIT: i32 = 70;
 /// What the runner writes to standard error before the reason it could not
 /// build the program.
 pub const INTERNAL_ERROR_PREFIX: &str = "jit-runner: internal error: ";
+
+/// The runner with the debug runtime, a binary of this package that only
+/// [`Runners::build`] builds.
+pub const DEBUG_RUNNER: &str = "jit-runner-debug";
+
+/// The runner of each profile, each linking that profile's runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runners {
+    /// `jit-runner`, with the release runtime.
+    pub release: PathBuf,
+    /// [`DEBUG_RUNNER`], with the debug runtime.
+    pub debug: PathBuf,
+}
+
+impl Runners {
+    /// The runner that runs programs built in `profile`.
+    pub fn of(&self, profile: Profile) -> &Path {
+        match profile {
+            Profile::Debug => &self.debug,
+            Profile::Release => &self.release,
+        }
+    }
+
+    /// `release`, the `jit-runner` cargo built for the tests in
+    /// `target_dir`, and the [`DEBUG_RUNNER`] that `cargo build` builds in
+    /// the same target folder and profile, so that it shares what does not
+    /// depend on the runtime. One build cannot hold the runtime both with
+    /// and without its `debug` feature, since cargo gives a package the same
+    /// features throughout a build, so the debug runner takes a build of its
+    /// own. A test finds `target_dir` as the parent of its
+    /// `CARGO_TARGET_TMPDIR`, which a coverage run moves along with the
+    /// executables.
+    ///
+    /// # Errors
+    ///
+    /// When cargo cannot be started, fails, or builds no debug runner: the
+    /// message holds what cargo printed.
+    pub fn build(release: PathBuf, target_dir: &Path) -> Result<Runners, String> {
+        let output = debug_runner_command(&release, target_dir)
+            .output()
+            .map_err(|error| format!("cannot run cargo: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "cargo could not build {DEBUG_RUNNER}:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let debug = built_executable(&output.stdout, DEBUG_RUNNER)
+            .ok_or_else(|| format!("cargo built no {DEBUG_RUNNER}"))?;
+        Ok(Runners { release, debug })
+    }
+}
+
+/// The `cargo build` of [`DEBUG_RUNNER`] into `target_dir`, in the profile
+/// `release` was built in, which reports what it built as JSON on standard
+/// output. `$CARGO` is the cargo that runs the tests.
+fn debug_runner_command(release: &Path, target_dir: &Path) -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "mora-testkit",
+            "--bin",
+            DEBUG_RUNNER,
+        ])
+        .args(["--features", "debug-runtime"])
+        .args(["--message-format", "json-render-diagnostics"])
+        .arg("--target-dir")
+        .arg(target_dir)
+        .args(profile_args(release));
+    command
+}
+
+/// The arguments that make cargo build in the profile whose folder holds
+/// `executable`: none for `debug`, the folder of the default profile.
+fn profile_args(executable: &Path) -> Vec<&OsStr> {
+    match executable.parent().and_then(Path::file_name) {
+        Some(folder) if folder != "debug" => vec![OsStr::new("--profile"), folder],
+        _ => Vec::new(),
+    }
+}
+
+/// The executable of the binary `name` among the messages cargo printed as
+/// JSON to `stdout`.
+fn built_executable(stdout: &[u8], name: &str) -> Option<PathBuf> {
+    Message::parse_stream(stdout)
+        .filter_map(Result::ok)
+        .find_map(|message| match message {
+            Message::CompilerArtifact(artifact) if artifact.target.name == name => {
+                artifact.executable.map(PathBuf::from)
+            }
+            _ => None,
+        })
+}
 
 /// Runs the program of the case on standard input, shown as the path in the
 /// first argument and built in the profile the second names, and exits with
@@ -339,6 +443,69 @@ mod tests {
     use crate::Compiler;
     use crate::compiler::PROFILES;
     use crate::harness::{HOOK_MARK, assert_gives_the_hook_back};
+
+    #[test]
+    fn each_profile_has_its_runner() {
+        let runners = Runners {
+            release: "r".into(),
+            debug: "d".into(),
+        };
+        assert_eq!(runners.of(Profile::Debug), Path::new("d"));
+        assert_eq!(runners.of(Profile::Release), Path::new("r"));
+    }
+
+    #[test]
+    fn the_debug_runner_is_built_in_the_profile_of_the_release_one() {
+        let args = |path: &'static str| profile_args(Path::new(path));
+        assert!(args("target/debug/jit-runner").is_empty());
+        assert!(args("jit-runner").is_empty());
+        assert_eq!(args("target/release/jit-runner"), ["--profile", "release"]);
+        assert_eq!(
+            args("target/x86_64-unknown-linux-gnu/fast/jit-runner"),
+            ["--profile", "fast"]
+        );
+        let command =
+            debug_runner_command(Path::new("target/release/jit-runner"), Path::new("target"));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "build",
+                "--locked",
+                "-p",
+                "mora-testkit",
+                "--bin",
+                DEBUG_RUNNER,
+                "--features",
+                "debug-runtime",
+                "--message-format",
+                "json-render-diagnostics",
+                "--target-dir",
+                "target",
+                "--profile",
+                "release"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_debug_runner_is_found_among_cargo_s_messages() {
+        let artifact = |name: &str, executable: &str| {
+            format!(
+                r#"{{"reason":"compiler-artifact","package_id":"path+file:///w#mora-testkit@0.0.0","manifest_path":"/w/Cargo.toml","target":{{"kind":["bin"],"crate_types":["bin"],"name":"{name}","src_path":"/w/src/main.rs","edition":"2024","doc":true,"doctest":false,"test":false}},"profile":{{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false}},"features":[],"filenames":["{executable}"],"executable":"{executable}","fresh":true}}"#
+            )
+        };
+        let stdout = format!(
+            "{}\n{}\n{{\"reason\":\"build-finished\",\"success\":true}}\n",
+            artifact("jit-runner", "/t/jit-runner"),
+            artifact(DEBUG_RUNNER, "/t/jit-runner-debug"),
+        );
+        assert_eq!(
+            built_executable(stdout.as_bytes(), DEBUG_RUNNER),
+            Some(PathBuf::from("/t/jit-runner-debug"))
+        );
+        assert_eq!(built_executable(stdout.as_bytes(), "other"), None);
+    }
 
     #[test]
     fn the_runner_runs_without_the_developers_backtrace_setting() {

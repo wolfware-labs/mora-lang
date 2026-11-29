@@ -1,15 +1,30 @@
-//! The `jit-runner` process and the front end that starts it.
+//! The runner processes and the front end that starts them.
 #![allow(clippy::unwrap_used)]
 // Helpers below unwrap too, and `allow-unwrap-in-tests` covers only test functions.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use mora_hir::test_support::doubling;
-use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile};
+use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile, Runners};
+
+/// The runner of each profile, the debug one built once for every test.
+fn runners() -> Runners {
+    static RUNNERS: OnceLock<Runners> = OnceLock::new();
+    RUNNERS
+        .get_or_init(|| {
+            Runners::build(
+                env!("CARGO_BIN_EXE_jit-runner").into(),
+                &Path::new(env!("CARGO_TARGET_TMPDIR")).join(".."),
+            )
+            .unwrap_or_else(|problem| panic!("{problem}"))
+        })
+        .clone()
+}
 
 fn front_end() -> FrontEnd {
-    FrontEnd::with_runner(env!("CARGO_BIN_EXE_jit-runner").into())
+    FrontEnd::with_runners(runners())
 }
 
 /// The folder the AOT builds of a test go in, new and empty, removed with
@@ -101,6 +116,27 @@ fn a_panic_reaches_stderr_with_exit_101() {
 }
 
 #[test]
+fn each_profile_runs_with_its_runtime() {
+    // The debug runtime prints a backtrace after a panic's text (§11.4);
+    // the release runtime prints none, since the runner clears
+    // `MORA_BACKTRACE`. A division by zero panics in both profiles.
+    let text = "Div(a: int, b: int): int => a / b;\nConsole.WriteLine(Div(7, 0));\n";
+    let debug = front_end()
+        .run("a.mr", text, Backend::Jit, Profile::Debug)
+        .unwrap();
+    assert!(
+        debug.stderr.contains("\nbacktrace:\n   0: "),
+        "{}",
+        debug.stderr
+    );
+    let release = front_end()
+        .run("a.mr", text, Backend::Jit, Profile::Release)
+        .unwrap();
+    assert_eq!(release.exit, 101, "{}", release.stderr);
+    assert!(!release.stderr.contains("backtrace:"), "{}", release.stderr);
+}
+
+#[test]
 fn a_program_with_errors_is_not_run() {
     let checked = front_end()
         .run("a.mr", "let x = y;\n", Backend::Jit, Profile::Debug)
@@ -122,12 +158,12 @@ fn a_program_that_runs_too_long_fails_its_case() {
 #[test]
 #[should_panic(expected = "cannot start")]
 fn a_missing_runner_fails_the_case() {
-    let _ = FrontEnd::with_runner("/nonexistent/jit-runner".into()).run(
-        "a.mr",
-        "return 0;\n",
-        Backend::Jit,
-        Profile::Debug,
-    );
+    let missing = Runners {
+        release: "/nonexistent/jit-runner".into(),
+        debug: "/nonexistent/jit-runner-debug".into(),
+    };
+    let _ =
+        FrontEnd::with_runners(missing).run("a.mr", "return 0;\n", Backend::Jit, Profile::Debug);
 }
 
 #[test]

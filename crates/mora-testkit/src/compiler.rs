@@ -2,14 +2,13 @@
 //! pipeline, and [`Unbuilt`], which the self-tests use.
 
 use std::fmt::Write;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use mora_diag::{Diagnostic, Files};
 use mora_span::{FileId, Project, SourceFile};
 
 use crate::case;
-use crate::{Aot, Profile};
+use crate::{Aot, Profile, Runners};
 
 /// What the harnesses need from a compiler. The driver implements it once it
 /// can compile; the self-tests implement it with a fake.
@@ -50,7 +49,7 @@ pub trait Compiler: Sync {
 
 /// The compiler of the UI suite: a [`FrontEnd`] with no runner, which checks
 /// through [`mora_driver::check`]. The run suite and the spec-example check
-/// make theirs with [`FrontEnd::with_runner`], which also runs programs built
+/// make theirs with [`FrontEnd::with_runners`], which also runs programs built
 /// by [`mora_driver::jit`].
 pub fn compiler() -> &'static dyn Compiler {
     static FRONT_END: FrontEnd = FrontEnd::new();
@@ -79,14 +78,15 @@ impl Compiler for Unbuilt {
 /// The test kit's compiler, on the driver's pipeline: checking a case loads
 /// its files into a project and reports what [`mora_driver::check`] reports
 /// for it. A case may describe several files (see [`crate::case`]). It
-/// has no backend, unless it was given a `jit-runner` executable with
-/// [`FrontEnd::with_runner`], to run programs through the JIT in a child
-/// process of it, or a toolchain with [`FrontEnd::with_aot`], to build them
-/// ahead of time and run the executable.
+/// has no backend, unless it was given the runner of each profile with
+/// [`FrontEnd::with_runners`], to run programs through the JIT in a child
+/// process of the profile's runner, or a toolchain with
+/// [`FrontEnd::with_aot`], to build them ahead of time and run the
+/// executable.
 pub struct FrontEnd {
-    /// The `jit-runner` executable, when the front end runs programs
-    /// through the JIT.
-    runner: Option<PathBuf>,
+    /// The runner of each profile, when the front end runs programs through
+    /// the JIT.
+    runners: Option<Runners>,
     /// What the AOT backend builds with, when the front end has it.
     aot: Option<Aot>,
     /// How long a program may run.
@@ -129,17 +129,17 @@ impl FrontEnd {
     /// A front end with no backend.
     pub const fn new() -> FrontEnd {
         FrontEnd {
-            runner: None,
+            runners: None,
             aot: None,
             timeout: DEFAULT_RUN_TIMEOUT,
         }
     }
 
     /// A front end that runs programs through the JIT, each in a child
-    /// process started from the `jit-runner` executable `runner`.
-    pub fn with_runner(runner: PathBuf) -> FrontEnd {
+    /// process started from the runner of the profile it is built in.
+    pub fn with_runners(runners: Runners) -> FrontEnd {
         FrontEnd {
-            runner: Some(runner),
+            runners: Some(runners),
             aot: None,
             timeout: DEFAULT_RUN_TIMEOUT,
         }
@@ -224,7 +224,7 @@ impl Compiler for FrontEnd {
     }
 
     fn backends(&self) -> &[Backend] {
-        match (self.runner.is_some(), self.aot.is_some()) {
+        match (self.runners.is_some(), self.aot.is_some()) {
             (true, true) => &[Backend::Jit, Backend::Aot],
             (true, false) => &[Backend::Jit],
             (false, true) => &[Backend::Aot],
@@ -232,10 +232,11 @@ impl Compiler for FrontEnd {
         }
     }
 
-    /// Runs the program in a `jit-runner` process, or builds it ahead of
-    /// time and runs the executable. Panics when the program runs longer
-    /// than the limit, when a signal ends it, or when it cannot be built for
-    /// a reason that is not the program's own, which fails only the case.
+    /// Runs the program in a process of its profile's runner, or builds it
+    /// ahead of time and runs the executable. Panics when the program runs
+    /// longer than the limit, when a signal ends it, or when it cannot be
+    /// built for a reason that is not the program's own, which fails only
+    /// the case.
     fn run(
         &self,
         path: &str,
@@ -262,16 +263,16 @@ impl Compiler for FrontEnd {
 }
 
 impl FrontEnd {
-    /// Runs the program in a `jit-runner` process.
+    /// Runs the program in a process of the runner of `profile`.
     fn run_jit(&self, path: &str, text: &str, profile: Profile) -> Result<Output, Checked> {
-        let Some(runner) = &self.runner else {
+        let Some(runners) = &self.runners else {
             unimplemented!("this front end has no runner");
         };
         let checked = self.analyzed(path, text, |analysis| analysis.checked);
         if checked.diagnostics.iter().any(Diagnostic::is_error) {
             return Err(checked);
         }
-        match crate::runner::run_child(runner, path, text, profile, self.timeout) {
+        match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
             Ok(output) => Ok(output),
             // The program has errors only code generation finds. The build
             // that finds them again here gives them as diagnostics.
@@ -401,16 +402,23 @@ mod tests {
 
     use super::*;
 
+    fn runners() -> Runners {
+        Runners {
+            release: "r".into(),
+            debug: "d".into(),
+        }
+    }
+
     #[test]
     fn only_a_front_end_with_a_runner_has_a_backend() {
         assert_eq!(FrontEnd::new().backends(), []);
-        assert_eq!(FrontEnd::with_runner("x".into()).backends(), [Backend::Jit]);
+        assert_eq!(FrontEnd::with_runners(runners()).backends(), [Backend::Jit]);
     }
 
     #[test]
     fn a_front_end_with_a_toolchain_also_builds_ahead_of_time() {
         let aot = || Aot::new(Toolchain::at("lib"), Target::host().unwrap(), "run".into());
-        let both = FrontEnd::with_runner("x".into()).with_aot(aot());
+        let both = FrontEnd::with_runners(runners()).with_aot(aot());
         assert_eq!(both.backends(), [Backend::Jit, Backend::Aot]);
         assert_eq!(FrontEnd::new().with_aot(aot()).backends(), [Backend::Aot]);
     }

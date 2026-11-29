@@ -112,10 +112,10 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
 /// output and exit code with the ones expected in that profile, and those
 /// of the AOT build with the JIT's in the same profile, which must agree
 /// (§20.1). A backtrace after a panic's text is left out of both
-/// comparisons, since its frames differ between backends and targets; the
-/// AOT debug build, which links the debug runtime, must still print one
-/// with frames after a panic that owes one (§11.4). Returns the problems,
-/// empty when the case passes.
+/// comparisons, since its frames differ between backends and targets; a
+/// debug build, which runs with the debug runtime through either backend,
+/// must still print one with frames after a panic that owes one (§11.4).
+/// Returns the problems, empty when the case passes.
 pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
     let expectations = match expectations(text) {
         Ok(expectations) => expectations,
@@ -147,7 +147,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                 ));
             }
             let written = output.stderr.replace("\r\n", "\n");
-            if backend == Backend::Aot && *profile == Profile::Debug {
+            if *profile == Profile::Debug {
                 problems.extend(
                     backtrace_problem(&written, output.exit)
                         .map(|problem| format!("{name}: {problem}:\n{written}")),
@@ -195,8 +195,8 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
 const BACKTRACE_LINE: &str = "\nbacktrace:\n";
 
 /// `stderr` up to the end of a panic's text: the backtrace the debug
-/// runtime prints after it (§11.4), whose frames depend on the target and
-/// which the JIT's runtime does not print, is left out.
+/// runtime prints after it (§11.4), whose frames depend on the backend and
+/// the target, is left out.
 fn without_backtrace(stderr: &str) -> &str {
     match stderr.find(BACKTRACE_LINE) {
         // The panic's text keeps its newline.

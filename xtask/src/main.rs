@@ -90,7 +90,8 @@ fn run_error_codes() -> CommandResult {
 
 /// Runs the spec-example check, a test target of mora-testkit that only
 /// runs when named, so that xtask builds without the compiler. Cargo builds
-/// `jit-runner` for it and the target prints the report.
+/// `jit-runner` for it, the target builds `jit-runner-debug` and prints the
+/// report.
 fn run_spec_examples() -> CommandResult {
     let status = Command::new(tools::cargo())
         .args([
