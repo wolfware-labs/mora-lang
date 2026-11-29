@@ -60,13 +60,19 @@ fn with_aot(dir: &Path) -> FrontEnd {
     front_end().with_aot(Aot::dev(dir.to_owned()).unwrap_or_else(|problem| panic!("{problem}")))
 }
 
-/// What the runner gives for the program `input` as `a.mr`.
+/// What the release runner gives for the program `input` as `a.mr`.
 fn runner_with(input: &[u8]) -> std::process::Output {
+    runner_output(&runners().release, "release", input)
+}
+
+/// What `runner` gives for the program `input` as `a.mr`, built in the
+/// profile named `profile`.
+fn runner_output(runner: &Path, profile: &str, input: &[u8]) -> std::process::Output {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_jit-runner"))
-        .args(["a.mr", "debug"])
+    let mut child = Command::new(runner)
+        .args(["a.mr", profile])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -183,6 +189,38 @@ fn input_that_is_not_text_is_an_internal_error() {
         stderr.starts_with("jit-runner: internal error: cannot read the program"),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_runner_refuses_the_profile_of_the_other_runtime() {
+    let runners = runners();
+    for (runner, profile, problem) in [
+        (
+            &runners.release,
+            "debug",
+            "the debug profile runs on the debug runtime, and this runner links the release runtime",
+        ),
+        (
+            &runners.debug,
+            "release",
+            "the release profile runs on the release runtime, and this runner links the debug runtime",
+        ),
+    ] {
+        let output = runner_output(runner, profile, b"return 0;\n");
+        assert_eq!(output.status.code(), Some(70), "{profile}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("jit-runner: internal error: {problem}\n")
+        );
+    }
+    // Each runs the profile of its runtime.
+    assert_eq!(
+        runner_output(&runners.debug, "debug", b"return 3;\n")
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(runner_with(b"return 3;\n").status.code(), Some(3));
 }
 
 #[test]

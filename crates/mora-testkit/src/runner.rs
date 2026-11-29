@@ -13,7 +13,8 @@
 //! runner's standard output and error and its exit code are the program's,
 //! unless the program has errors that only code generation finds: then it
 //! exits with [`COMPILE_ERROR_EXIT`] and writes [`COMPILE_ERROR_PREFIX`] and
-//! the diagnostics.
+//! the diagnostics. A runner refuses a profile whose runtime it does not
+//! link, as an internal error.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -166,6 +167,9 @@ pub fn main() -> ! {
     else {
         fail("usage: jit-runner <path> <debug|release>, with the program on standard input")
     };
+    if let Some(problem) = runtime_problem(profile, mora_rt::DEBUG) {
+        fail(&problem)
+    }
     let mut text = String::new();
     let built = match std::io::stdin().read_to_string(&mut text) {
         Ok(_) => build_quietly(&path, &text, profile),
@@ -178,6 +182,23 @@ pub fn main() -> ! {
         Err(BuildError::Program(checked)) => compile_error(&checked),
         Err(BuildError::Internal(reason)) => fail(&reason),
     }
+}
+
+/// Why a runner that links the debug runtime when `debug_runtime` holds,
+/// the release runtime otherwise, cannot run a program built in `profile`:
+/// each profile runs on its own runtime (§13.2), so a mismatch means the
+/// caller started the wrong runner.
+fn runtime_problem(profile: Profile, debug_runtime: bool) -> Option<String> {
+    let runtime = |debug: bool| if debug { "debug" } else { "release" };
+    let needed = profile == Profile::Debug;
+    (needed != debug_runtime).then(|| {
+        format!(
+            "the {} profile runs on the {} runtime, and this runner links the {} runtime",
+            profile_name(profile),
+            runtime(needed),
+            runtime(debug_runtime)
+        )
+    })
 }
 
 /// Reports the errors of the program and exits.
@@ -443,6 +464,24 @@ mod tests {
     use crate::Compiler;
     use crate::compiler::PROFILES;
     use crate::harness::{HOOK_MARK, assert_gives_the_hook_back};
+
+    #[test]
+    fn a_runner_runs_only_the_profile_of_its_runtime() {
+        assert_eq!(runtime_problem(Profile::Debug, true), None);
+        assert_eq!(runtime_problem(Profile::Release, false), None);
+        assert_eq!(
+            runtime_problem(Profile::Debug, false).as_deref(),
+            Some(
+                "the debug profile runs on the debug runtime, and this runner links the release runtime"
+            )
+        );
+        assert_eq!(
+            runtime_problem(Profile::Release, true).as_deref(),
+            Some(
+                "the release profile runs on the release runtime, and this runner links the debug runtime"
+            )
+        );
+    }
 
     #[test]
     fn each_profile_has_its_runner() {
