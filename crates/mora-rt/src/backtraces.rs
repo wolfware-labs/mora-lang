@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use backtrace::Backtrace;
 use mora_rt_core::DEBUG;
@@ -14,17 +14,16 @@ use mora_rt_core::panic::panicking_for_out_of_memory;
 /// expect a panic's exact text clear it in the processes they start.
 pub const BACKTRACE_SETTING: &str = "MORA_BACKTRACE";
 
-/// Whether the process started with backtraces asked for. Stored by
-/// [`read_setting`] before the program runs, and every thread that panics
-/// runs the program after that store (the thread's start orders them), so
-/// `Relaxed` is enough.
-static REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Whether the process started with backtraces asked for, set by the first
+/// [`read_setting`].
+static REQUESTED: OnceLock<bool> = OnceLock::new();
 
 /// Reads `MORA_BACKTRACE` once, as the process starts (§13.1): a change
-/// the program makes to its environment later does not count.
+/// the program makes to its environment later does not count, and neither
+/// does one made before a later entry, as the JIT runs one program after
+/// another in the same process.
 pub(crate) fn read_setting() {
-    let value = std::env::var_os(BACKTRACE_SETTING);
-    REQUESTED.store(requested(value.as_deref()), Ordering::Relaxed);
+    REQUESTED.get_or_init(|| requested(std::env::var_os(BACKTRACE_SETTING).as_deref()));
 }
 
 /// Whether `value`, the setting's value, asks for backtraces: only `1`
@@ -37,7 +36,7 @@ fn requested(value: Option<&OsStr>) -> bool {
 /// or when the process started asking for one, unless the panic is for out
 /// of memory, since symbolizing a backtrace needs the heap.
 pub(crate) fn wanted() -> bool {
-    (DEBUG || REQUESTED.load(Ordering::Relaxed)) && !panicking_for_out_of_memory()
+    (DEBUG || REQUESTED.get() == Some(&true)) && !panicking_for_out_of_memory()
 }
 
 /// Writes a symbolized backtrace of the calling thread to stderr, after a
@@ -99,6 +98,58 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_panics_after_startup() {
         only_in_child(|| {
+            run_entry(Box::new([]), || {
+                panic_without_location(format_args!("boom"))
+            });
+        });
+    }
+
+    #[test]
+    fn a_later_entry_keeps_the_setting_the_process_started_with() {
+        let out = child_with_backtraces(
+            "backtraces::tests::child_panics_in_a_second_entry_after_dropping_the_setting",
+        );
+        assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE));
+        assert_eq!(
+            panic_text(&String::from_utf8_lossy(&out.stderr), true),
+            "panic: boom\n"
+        );
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_panics_in_a_second_entry_after_dropping_the_setting() {
+        only_in_child(|| {
+            run_entry(Box::new([]), || 0);
+            // SAFETY: the child runs this one test, and the harness's other
+            // thread only waits for it, so no thread reads or writes the
+            // environment meanwhile.
+            unsafe { std::env::remove_var(BACKTRACE_SETTING) };
+            run_entry(Box::new([]), || {
+                panic_without_location(format_args!("boom"))
+            });
+        });
+    }
+
+    #[test]
+    fn a_setting_made_after_the_first_entry_does_not_count() {
+        let out = child("backtraces::tests::child_panics_in_a_second_entry_after_asking");
+        assert_eq!(out.status.code(), Some(PANIC_EXIT_CODE));
+        assert_eq!(
+            panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
+            "panic: boom\n"
+        );
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_panics_in_a_second_entry_after_asking() {
+        only_in_child(|| {
+            run_entry(Box::new([]), || 0);
+            // SAFETY: the child runs this one test, and the harness's other
+            // thread only waits for it, so no thread reads or writes the
+            // environment meanwhile.
+            unsafe { std::env::set_var(BACKTRACE_SETTING, "1") };
             run_entry(Box::new([]), || {
                 panic_without_location(format_args!("boom"))
             });
