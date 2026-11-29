@@ -11,10 +11,11 @@
 //! - `run-entry/64-args` times `run_entry` with a `main` that returns 0 and
 //!   64 arguments: the stack-overflow setup, keeping the arguments, the
 //!   first use of the streams, reading `MORA_BACKTRACE` and the flush after
-//!   `main`. The handler is installed once a process and a thread's
-//!   alternate stack once a thread, so after the first call this measures
-//!   the checks that find them in place; the arguments of a later call are
-//!   dropped, as only the first call keeps them.
+//!   `main`. The handler is installed once a process, a thread's alternate
+//!   stack once a thread and `MORA_BACKTRACE` read once a process, so after
+//!   the first call this measures the checks that find them in place; the
+//!   arguments of a later call are dropped, as only the first call keeps
+//!   them.
 //! - `stack-guard/main-thread` times how the first `run_entry` on a thread
 //!   finds where the guard region of its stack is, on the thread a program
 //!   starts on: on Linux the stack's size limit alone, since the handler

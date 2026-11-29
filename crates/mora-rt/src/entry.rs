@@ -6,8 +6,9 @@ use std::io::Write;
 /// Runs `main`, which calls the program's `__mora_main`, and returns its
 /// exit code. The process arguments `args`, collected by the caller, are
 /// kept (§13.8), stdout and stderr are set up and `MORA_BACKTRACE` is read
-/// before the program runs, and stdout is flushed after. The process entry
-/// point passes the arguments it was started with; the JIT passes none.
+/// before the program runs, by the first call of the process only, and
+/// stdout is flushed after. The process entry point passes the arguments it
+/// was started with; the JIT passes none.
 ///
 /// The panic path flushes stdout and writes to stderr, and must work when
 /// memory has run out, so whatever those first allocate is allocated here,
