@@ -117,8 +117,9 @@ fn report() -> ! {
 }
 
 /// Hands a fault the runtime does not report to the action `signal` had
-/// before: calls its handler as the system would have, see
-/// [`enter_handler_of`], or, for the default action or none, restores it
+/// before: calls its handler with the mask and the action the system would
+/// give it, on the runtime's alternate stack, see [`enter_handler_of`], or,
+/// for the default action or none, restores it
 /// and returns, so that the faulting instruction runs again and faults
 /// under it.
 ///
@@ -174,7 +175,9 @@ const SIGNAL_END: c_int = 32;
 
 /// Does what the system does on entry to the handler of `previous` when it
 /// delivers `signal` to a thread whose mask was `interrupted`, so that the
-/// handler sees what it would see had the system called it:
+/// handler sees the mask and the action it would see had the system called
+/// it. It runs on the runtime's alternate stack all the same, see
+/// `SA_ONSTACK` below:
 ///
 /// - The thread's mask becomes `interrupted`, the mask of the code the
 ///   fault interrupted, with the action's mask added, and `signal` unless
@@ -182,7 +185,9 @@ const SIGNAL_END: c_int = 32;
 ///   signal blocked instead, which a handler that jumps out without
 ///   restoring its mask would keep.
 /// - `SA_RESETHAND` sets the action of `signal` back to the default one,
-///   which also clears `SA_SIGINFO`, as POSIX asks.
+///   which also clears `SA_SIGINFO`, as POSIX asks. macOS's `sigaction`
+///   does not hand the flag back in the action the runtime keeps, so there
+///   the action stays.
 ///
 /// The other flags need nothing more. `SA_SIGINFO` picks the arguments the
 /// handler is called with. With `SA_ONSTACK` the system runs the
@@ -579,6 +584,16 @@ fn minimum_signal_stack() -> usize {
     }
 }
 
+/// What `sigaltstack` takes to turn the alternate signal stack off. POSIX
+/// says the size is then ignored, but macOS's C library refuses one below
+/// `MINSIGSTKSZ` with `ENOMEM` before the system sees the call, and would
+/// leave the stack on.
+const NO_SIGNAL_STACK: libc::stack_t = libc::stack_t {
+    ss_sp: ptr::null_mut(),
+    ss_flags: libc::SS_DISABLE,
+    ss_size: libc::MINSIGSTKSZ,
+};
+
 /// An alternate signal stack the runtime mapped for a thread, with a guard
 /// page below it; dropped when the thread ends.
 struct AltStack {
@@ -654,15 +669,10 @@ impl Drop for AltStack {
         unsafe { libc::sigaltstack(ptr::null(), current.as_mut_ptr()) };
         // SAFETY: zeroed is a valid `stack_t`, and the call filled it.
         if unsafe { current.assume_init() }.ss_sp == self.signal_stack().ss_sp {
-            let off = libc::stack_t {
-                ss_sp: ptr::null_mut(),
-                ss_flags: libc::SS_DISABLE,
-                ss_size: 0,
-            };
             // SAFETY: disabling the alternate stack has no preconditions;
             // the thread is ending, so no handler of its runs on the stack
             // again.
-            unsafe { libc::sigaltstack(&off, ptr::null_mut()) };
+            unsafe { libc::sigaltstack(&NO_SIGNAL_STACK, ptr::null_mut()) };
         }
         // SAFETY: `map` and `len` are the mapping `map` made, and nothing
         // uses it any more.
@@ -672,6 +682,7 @@ impl Drop for AltStack {
 
 #[cfg(test)]
 mod tests {
+    use std::hint::black_box;
     use std::os::unix::process::ExitStatusExt;
 
     use mora_rt_core::panic::panic_without_location;
@@ -969,16 +980,52 @@ mod tests {
         }
     }
 
+    /// Whether `sigaction` hands back `SA_RESETHAND` for an action set with
+    /// it, which the runtime needs to reset the action. macOS leaves the
+    /// flag out (`sigaction` in XNU's `bsd/kern/kern_sig.c`), so there the
+    /// action of a previous handler with it stays as it was.
+    const RESET_REPORTED: bool = cfg!(target_os = "linux");
+
+    #[test]
+    fn the_system_hands_back_sa_resethand_only_where_it_is_reported() {
+        let out = child("stack_overflow::unix::tests::child_reads_back_sa_resethand");
+        assert_eq!(
+            (out.status.code(), String::from_utf8_lossy(&out.stderr)),
+            (Some(i32::from(RESET_REPORTED)), "".into())
+        );
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_reads_back_sa_resethand() {
+        only_in_child(|| {
+            let handler: extern "C" fn(c_int) = previous;
+            set_previous(handler as libc::sighandler_t, libc::SA_RESETHAND, &[]);
+            let mut action = MaybeUninit::<libc::sigaction>::zeroed();
+            // SAFETY: a null new action only reads the current one into
+            // `action`, which is valid for writes.
+            let code = unsafe { libc::sigaction(SIGNALS[0], ptr::null(), action.as_mut_ptr()) };
+            assert_eq!(code, 0);
+            // SAFETY: zeroed is a valid `sigaction`, and the call filled it.
+            let flags = unsafe { action.assume_init() }.sa_flags;
+            std::process::exit(i32::from(flags & libc::SA_RESETHAND != 0));
+        });
+    }
+
     #[test]
     fn a_previous_handler_sees_what_it_sees_when_the_system_calls_it() {
         // Every probe runs before the check, so a failure lists them all.
         let (mut seen, mut expected) = (Vec::new(), Vec::new());
         for (index, probe) in PROBES.iter().enumerate() {
-            let line = String::from_utf8_lossy(&seen_line(probe.seen)).into_owned();
             for child in [
                 "child_probe_by_the_system",
                 "child_probe_through_the_runtime",
             ] {
+                let mut sees = probe.seen;
+                if child == "child_probe_through_the_runtime" {
+                    sees[3] &= RESET_REPORTED;
+                }
+                let line = String::from_utf8_lossy(&seen_line(sees)).into_owned();
                 let out = child_with_env(
                     &format!("stack_overflow::unix::tests::{child}"),
                     PROBE_ENV,
@@ -986,7 +1033,7 @@ mod tests {
                 );
                 let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
                 seen.push((probe.name, child, out.status.code(), stderr));
-                expected.push((probe.name, child, Some(PREVIOUS_CODE), line.clone()));
+                expected.push((probe.name, child, Some(PREVIOUS_CODE), line));
             }
         }
         assert_eq!(seen, expected);
@@ -1034,6 +1081,12 @@ mod tests {
     /// The panic the overflow test raises, whose backtrace overflows.
     const FIRST: &str = "panic: first\n";
 
+    /// The stack the overflow test leaves its panic, above the lowest
+    /// address of the thread's stack: enough for the panic's text, which
+    /// takes under 3 KiB, and far too little to symbolize a backtrace,
+    /// which takes tens of KiB, whatever the system and its page size.
+    const PANIC_ROOM: usize = 8 * 1024;
+
     #[test]
     fn an_overflow_while_a_panic_prints_writes_nothing_more() {
         let out = child_with_backtraces(
@@ -1049,17 +1102,31 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_overflows_printing_a_backtrace() {
         only_in_child(|| {
-            // Too little stack to symbolize a backtrace.
+            // A stack of known size, above the system's least on every
+            // target.
             let thread = std::thread::Builder::new()
-                .stack_size(48 * 1024)
+                .stack_size(256 * 1024)
                 .spawn(|| {
                     run_entry(Box::new([]), || {
-                        panic_without_location(format_args!("first"))
+                        let (low, _) = stack_of_this_thread().unwrap();
+                        descend_to(low + PANIC_ROOM, || {
+                            panic_without_location(format_args!("first"))
+                        })
                     })
                 })
                 .unwrap();
             let _ = thread.join();
         });
+    }
+
+    /// Recurses until the stack reaches below `bottom`, then calls `then`.
+    fn descend_to(bottom: usize, then: fn() -> !) -> ! {
+        let frame = black_box([0u8; 256]);
+        if (frame.as_ptr() as usize) < bottom {
+            then()
+        }
+        let deeper: fn(usize, fn() -> !) -> ! = black_box(descend_to);
+        deeper(bottom, then)
     }
 
     /// A `/proc/self/maps` with the main thread's stack, a line that is not
@@ -1444,19 +1511,16 @@ not a mapping
     /// it, to be set again.
     fn disable_signal_stack() -> libc::stack_t {
         let had = current_signal_stack();
-        set_signal_stack(&libc::stack_t {
-            ss_sp: ptr::null_mut(),
-            ss_flags: libc::SS_DISABLE,
-            ss_size: 0,
-        });
+        set_signal_stack(&NO_SIGNAL_STACK);
         had
     }
 
-    /// Whether the page at `address` is mapped.
+    /// Whether the page at `address` is mapped: `msync` fails with
+    /// `ENOMEM` on a page that is not, on Linux and macOS alike, where
+    /// `mincore` succeeds on one on macOS.
     fn is_mapped(address: *mut c_void) -> bool {
-        let mut resident = [0; 1];
-        // SAFETY: `resident` holds the one page asked about.
-        unsafe { libc::mincore(address, page_size(), resident.as_mut_ptr().cast()) == 0 }
+        // SAFETY: `msync` of a page that may not be mapped only reports it.
+        unsafe { libc::msync(address, page_size(), libc::MS_ASYNC) == 0 }
     }
 
     #[test]
@@ -1494,6 +1558,7 @@ not a mapping
                 let given = current_signal_stack();
                 assert_eq!(given.ss_flags, 0);
                 assert_eq!(given.ss_sp, stack.signal_stack().ss_sp);
+                assert!(is_mapped(given.ss_sp));
                 drop(stack);
                 assert_ne!(current_signal_stack().ss_flags & libc::SS_DISABLE, 0);
                 assert!(!is_mapped(given.ss_sp));
@@ -1502,6 +1567,7 @@ not a mapping
                 // A stack the thread does not use leaves the one it does.
                 let stack = AltStack::map(HANDLER_STACK).unwrap();
                 let unused = stack.signal_stack().ss_sp;
+                assert!(is_mapped(unused));
                 drop(stack);
                 assert_eq!(current_signal_stack().ss_sp, had.ss_sp);
                 assert_eq!(current_signal_stack().ss_flags, had.ss_flags);
@@ -1510,6 +1576,12 @@ not a mapping
             .join()
             .unwrap();
         });
+    }
+
+    #[test]
+    fn turning_the_alternate_stack_off_passes_a_size_macos_takes() {
+        assert_eq!(NO_SIGNAL_STACK.ss_flags, libc::SS_DISABLE);
+        const { assert!(NO_SIGNAL_STACK.ss_size >= libc::MINSIGSTKSZ) };
     }
 
     #[test]
