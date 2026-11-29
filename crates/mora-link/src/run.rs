@@ -9,10 +9,19 @@ use crate::command::{self, LinkJob};
 use crate::error::LinkError;
 use crate::toolchain::{Host, MacosSdk, Toolchain};
 
+/// The environment variables a linker would take part of its work from:
+/// `lld-link` reads options from `LINK` and `_LINK_`, and library folders
+/// from `LIB` (which `-lldmingw` already ignores), and `ld.lld` and
+/// `lld-link` write an archive of the link's inputs to the path in
+/// `LLD_REPRODUCE` (§14.14). The linker runs without them.
+const LINKER_VARIABLES: [&str; 4] = ["LINK", "_LINK_", "LIB", "LLD_REPRODUCE"];
+
 /// Links `job` with `toolchain`: reads the facts of this machine (the macOS
 /// SDK, from `xcrun`, for a macOS target), checks that the linker and every
 /// file its line names exist, and runs it with each argument passed whole,
-/// through no shell and no response file.
+/// through no shell and no response file, and without the environment
+/// variables it would read options, library folders or an archive path
+/// from (`LINK`, `_LINK_`, `LIB`, `LLD_REPRODUCE`).
 ///
 /// # Errors
 ///
@@ -38,7 +47,11 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
             LinkError::FileMissing(missing.clone())
         });
     }
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    for name in LINKER_VARIABLES {
+        command.env_remove(name);
+    }
+    let output = command
         .args(&plan.command.args)
         .stdin(Stdio::null())
         .output()

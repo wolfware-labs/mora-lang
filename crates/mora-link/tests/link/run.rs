@@ -290,6 +290,74 @@ fn a_failing_linker_is_reported_with_its_errors() {
     assert!(err.to_string().ends_with(":\nundefined symbol: x"), "{err}");
 }
 
+/// Set in the child process of `the_linker_reads_no_options_from_the_environment`.
+#[cfg(unix)]
+const ENV_CHILD: &str = "MORA_LINK_ENV_CHILD";
+
+/// The variables `lld-link` reads options (`LINK`, `_LINK_`) or library
+/// folders (`LIB`) from, and the one both linkers write a reproduction
+/// archive to (`LLD_REPRODUCE`), each set to what would change the link.
+#[cfg(unix)]
+const LINKER_VARIABLES: [(&str, &str); 4] = [
+    ("LINK", "-verbose"),
+    ("_LINK_", "-verbose"),
+    ("LIB", "/elsewhere"),
+    ("LLD_REPRODUCE", "/tmp/repro.tar"),
+];
+
+/// The linker runs without the variables it would read options, folders or
+/// an archive to write from, even when the build has them.
+#[cfg(unix)]
+#[test]
+fn the_linker_reads_no_options_from_the_environment() {
+    let mut command = mora_test_support::child_test("run::linker_env_in_child", ENV_CHILD);
+    command.envs(LINKER_VARIABLES);
+    let child = command.output().unwrap();
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs in a child process"]
+fn linker_env_in_child() {
+    mora_test_support::only_in_child(ENV_CHILD, || {
+        for (name, value) in LINKER_VARIABLES {
+            assert_eq!(std::env::var(name).as_deref(), Ok(value), "{name}");
+        }
+        let dir = fake::scratch("linker-env");
+        let target = Target::builtin("x86_64-linux").unwrap();
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (objects, output) = project(&dir, &target);
+        let job = job(&target, &objects, &output);
+        let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
+        fake::touch_inputs(&line, &lib);
+        let seen = dir.join("env");
+        let names: Vec<String> = LINKER_VARIABLES
+            .iter()
+            .map(|(name, _)| format!("{name}=${{{name}-unset}}"))
+            .collect();
+        fake::script(
+            &line.program,
+            &format!(
+                "printf '%s\\n' {} > '{}'\n",
+                names.join(" "),
+                seen.display()
+            ),
+        );
+        link(&Toolchain::at(&lib), &job).unwrap();
+        let expected: Vec<String> = LINKER_VARIABLES
+            .iter()
+            .map(|(name, _)| format!("{name}=unset"))
+            .collect();
+        assert_eq!(recorded(&seen), expected);
+    });
+}
+
 /// Set in the child process of `the_linker_comes_from_the_toolchain`, which
 /// runs in the project folder.
 #[cfg(any(target_os = "linux", windows))]
