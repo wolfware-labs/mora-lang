@@ -28,7 +28,7 @@ use mora_diag::registry;
 
 use crate::paths::root;
 
-const USAGE: &str = "usage: cargo xtask <layers | error-codes | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [target...] | sysroot | bench-compare [--base <rev>] [--threshold <percent>]>";
+const USAGE: &str = "usage: cargo xtask <layers | error-codes | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
 
 /// What a command ends with: its exit code, or the reason it could not run,
 /// which `main` prints after the command's name.

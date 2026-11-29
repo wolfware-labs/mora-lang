@@ -66,6 +66,18 @@ impl Drop for Scratch {
     }
 }
 
+/// The folder `<CARGO_TARGET_TMPDIR>/mora-driver/<name>`, emptied, which
+/// stays after the test so that CI can read what it holds.
+#[cfg(target_os = "linux")]
+fn kept_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("mora-driver")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
 /// Builds `text` as the entry file of an app into `out_dir` for the host in
@@ -142,14 +154,16 @@ fn a_missing_toolchain_is_a_link_error() {
 /// The executable is a static position-independent ELF file with no
 /// interpreter and no shared library, a stack that is not executable,
 /// relocations made read-only and bound at start, and an index of its
-/// unwind tables for backtraces (§14.14).
+/// unwind tables for backtraces (§14.14). The executable stays in
+/// `<CARGO_TARGET_TMPDIR>/mora-driver/static-pie/`, where CI also shows
+/// what `file` makes of it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_linux_executable_is_static_pie_and_hardened() {
     use object::elf;
     use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader};
 
-    let dir = Scratch::new("elf");
+    let dir = kept_dir("static-pie");
     let executable = build(HELLO, Profile::Release, &dir).unwrap();
     let data = fs::read(&executable).unwrap();
     let file = ElfFile64::<object::Endianness>::parse(&*data).unwrap();
