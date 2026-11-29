@@ -157,6 +157,8 @@ fn wait_within(process: &mut Child, limit: Duration) -> Option<ExitStatus> {
         }
         thread::sleep(Duration::from_millis(5));
     }
+    // A child that ended after the last `try_wait` is not reaped yet, and
+    // `kill` returns `Ok` for it as for one still running.
     process.kill().unwrap();
     process.wait().unwrap();
     None
