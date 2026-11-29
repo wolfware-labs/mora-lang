@@ -140,8 +140,9 @@ fn a_missing_toolchain_is_a_link_error() {
 }
 
 /// The executable is a static position-independent ELF file with no
-/// interpreter and no shared library, a stack that is not executable, and
-/// relocations made read-only and bound at start (§14.14).
+/// interpreter and no shared library, a stack that is not executable,
+/// relocations made read-only and bound at start, and an index of its
+/// unwind tables for backtraces (§14.14).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_linux_executable_is_static_pie_and_hardened() {
@@ -164,6 +165,11 @@ fn a_linux_executable_is_static_pie_and_hardened() {
         "an executable stack"
     );
     assert_eq!(of_type(elf::PT_GNU_RELRO).count(), 1, "no RELRO");
+    assert_eq!(
+        of_type(elf::PT_GNU_EH_FRAME).count(),
+        1,
+        "no unwind table index, so a backtrace finds no frames"
+    );
     let dynamic = headers
         .iter()
         .find_map(|h| h.dynamic(endian, &*data).unwrap())

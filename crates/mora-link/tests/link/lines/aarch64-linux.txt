@@ -11,6 +11,7 @@ relro
 -z
 now
 --icf=all
+--eh-frame-hdr
 -o
 <project>/main
 <lib>/sysroot/aarch64-linux/rcrt1.o

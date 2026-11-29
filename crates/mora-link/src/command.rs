@@ -188,9 +188,10 @@ fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> (Line, LinkE
 }
 
 /// The `ld.lld` options of a static position-independent executable with a
-/// non-executable stack, read-only relocations bound at start, and
-/// identical code folded.
-const ELF_OPTIONS: [&str; 12] = [
+/// non-executable stack, read-only relocations bound at start, identical
+/// code folded, and the `PT_GNU_EH_FRAME` index the unwinder looks up
+/// frames by, without which a backtrace finds none.
+const ELF_OPTIONS: [&str; 13] = [
     "-pie",
     "--no-dynamic-linker",
     "-z",
@@ -202,6 +203,7 @@ const ELF_OPTIONS: [&str; 12] = [
     "-z",
     "now",
     "--icf=all",
+    "--eh-frame-hdr",
     "-o",
 ];
 
