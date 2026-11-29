@@ -41,8 +41,8 @@ exclude_re = [
     # Binding every argument when a call has one candidate, or no
     # argument waiting for a target, finds the same parameters the
     # single-candidate path uses; the guard only skips that work.
-    '^crates/mora-hir/src/inference/check/call\.rs:191:56: replace && with \|\| in Check<.a>::call$',
-    '^crates/mora-hir/src/inference/check/call\.rs:191:52: replace > with >= in Check<.a>::call$',
+    '^crates/mora-hir/src/inference/check/call\.rs:204:56: replace && with \|\| in Check<.a>::call$',
+    '^crates/mora-hir/src/inference/check/call\.rs:204:52: replace > with >= in Check<.a>::call$',
     # The compiler has no backend yet: `&[]` and a leaked empty `Vec` are
     # the same empty slice.
     '^crates/mora-testkit/src/compiler\.rs:70:9: replace <impl Compiler for Unbuilt>::backends -> &\[Backend\] with Vec::leak\(Vec::new\(\)\)$',
