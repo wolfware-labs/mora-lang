@@ -10,3 +10,14 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+mora-target.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+object = { workspace = true, features = ["write"] }
+
+[[bench]]
+name = "link"
+harness = false

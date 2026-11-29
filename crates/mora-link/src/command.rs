@@ -1,0 +1,356 @@
+//! The linker's command line for each flavor (§14.14).
+//!
+//! Every path on a line is absolute, so none reads as an option (`-x`) or
+//! a response file (`@x`), and each is one argument. The start files, the
+//! runtime and the system libraries come from the toolchain by path, never
+//! from a search (`-l` searches only the macOS SDK).
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use mora_target::{LinkerFlavor, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target};
+
+use crate::error::LinkError;
+use crate::libs::{self, LIBS_FILE};
+use crate::toolchain::{Host, Toolchain};
+
+/// One executable to link.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkJob<'a> {
+    /// The target the objects were built for.
+    pub target: &'a Target,
+    /// The object files.
+    pub objects: &'a [PathBuf],
+    /// The executable to write.
+    pub output: &'a Path,
+    /// Which build of the runtime library to link.
+    pub build: RuntimeBuild,
+}
+
+/// A program and its arguments, each passed as one argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCommand {
+    /// The program.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<OsString>,
+}
+
+/// The command that links `job` with `toolchain` on `host`: the linker of
+/// the target's flavor and its line, with the description's own `args`
+/// first (§14.14). It reads the runtime's [`LIBS_FILE`] and nothing else
+/// from the disk.
+///
+/// # Errors
+///
+/// [`LinkError::Unsupported`] for the core runtime, `wasm-ld` or an `arch`
+/// the flavor has no name for; [`LinkError::FileMissing`],
+/// [`LinkError::LibsLine`] or [`LinkError::Io`] for the [`LIBS_FILE`];
+/// [`LinkError::ToolMissing`] for a macOS target on a host with no SDK;
+/// [`LinkError::AmbiguousPath`] for a path `lld-link` would read as an
+/// option.
+pub fn command(
+    toolchain: &Toolchain,
+    job: &LinkJob<'_>,
+    host: &Host,
+) -> Result<LinkCommand, LinkError> {
+    plan(toolchain, job, host).map(|plan| plan.command)
+}
+
+/// A command, the files it reads, and the error to report when its program
+/// is missing.
+pub(crate) struct Plan {
+    /// The command.
+    pub command: LinkCommand,
+    /// The files its arguments name that the linker reads.
+    pub inputs: Vec<PathBuf>,
+    /// What to report when the program does not exist.
+    pub missing_tool: LinkError,
+}
+
+/// The [`Plan`] that links `job`; [`command`] gives its errors.
+pub(crate) fn plan(
+    toolchain: &Toolchain,
+    job: &LinkJob<'_>,
+    host: &Host,
+) -> Result<Plan, LinkError> {
+    let target = job.target;
+    if target.runtime == Runtime::Core {
+        return Err(LinkError::Unsupported(format!(
+            "linking target `{}` with the core runtime",
+            target.name
+        )));
+    }
+    let lib = absolute(&toolchain.lib)?;
+    let rt = lib.join("rt").join(&target.name);
+    let libs_path = rt.join(LIBS_FILE);
+    let libs_text = read_libs(&libs_path)?;
+    let parts = Parts {
+        sysroot: lib.join("sysroot").join(&target.name),
+        objects: job
+            .objects
+            .iter()
+            .map(|object| absolute(object))
+            .collect::<Result<_, _>>()?,
+        runtime: rt.join(target.runtime.library(job.build)),
+        libs: libs::recorded_libs(&libs_path, &libs_text)?,
+        output: absolute(job.output)?,
+    };
+    match target.linker.flavor {
+        LinkerFlavor::LdLld => Ok(elf(&lib, target, host, &parts)),
+        LinkerFlavor::LldLink => coff(&lib, target, host, &parts),
+        LinkerFlavor::Ld64 => macho(toolchain, target, host, &parts),
+        LinkerFlavor::WasmLd => Err(LinkError::Unsupported("linking with wasm-ld".to_owned())),
+    }
+}
+
+/// The absolute paths of a job's files.
+struct Parts<'a> {
+    /// `lib/sysroot/<target>/`, the start files and system libraries.
+    sysroot: PathBuf,
+    /// The object files.
+    objects: Vec<PathBuf>,
+    /// The runtime library.
+    runtime: PathBuf,
+    /// The names of the recorded system libraries.
+    libs: Vec<&'a str>,
+    /// The executable.
+    output: PathBuf,
+}
+
+impl Parts<'_> {
+    /// The file of the recorded system library `name` in the sysroot folder.
+    fn system_lib(&self, name: &str) -> PathBuf {
+        self.sysroot.join(format!("lib{name}.a"))
+    }
+}
+
+/// A line being built, with the input files it names.
+struct Line {
+    program: PathBuf,
+    args: Vec<OsString>,
+    inputs: Vec<PathBuf>,
+}
+
+impl Line {
+    fn new(program: PathBuf) -> Line {
+        Line {
+            program,
+            args: Vec::new(),
+            inputs: Vec::new(),
+        }
+    }
+
+    fn arg(&mut self, arg: impl Into<OsString>) {
+        self.args.push(arg.into());
+    }
+
+    fn args<A: Into<OsString>>(&mut self, args: impl IntoIterator<Item = A>) {
+        self.args.extend(args.into_iter().map(Into::into));
+    }
+
+    /// Passes `path`, a file the linker reads.
+    fn input(&mut self, path: PathBuf) {
+        self.args.push(path.clone().into_os_string());
+        self.inputs.push(path);
+    }
+
+    fn inputs(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            self.input(path);
+        }
+    }
+
+    fn plan(self, missing_tool: LinkError) -> Plan {
+        Plan {
+            command: LinkCommand {
+                program: self.program,
+                args: self.args,
+            },
+            inputs: self.inputs,
+            missing_tool,
+        }
+    }
+}
+
+/// The line that runs the toolchain's linker `tool` on `host` with the
+/// target's own arguments, and the error for a toolchain without it.
+fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> (Line, LinkError) {
+    let suffix = if host.windows { ".exe" } else { "" };
+    let program = lib.join("ld/bin").join(format!("{tool}{suffix}"));
+    let missing = LinkError::no_linker(lib, tool, program.clone());
+    let mut line = Line::new(program);
+    line.args(&target.linker.args);
+    (line, missing)
+}
+
+/// The `ld.lld` options of a static position-independent executable with a
+/// non-executable stack, read-only relocations bound at start, and
+/// identical code folded.
+const ELF_OPTIONS: [&str; 12] = [
+    "-pie",
+    "--no-dynamic-linker",
+    "-z",
+    "text",
+    "-z",
+    "noexecstack",
+    "-z",
+    "relro",
+    "-z",
+    "now",
+    "--icf=all",
+    "-o",
+];
+
+/// A static position-independent executable against musl (§14.14).
+fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Plan {
+    let sysroot = &parts.sysroot;
+    let (mut line, missing) = bundled(lib, "ld.lld", host, target);
+    line.args(ELF_OPTIONS);
+    line.arg(&parts.output);
+    line.inputs(["rcrt1.o", "crti.o", "crtbeginS.o"].map(|file| sysroot.join(file)));
+    line.inputs(parts.objects.iter().cloned());
+    line.input(parts.runtime.clone());
+    line.inputs(parts.libs.iter().map(|name| parts.system_lib(name)));
+    line.inputs(["crtendS.o", "crtn.o"].map(|file| sysroot.join(file)));
+    line.plan(missing)
+}
+
+/// The `lld-link` options after `-machine:`: unreferenced code removed and
+/// identical code folded, the image's security features, the symbols the
+/// MinGW-w64 runtime expects, and no library but those passed.
+const COFF_OPTIONS: [&str; 9] = [
+    "-opt:ref",
+    "-opt:icf",
+    "-dynamicbase",
+    "-nxcompat",
+    "-highentropyva",
+    "-auto-import",
+    "-runtime-pseudo-reloc",
+    "-alternatename:__image_base__=__ImageBase",
+    "-nodefaultlib",
+];
+
+/// The MinGW-w64 libraries after the recorded ones, by file so that
+/// `libunwind.a` is the static library and not the import library of a
+/// DLL; `{arch}` stands for the target's `arch`.
+const MINGW_LIBS: [&str; 10] = [
+    "libmingw32.a",
+    "libclang_rt.builtins-{arch}.a",
+    "libunwind.a",
+    "libmoldname.a",
+    "libmingwex.a",
+    "libmsvcrt.a",
+    "libadvapi32.a",
+    "libshell32.a",
+    "libuser32.a",
+    "libkernel32.a",
+];
+
+/// An executable that depends only on system DLLs, with MinGW-w64 start
+/// files and libraries (§14.14).
+fn coff(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Result<Plan, LinkError> {
+    let machine = match target.arch.as_str() {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        arch => return Err(unsupported_arch(arch, "lld-link")),
+    };
+    let sysroot = &parts.sysroot;
+    let (mut line, missing) = bundled(lib, "lld-link", host, target);
+    line.arg("-lldmingw");
+    let mut out = OsString::from("-out:");
+    out.push(&parts.output);
+    line.arg(out);
+    line.arg(format!("-machine:{machine}"));
+    line.args(COFF_OPTIONS);
+    line.inputs(["crt2.o", "crtbegin.o"].map(|file| sysroot.join(file)));
+    line.inputs(parts.objects.iter().cloned());
+    line.input(parts.runtime.clone());
+    line.inputs(parts.libs.iter().map(|name| parts.system_lib(name)));
+    // Twice, since the libraries refer to each other and are read in order.
+    for _ in 0..2 {
+        line.inputs(MINGW_LIBS.map(|file| sysroot.join(file.replace("{arch}", &target.arch))));
+    }
+    line.input(sysroot.join("crtend.o"));
+    if !host.windows {
+        let mut paths = std::iter::once(&parts.output).chain(&line.inputs);
+        if let Some(path) = paths.find(|path| reads_as_option(path)) {
+            return Err(LinkError::AmbiguousPath(path.clone()));
+        }
+    }
+    Ok(line.plan(missing))
+}
+
+/// Whether `lld-link` on a host other than Windows reads `path` as an
+/// option: its first component after the root holds a `:`, as in
+/// `/out:x/main.o`.
+fn reads_as_option(path: &Path) -> bool {
+    path.components()
+        .find_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .is_some_and(|name| name.to_string_lossy().contains(':'))
+}
+
+/// An executable that depends only on `libSystem`, linked by the system
+/// linker through `xcrun` against the SDK the host reports (§14.14).
+fn macho(
+    toolchain: &Toolchain,
+    target: &Target,
+    host: &Host,
+    parts: &Parts<'_>,
+) -> Result<Plan, LinkError> {
+    let arch = match target.arch.as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        arch => return Err(unsupported_arch(arch, "ld64")),
+    };
+    let Some(sdk) = &host.sdk else {
+        return Err(LinkError::no_developer_tools(&toolchain.xcrun));
+    };
+    let mut line = Line::new(toolchain.xcrun.clone());
+    line.arg("ld");
+    line.args(&target.linker.args);
+    line.args([
+        "-arch",
+        arch,
+        "-platform_version",
+        "macos",
+        MACOS_DEPLOYMENT_TARGET,
+    ]);
+    line.arg(&sdk.version);
+    line.arg("-syslibroot");
+    line.arg(&sdk.path);
+    line.arg("-o");
+    line.arg(&parts.output);
+    line.inputs(parts.objects.iter().cloned());
+    line.input(parts.runtime.clone());
+    line.args(parts.libs.iter().map(|name| format!("-l{name}")));
+    line.arg("-lSystem");
+    Ok(line.plan(LinkError::no_developer_tools(&toolchain.xcrun)))
+}
+
+fn unsupported_arch(arch: &str, linker: &str) -> LinkError {
+    LinkError::Unsupported(format!("linking for `arch` `{arch}` with {linker}"))
+}
+
+/// `path` made absolute against the working folder.
+fn absolute(path: &Path) -> Result<PathBuf, LinkError> {
+    std::path::absolute(path).map_err(|source| LinkError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// The text of the [`LIBS_FILE`] at `path`.
+fn read_libs(path: &Path) -> Result<String, LinkError> {
+    std::fs::read_to_string(path).map_err(|source| match source.kind() {
+        io::ErrorKind::NotFound => LinkError::FileMissing(path.to_owned()),
+        _ => LinkError::Io {
+            path: path.to_owned(),
+            source,
+        },
+    })
+}

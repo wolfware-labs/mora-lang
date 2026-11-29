@@ -1,0 +1,519 @@
+//! `command`: the line of each flavor, paths taken from a project, the
+//! recorded libraries, and what is refused.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use mora_link::{Host, LinkCommand, LinkError, LinkJob, MacosSdk, Toolchain, command};
+use mora_target::{LinkerFlavor, ObjectFormat, Runtime, RuntimeBuild, Target};
+
+use crate::fake::{self, HOSTED, PROJECT, Scratch};
+
+/// The SDK a macOS host reports in these tests.
+fn sdk() -> MacosSdk {
+    MacosSdk {
+        path: PathBuf::from("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"),
+        version: "15.2".to_owned(),
+    }
+}
+
+/// The host each target links on natively.
+fn native_host(target: &Target) -> Host {
+    match target.object_format {
+        ObjectFormat::Macho => Host {
+            sdk: Some(sdk()),
+            windows: false,
+        },
+        ObjectFormat::Coff => Host {
+            sdk: None,
+            windows: true,
+        },
+        ObjectFormat::Elf | ObjectFormat::Wasm => Host::default(),
+    }
+}
+
+/// The command linking `objects` into `output` for `target`.
+fn line(
+    lib: &Path,
+    target: &Target,
+    objects: &[PathBuf],
+    output: &Path,
+    build: RuntimeBuild,
+    host: &Host,
+) -> Result<LinkCommand, LinkError> {
+    let job = LinkJob {
+        target,
+        objects,
+        output,
+        build,
+    };
+    command(&Toolchain::at(lib), &job, host)
+}
+
+/// The objects and the output of a project in `<dir>/<PROJECT>`.
+fn project(dir: &Path, target: &Target) -> (PathBuf, Vec<PathBuf>, PathBuf) {
+    let project = dir.join(PROJECT);
+    let objects = vec![project.join("main.o"), project.join("util.o")];
+    let output = project.join(fake::executable(target));
+    (project, objects, output)
+}
+
+fn builtin(name: &str) -> Target {
+    Target::builtin(name).unwrap()
+}
+
+#[test]
+fn each_hosted_target_links_with_its_flavor_line() {
+    let dir = Scratch::new("lines");
+    let targets = HOSTED.map(builtin);
+    let lib = fake::toolchain(&dir, &targets.each_ref());
+    let mut failures = Vec::new();
+    for target in &targets {
+        let (project, objects, output) = project(&dir, target);
+        let host = native_host(target);
+        let command = line(
+            &lib,
+            target,
+            &objects,
+            &output,
+            RuntimeBuild::Release,
+            &host,
+        )
+        .unwrap();
+        let rendered = fake::render(&command, &lib, &project);
+        failures.extend(fake::check_golden(&target.name, &rendered));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn the_debug_build_links_the_debug_runtime() {
+    let dir = Scratch::new("debug-runtime");
+    for name in HOSTED {
+        let target = builtin(name);
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (_, objects, output) = project(&dir, &target);
+        let host = native_host(&target);
+        let command = line(&lib, &target, &objects, &output, RuntimeBuild::Debug, &host).unwrap();
+        let rt = lib.join("rt").join(name);
+        assert!(
+            command
+                .args
+                .contains(&rt.join("libmora_rt_debug.a").into_os_string()),
+            "{name}: {command:?}"
+        );
+        assert!(
+            !command
+                .args
+                .contains(&rt.join("libmora_rt.a").into_os_string()),
+            "{name}: {command:?}"
+        );
+    }
+}
+
+#[test]
+fn the_linker_program_has_the_host_suffix() {
+    let dir = Scratch::new("host-suffix");
+    let linux = builtin("x86_64-linux");
+    let windows = builtin("x86_64-windows");
+    let lib = fake::toolchain(&dir, &[&linux, &windows]);
+    let bin = lib.join("ld/bin");
+    let unix_host = Host::default();
+    let windows_host = Host {
+        sdk: None,
+        windows: true,
+    };
+    for (target, host, program) in [
+        (&linux, &unix_host, "ld.lld"),
+        (&linux, &windows_host, "ld.lld.exe"),
+        (&windows, &unix_host, "lld-link"),
+        (&windows, &windows_host, "lld-link.exe"),
+    ] {
+        let (_, objects, output) = project(&dir, target);
+        let command = line(&lib, target, &objects, &output, RuntimeBuild::Release, host).unwrap();
+        assert_eq!(command.program, bin.join(program), "{}", target.name);
+    }
+}
+
+#[test]
+fn a_windows_target_links_from_another_host_with_the_same_arguments() {
+    let dir = Scratch::new("cross-windows");
+    let target = builtin("x86_64-windows");
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, objects, output) = project(&dir, &target);
+    let build = RuntimeBuild::Release;
+    let native = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        build,
+        &native_host(&target),
+    )
+    .unwrap();
+    let cross = line(&lib, &target, &objects, &output, build, &Host::default()).unwrap();
+    assert_eq!(cross.args, native.args);
+}
+
+/// The argument that names `output` on `target`'s line.
+fn output_arg(target: &Target, output: &Path) -> OsString {
+    match target.linker.flavor {
+        LinkerFlavor::LldLink => {
+            let mut arg = OsString::from("-out:");
+            arg.push(output);
+            arg
+        }
+        _ => output.as_os_str().to_owned(),
+    }
+}
+
+#[test]
+fn project_paths_are_whole_absolute_arguments() {
+    let dir = Scratch::new("project-paths");
+    let targets = HOSTED.map(builtin);
+    let lib = fake::toolchain(&dir, &targets.each_ref());
+    for target in &targets {
+        let (_, objects, output) = project(&dir, target);
+        let host = native_host(target);
+        let command = line(
+            &lib,
+            target,
+            &objects,
+            &output,
+            RuntimeBuild::Release,
+            &host,
+        )
+        .unwrap();
+        for path in objects.iter().chain([&output]) {
+            assert!(path.is_absolute());
+            let arg = if *path == output {
+                output_arg(target, path)
+            } else {
+                path.as_os_str().to_owned()
+            };
+            let count = command.args.iter().filter(|a| **a == arg).count();
+            assert_eq!(count, 1, "{}: {path:?} in {command:?}", target.name);
+        }
+    }
+}
+
+#[test]
+fn relative_paths_become_absolute() {
+    let dir = Scratch::new("relative-paths");
+    let cwd = std::env::current_dir().unwrap();
+    for name in HOSTED {
+        let target = builtin(name);
+        let lib = fake::toolchain(&dir, &[&target]);
+        let objects = [Path::new(PROJECT).join("main.o")];
+        let output = Path::new(PROJECT).join(fake::executable(&target));
+        let host = native_host(&target);
+        let command = line(
+            &lib,
+            &target,
+            &objects,
+            &output,
+            RuntimeBuild::Release,
+            &host,
+        )
+        .unwrap();
+        assert!(
+            command
+                .args
+                .contains(&cwd.join(&objects[0]).into_os_string()),
+            "{name}: {command:?}"
+        );
+        assert!(
+            command
+                .args
+                .contains(&output_arg(&target, &cwd.join(&output))),
+            "{name}: {command:?}"
+        );
+    }
+}
+
+#[test]
+fn a_relative_toolchain_becomes_absolute() {
+    let target = builtin("x86_64-linux");
+    let dir = Scratch::new("relative-toolchain");
+    let (_, objects, output) = project(&dir, &target);
+    let relative = Path::new("no-such-toolchain");
+    let err = line(
+        relative,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    let expected = std::env::current_dir()
+        .unwrap()
+        .join(relative)
+        .join("rt/x86_64-linux")
+        .join(mora_link::LIBS_FILE);
+    assert!(
+        matches!(&err, LinkError::FileMissing(path) if *path == expected),
+        "{err:?}"
+    );
+}
+
+/// The arguments of `target`'s line that name a file under
+/// `lib/sysroot/<target>/`, by file name.
+fn sysroot_files(command: &LinkCommand, lib: &Path, target: &Target) -> Vec<String> {
+    let sysroot = lib.join("sysroot").join(&target.name);
+    command
+        .args
+        .iter()
+        .filter_map(|arg| Path::new(arg).strip_prefix(&sysroot).ok())
+        .map(|file| file.to_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_recorded_libraries_follow_the_runtime() {
+    let dir = Scratch::new("recorded-libs");
+    let linux = builtin("x86_64-linux");
+    let lib = fake::toolchain(&dir, &[&linux]);
+    let (_, objects, output) = project(&dir, &linux);
+    let host = Host::default();
+    let musl = line(
+        &lib,
+        &linux,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &host,
+    )
+    .unwrap();
+    assert_eq!(
+        sysroot_files(&musl, &lib, &linux),
+        [
+            "rcrt1.o",
+            "crti.o",
+            "crtbeginS.o",
+            "libunwind.a",
+            "libc.a",
+            "crtendS.o",
+            "crtn.o"
+        ]
+    );
+    // Libraries on one line, and a CRLF line end, read the same.
+    fake::write_libs(&lib, &linux, "-lunwind  -lc\r\n");
+    let one_line = line(
+        &lib,
+        &linux,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &host,
+    )
+    .unwrap();
+    assert_eq!(one_line, musl);
+    // An empty file records no library.
+    fake::write_libs(&lib, &linux, "");
+    let none = line(
+        &lib,
+        &linux,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &host,
+    )
+    .unwrap();
+    assert_eq!(
+        sysroot_files(&none, &lib, &linux),
+        ["rcrt1.o", "crti.o", "crtbeginS.o", "crtendS.o", "crtn.o"]
+    );
+}
+
+#[test]
+fn a_libs_file_with_anything_but_libraries_is_refused() {
+    let dir = Scratch::new("bad-libs");
+    for name in ["x86_64-linux", "aarch64-macos"] {
+        let target = builtin(name);
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (_, objects, output) = project(&dir, &target);
+        let host = native_host(&target);
+        for bad in [
+            "-static",
+            "-L/usr/lib",
+            "/usr/lib/libc.a",
+            "c",
+            "-l",
+            "-l../x",
+            "-lsub/x",
+            "-lsub\\x",
+            "-lc -static",
+        ] {
+            let path = fake::write_libs(&lib, &target, &format!("-lunwind\n{bad}\n-lc\n"));
+            let err = line(
+                &lib,
+                &target,
+                &objects,
+                &output,
+                RuntimeBuild::Release,
+                &host,
+            )
+            .unwrap_err();
+            let LinkError::LibsLine { path: at, line } = &err else {
+                panic!("{name} `{bad}`: {err:?}");
+            };
+            assert_eq!((at, line.as_str()), (&path, bad), "{name}");
+            let message = err.to_string();
+            assert!(
+                message.contains(bad) && message.contains("-l<name>"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_libs_file_is_a_missing_input() {
+    let dir = Scratch::new("no-libs");
+    let target = builtin("x86_64-linux");
+    let lib = dir.join("lib");
+    let (_, objects, output) = project(&dir, &target);
+    let err = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    let expected = lib.join("rt/x86_64-linux").join(mora_link::LIBS_FILE);
+    assert!(
+        matches!(&err, LinkError::FileMissing(path) if *path == expected),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn the_core_runtime_is_refused() {
+    let dir = Scratch::new("core");
+    let mut target = builtin("x86_64-linux");
+    target.runtime = Runtime::Core;
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, objects, output) = project(&dir, &target);
+    let err = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, LinkError::Unsupported(_)), "{err:?}");
+    assert!(err.to_string().contains("core runtime"), "{err}");
+}
+
+#[test]
+fn wasm_ld_is_refused() {
+    let dir = Scratch::new("wasm");
+    let mut target = builtin("x86_64-linux");
+    target.object_format = ObjectFormat::Wasm;
+    target.linker.flavor = LinkerFlavor::WasmLd;
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, objects, output) = project(&dir, &target);
+    let err = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, LinkError::Unsupported(_)), "{err:?}");
+    assert!(err.to_string().contains("wasm-ld"), "{err}");
+}
+
+#[test]
+fn an_arch_without_a_machine_name_is_refused() {
+    let dir = Scratch::new("arch");
+    for name in ["x86_64-windows", "aarch64-macos"] {
+        let mut target = builtin(name);
+        target.arch = "riscv64".to_owned();
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (_, objects, output) = project(&dir, &target);
+        let host = native_host(&target);
+        let err = line(
+            &lib,
+            &target,
+            &objects,
+            &output,
+            RuntimeBuild::Release,
+            &host,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LinkError::Unsupported(_)), "{name}: {err:?}");
+        assert!(err.to_string().contains("riscv64"), "{err}");
+    }
+}
+
+#[test]
+fn a_macos_target_needs_the_sdk() {
+    let dir = Scratch::new("no-sdk");
+    let target = builtin("aarch64-macos");
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, objects, output) = project(&dir, &target);
+    let err = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, LinkError::ToolMissing { .. }), "{err:?}");
+    assert!(err.to_string().contains("xcode-select --install"), "{err}");
+}
+
+/// On a host other than Windows, lld-link reads an argument such as
+/// `/out:x/main.o` as the option `/out:`.
+#[cfg(unix)]
+#[test]
+fn lld_link_refuses_a_path_that_reads_as_an_option() {
+    let dir = Scratch::new("ambiguous");
+    let windows = builtin("x86_64-windows");
+    let linux = builtin("x86_64-linux");
+    let lib = fake::toolchain(&dir, &[&windows, &linux]);
+    let ambiguous = PathBuf::from("/out:x/main.o");
+    let objects = [dir.join("main.o"), ambiguous.clone()];
+    let output = dir.join("main.exe");
+    let build = RuntimeBuild::Release;
+    let err = line(&lib, &windows, &objects, &output, build, &Host::default()).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::AmbiguousPath(path) if *path == ambiguous),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("/out:x/main.o"), "{err}");
+    // The output, written `-out:<path>`, is checked too.
+    let err = line(
+        &lib,
+        &windows,
+        &objects[..1],
+        &ambiguous,
+        build,
+        &Host::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, LinkError::AmbiguousPath(path) if *path == ambiguous),
+        "{err:?}"
+    );
+    // Only the first component counts: `:` deeper down is a plain name.
+    let deep = [dir.join("a:b/main.o")];
+    line(&lib, &windows, &deep, &output, build, &Host::default()).unwrap();
+    // On Windows, and for ld.lld, the path is a file.
+    let windows_host = Host {
+        sdk: None,
+        windows: true,
+    };
+    line(&lib, &windows, &objects, &output, build, &windows_host).unwrap();
+    line(&lib, &linux, &objects, &output, build, &Host::default()).unwrap();
+}
