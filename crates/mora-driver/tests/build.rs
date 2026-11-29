@@ -121,6 +121,60 @@ fn a_missing_toolchain_is_a_link_error() {
     assert!(matches!(error, Some(BuildError::Link(_))), "{error:?}");
 }
 
+/// Builds the app `name` of `HELLO` into `out_dir` with a toolchain that
+/// does not exist.
+fn build_named(name: &str, out_dir: &Path) -> Result<PathBuf, BuildError> {
+    let target = Target::host().unwrap();
+    let toolchain = Toolchain::at(out_dir.join("missing"));
+    mora_driver::on_compiler_stack(|| {
+        let db = TestDb::new();
+        let file = db.file("src/Program.mr", HELLO);
+        let project = mora_span::Project::new(
+            &db,
+            name.to_owned(),
+            vec![file],
+            "UsersApi".to_owned(),
+            mora_span::ProjectKind::App,
+            "src/Program.mr".to_owned(),
+            Vec::new(),
+        );
+        mora_driver::build(&db, project, &target, Profile::Debug, &toolchain, out_dir)
+    })
+    .unwrap()
+}
+
+/// The project's name becomes the names of the files the build writes, so
+/// a name that is not lowercase letters, digits and `-` (§17.2), such as one
+/// that would reach out of the output folder, is refused before anything
+/// is written.
+#[test]
+fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
+    let dir = scratch("bad-name");
+    let out_dir = dir.join("out");
+    fs::create_dir(&out_dir).unwrap();
+    let absolute = dir.join("abs").display().to_string();
+    for name in ["../x", absolute.as_str(), "a/b", "a\\b", "..", "", "Users"] {
+        let error = build_named(name, &out_dir).err();
+        assert!(
+            matches!(&error, Some(BuildError::ProjectName(refused)) if refused == name),
+            "{name}: {error:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
+}
+
+#[test]
+fn an_object_file_that_cannot_be_written_is_reported() {
+    let dir = scratch("no-out-dir");
+    let out_dir = dir.join("missing");
+    let error = build_named("users-api", &out_dir).err();
+    assert!(
+        matches!(&error, Some(BuildError::Write { path, .. }) if *path == out_dir.join("users-api.o")),
+        "{error:?}"
+    );
+}
+
 /// The executable is a static position-independent ELF file with no
 /// interpreter and no shared library, a stack that is not executable,
 /// relocations made read-only and bound at start, and an index of its

@@ -91,8 +91,11 @@ pub fn object(
 ///
 /// # Errors
 ///
-/// As [`object`]; [`BuildError::Write`] when the object file cannot be
-/// written; [`BuildError::Link`] when the link fails.
+/// [`BuildError::ProjectName`], before anything else, when the project's
+/// name is not lowercase ASCII letters, digits and `-` (§17.2), so that the
+/// files the build writes stay in `out_dir`; as [`object`];
+/// [`BuildError::Write`] when the object file cannot be written;
+/// [`BuildError::Link`] when the link fails.
 pub fn build(
     db: &dyn Db,
     project: Project,
@@ -101,18 +104,17 @@ pub fn build(
     toolchain: &Toolchain,
     out_dir: &Path,
 ) -> Result<PathBuf, BuildError> {
-    let bytes = object(db, project, target, profile)?;
     let name = project.name(db);
+    if !is_project_name(name) {
+        return Err(BuildError::ProjectName(name.clone()));
+    }
+    let bytes = object(db, project, target, profile)?;
     let object = out_dir.join(format!("{name}.o"));
     std::fs::write(&object, bytes).map_err(|source| BuildError::Write {
         path: object.clone(),
         source,
     })?;
-    let suffix = match target.object_format {
-        ObjectFormat::Coff => ".exe",
-        ObjectFormat::Elf | ObjectFormat::Macho | ObjectFormat::Wasm => "",
-    };
-    let executable = out_dir.join(format!("{name}{suffix}"));
+    let executable = out_dir.join(executable_name(name, target.object_format));
     let job = LinkJob {
         target,
         objects: &[object],
@@ -121,6 +123,26 @@ pub fn build(
     };
     mora_link::link(toolchain, &job).map_err(BuildError::Link)?;
     Ok(executable)
+}
+
+/// Whether `name` is a project name of the manifest (§17.2): lowercase
+/// ASCII letters, digits and `-`, never empty. Such a name is one plain
+/// file name, which no path separator, `.` or `..` can turn into a path out
+/// of the folder it is joined to.
+fn is_project_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The file name of the executable of the project `name` in the object
+/// format `format`: `<name>`, with `.exe` for COFF (§14.14).
+fn executable_name(name: &str, format: ObjectFormat) -> String {
+    match format {
+        ObjectFormat::Coff => format!("{name}.exe"),
+        ObjectFormat::Elf | ObjectFormat::Macho | ObjectFormat::Wasm => name.to_owned(),
+    }
 }
 
 /// The build of the runtime a program built in `profile` links (§13.2).
@@ -159,6 +181,9 @@ pub enum BuildError {
     },
     /// The executable could not be linked.
     Link(LinkError),
+    /// The project's name, which names the files the build writes, is not
+    /// lowercase ASCII letters, digits and `-` (§17.2).
+    ProjectName(String),
 }
 
 impl BuildError {
@@ -303,6 +328,31 @@ mod tests {
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0156"]),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn a_coff_executable_ends_in_exe() {
+        assert_eq!(
+            executable_name("users-api", ObjectFormat::Coff),
+            "users-api.exe"
+        );
+        for format in [ObjectFormat::Elf, ObjectFormat::Macho, ObjectFormat::Wasm] {
+            assert_eq!(
+                executable_name("users-api", format),
+                "users-api",
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_name_is_lowercase_letters_digits_and_dashes() {
+        for name in ["users-api", "a", "2d", "a-1-b"] {
+            assert!(is_project_name(name), "{name}");
+        }
+        for name in ["", "Users", "a_b", "a.b", "a b", "a/b", "é"] {
+            assert!(!is_project_name(name), "{name}");
+        }
     }
 
     #[test]

@@ -288,6 +288,9 @@ fn from_driver(error: mora_driver::BuildError, checked: Checked) -> BuildError {
             BuildError::Internal(format!("{}: {source}", path.display()))
         }
         mora_driver::BuildError::Link(error) => BuildError::Internal(error.to_string()),
+        mora_driver::BuildError::ProjectName(name) => {
+            BuildError::Internal(format!("not a project name: {name:?}"))
+        }
     }
 }
 
@@ -464,6 +467,27 @@ mod tests {
     use crate::Compiler;
     use crate::compiler::PROFILES;
     use crate::harness::{HOOK_MARK, assert_gives_the_hook_back};
+
+    #[test]
+    fn a_build_that_fails_outside_the_program_is_internal() {
+        let internal = |error| {
+            let checked = FrontEnd::new().check("a.mr", "return 0;\n");
+            match from_driver(error, checked) {
+                BuildError::Internal(reason) => reason,
+                BuildError::Program(_) => panic!("not an internal error"),
+            }
+        };
+        let write = mora_driver::BuildError::Write {
+            path: "out/app.o".into(),
+            source: std::io::Error::other("disk full"),
+        };
+        assert_eq!(internal(write), "out/app.o: disk full");
+        let link =
+            mora_driver::BuildError::Link(mora_link::LinkError::FileMissing("out/app.o".into()));
+        assert_eq!(internal(link), "the linker input out/app.o does not exist");
+        let name = mora_driver::BuildError::ProjectName("../x".to_owned());
+        assert_eq!(internal(name), "not a project name: \"../x\"");
+    }
 
     #[test]
     fn a_runner_runs_only_the_profile_of_its_runtime() {
