@@ -11,6 +11,15 @@ pub(crate) fn write_stdout(bytes: &[u8]) {
     let _ = std::io::stdout().write_all(bytes);
 }
 
+/// Writes `bytes` and a newline to stdout under one lock, so that no other
+/// thread's output lands between them. Nothing is left to report a failed
+/// write to.
+pub(crate) fn write_stdout_line(bytes: &[u8]) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(bytes);
+    let _ = out.write_all(b"\n");
+}
+
 /// Writes the `len` UTF-8 bytes at `ptr` to stdout.
 ///
 /// # Safety
