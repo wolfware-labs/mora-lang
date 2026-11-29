@@ -51,20 +51,21 @@ impl Aot {
     }
 
     /// A new folder for the build of the case at `path` in `profile`:
-    /// `<dir>/<path>-<profile>`, `/` and `.mr` left out of the path, removed
-    /// with what the build left in it when the guard drops.
+    /// `<dir>/<path>-<profile>-<pid>`, `/` and `.mr` left out of the path,
+    /// removed with what the build left in it when the guard drops. The
+    /// process id keeps it apart from the folders of a suite running beside
+    /// this one and of a run killed before it cleaned up.
     ///
     /// # Panics
     ///
-    /// When the folder cannot be created, or something has its name, as a
-    /// build that stopped before it cleaned up leaves: a build never runs in
-    /// a folder it did not make.
+    /// When the folder cannot be created, or something has its name: a
+    /// build never runs in a folder it did not make.
     pub(crate) fn build_dir(&self, path: &str, profile: Profile) -> Scratch {
         let case = path
             .strip_suffix(".mr")
             .unwrap_or(path)
             .replace(['/', '\\'], "-");
-        Scratch::create(self.dir.join(format!("{case}-{}", profile_name(profile))))
+        Scratch::new(&self.dir, &format!("{case}-{}", profile_name(profile)))
     }
 }
 
@@ -84,8 +85,9 @@ mod tests {
         let release = aot.build_dir("tests/run/hello.mr", Profile::Release);
         let names = (debug.path().to_owned(), release.path().to_owned());
         drop((debug, release));
-        assert_eq!(names.0, dir.join("tests-run-hello-debug"));
-        assert_eq!(names.1, dir.join("tests-run-hello-release"));
+        let pid = std::process::id();
+        assert_eq!(names.0, dir.join(format!("tests-run-hello-debug-{pid}")));
+        assert_eq!(names.1, dir.join(format!("tests-run-hello-release-{pid}")));
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
     }
 }

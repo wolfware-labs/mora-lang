@@ -327,10 +327,30 @@ fn an_aot_build_that_runs_too_long_fails_its_case() {
     );
 }
 
+/// A run killed before it cleaned up leaves its build folder; a later run,
+/// or one beside it, builds in a folder of its own and leaves that one be.
 #[test]
-#[should_panic(expected = "a-debug")]
-fn an_aot_build_folder_that_exists_is_not_reused() {
+fn a_build_folder_left_by_another_run_is_not_in_the_way() {
+    let dir = run_dir("aot-left");
+    let left = [dir.join("a-debug"), dir.join("a-debug-1")];
+    for folder in &left {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("kept"), "x").unwrap();
+    }
+    let output = with_aot(&dir)
+        .run("a.mr", "return 4;\n", Backend::Aot, Profile::Debug)
+        .unwrap();
+    assert_eq!(output.exit, 4);
+    for folder in &left {
+        assert!(folder.join("kept").is_file(), "{}", folder.display());
+    }
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), left.len());
+}
+
+#[test]
+#[should_panic(expected = "a-debug-")]
+fn a_build_folder_of_this_run_that_exists_is_not_reused() {
     let dir = run_dir("aot-taken");
-    std::fs::create_dir(dir.join("a-debug")).unwrap();
+    std::fs::create_dir(dir.join(format!("a-debug-{}", std::process::id()))).unwrap();
     let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
 }
