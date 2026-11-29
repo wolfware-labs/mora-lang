@@ -86,6 +86,7 @@ pub(crate) fn plan(
             target.name
         )));
     }
+    let linker = linker(target)?;
     let lib = absolute(&toolchain.lib)?;
     let rt = lib.join("rt").join(&target.name);
     let libs_path = rt.join(LIBS_FILE);
@@ -101,15 +102,43 @@ pub(crate) fn plan(
         libs: libs::recorded_libs(&libs_path, &libs_text)?,
         output: absolute(job.output)?,
     };
-    let line = match target.linker.flavor {
-        LinkerFlavor::LdLld => elf(&lib, target, host, &parts),
-        LinkerFlavor::LldLink => coff(&lib, target, host, &parts)?,
-        LinkerFlavor::Ld64 => macho(toolchain, target, host, &parts)?,
-        LinkerFlavor::WasmLd => {
-            return Err(LinkError::Unsupported("linking with wasm-ld".to_owned()));
-        }
+    let line = match linker {
+        Linker::Elf => elf(&lib, target, host, &parts),
+        Linker::Coff { machine } => coff(&lib, target, machine, host, &parts)?,
+        Linker::Macho { arch } => macho(toolchain, target, arch, host, &parts)?,
     };
     Ok(line.plan(lib))
+}
+
+/// A linker flavor the driver links with, and the name it gives the
+/// target's `arch`.
+enum Linker {
+    /// `ld.lld`.
+    Elf,
+    /// `lld-link`, with the `-machine:` name.
+    Coff { machine: &'static str },
+    /// `ld64`, with the `-arch` name.
+    Macho { arch: &'static str },
+}
+
+/// The linker of `target`, checked before anything is read from the disk:
+/// `wasm-ld` and an `arch` the flavor has no name for are refused.
+fn linker(target: &Target) -> Result<Linker, LinkError> {
+    let arch = target.arch.as_str();
+    match target.linker.flavor {
+        LinkerFlavor::LdLld => Ok(Linker::Elf),
+        LinkerFlavor::LldLink => match arch {
+            "x86_64" => Ok(Linker::Coff { machine: "x64" }),
+            "aarch64" => Ok(Linker::Coff { machine: "arm64" }),
+            _ => Err(unsupported_arch(arch, "lld-link")),
+        },
+        LinkerFlavor::Ld64 => match arch {
+            "aarch64" => Ok(Linker::Macho { arch: "arm64" }),
+            "x86_64" => Ok(Linker::Macho { arch: "x86_64" }),
+            _ => Err(unsupported_arch(arch, "ld64")),
+        },
+        LinkerFlavor::WasmLd => Err(LinkError::Unsupported("linking with wasm-ld".to_owned())),
+    }
 }
 
 /// The absolute paths of a job's files.
@@ -265,12 +294,14 @@ const MINGW_LIBS: [&str; 10] = [
 
 /// An executable that depends only on system DLLs, with MinGW-w64 start
 /// files and libraries (§14.14).
-fn coff(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Result<Line, LinkError> {
-    let machine = match target.arch.as_str() {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        arch => return Err(unsupported_arch(arch, "lld-link")),
-    };
+/// `machine` is the `-machine:` name of the target's `arch`.
+fn coff(
+    lib: &Path,
+    target: &Target,
+    machine: &str,
+    host: &Host,
+    parts: &Parts<'_>,
+) -> Result<Line, LinkError> {
     let sysroot = &parts.sysroot;
     let mut line = bundled(lib, "lld-link", host, target);
     line.arg("-lldmingw");
@@ -310,18 +341,15 @@ fn reads_as_option(path: &Path) -> bool {
 }
 
 /// An executable that depends only on `libSystem`, linked by the system
-/// linker through `xcrun` against the SDK the host reports (§14.14).
+/// linker through `xcrun` against the SDK the host reports (§14.14);
+/// `arch` is the `-arch` name of the target's `arch`.
 fn macho(
     toolchain: &Toolchain,
     target: &Target,
+    arch: &str,
     host: &Host,
     parts: &Parts<'_>,
 ) -> Result<Line, LinkError> {
-    let arch = match target.arch.as_str() {
-        "aarch64" => "arm64",
-        "x86_64" => "x86_64",
-        arch => return Err(unsupported_arch(arch, "ld64")),
-    };
     let Some(sdk) = &host.sdk else {
         return Err(LinkError::no_developer_tools(&toolchain.xcrun));
     };

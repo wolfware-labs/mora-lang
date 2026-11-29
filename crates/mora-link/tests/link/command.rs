@@ -415,7 +415,8 @@ fn wasm_ld_is_refused() {
     let mut target = builtin("x86_64-linux");
     target.object_format = ObjectFormat::Wasm;
     target.linker.flavor = LinkerFlavor::WasmLd;
-    let lib = fake::toolchain(&dir, &[&target]);
+    // A toolchain with no file at all: the refusal comes before any read.
+    let lib = dir.join("lib");
     let (_, objects, output) = project(&dir, &target);
     let err = line(
         &lib,
@@ -436,7 +437,8 @@ fn an_arch_without_a_machine_name_is_refused() {
     for name in ["x86_64-windows", "aarch64-macos"] {
         let mut target = builtin(name);
         target.arch = "riscv64".to_owned();
-        let lib = fake::toolchain(&dir, &[&target]);
+        // A toolchain with no file at all: the refusal comes before any read.
+        let lib = dir.join("lib");
         let (_, objects, output) = project(&dir, &target);
         let host = native_host(&target);
         let err = line(
