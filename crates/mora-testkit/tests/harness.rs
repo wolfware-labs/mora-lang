@@ -5,11 +5,12 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use mora_diag::{Code, Diagnostic, Files, Label};
 use mora_span::{FileId, Span, TextRange, TextSize};
+use mora_test_support::Scratch;
 use mora_testkit::harness::{Options, Report, run_suite, ui_suite};
 use mora_testkit::{Backend, Checked, Compiler, Output, Profile};
 
@@ -175,10 +176,10 @@ impl Compiler for Fake {
     }
 }
 
-/// A fresh directory with `files` written below `tests/<suite>`.
-fn suite_dir(name: &str, suite: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&root);
+/// A new folder of the test `name` with `files` written below
+/// `tests/<suite>`, removed on drop.
+fn suite_dir(name: &str, suite: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness"), name);
     let dir = root.join("tests").join(suite);
     fs::create_dir_all(&dir).unwrap();
     for (path, text) in files {

@@ -17,6 +17,7 @@ toml.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+mora-test-support.workspace = true
 
 [[bench]]
 name = "targets"

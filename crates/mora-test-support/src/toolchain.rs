@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 /// tests run, against the workspace root when relative, else
 /// `<workspace>/target`. xtask's `paths::target_dir`, which installs the
 /// development toolchain there, has the same rule.
-pub fn target_dir() -> PathBuf {
+fn target_dir() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     root.join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
 }
 
 /// The `lib/` folder of the development toolchain, `sysroot/` in the
-/// [`target_dir`], when it holds the linker and the runtime of the target
+/// cargo target folder of the workspace, when it holds the linker and the runtime of the target
 /// named `name`, whose triple is `triple`.
 ///
 /// # Errors
@@ -30,7 +30,7 @@ pub fn dev_toolchain(name: &str, triple: &str) -> Result<PathBuf, String> {
 /// # Errors
 ///
 /// When it lacks either: the message gives the commands that install it.
-pub fn dev_toolchain_in(lib: &Path, name: &str, triple: &str) -> Result<PathBuf, String> {
+fn dev_toolchain_in(lib: &Path, name: &str, triple: &str) -> Result<PathBuf, String> {
     if lib.join("ld").is_dir() && lib.join("rt").join(name).is_dir() {
         return Ok(lib.to_owned());
     }
@@ -57,6 +57,16 @@ mod tests {
         };
         assert_eq!(target_dir(), expected);
         assert!(root.join("Cargo.lock").is_file(), "{}", root.display());
+    }
+
+    #[test]
+    fn the_development_toolchain_is_the_sysroot_of_the_target_folder() {
+        let problem = dev_toolchain("no-such-os", "no-such-triple").unwrap_err();
+        let lib = target_dir().join("sysroot");
+        assert_eq!(
+            problem,
+            dev_toolchain_in(&lib, "no-such-os", "no-such-triple").unwrap_err()
+        );
     }
 
     #[test]

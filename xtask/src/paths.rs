@@ -34,7 +34,8 @@ pub fn root() -> PathBuf {
 
 /// The cargo target directory: `$CARGO_TARGET_DIR`, which cargo resolves
 /// against `root` when it is relative, or `root/target`. The tests find the
-/// toolchain installed there by the same rule, `mora_test_support::target_dir`.
+/// toolchain installed there by the same rule, through
+/// `mora_test_support::dev_toolchain`.
 pub fn target_dir(root: &Path) -> PathBuf {
     root.join(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
 }
@@ -115,19 +116,6 @@ mod tests {
         let root = Path::new("repo");
         let dir = env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
         assert_eq!(target_dir(root), root.join(dir));
-    }
-
-    #[test]
-    fn a_scratch_directory_is_removed_when_its_test_ends_or_panics() {
-        let kept = std::panic::catch_unwind(|| {
-            let dir = scratch("removed-on-panic");
-            fs::write(dir.join("file"), "").unwrap();
-            let path = dir.to_path_buf();
-            std::panic::panic_any(path);
-        })
-        .unwrap_err();
-        let path = kept.downcast::<PathBuf>().unwrap();
-        assert!(!path.exists(), "{}", path.display());
     }
 
     #[test]

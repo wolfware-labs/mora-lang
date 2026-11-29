@@ -56,7 +56,9 @@ fn runner_output(runner: &Path, profile: &str, input: &[u8]) -> std::process::Ou
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // A runner that refuses its arguments exits without reading its input
+    // and closes the pipe, which the exit code and stderr then show.
+    let _ = child.stdin.take().unwrap().write_all(input);
     child.wait_with_output().unwrap()
 }
 

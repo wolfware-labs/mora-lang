@@ -989,6 +989,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "mora-target",
+ "mora-test-support",
  "serde",
  "serde_json",
  "toml",
@@ -1141,6 +1142,7 @@ name = "mora-target"
 version = "0.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "mora-test-support",
  "serde",
  "toml",
 ]

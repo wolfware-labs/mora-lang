@@ -538,8 +538,7 @@ fn a_bad_file_names_its_path() {
     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(std::error::Error::source(&Target::resolve("x86_64-freebsd").unwrap_err()).is_none());
 
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-target");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = mora_test_support::Scratch::new(env!("CARGO_TARGET_TMPDIR"), "bad-target");
     let path = dir.join("bad.toml");
     std::fs::write(
         &path,
@@ -547,7 +546,6 @@ fn a_bad_file_names_its_path() {
     )
     .unwrap();
     let message = Target::load(&path).unwrap_err().to_string();
-    std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         message.starts_with(&format!("{}: ", path.display())),
         "{message}"

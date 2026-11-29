@@ -372,7 +372,7 @@ Done when:
 
 ### M1.14 Linking on Linux, macOS and Windows
 
-Spec: [§14.14](docs/design/mora.md#1414-linking). Crates: `mora-link`. Blocked by: M0.11, M1.12, M1.13.
+Spec: [§14.14](docs/design/mora.md#1414-linking). Crates: `mora-link`, `mora-test-support`. Blocked by: M0.11, M1.12, M1.13.
 
 The linker driver of §14.14: `ld.lld` with musl for a fully static Linux executable, `xcrun ld` with `libSystem` on macOS, `lld-link` with MinGW pieces on Windows, an 8 MiB main-thread stack on Windows, and a clear error with the install command when a required tool is missing. To settle in the spec: whether Linux executables are position-independent (static PIE), the non-executable stack and read-only relocations, and the matching `lld-link` options (§14.14 gives none today).
 
