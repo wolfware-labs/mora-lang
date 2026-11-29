@@ -295,15 +295,24 @@ fn a_name_that_only_starts_like_a_device_is_accepted() {
         "con-x",
         "con_x",
         "xcon",
+        // Three letters of a device and a fourth that is no digit.
+        "coma",
     ] {
         let target =
             Target::parse(&with_name_and_triple(name, "x86_64-unknown-linux-musl")).unwrap();
         assert_eq!(target.name, name);
     }
-    for triple in ["com10.txt", "conx.y", "x.con", "a.nul"] {
+    for triple in ["com10.txt", "conx.y", "x.con", "a.nul", "comx.y"] {
         let target = Target::parse(&with_name_and_triple("x86_64-linux", triple)).unwrap();
         assert_eq!(target.triple, triple);
     }
+    // Upper case is refused as upper case, not as a device.
+    let message =
+        Target::parse(&with_name_and_triple("LPTX", "x86_64-unknown-linux-musl")).unwrap_err();
+    assert!(
+        message.contains("`name` must start with a lowercase letter"),
+        "{message}"
+    );
 }
 
 #[test]
