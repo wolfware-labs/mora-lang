@@ -109,15 +109,7 @@ fn a_program_with_an_error_is_not_linked() {
 #[test]
 fn a_missing_toolchain_is_a_link_error() {
     let dir = scratch("no-toolchain");
-    let target = Target::host().unwrap();
-    let toolchain = Toolchain::at(dir.join("missing"));
-    let error = mora_driver::on_compiler_stack(|| {
-        let db = TestDb::new();
-        let project = app(&db, &[("src/Program.mr", HELLO)]);
-        mora_driver::build(&db, project, &target, Profile::Debug, &toolchain, &dir)
-    })
-    .unwrap()
-    .err();
+    let error = build_named("users-api", &dir).err();
     assert!(matches!(error, Some(BuildError::Link(_))), "{error:?}");
 }
 

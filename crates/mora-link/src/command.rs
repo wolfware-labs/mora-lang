@@ -103,16 +103,16 @@ pub(crate) fn plan(
         output: absolute(job.output)?,
     };
     let line = match linker {
-        Linker::Elf => elf(&lib, target, host, &parts),
-        Linker::Coff { machine } => coff(&lib, target, machine, host, &parts)?,
-        Linker::Macho { arch } => macho(toolchain, target, arch, host, &parts)?,
+        SupportedLinker::Elf => elf(&lib, target, host, &parts),
+        SupportedLinker::Coff { machine } => coff(&lib, target, machine, host, &parts)?,
+        SupportedLinker::Macho { arch } => macho(toolchain, target, arch, host, &parts)?,
     };
     Ok(line.plan(lib))
 }
 
 /// A linker flavor the driver links with, and the name it gives the
 /// target's `arch`.
-enum Linker {
+enum SupportedLinker {
     /// `ld.lld`.
     Elf,
     /// `lld-link`, with the `-machine:` name.
@@ -123,18 +123,18 @@ enum Linker {
 
 /// The linker of `target`, checked before anything is read from the disk:
 /// `wasm-ld` and an `arch` the flavor has no name for are refused.
-fn linker(target: &Target) -> Result<Linker, LinkError> {
+fn linker(target: &Target) -> Result<SupportedLinker, LinkError> {
     let arch = target.arch.as_str();
     match target.linker.flavor {
-        LinkerFlavor::LdLld => Ok(Linker::Elf),
+        LinkerFlavor::LdLld => Ok(SupportedLinker::Elf),
         LinkerFlavor::LldLink => match arch {
-            "x86_64" => Ok(Linker::Coff { machine: "x64" }),
-            "aarch64" => Ok(Linker::Coff { machine: "arm64" }),
+            "x86_64" => Ok(SupportedLinker::Coff { machine: "x64" }),
+            "aarch64" => Ok(SupportedLinker::Coff { machine: "arm64" }),
             _ => Err(unsupported_arch(arch, "lld-link")),
         },
         LinkerFlavor::Ld64 => match arch {
-            "aarch64" => Ok(Linker::Macho { arch: "arm64" }),
-            "x86_64" => Ok(Linker::Macho { arch: "x86_64" }),
+            "aarch64" => Ok(SupportedLinker::Macho { arch: "arm64" }),
+            "x86_64" => Ok(SupportedLinker::Macho { arch: "x86_64" }),
             _ => Err(unsupported_arch(arch, "ld64")),
         },
         LinkerFlavor::WasmLd => Err(LinkError::Unsupported("linking with wasm-ld".to_owned())),

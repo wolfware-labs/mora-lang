@@ -31,7 +31,7 @@ impl Scratch {
     ///
     /// When the folder cannot be created, or exists: something else made
     /// it, or a test that stopped before it cleaned up left it.
-    pub fn create(dir: PathBuf) -> Scratch {
+    fn create(dir: PathBuf) -> Scratch {
         // Fails when the name is taken.
         fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
         Scratch(dir)

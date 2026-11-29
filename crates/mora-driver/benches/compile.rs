@@ -16,9 +16,8 @@
 //!   measured.
 //! - `project-name/<case>` runs [`mora_driver::is_project_name`], the check
 //!   `mora_driver::build` makes before it names any file after the project:
-//!   on a short valid name, on a valid name of 255 bytes, the longest file
-//!   name most file systems take, and on a refused one that reaches out of
-//!   the output folder, `../x`.
+//!   on a short valid name, on a valid name of 255 bytes, and on a refused
+//!   one that reaches out of the output folder, `../x`.
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
