@@ -109,18 +109,18 @@ fn a_program_with_an_error_is_not_linked() {
 #[test]
 fn a_missing_toolchain_is_a_link_error() {
     let dir = scratch("no-toolchain");
-    let error = build_named("users-api", &dir).err();
+    let error = build_named("users-api", HELLO, &dir).err();
     assert!(matches!(error, Some(BuildError::Link(_))), "{error:?}");
 }
 
-/// Builds the app `name` of `HELLO` into `out_dir` with a toolchain that
+/// Builds the app `name` of `text` into `out_dir` with a toolchain that
 /// does not exist.
-fn build_named(name: &str, out_dir: &Path) -> Result<PathBuf, BuildError> {
+fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildError> {
     let target = Target::host().unwrap();
     let toolchain = Toolchain::at(out_dir.join("missing"));
     mora_driver::on_compiler_stack(|| {
         let db = TestDb::new();
-        let file = db.file("src/Program.mr", HELLO);
+        let file = db.file("src/Program.mr", text);
         let project = mora_span::Project::new(
             &db,
             name.to_owned(),
@@ -156,13 +156,22 @@ fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
         "Users",
         "con",
         long.as_str(),
+        "-x",
+        "-",
     ] {
-        let error = build_named(name, &out_dir).err();
+        let error = build_named(name, HELLO, &out_dir).err();
         assert!(
             matches!(&error, Some(BuildError::ProjectName(refused)) if refused == name),
             "{name}: {error:?}"
         );
     }
+    // The name is checked before the program, so a program with an error
+    // is refused for its name too.
+    let error = build_named("../x", "let x: int = \"one\";\n", &out_dir).err();
+    assert!(
+        matches!(&error, Some(BuildError::ProjectName(refused)) if refused == "../x"),
+        "{error:?}"
+    );
     assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
 }
@@ -171,7 +180,7 @@ fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
 fn an_object_file_that_cannot_be_written_is_reported() {
     let dir = scratch("no-out-dir");
     let out_dir = dir.join("missing");
-    let error = build_named("users-api", &out_dir).err();
+    let error = build_named("users-api", HELLO, &out_dir).err();
     assert!(
         matches!(&error, Some(BuildError::Write { path, .. }) if *path == out_dir.join("users-api.o")),
         "{error:?}"

@@ -353,6 +353,14 @@ fn a_name_or_triple_is_at_most_64_bytes() {
         "{message}"
     );
     assert!(!message.contains(&upper), "{message}");
+    // So is an over-long value that is also a device name before its `.`.
+    let device = format!("con.{}", "a".repeat(200));
+    let message = Target::parse(&with_name_and_triple("x86_64-linux", &device)).unwrap_err();
+    assert!(
+        message.contains("`triple` must be at most 64 bytes, not 204"),
+        "{message}"
+    );
+    assert!(!message.contains(&device), "{message}");
 }
 
 #[test]

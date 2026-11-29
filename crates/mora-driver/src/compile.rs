@@ -92,7 +92,7 @@ pub fn object(
 /// # Errors
 ///
 /// [`BuildError::ProjectName`], before anything else, when the project's
-/// name is not lowercase ASCII letters, digits and `-` (§17.2), so that the
+/// name is not a project name ([`is_project_name`], §17.2), so that the
 /// files the build writes stay in `out_dir`; as [`object`];
 /// [`BuildError::Write`] when the object file cannot be written;
 /// [`BuildError::Link`] when the link fails.
@@ -126,13 +126,14 @@ pub fn build(
 }
 
 /// Whether `name` is a project name of the manifest (§17.2): lowercase
-/// ASCII letters, ASCII digits and `-`, never empty, no device name Windows
-/// reserves and at most 64 bytes ([`is_portable_file_name`]). Such a name is
-/// one plain file name on every host, which no path separator, `.` or `..`
-/// can turn into a path out of the folder it is joined to, so [`build`] names
-/// its files after it.
+/// ASCII letters, ASCII digits and `-`, starting with a letter or a digit,
+/// no device name Windows reserves and at most 64 bytes
+/// ([`is_portable_file_name`]). Such a name is one plain file name on every
+/// host, which no path separator, `.` or `..` can turn into a path out of the
+/// folder it is joined to and which never reads as an option, so [`build`]
+/// names its files after it.
 pub fn is_project_name(name: &str) -> bool {
-    !name.is_empty()
+    name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -185,8 +186,9 @@ pub enum BuildError {
     /// The executable could not be linked.
     Link(LinkError),
     /// The project's name, which names the files the build writes, is not
-    /// lowercase ASCII letters, ASCII digits and `-`, is empty, is a device
-    /// name Windows reserves or is longer than 64 bytes (§17.2).
+    /// lowercase ASCII letters, ASCII digits and `-` starting with a letter or
+    /// a digit, is a device name Windows reserves or is longer than 64 bytes
+    /// (§17.2).
     ProjectName(String),
 }
 
@@ -354,7 +356,7 @@ mod tests {
         for name in ["users-api", "a", "2d", "a-1-b"] {
             assert!(is_project_name(name), "{name}");
         }
-        for name in ["", "Users", "a_b", "a.b", "a b", "a/b", "é"] {
+        for name in ["", "Users", "a_b", "a.b", "a b", "a/b", "é", "-x", "-"] {
             assert!(!is_project_name(name), "{name}");
         }
     }

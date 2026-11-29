@@ -479,19 +479,20 @@ pub fn is_portable_file_name(name: &str) -> bool {
 /// drops from a file name. Portability is checked first, through the one
 /// predicate a project's name shares, so that `COM1` is reported as a device
 /// name rather than as upper case, and a value over the length limit is
-/// reported by its length, before the rules whose messages quote the value.
+/// reported by its length, even when it is also a device name, before the
+/// rules whose messages quote the value.
 fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Result<(), String> {
     if !is_portable_file_name(value) {
-        return Err(if is_reserved_device(value) {
+        return Err(if value.len() > MAX_COMPONENT_BYTES {
+            format!(
+                "`{key}` must be at most {MAX_COMPONENT_BYTES} bytes, not {}",
+                value.len()
+            )
+        } else {
             format!(
                 "`{key}` must not be a device name Windows reserves (`con`, `prn`, `aux`, \
                  `nul`, `com0` to `com9` or `lpt0` to `lpt9`, in any case, with or without \
                  an extension), not {value:?}"
-            )
-        } else {
-            format!(
-                "`{key}` must be at most {MAX_COMPONENT_BYTES} bytes, not {}",
-                value.len()
             )
         });
     }
