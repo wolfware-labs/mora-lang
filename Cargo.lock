@@ -1149,9 +1149,11 @@ dependencies = [
  "mora-diag",
  "mora-driver",
  "mora-hir",
+ "mora-link",
  "mora-mir",
  "mora-rt",
  "mora-span",
+ "mora-target",
  "salsa",
 ]
 

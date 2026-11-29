@@ -10,6 +10,7 @@
 // Test and tooling code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod aot;
 pub mod case;
 mod compiler;
 mod diff;
@@ -19,5 +20,6 @@ pub mod runner;
 pub mod spec_examples;
 pub mod ui;
 
+pub use aot::Aot;
 pub use compiler::{Backend, Checked, Compiler, FrontEnd, Output, Unbuilt, compiler};
 pub use mora_codegen::Profile;

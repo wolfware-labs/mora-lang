@@ -1,6 +1,7 @@
 //! The child process of a JIT run (§14.16). A panic in a Mora program exits
 //! the process with code 101, so the harness runs each program in a
-//! `jit-runner` process of its own and reads what it printed.
+//! `jit-runner` process of its own and reads what it printed. An executable
+//! built ahead of time runs through the same helpers.
 //!
 //! The protocol is `jit-runner <shown path> <profile>`, the profile being
 //! `debug` or `release`, with the text of the case on standard input. The
@@ -11,13 +12,14 @@
 
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use mora_codegen::{JitProgram, Profile};
 
+use crate::Aot;
 use crate::compiler::{Analysis, Checked, FrontEnd, Output, profile_name, profile_named};
 use crate::harness::{panic_text, without_panic_output};
 use crate::ui::rendered;
@@ -120,17 +122,48 @@ pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgr
 /// database, where the queries the analysis ran keep their results; only
 /// the size check, which is not a query, runs again.
 fn compile(analysis: Analysis, profile: Profile) -> Result<JitProgram, BuildError> {
-    mora_driver::jit(&analysis.db, analysis.project, profile).map_err(|error| match error {
+    mora_driver::jit(&analysis.db, analysis.project, profile)
+        .map_err(|error| from_driver(error, analysis.checked))
+}
+
+/// Analyzes `text` as `path` and builds it ahead of time in `profile` with
+/// `aot` into the folder `out_dir`, on a thread with the compiler's stack,
+/// and returns the executable's path. The errors are those of [`build`].
+pub(crate) fn build_executable(
+    path: &str,
+    text: &str,
+    profile: Profile,
+    aot: &Aot,
+    out_dir: &Path,
+) -> Result<PathBuf, BuildError> {
+    caught(|| {
+        FrontEnd::new().analyzed(path, text, |analysis| {
+            mora_driver::build(
+                &analysis.db,
+                analysis.project,
+                &aot.target,
+                profile,
+                &aot.toolchain,
+                out_dir,
+            )
+            .map_err(|error| from_driver(error, analysis.checked))
+        })
+    })
+}
+
+/// The driver's `error` in a build whose analysis found `checked`.
+fn from_driver(error: mora_driver::BuildError, checked: Checked) -> BuildError {
+    match error {
         mora_driver::BuildError::Program(diagnostics) => BuildError::Program(Checked {
             diagnostics,
-            ..analysis.checked
+            ..checked
         }),
         mora_driver::BuildError::Internal(error) => BuildError::Internal(error.to_string()),
         mora_driver::BuildError::Write { path, source } => {
             BuildError::Internal(format!("{}: {source}", path.display()))
         }
         mora_driver::BuildError::Link(error) => BuildError::Internal(error.to_string()),
-    })
+    }
 }
 
 /// What `compile` gives, with a panic in it as an internal error: its
@@ -163,22 +196,47 @@ pub(crate) fn run_child(
     profile: Profile,
     timeout: Duration,
 ) -> Result<Output, String> {
-    let mut child = runner_command(runner, path, profile)
+    let ended = spawn(runner_command(runner, path, profile), text, timeout);
+    output_of(ended.code, &ended.stdout, &ended.stderr)
+}
+
+/// How a process ended: its exit code (`None` when a signal ended it) and
+/// what it wrote to standard output and error.
+pub(crate) struct Ended {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Runs `command` with `input` on its standard input and waits for it to
+/// end.
+///
+/// # Panics
+///
+/// When the process cannot be started or runs longer than `timeout`, which
+/// fails only the case.
+pub(crate) fn spawn(mut command: Command, input: &str, timeout: Duration) -> Ended {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|error| panic!("cannot start {}: {error}", runner.display()));
+        .unwrap_or_else(|error| {
+            panic!(
+                "cannot start {}: {error}",
+                Path::new(command.get_program()).display()
+            )
+        });
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     // The pipes are read and written on threads of their own, so a program
     // that fills one cannot stop the others.
-    let text = text.to_owned();
+    let input = input.to_owned();
     let writer = thread::spawn(move || {
         let mut stdin = stdin;
         // A program that exits without reading its input closes the pipe.
-        let _ = stdin.write_all(text.as_bytes());
+        let _ = stdin.write_all(input.as_bytes());
     });
     let stdout = thread::spawn(move || read_all(stdout));
     let stderr = thread::spawn(move || read_all(stderr));
@@ -196,19 +254,27 @@ pub(crate) fn run_child(
         thread::sleep(Duration::from_millis(5));
     };
     let _ = writer.join();
-    let stdout = stdout.join().unwrap();
-    let stderr = stderr.join().unwrap();
-    output_of(status.code(), &stdout, &stderr)
+    Ended {
+        code: status.code(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
 }
 
 /// The command that runs the case at `path` in a `runner` process, built in
-/// `profile`. `MORA_BACKTRACE` is cleared, so that the stderr a case
-/// expects does not depend on the environment the tests run in (§11.4).
+/// `profile`, as [`program_command`] starts it.
 fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
-    let mut command = Command::new(runner);
+    let mut command = program_command(runner);
+    command.args([path, profile_name(profile)]);
     command
-        .args([path, profile_name(profile)])
-        .env_remove(mora_rt::BACKTRACE_SETTING);
+}
+
+/// The command that starts `program`, the runner or an executable built
+/// ahead of time. `MORA_BACKTRACE` is cleared, so that the stderr a case
+/// expects does not depend on the environment the tests run in (§11.4).
+pub(crate) fn program_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_remove(mora_rt::BACKTRACE_SETTING);
     command
 }
 
@@ -233,24 +299,38 @@ fn read_all(mut pipe: impl Read) -> Vec<u8> {
 /// The rendered diagnostics, when the runner reported that the program has
 /// errors.
 pub(crate) fn output_of(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Output, String> {
-    let stdout = String::from_utf8_lossy(stdout).into_owned();
-    let stderr = String::from_utf8_lossy(stderr).into_owned();
-    let Some(exit) = code else {
-        panic!("the program was killed by a signal:\n{stderr}");
-    };
-    if exit == INTERNAL_ERROR_EXIT && stderr.contains(INTERNAL_ERROR_PREFIX) {
-        panic!("{stderr}");
+    let output = finished(Ended {
+        code,
+        stdout: stdout.to_owned(),
+        stderr: stderr.to_owned(),
+    });
+    if output.exit == INTERNAL_ERROR_EXIT && output.stderr.contains(INTERNAL_ERROR_PREFIX) {
+        panic!("{}", output.stderr);
     }
-    if exit == COMPILE_ERROR_EXIT
-        && let Some(shown) = stderr.strip_prefix(COMPILE_ERROR_PREFIX)
+    if output.exit == COMPILE_ERROR_EXIT
+        && let Some(shown) = output.stderr.strip_prefix(COMPILE_ERROR_PREFIX)
     {
         return Err(shown.to_owned());
     }
-    Ok(Output {
+    Ok(output)
+}
+
+/// What a process that `ended` did.
+///
+/// # Panics
+///
+/// When a signal ended it, which fails the case.
+pub(crate) fn finished(ended: Ended) -> Output {
+    let stdout = String::from_utf8_lossy(&ended.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&ended.stderr).into_owned();
+    let Some(exit) = ended.code else {
+        panic!("the program was killed by a signal:\n{stderr}");
+    };
+    Output {
         stdout,
         stderr,
         exit,
-    })
+    }
 }
 
 #[cfg(test)]

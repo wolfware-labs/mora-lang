@@ -2,13 +2,47 @@
 #![allow(clippy::unwrap_used)]
 // Helpers below unwrap too, and `allow-unwrap-in-tests` covers only test functions.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mora_hir::test_support::doubling;
-use mora_testkit::{Backend, Compiler, FrontEnd, Profile};
+use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile};
 
 fn front_end() -> FrontEnd {
     FrontEnd::with_runner(env!("CARGO_BIN_EXE_jit-runner").into())
+}
+
+/// The folder the AOT builds of a test go in, new and empty, removed with
+/// what is left in it on drop, a panic included.
+struct RunDir(PathBuf);
+
+impl std::ops::Deref for RunDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for RunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The [`RunDir`] of the test `name`.
+fn run_dir(name: &str) -> RunDir {
+    let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runner");
+    std::fs::create_dir_all(&parent).unwrap();
+    let dir = parent.join(format!("{name}-{}", std::process::id()));
+    // A new folder of our own: fails if the name is already taken.
+    std::fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    RunDir(dir)
+}
+
+/// A front end that also builds programs ahead of time, into `dir`.
+fn with_aot(dir: &Path) -> FrontEnd {
+    front_end().with_aot(Aot::dev(dir.to_owned()).unwrap_or_else(|problem| panic!("{problem}")))
 }
 
 /// What the runner gives for the program `input` as `a.mr`.
@@ -164,4 +198,84 @@ fn a_tuple_too_large_is_shown_as_its_diagnostic() {
         shown.starts_with("error[MR0156]: a value of `(S28, S28)` would take more than"),
         "{shown}"
     );
+}
+
+#[test]
+fn the_aot_build_runs_a_program_and_leaves_no_files() {
+    let dir = run_dir("aot-runs");
+    let front_end = with_aot(&dir);
+    assert_eq!(front_end.backends(), [Backend::Jit, Backend::Aot]);
+    for profile in [Profile::Debug, Profile::Release] {
+        let output = front_end
+            .run(
+                "tests/run/a.mr",
+                "Console.WriteLine(1);\nreturn 3;\n",
+                Backend::Aot,
+                profile,
+            )
+            .unwrap();
+        assert_eq!(output.stdout.replace("\r\n", "\n"), "1\n");
+        assert_eq!(output.stderr, "");
+        assert_eq!(output.exit, 3);
+    }
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_panic_of_an_aot_build_reaches_stderr_with_exit_101() {
+    let dir = run_dir("aot-panic");
+    let text =
+        "let max = 2147483647;\nlet one = 1;\nlet sum = max + one;\nConsole.WriteLine(sum);\n";
+    let output = with_aot(&dir)
+        .run("a.mr", text, Backend::Aot, Profile::Debug)
+        .unwrap();
+    assert!(
+        output
+            .stderr
+            .starts_with("panic at src/Program.mr:3:11: arithmetic overflow"),
+        "{}",
+        output.stderr
+    );
+    assert_eq!(output.exit, 101);
+}
+
+#[test]
+fn an_aot_build_with_errors_returns_them() {
+    let dir = run_dir("aot-errors");
+    let front_end = with_aot(&dir);
+    let checked = front_end
+        .run("a.mr", "let x = y;\n", Backend::Aot, Profile::Debug)
+        .unwrap_err();
+    assert_eq!(checked.diagnostics.len(), 1);
+    // An error only code generation finds comes back as its diagnostic too.
+    let checked = front_end
+        .run("a.mr", &tuple_too_large(), Backend::Aot, Profile::Debug)
+        .unwrap_err();
+    let codes: Vec<String> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.to_string())
+        .collect();
+    assert_eq!(codes, ["MR0156"]);
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
+#[test]
+#[should_panic(expected = "ran longer than")]
+fn an_aot_build_that_runs_too_long_fails_its_case() {
+    let dir = run_dir("aot-timeout");
+    let _ = with_aot(&dir).with_timeout(Duration::from_millis(500)).run(
+        "a.mr",
+        "while (true) {}\n",
+        Backend::Aot,
+        Profile::Debug,
+    );
+}
+
+#[test]
+#[should_panic(expected = "a-debug")]
+fn an_aot_build_folder_that_exists_is_not_reused() {
+    let dir = run_dir("aot-taken");
+    std::fs::create_dir(dir.join("a-debug")).unwrap();
+    let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
 }

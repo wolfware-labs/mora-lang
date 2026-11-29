@@ -8,7 +8,7 @@
 use mora_diag::expectations::{EXIT, EXPECT, STDERR, split_marker};
 
 use crate::Profile;
-use crate::compiler::{Compiler, PROFILES, profile_name, profile_named};
+use crate::compiler::{Backend, Compiler, Output, PROFILES, profile_name, profile_named};
 use crate::diff::diff;
 use crate::ui::rendered;
 
@@ -109,8 +109,9 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
 
 /// Checks one case: builds and runs `text` as `path` with every backend the
 /// compiler has, in each profile, and compares each run's output, error
-/// output and exit code with the ones expected in that profile. Returns the
-/// problems, empty when the case passes.
+/// output and exit code with the ones expected in that profile, and those
+/// of the AOT build with the JIT's in the same profile, which must agree
+/// (§20.1). Returns the problems, empty when the case passes.
 pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
     let expectations = match expectations(text) {
         Ok(expectations) => expectations,
@@ -121,6 +122,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
         return vec!["the compiler has no backend to run programs with".to_owned()];
     }
     let mut problems = Vec::new();
+    let mut outputs = Vec::new();
     for &backend in backends {
         for (profile, expected) in &expectations {
             let name = format!("{} {}", backend.name(), profile_name(*profile));
@@ -140,7 +142,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                     diff(&expected.stdout, &stdout)
                 ));
             }
-            let stderr = output.stderr.replace("\r\n", "\n");
+            let stderr = without_backtrace(&output.stderr.replace("\r\n", "\n")).to_owned();
             if stderr != expected.stderr {
                 problems.push(format!(
                     "{name}: stderr differs (- expected, + actual):\n{}",
@@ -153,7 +155,66 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                     output.exit, expected.exit
                 ));
             }
+            let exit = output.exit;
+            outputs.push((
+                backend,
+                *profile,
+                Output {
+                    stdout,
+                    stderr,
+                    exit,
+                },
+            ));
         }
+    }
+    let of = |backend: Backend| {
+        outputs
+            .iter()
+            .filter(move |(which, _, _)| *which == backend)
+    };
+    for (_, profile, aot) in of(Backend::Aot) {
+        if let Some((_, _, jit)) = of(Backend::Jit).find(|(_, same, _)| same == profile) {
+            problems.extend(disagreement(*profile, jit, aot));
+        }
+    }
+    problems
+}
+
+/// The line a backtrace starts with, after a panic's text (§11.4).
+const BACKTRACE_LINE: &str = "\nbacktrace:\n";
+
+/// `stderr` up to the end of a panic's text: the backtrace the debug
+/// runtime prints after it (§11.4), whose frames depend on the target and
+/// which the JIT's runtime does not print, is left out.
+fn without_backtrace(stderr: &str) -> &str {
+    match stderr.find(BACKTRACE_LINE) {
+        // The panic's text keeps its newline.
+        Some(at) => &stderr[..=at],
+        None => stderr,
+    }
+}
+
+/// How the AOT build's output `aot` differs from the JIT's `jit` in
+/// `profile`, one problem for each of stdout, stderr and the exit code.
+fn disagreement(profile: Profile, jit: &Output, aot: &Output) -> Vec<String> {
+    let name = format!("{} {}", Backend::Aot.name(), profile_name(profile));
+    let mut problems = Vec::new();
+    for (stream, jit, aot) in [
+        ("stdout", &jit.stdout, &aot.stdout),
+        ("stderr", &jit.stderr, &aot.stderr),
+    ] {
+        if jit != aot {
+            problems.push(format!(
+                "{name}: {stream} differs from the JIT's (- JIT, + AOT):\n{}",
+                diff(jit, aot)
+            ));
+        }
+    }
+    if jit.exit != aot.exit {
+        problems.push(format!(
+            "{name}: exit code {}, the JIT's {}",
+            aot.exit, jit.exit
+        ));
     }
     problems
 }

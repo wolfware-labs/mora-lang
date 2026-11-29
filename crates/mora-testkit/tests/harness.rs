@@ -15,8 +15,10 @@ use mora_testkit::{Backend, Checked, Compiler, Output, Profile};
 /// Compiles a toy language, one statement per line, with `//` comments:
 /// `fail MRnnnn` reports an error on the word `fail`, `warn MRnnnn` a
 /// warning, `print text` prints a line, `jit-print text` prints it under the
-/// JIT only and `release-print text` in the release profile only, `exit n`
-/// sets the exit code, `hir text` adds a line to the HIR, `mir text` one to
+/// JIT only, `aot-print text` under the AOT build only and `release-print
+/// text` in the release profile only, `exit n` sets the exit code and
+/// `aot-exit n` sets it under the AOT build only, `aot-backtrace` writes a
+/// backtrace to stderr under the AOT build only, `hir text` adds a line to the HIR, `mir text` one to
 /// the MIR, `unlowered MRnnnn` reports an error only when the program is
 /// lowered to MIR, and `panic` crashes the compiler.
 struct Fake {
@@ -111,11 +113,21 @@ impl Compiler for Fake {
                     output.stdout.push_str(rest);
                     output.stdout.push('\n');
                 }
+                "aot-print" if backend == Backend::Aot => {
+                    output.stdout.push_str(rest);
+                    output.stdout.push('\n');
+                }
                 "eprint" => {
                     output.stderr.push_str(rest);
                     output.stderr.push('\n');
                 }
                 "exit" => output.exit = rest.parse().unwrap(),
+                "aot-exit" if backend == Backend::Aot => output.exit = rest.parse().unwrap(),
+                "aot-backtrace" if backend == Backend::Aot => {
+                    output
+                        .stderr
+                        .push_str("backtrace:\n   0: mora_rt::backtraces::print\n");
+                }
                 _ => {}
             }
         }
@@ -450,6 +462,56 @@ fn run_names_the_backend_that_disagrees() {
         "{problems}"
     );
     assert!(!problems.contains("jit "), "{problems}");
+}
+
+#[test]
+fn run_compares_the_aot_build_with_the_jit() {
+    // Both builds print what is not expected, each its own way: the AOT
+    // build's line also names how it differs from the JIT's.
+    let text = "// expect: a\nprint a\njit-print b\naot-print c\n";
+    let root = suite_dir("run-aot-vs-jit", "run", &[("a.mr", text)]);
+    let problems = failure(&run(&BOTH, &root)).to_owned();
+    assert!(
+        problems
+            .contains("aot debug: stdout differs from the JIT's (- JIT, + AOT):\n  a\n- b\n+ c\n"),
+        "{problems}"
+    );
+    assert!(
+        problems.contains("aot release: stdout differs from the JIT's"),
+        "{problems}"
+    );
+    // Wrong the same way in both: nothing between them to report.
+    let text = "// expect: a\nprint b\n";
+    let root = suite_dir("run-aot-like-jit", "run", &[("a.mr", text)]);
+    let problems = failure(&run(&BOTH, &root)).to_owned();
+    assert!(!problems.contains("the JIT's"), "{problems}");
+}
+
+#[test]
+fn a_backtrace_after_the_panic_is_left_out() {
+    // The debug runtime that an AOT build links prints a backtrace after a
+    // panic's text (§11.4), whose frames depend on the target; the JIT's
+    // does not.
+    let text = "// stderr: panic at a\n// exit: 101\neprint panic at a\naot-backtrace\nexit 101\n";
+    let root = suite_dir("run-backtrace", "run", &[("a.mr", text)]);
+    let report = run(&BOTH, &root);
+    assert_eq!(
+        (report.passed, report.failures.len()),
+        (1, 0),
+        "{:?}",
+        report.failures
+    );
+}
+
+#[test]
+fn run_compares_the_exit_code_of_the_aot_build_with_the_jit() {
+    let text = "exit 1\naot-exit 2\n";
+    let root = suite_dir("run-aot-exit", "run", &[("a.mr", text)]);
+    let problems = failure(&run(&BOTH, &root)).to_owned();
+    assert!(
+        problems.contains("aot debug: exit code 2, the JIT's 1"),
+        "{problems}"
+    );
 }
 
 #[test]

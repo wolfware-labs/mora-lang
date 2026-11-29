@@ -16,9 +16,11 @@ mora-codegen.workspace = true
 mora-diag.workspace = true
 mora-driver.workspace = true
 mora-hir.workspace = true
+mora-link.workspace = true
 mora-mir.workspace = true
 mora-rt.workspace = true
 mora-span.workspace = true
+mora-target.workspace = true
 salsa.workspace = true
 
 [dev-dependencies]
