@@ -47,7 +47,7 @@ pub struct LinkCommand {
 /// # Errors
 ///
 /// [`LinkError::Unsupported`] for the core runtime, `wasm-ld` or an `arch`
-/// the flavor has no name for; [`LinkError::FileMissing`],
+/// the flavor has no name for; [`LinkError::ToolchainFileMissing`],
 /// [`LinkError::LibsLine`] or [`LinkError::Io`] for the [`LIBS_FILE`];
 /// [`LinkError::ToolMissing`] for a macOS target on a host with no SDK;
 /// [`LinkError::AmbiguousPath`] for a path `lld-link` would read as an
@@ -65,6 +65,8 @@ pub fn command(
 pub(crate) struct Plan {
     /// The command.
     pub command: LinkCommand,
+    /// The toolchain's `lib/` folder, made absolute.
+    pub lib: PathBuf,
     /// The files its arguments name that the linker reads.
     pub inputs: Vec<PathBuf>,
     /// What to report when the program does not exist.
@@ -87,7 +89,7 @@ pub(crate) fn plan(
     let lib = absolute(&toolchain.lib)?;
     let rt = lib.join("rt").join(&target.name);
     let libs_path = rt.join(LIBS_FILE);
-    let libs_text = read_libs(&libs_path)?;
+    let libs_text = read_libs(&lib, &libs_path)?;
     let parts = Parts {
         sysroot: lib.join("sysroot").join(&target.name),
         objects: job
@@ -99,12 +101,15 @@ pub(crate) fn plan(
         libs: libs::recorded_libs(&libs_path, &libs_text)?,
         output: absolute(job.output)?,
     };
-    match target.linker.flavor {
-        LinkerFlavor::LdLld => Ok(elf(&lib, target, host, &parts)),
-        LinkerFlavor::LldLink => coff(&lib, target, host, &parts),
-        LinkerFlavor::Ld64 => macho(toolchain, target, host, &parts),
-        LinkerFlavor::WasmLd => Err(LinkError::Unsupported("linking with wasm-ld".to_owned())),
-    }
+    let line = match target.linker.flavor {
+        LinkerFlavor::LdLld => elf(&lib, target, host, &parts),
+        LinkerFlavor::LldLink => coff(&lib, target, host, &parts)?,
+        LinkerFlavor::Ld64 => macho(toolchain, target, host, &parts)?,
+        LinkerFlavor::WasmLd => {
+            return Err(LinkError::Unsupported("linking with wasm-ld".to_owned()));
+        }
+    };
+    Ok(line.plan(lib))
 }
 
 /// The absolute paths of a job's files.
@@ -128,19 +133,22 @@ impl Parts<'_> {
     }
 }
 
-/// A line being built, with the input files it names.
+/// A line being built, with the input files it names and the error to
+/// report when its program is missing.
 struct Line {
     program: PathBuf,
     args: Vec<OsString>,
     inputs: Vec<PathBuf>,
+    missing_tool: LinkError,
 }
 
 impl Line {
-    fn new(program: PathBuf) -> Line {
+    fn new(program: PathBuf, missing_tool: LinkError) -> Line {
         Line {
             program,
             args: Vec::new(),
             inputs: Vec::new(),
+            missing_tool,
         }
     }
 
@@ -164,27 +172,30 @@ impl Line {
         }
     }
 
-    fn plan(self, missing_tool: LinkError) -> Plan {
+    /// The plan of this line, with the toolchain folder `lib` its
+    /// inputs may lie under.
+    fn plan(self, lib: PathBuf) -> Plan {
         Plan {
             command: LinkCommand {
                 program: self.program,
                 args: self.args,
             },
+            lib,
             inputs: self.inputs,
-            missing_tool,
+            missing_tool: self.missing_tool,
         }
     }
 }
 
 /// The line that runs the toolchain's linker `tool` on `host` with the
-/// target's own arguments, and the error for a toolchain without it.
-fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> (Line, LinkError) {
+/// target's own arguments.
+fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> Line {
     let suffix = if host.windows { ".exe" } else { "" };
     let program = lib.join("ld/bin").join(format!("{tool}{suffix}"));
     let missing = LinkError::no_linker(lib, tool, program.clone());
-    let mut line = Line::new(program);
+    let mut line = Line::new(program, missing);
     line.args(&target.linker.args);
-    (line, missing)
+    line
 }
 
 /// The `ld.lld` options of a static position-independent executable with a
@@ -207,9 +218,9 @@ const ELF_OPTIONS: [&str; 12] = [
 ];
 
 /// A static position-independent executable against musl (§14.14).
-fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Plan {
+fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Line {
     let sysroot = &parts.sysroot;
-    let (mut line, missing) = bundled(lib, "ld.lld", host, target);
+    let mut line = bundled(lib, "ld.lld", host, target);
     line.args(ELF_OPTIONS);
     line.arg("-o");
     line.arg(&parts.output);
@@ -218,7 +229,7 @@ fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Plan {
     line.input(parts.runtime.clone());
     line.inputs(parts.libs.iter().map(|name| parts.system_lib(name)));
     line.inputs(["crtendS.o", "crtn.o"].map(|file| sysroot.join(file)));
-    line.plan(missing)
+    line
 }
 
 /// The `lld-link` options after `-machine:`: unreferenced code removed and
@@ -254,14 +265,14 @@ const MINGW_LIBS: [&str; 10] = [
 
 /// An executable that depends only on system DLLs, with MinGW-w64 start
 /// files and libraries (§14.14).
-fn coff(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Result<Plan, LinkError> {
+fn coff(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Result<Line, LinkError> {
     let machine = match target.arch.as_str() {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         arch => return Err(unsupported_arch(arch, "lld-link")),
     };
     let sysroot = &parts.sysroot;
-    let (mut line, missing) = bundled(lib, "lld-link", host, target);
+    let mut line = bundled(lib, "lld-link", host, target);
     line.arg("-lldmingw");
     let mut out = OsString::from("-out:");
     out.push(&parts.output);
@@ -283,7 +294,7 @@ fn coff(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Result<P
             return Err(LinkError::AmbiguousPath(path.clone()));
         }
     }
-    Ok(line.plan(missing))
+    Ok(line)
 }
 
 /// Whether `lld-link` on a host other than Windows reads `path` as an
@@ -305,7 +316,7 @@ fn macho(
     target: &Target,
     host: &Host,
     parts: &Parts<'_>,
-) -> Result<Plan, LinkError> {
+) -> Result<Line, LinkError> {
     let arch = match target.arch.as_str() {
         "aarch64" => "arm64",
         "x86_64" => "x86_64",
@@ -314,7 +325,10 @@ fn macho(
     let Some(sdk) = &host.sdk else {
         return Err(LinkError::no_developer_tools(&toolchain.xcrun));
     };
-    let mut line = Line::new(toolchain.xcrun.clone());
+    let mut line = Line::new(
+        toolchain.xcrun.clone(),
+        LinkError::no_developer_tools(&toolchain.xcrun),
+    );
     line.arg("ld");
     line.args(&target.linker.args);
     line.args([
@@ -333,7 +347,7 @@ fn macho(
     line.input(parts.runtime.clone());
     line.args(parts.libs.iter().map(|name| format!("-l{name}")));
     line.arg("-lSystem");
-    Ok(line.plan(LinkError::no_developer_tools(&toolchain.xcrun)))
+    Ok(line)
 }
 
 fn unsupported_arch(arch: &str, linker: &str) -> LinkError {
@@ -348,10 +362,13 @@ fn absolute(path: &Path) -> Result<PathBuf, LinkError> {
     })
 }
 
-/// The text of the [`LIBS_FILE`] at `path`.
-fn read_libs(path: &Path) -> Result<String, LinkError> {
+/// The text of the [`LIBS_FILE`] at `path`, in the toolchain at `lib`.
+fn read_libs(lib: &Path, path: &Path) -> Result<String, LinkError> {
     std::fs::read_to_string(path).map_err(|source| match source.kind() {
-        io::ErrorKind::NotFound => LinkError::FileMissing(path.to_owned()),
+        io::ErrorKind::NotFound => LinkError::ToolchainFileMissing {
+            lib: lib.to_owned(),
+            path: path.to_owned(),
+        },
         _ => LinkError::Io {
             path: path.to_owned(),
             source,

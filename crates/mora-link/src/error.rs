@@ -18,8 +18,17 @@ pub enum LinkError {
         /// What to do about it.
         fix: String,
     },
-    /// A file the linker would read does not exist.
+    /// A file of the project, an object, that the linker would read does not
+    /// exist.
     FileMissing(PathBuf),
+    /// A file the toolchain holds, which the linker would read, does not
+    /// exist: the toolchain is incomplete.
+    ToolchainFileMissing {
+        /// The toolchain's `lib/` folder.
+        lib: PathBuf,
+        /// The missing file, under `lib`.
+        path: PathBuf,
+    },
     /// A line of a [`LIBS_FILE`](mora_target::LIBS_FILE) holds something other
     /// than `-l<name>` libraries.
     LibsLine {
@@ -69,12 +78,17 @@ impl LinkError {
         LinkError::ToolMissing {
             tool: tool.to_owned(),
             path,
-            fix: format!(
-                "the toolchain at {} lacks this file; reinstall the toolchain",
-                lib.display()
-            ),
+            fix: reinstall(lib),
         }
     }
+}
+
+/// What to do about a toolchain at `lib` that lacks one of its files.
+fn reinstall(lib: &Path) -> String {
+    format!(
+        "the toolchain at {} lacks this file; reinstall the toolchain",
+        lib.display()
+    )
 }
 
 impl fmt::Display for LinkError {
@@ -86,6 +100,12 @@ impl fmt::Display for LinkError {
             LinkError::FileMissing(path) => {
                 write!(f, "the linker input {} does not exist", path.display())
             }
+            LinkError::ToolchainFileMissing { lib, path } => write!(
+                f,
+                "the linker input {} does not exist: {}",
+                path.display(),
+                reinstall(lib)
+            ),
             LinkError::LibsLine { path, line } => write!(
                 f,
                 "{}: `{line}` is not a line of `-l<name>` libraries",

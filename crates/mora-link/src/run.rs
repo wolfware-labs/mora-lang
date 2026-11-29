@@ -27,7 +27,16 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
         return Err(plan.missing_tool);
     }
     if let Some(missing) = plan.inputs.iter().find(|input| !input.exists()) {
-        return Err(LinkError::FileMissing(missing.clone()));
+        // The toolchain's own files are its to hold; the objects are the
+        // project's.
+        return Err(if missing.starts_with(&plan.lib) {
+            LinkError::ToolchainFileMissing {
+                lib: plan.lib.clone(),
+                path: missing.clone(),
+            }
+        } else {
+            LinkError::FileMissing(missing.clone())
+        });
     }
     let output = Command::new(program)
         .args(&plan.command.args)

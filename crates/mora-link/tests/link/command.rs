@@ -246,13 +246,12 @@ fn a_relative_toolchain_becomes_absolute() {
         &Host::default(),
     )
     .unwrap_err();
-    let expected = std::env::current_dir()
-        .unwrap()
-        .join(relative)
+    let toolchain = std::env::current_dir().unwrap().join(relative);
+    let expected = toolchain
         .join("rt/x86_64-linux")
         .join(mora_target::LIBS_FILE);
     assert!(
-        matches!(&err, LinkError::FileMissing(path) if *path == expected),
+        matches!(&err, LinkError::ToolchainFileMissing { lib, path } if *lib == toolchain && *path == expected),
         "{err:?}"
     );
 }
@@ -369,7 +368,7 @@ fn a_libs_file_with_anything_but_libraries_is_refused() {
 }
 
 #[test]
-fn a_missing_libs_file_is_a_missing_input() {
+fn a_missing_libs_file_is_a_missing_toolchain_file() {
     let dir = Scratch::new("no-libs");
     let target = builtin("x86_64-linux");
     let lib = dir.join("lib");
@@ -385,7 +384,7 @@ fn a_missing_libs_file_is_a_missing_input() {
     .unwrap_err();
     let expected = lib.join("rt/x86_64-linux").join(mora_target::LIBS_FILE);
     assert!(
-        matches!(&err, LinkError::FileMissing(path) if *path == expected),
+        matches!(&err, LinkError::ToolchainFileMissing { lib: at, path } if *at == lib && *path == expected),
         "{err:?}"
     );
 }

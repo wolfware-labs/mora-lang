@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mora_link::{Host, LinkError, LinkJob, Toolchain, command, link};
-use mora_target::{RuntimeBuild, Target};
+use mora_target::{LIBS_FILE, RuntimeBuild, Target};
 
 use crate::fake::{self, PROJECT, Scratch};
 
@@ -69,6 +69,22 @@ fn a_toolchain_without_its_linker_is_reported() {
     }
 }
 
+/// Asserts that `err` reports `missing`, a file of the toolchain at `lib`,
+/// and asks for the toolchain to be reinstalled.
+fn assert_toolchain_lacks(err: &LinkError, lib: &Path, missing: &Path) {
+    assert!(
+        matches!(err, LinkError::ToolchainFileMissing { lib: at, path } if at == lib && path == missing),
+        "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains(&missing.display().to_string())
+            && message.contains(&format!("the toolchain at {}", lib.display()))
+            && message.contains("reinstall"),
+        "{message}"
+    );
+}
+
 #[test]
 fn a_missing_input_is_reported_before_the_linker_runs() {
     let dir = Scratch::new("missing-input");
@@ -80,24 +96,43 @@ fn a_missing_input_is_reported_before_the_linker_runs() {
     fake::touch_inputs(&line, &lib);
     // A linker that is not a program: running it would fail otherwise.
     fake::touch(&line.program);
+    // The project's own object is no file of the toolchain.
+    fs::remove_file(&objects[0]).unwrap();
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::FileMissing(path) if *path == objects[0]),
+        "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains(&objects[0].display().to_string()) && !message.contains("reinstall"),
+        "{message}"
+    );
+    fake::touch(&objects[0]);
+    // A start file, a recorded system library, the runtime library and the
+    // file that records those libraries come from the toolchain.
     for missing in [
-        objects[0].clone(),
         lib.join("sysroot/x86_64-linux/rcrt1.o"),
         lib.join("sysroot/x86_64-linux/libc.a"),
         lib.join("rt/x86_64-linux/libmora_rt.a"),
+        lib.join("rt/x86_64-linux").join(LIBS_FILE),
     ] {
+        let saved = fs::read(&missing).unwrap();
         fs::remove_file(&missing).unwrap();
         let err = link(&Toolchain::at(&lib), &job).unwrap_err();
-        assert!(
-            matches!(&err, LinkError::FileMissing(path) if *path == missing),
-            "{err:?}"
-        );
-        assert!(
-            err.to_string().contains(&missing.display().to_string()),
-            "{err}"
-        );
-        fake::touch(&missing);
+        assert_toolchain_lacks(&err, &lib, &missing);
+        fs::write(&missing, saved).unwrap();
     }
+}
+
+#[test]
+fn no_toolchain_at_all_asks_for_a_reinstall() {
+    let dir = Scratch::new("no-toolchain");
+    let target = Target::builtin("x86_64-linux").unwrap();
+    let lib = dir.join("missing");
+    let (objects, output) = project(&dir, &target);
+    let err = link(&Toolchain::at(&lib), &job(&target, &objects, &output)).unwrap_err();
+    assert_toolchain_lacks(&err, &lib, &lib.join("rt/x86_64-linux").join(LIBS_FILE));
 }
 
 /// A macOS link whose `xcrun` is `xcrun`.
