@@ -3,6 +3,7 @@
 
 //! Self-tests of the harnesses, with a fake compiler.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -131,9 +132,8 @@ impl Compiler for Fake {
                         .push_str("backtrace:\n   0: mora_rt::backtraces::print\n");
                 }
                 "backtrace" => {
-                    output
-                        .stderr
-                        .push_str(&format!("backtrace:\n   0: {}\n", backend.name()));
+                    // Writing to a `String` cannot fail.
+                    let _ = write!(output.stderr, "backtrace:\n   0: {}\n", backend.name());
                 }
                 "bare-backtrace" => output.stderr.push_str("backtrace:\n"),
                 _ => {}

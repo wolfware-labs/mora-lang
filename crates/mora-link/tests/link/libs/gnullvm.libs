@@ -1,0 +1,6 @@
+-lkernel32
+-lntdll
+-luserenv
+-lws2_32
+-ldbghelp
+-lunwind

@@ -23,15 +23,15 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use mora_link::{Host, LinkJob, MacosSdk, Toolchain, command, recorded_libs};
 use mora_target::{LIBS_FILE, LinkerFlavor, RuntimeBuild, Target};
 
-/// What the `gnullvm` runtime build records.
-const GNULLVM_LIBS: &str = "-lkernel32\n-lntdll\n-luserenv\n-lws2_32\n-ldbghelp\n-lunwind\n";
+/// What the `gnullvm` runtime build records, the fixture of the tests.
+const GNULLVM_LIBS: &str = include_str!("../tests/link/libs/gnullvm.libs");
 
 /// The recorded libraries of each flavor's runtime build.
 fn recorded(flavor: LinkerFlavor) -> &'static str {
     match flavor {
-        LinkerFlavor::LdLld => "-lunwind\n-lc\n",
+        LinkerFlavor::LdLld => include_str!("../tests/link/libs/musl.libs"),
         LinkerFlavor::LldLink => GNULLVM_LIBS,
-        LinkerFlavor::Ld64 => "-liconv\n-lSystem\n-lc\n-lm\n",
+        LinkerFlavor::Ld64 => include_str!("../tests/link/libs/darwin.libs"),
         LinkerFlavor::WasmLd => "",
     }
 }

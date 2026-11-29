@@ -191,7 +191,7 @@ fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> (Line, LinkE
 /// non-executable stack, read-only relocations bound at start, identical
 /// code folded, and the `PT_GNU_EH_FRAME` index the unwinder looks up
 /// frames by, without which a backtrace finds none.
-const ELF_OPTIONS: [&str; 13] = [
+const ELF_OPTIONS: [&str; 12] = [
     "-pie",
     "--no-dynamic-linker",
     "-z",
@@ -204,7 +204,6 @@ const ELF_OPTIONS: [&str; 13] = [
     "now",
     "--icf=all",
     "--eh-frame-hdr",
-    "-o",
 ];
 
 /// A static position-independent executable against musl (§14.14).
@@ -212,6 +211,7 @@ fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Plan {
     let sysroot = &parts.sysroot;
     let (mut line, missing) = bundled(lib, "ld.lld", host, target);
     line.args(ELF_OPTIONS);
+    line.arg("-o");
     line.arg(&parts.output);
     line.inputs(["rcrt1.o", "crti.o", "crtbeginS.o"].map(|file| sysroot.join(file)));
     line.inputs(parts.objects.iter().cloned());

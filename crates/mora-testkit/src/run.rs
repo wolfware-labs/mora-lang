@@ -6,6 +6,7 @@
 //! for that profile.
 
 use mora_diag::expectations::{EXIT, EXPECT, STDERR, split_marker};
+use mora_rt::panic::PANIC_EXIT_CODE;
 
 use crate::Profile;
 use crate::compiler::{Backend, Compiler, Output, PROFILES, profile_name, profile_named};
@@ -205,9 +206,6 @@ fn without_backtrace(stderr: &str) -> &str {
     }
 }
 
-/// The exit code of a panic (§11.4).
-const PANIC_EXIT: i32 = 101;
-
 /// The starts of the panic messages after which no runtime prints a
 /// backtrace: a stack overflow's handler prints none (§13.10), and
 /// symbolizing one needs the heap that has run out (§11.4).
@@ -221,7 +219,7 @@ fn backtrace_problem(stderr: &str, exit: i32) -> Option<&'static str> {
     match stderr.split_once(BACKTRACE_LINE) {
         Some((_, frames)) if !frames.lines().any(is_frame) => Some("a backtrace with no frames"),
         Some(_) => None,
-        None if exit == PANIC_EXIT && stderr.lines().last().is_some_and(owes_backtrace) => {
+        None if exit == PANIC_EXIT_CODE && stderr.lines().last().is_some_and(owes_backtrace) => {
             Some("no backtrace after the panic")
         }
         None => None,

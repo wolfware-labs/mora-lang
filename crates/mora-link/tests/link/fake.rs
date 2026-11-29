@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use mora_link::LinkCommand;
 use mora_target::{LIBS_FILE, ObjectFormat, Target};
 
-/// What the runtime build recorded for musl (CI run 46281332541).
-pub const MUSL_LIBS: &str = "-lunwind\n-lc\n";
+/// What the runtime build recorded for musl (CI run 46281332541). The
+/// `libs/` files are shared with the benchmarks.
+pub const MUSL_LIBS: &str = include_str!("libs/musl.libs");
 /// What the runtime build recorded for the `gnullvm` targets.
-pub const GNULLVM_LIBS: &str = "-lkernel32\n-lntdll\n-luserenv\n-lws2_32\n-ldbghelp\n-lunwind\n";
+pub const GNULLVM_LIBS: &str = include_str!("libs/gnullvm.libs");
 /// What the runtime build recorded for macOS.
-pub const DARWIN_LIBS: &str = "-liconv\n-lSystem\n-lc\n-lm\n";
+pub const DARWIN_LIBS: &str = include_str!("libs/darwin.libs");
 
 /// A project folder's name that starts with `-` and holds a space and
 /// quotes; Windows allows no `"` in a file name.
@@ -59,7 +60,7 @@ impl Drop for Scratch {
 }
 
 /// The libraries the runtime build of `target` records.
-pub fn recorded_libs(target: &Target) -> &'static str {
+pub fn runtime_libs(target: &Target) -> &'static str {
     match target.object_format {
         ObjectFormat::Elf => MUSL_LIBS,
         ObjectFormat::Coff => GNULLVM_LIBS,
@@ -73,7 +74,7 @@ pub fn recorded_libs(target: &Target) -> &'static str {
 pub fn toolchain(dir: &Path, targets: &[&Target]) -> PathBuf {
     let lib = dir.join("lib");
     for target in targets {
-        write_libs(&lib, target, recorded_libs(target));
+        write_libs(&lib, target, runtime_libs(target));
     }
     lib
 }

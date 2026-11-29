@@ -11,6 +11,7 @@ use std::process::Command;
 
 use mora_target::{
     LIBS_FILE, MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, builtin_names,
+    is_library_name,
 };
 
 use crate::{paths, tools};
@@ -93,11 +94,12 @@ pub fn builtin_for_triple(triple: &str) -> Result<Target, String> {
 }
 
 /// The text of [`LIBS_FILE`] for `native_libs`; an error when one of them is
-/// not a `-l<name>` library.
+/// not `-l<name>` with a name [`is_library_name`] accepts, which `mora-link`
+/// would refuse to read.
 pub fn libs_file(native_libs: &[String]) -> Result<String, String> {
     let mut text = String::new();
     for lib in native_libs {
-        if lib.strip_prefix("-l").is_none_or(str::is_empty) {
+        if !lib.strip_prefix("-l").is_some_and(is_library_name) {
             return Err(format!(
                 "rustc asks for `{lib}`, but {LIBS_FILE} holds only `-l<name>` libraries"
             ));
@@ -304,6 +306,8 @@ mod tests {
             "/DEFAULTLIB:kernel32",
             "unwind",
             "-L/usr/lib",
+            "-lsub/x",
+            "-l:libc.a",
         ] {
             let libs = ["-lc".to_owned(), token.to_owned()];
             let message = libs_file(&libs).unwrap_err();

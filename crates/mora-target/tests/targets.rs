@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use mora_target::{
     Capability, Endian, Error, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
-    builtin_names,
+    builtin_names, is_library_name,
 };
 
 fn repo() -> PathBuf {
@@ -354,6 +354,31 @@ fn each_runtime_names_its_library_file() {
         Runtime::Core.library(RuntimeBuild::Debug),
         "libmora_rt_core.a"
     );
+}
+
+#[test]
+fn a_library_name_is_one_file_name_and_one_argument() {
+    for name in [
+        "c",
+        "unwind",
+        "ws2_32",
+        "System",
+        "clang_rt.builtins-x86_64",
+    ] {
+        assert!(is_library_name(name), "{name:?}");
+    }
+    for name in [
+        "",
+        "sub/x",
+        "sub\\x",
+        "../x",
+        ":libc.a",
+        "c -static",
+        "c\n",
+        "é",
+    ] {
+        assert!(!is_library_name(name), "{name:?}");
+    }
 }
 
 #[test]

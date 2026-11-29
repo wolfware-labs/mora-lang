@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use mora_target::is_library_name;
+
 use crate::error::LinkError;
 
 /// The library names in `text`, the contents of the
@@ -16,7 +18,7 @@ pub fn recorded_libs<'a>(path: &Path, text: &'a str) -> Result<Vec<&'a str>, Lin
     for line in text.lines() {
         for token in line.split_whitespace() {
             match token.strip_prefix("-l") {
-                Some(name) if is_name(name) => names.push(name),
+                Some(name) if is_library_name(name) => names.push(name),
                 _ => {
                     return Err(LinkError::LibsLine {
                         path: path.to_owned(),
@@ -27,13 +29,4 @@ pub fn recorded_libs<'a>(path: &Path, text: &'a str) -> Result<Vec<&'a str>, Lin
         }
     }
     Ok(names)
-}
-
-/// Whether `name` can name a library: non-empty, of ASCII letters, digits,
-/// `_`, `-` and `.`, so `lib<name>.a` stays one file in the sysroot folder.
-fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }

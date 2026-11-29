@@ -249,6 +249,7 @@ impl Compiler for FrontEnd {
             Backend::Aot => self.run_aot(path, text, profile),
         }
     }
+
     /// The HIR of each file of the case. A case of several files shows each
     /// under a `//@ file` line with its path.
     fn hir(&self, path: &str, text: &str) -> Result<String, Checked> {

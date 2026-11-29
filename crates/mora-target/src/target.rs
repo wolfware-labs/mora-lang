@@ -182,6 +182,18 @@ impl Runtime {
 /// space, one per line as `cargo xtask runtime` writes it (§19.2).
 pub const LIBS_FILE: &str = "libmora_rt.libs";
 
+/// Whether `name`, a word of a [`LIBS_FILE`] after its `-l`, can name a
+/// system library: non-empty, of ASCII letters, digits, `_`, `-` and `.`, so
+/// that `lib<name>.a` stays one file in `lib/sysroot/<target>/` and
+/// `-l<name>` one argument (§14.14). `cargo xtask runtime` writes only such
+/// names, and `mora-link` reads only such names.
+pub fn is_library_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 /// Which build of the runtime library a program links (§13.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeBuild {

@@ -1,0 +1,4 @@
+-liconv
+-lSystem
+-lc
+-lm
