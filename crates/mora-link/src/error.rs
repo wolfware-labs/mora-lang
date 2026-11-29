@@ -20,7 +20,7 @@ pub enum LinkError {
     },
     /// A file the linker would read does not exist.
     FileMissing(PathBuf),
-    /// A line of a [`LIBS_FILE`](crate::LIBS_FILE) holds something other
+    /// A line of a [`LIBS_FILE`](mora_target::LIBS_FILE) holds something other
     /// than `-l<name>` libraries.
     LibsLine {
         /// The file.

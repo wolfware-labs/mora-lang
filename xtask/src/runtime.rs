@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mora_target::{
-    MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, builtin_names,
+    LIBS_FILE, MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, builtin_names,
 };
 
 use crate::{paths, tools};
@@ -79,10 +79,6 @@ pub fn native_libs(rustc_output: &str) -> Option<Vec<String>> {
         Some(libs.split_whitespace().map(str::to_owned).collect())
     })
 }
-
-/// The file beside a runtime library that lists the system libraries a
-/// program linking it needs, one `-l<name>` per line (§19.2).
-pub const LIBS_FILE: &str = "libmora_rt.libs";
 
 /// The built-in target whose triple is `triple`, which names the folder the
 /// runtime is installed into.

@@ -5,8 +5,8 @@ use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
-use mora_link::{LIBS_FILE, LinkCommand};
-use mora_target::{ObjectFormat, Target};
+use mora_link::LinkCommand;
+use mora_target::{LIBS_FILE, ObjectFormat, Target};
 
 /// What the runtime build recorded for musl (CI run 46281332541).
 pub const MUSL_LIBS: &str = "-lunwind\n-lc\n";

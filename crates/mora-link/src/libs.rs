@@ -4,13 +4,8 @@ use std::path::Path;
 
 use crate::error::LinkError;
 
-/// The file beside the runtime libraries in `rt/<target>/` that lists the
-/// system libraries they need, as `-l<name>` arguments separated by white
-/// space, one per line as `cargo xtask runtime` writes it (§19.2).
-pub const LIBS_FILE: &str = "libmora_rt.libs";
-
-/// The library names in `text`, the contents of the [`LIBS_FILE`] at
-/// `path`, in order.
+/// The library names in `text`, the contents of the
+/// [`LIBS_FILE`](mora_target::LIBS_FILE) at `path`, in order.
 ///
 /// # Errors
 ///

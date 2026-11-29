@@ -9,10 +9,12 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use mora_target::{LinkerFlavor, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target};
+use mora_target::{
+    LIBS_FILE, LinkerFlavor, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
+};
 
 use crate::error::LinkError;
-use crate::libs::{self, LIBS_FILE};
+use crate::libs;
 use crate::toolchain::{Host, Toolchain};
 
 /// One executable to link.

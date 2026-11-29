@@ -20,8 +20,8 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use mora_link::{Host, LIBS_FILE, LinkJob, MacosSdk, Toolchain, command, recorded_libs};
-use mora_target::{LinkerFlavor, RuntimeBuild, Target};
+use mora_link::{Host, LinkJob, MacosSdk, Toolchain, command, recorded_libs};
+use mora_target::{LIBS_FILE, LinkerFlavor, RuntimeBuild, Target};
 
 /// What the `gnullvm` runtime build records.
 const GNULLVM_LIBS: &str = "-lkernel32\n-lntdll\n-luserenv\n-lws2_32\n-ldbghelp\n-lunwind\n";

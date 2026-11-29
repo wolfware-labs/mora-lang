@@ -250,7 +250,7 @@ fn a_relative_toolchain_becomes_absolute() {
         .unwrap()
         .join(relative)
         .join("rt/x86_64-linux")
-        .join(mora_link::LIBS_FILE);
+        .join(mora_target::LIBS_FILE);
     assert!(
         matches!(&err, LinkError::FileMissing(path) if *path == expected),
         "{err:?}"
@@ -383,7 +383,7 @@ fn a_missing_libs_file_is_a_missing_input() {
         &Host::default(),
     )
     .unwrap_err();
-    let expected = lib.join("rt/x86_64-linux").join(mora_link::LIBS_FILE);
+    let expected = lib.join("rt/x86_64-linux").join(mora_target::LIBS_FILE);
     assert!(
         matches!(&err, LinkError::FileMissing(path) if *path == expected),
         "{err:?}"

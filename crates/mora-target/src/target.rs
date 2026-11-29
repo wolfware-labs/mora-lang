@@ -177,6 +177,11 @@ impl Runtime {
     }
 }
 
+/// The file beside the runtime libraries in `lib/rt/<target>/` that lists
+/// the system libraries they need, as `-l<name>` arguments separated by white
+/// space, one per line as `cargo xtask runtime` writes it (§19.2).
+pub const LIBS_FILE: &str = "libmora_rt.libs";
+
 /// Which build of the runtime library a program links (§13.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeBuild {
