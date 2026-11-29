@@ -343,6 +343,16 @@ fn a_name_or_triple_is_at_most_64_bytes() {
         message.contains("`triple` must be at most 64 bytes, not 65"),
         "{message}"
     );
+    // A value that also breaks the character rule is reported by its length,
+    // so the message never quotes an over-long value.
+    let upper = "A".repeat(65);
+    let message =
+        Target::parse(&with_name_and_triple(&upper, "x86_64-unknown-linux-musl")).unwrap_err();
+    assert!(
+        message.contains("`name` must be at most 64 bytes, not 65"),
+        "{message}"
+    );
+    assert!(!message.contains(&upper), "{message}");
 }
 
 #[test]

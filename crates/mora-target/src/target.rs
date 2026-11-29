@@ -476,8 +476,10 @@ pub fn is_portable_file_name(name: &str) -> bool {
 /// argument: it is a portable file name ([`is_portable_file_name`]), starts
 /// with a lowercase letter or a digit and holds only those and `extra`
 /// (spelled `allowed` in the message), and does not end in `.`, which Windows
-/// drops from a file name. Portability is checked first, so that `COM1` is
-/// reported as a device name rather than as upper case.
+/// drops from a file name. Portability is checked first, through the one
+/// predicate a project's name shares, so that `COM1` is reported as a device
+/// name rather than as upper case, and a value over the length limit is
+/// reported by its length, before the rules whose messages quote the value.
 fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Result<(), String> {
     if !is_portable_file_name(value) {
         return Err(if is_reserved_device(value) {
