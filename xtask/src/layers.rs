@@ -31,8 +31,8 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("mora-mir", 5),
     ("mora-codegen", 6),
     ("mora-fmt", 6),
+    ("mora-link", 6),
     ("mora-macro", 7),
-    ("mora-link", 7),
     ("mora-pkg", 7),
     ("mora-driver", 7),
     ("mora-lsp", 8),
@@ -310,6 +310,15 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn the_driver_may_link_and_the_linker_reads_targets() {
+        let mut meta = workspace_json();
+        add_dep(&mut meta, "mora-driver", "mora-link", None);
+        add_dep(&mut meta, "mora-driver", "mora-target", None);
+        add_dep(&mut meta, "mora-link", "mora-target", None);
+        assert_eq!(run(meta), vec![]);
     }
 
     #[test]
