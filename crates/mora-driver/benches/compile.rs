@@ -9,6 +9,11 @@
 //!   same project plus a function, called from the top-level statements,
 //!   whose frame is too large: the same passes, then code generation, whose
 //!   failure on that function becomes the program's error.
+//! - `cold/object-debug` and `cold/object-release` run
+//!   [`mora_driver::object`] on a fresh database for the host's target: the
+//!   passes of `cold/check`, then code generation of the object file that
+//!   `mora_driver::build` links. The link runs an external program and is not
+//!   measured.
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -33,6 +38,7 @@ use mora_codegen::Profile;
 use mora_driver::BuildError;
 use mora_hir::test_support::{TestDb, app, codes, doubling};
 use mora_span::Project;
+use mora_target::Target;
 
 /// Files of structs, constants and functions in the generated project.
 const FILES: usize = 10;
@@ -183,6 +189,23 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    let target = Target::host().unwrap();
+    for (profile, name) in [
+        (Profile::Debug, "object-debug"),
+        (Profile::Release, "object-release"),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || generate(false),
+                |(db, project)| {
+                    let object = mora_driver::object(&db, black_box(project), &target, profile);
+                    black_box(object.map(|bytes| bytes.len()).is_ok());
+                    (db, project)
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
     group.bench_function("jit-error", |b| {
         b.iter_batched(
             || generate(true),
@@ -204,6 +227,12 @@ fn check_generated(_: &mut Criterion) {
     assert!(found.is_empty(), "{found:#?}");
     if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
         panic!("the generated project does not build: {error:?}");
+    }
+    let target = Target::host().unwrap();
+    for profile in [Profile::Debug, Profile::Release] {
+        if let Err(error) = mora_driver::object(&db, project, &target, profile) {
+            panic!("the generated project has no {profile:?} object file: {error:?}");
+        }
     }
     let (db, project) = generate(true);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();

@@ -2,11 +2,17 @@
 //! the gates between them (§14.1, §14.2): parsing (§14.4), name resolution
 //! and types (§14.5) and the HIR checks, then constant evaluation (§14.6)
 //! and the sizes of the types (§13.5) only when no earlier pass reported an
-//! error, then code generation for the JIT (§14.13, §14.16).
+//! error, then code generation for the JIT (§14.13, §14.16), or an object
+//! file linked into an executable (§14.14).
 
-use mora_codegen::{CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use mora_codegen::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
 use mora_diag::Diagnostic;
+use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_span::{Db, Project};
+use mora_target::{ObjectFormat, RuntimeBuild, Target};
 
 /// The diagnostics of `project`, in the order the passes report them.
 ///
@@ -51,17 +57,92 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
 /// is the program's own, such as a function whose frame is too large;
 /// [`BuildError::Internal`] when code generation fails otherwise.
 pub fn jit(db: &dyn Db, project: Project, profile: Profile) -> Result<JitProgram, BuildError> {
-    let diagnostics = check(db, project);
-    if diagnostics.iter().any(Diagnostic::is_error) {
-        return Err(BuildError::Program(diagnostics));
-    }
-    let program = Program::collect(db, project).map_err(BuildError::Internal)?;
+    let (diagnostics, program) = collect(db, project)?;
     Cranelift
         .jit(&program, profile)
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
 }
 
-/// Why [`jit`] could not build a project.
+/// The object file of `project` for `target` in `profile`, when [`check`]
+/// reports no error. Run it on the compiler's stack, as [`check`].
+///
+/// # Errors
+///
+/// As [`jit`], with the errors of code generation for `target`.
+pub fn object(
+    db: &dyn Db,
+    project: Project,
+    target: &Target,
+    profile: Profile,
+) -> Result<Vec<u8>, BuildError> {
+    let (diagnostics, program) = collect(db, project)?;
+    Cranelift
+        .object(&program, target, profile)
+        .map_err(|error| BuildError::from_codegen(diagnostics, error))
+}
+
+/// Builds `project` for `target` in `profile` into an executable in
+/// `out_dir`, which must exist, and returns its path: writes the
+/// [`object`] file as `<out_dir>/<name>.o`, `<name>` being the project's
+/// name, and links it with `toolchain` into `<out_dir>/<name>`, with `.exe`
+/// for a COFF target. The debug profile links the debug runtime and the
+/// release profile the release runtime (§13.2). Run it on the compiler's
+/// stack, as [`check`].
+///
+/// # Errors
+///
+/// As [`object`]; [`BuildError::Write`] when the object file cannot be
+/// written; [`BuildError::Link`] when the link fails.
+pub fn build(
+    db: &dyn Db,
+    project: Project,
+    target: &Target,
+    profile: Profile,
+    toolchain: &Toolchain,
+    out_dir: &Path,
+) -> Result<PathBuf, BuildError> {
+    let bytes = object(db, project, target, profile)?;
+    let name = project.name(db);
+    let object = out_dir.join(format!("{name}.o"));
+    std::fs::write(&object, bytes).map_err(|source| BuildError::Write {
+        path: object.clone(),
+        source,
+    })?;
+    let suffix = match target.object_format {
+        ObjectFormat::Coff => ".exe",
+        ObjectFormat::Elf | ObjectFormat::Macho | ObjectFormat::Wasm => "",
+    };
+    let executable = out_dir.join(format!("{name}{suffix}"));
+    let job = LinkJob {
+        target,
+        objects: &[object],
+        output: &executable,
+        build: runtime_build(profile),
+    };
+    mora_link::link(toolchain, &job).map_err(BuildError::Link)?;
+    Ok(executable)
+}
+
+/// The build of the runtime a program built in `profile` links (§13.2).
+fn runtime_build(profile: Profile) -> RuntimeBuild {
+    match profile {
+        Profile::Debug => RuntimeBuild::Debug,
+        Profile::Release => RuntimeBuild::Release,
+    }
+}
+
+/// The diagnostics of [`check`] and the program to generate code for, when
+/// none of them is an error.
+fn collect(db: &dyn Db, project: Project) -> Result<(Vec<Diagnostic>, Program<'_>), BuildError> {
+    let diagnostics = check(db, project);
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return Err(BuildError::Program(diagnostics));
+    }
+    let program = Program::collect(db, project).map_err(BuildError::Internal)?;
+    Ok((diagnostics, program))
+}
+
+/// Why [`jit`], [`object`] or [`build`] could not build a project.
 #[derive(Debug)]
 pub enum BuildError {
     /// The program's own errors, which the front end or code generation
@@ -69,6 +150,15 @@ pub enum BuildError {
     Program(Vec<Diagnostic>),
     /// A failure of the compiler or of the target.
     Internal(CodegenError),
+    /// The object file could not be written.
+    Write {
+        /// The object file.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
+    /// The executable could not be linked.
+    Link(LinkError),
 }
 
 impl BuildError {

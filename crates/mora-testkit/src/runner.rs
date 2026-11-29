@@ -126,6 +126,10 @@ fn compile(analysis: Analysis, profile: Profile) -> Result<JitProgram, BuildErro
             ..analysis.checked
         }),
         mora_driver::BuildError::Internal(error) => BuildError::Internal(error.to_string()),
+        mora_driver::BuildError::Write { path, source } => {
+            BuildError::Internal(format!("{}: {source}", path.display()))
+        }
+        mora_driver::BuildError::Link(error) => BuildError::Internal(error.to_string()),
     })
 }
 

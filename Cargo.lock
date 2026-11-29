@@ -1034,8 +1034,11 @@ dependencies = [
  "mora-codegen",
  "mora-diag",
  "mora-hir",
+ "mora-link",
  "mora-mir",
  "mora-span",
+ "mora-target",
+ "object",
 ]
 
 [[package]]
