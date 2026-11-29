@@ -1,15 +1,22 @@
 //! The development toolchain, which `cargo xtask sysroot` and
 //! `cargo xtask runtime` install (§14.14).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The cargo target folder of the workspace: `CARGO_TARGET_DIR` as the
-/// tests run, against the workspace root when relative, else
-/// `<workspace>/target`. xtask's `paths::target_dir`, which installs the
-/// development toolchain there, has the same rule.
+/// The cargo target folder of the workspace, from `CARGO_TARGET_DIR` as
+/// the tests run ([`target_dir_in`]).
 fn target_dir() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    root.join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+    target_dir_in(&root, std::env::var_os("CARGO_TARGET_DIR"))
+}
+
+/// The cargo target folder of the workspace at `root` when
+/// `CARGO_TARGET_DIR` is `variable`: that folder, against `root` when
+/// relative, else `<root>/target`. xtask's `paths::target_dir`, which
+/// installs the development toolchain there, has the same rule.
+fn target_dir_in(root: &Path, variable: Option<OsString>) -> PathBuf {
+    root.join(variable.unwrap_or_else(|| "target".into()))
 }
 
 /// The `lib/` folder of the development toolchain, `sysroot/` in the
@@ -50,13 +57,24 @@ mod tests {
 
     #[test]
     fn the_target_folder_is_the_workspace_s_unless_cargo_says_otherwise() {
+        let root = Path::new("/work");
+        assert_eq!(target_dir_in(root, None), root.join("target"));
+        assert_eq!(target_dir_in(root, Some("out".into())), root.join("out"));
+        let elsewhere = std::env::temp_dir().join("cargo-target");
+        assert_eq!(
+            target_dir_in(root, Some(elsewhere.clone().into())),
+            elsewhere
+        );
+    }
+
+    #[test]
+    fn the_tests_find_the_target_folder_from_the_workspace_root() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let expected = match std::env::var_os("CARGO_TARGET_DIR") {
-            Some(dir) => root.join(dir),
-            None => root.join("target"),
-        };
-        assert_eq!(target_dir(), expected);
         assert!(root.join("Cargo.lock").is_file(), "{}", root.display());
+        assert_eq!(
+            target_dir(),
+            target_dir_in(&root, std::env::var_os("CARGO_TARGET_DIR"))
+        );
     }
 
     #[test]

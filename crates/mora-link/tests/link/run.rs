@@ -433,3 +433,23 @@ fn link_in_child() {
         link(&Toolchain::at(lib), &job(&target, &objects, &output)).unwrap();
     });
 }
+
+/// A linker that exists but cannot be started is reported with the reason.
+#[test]
+fn a_linker_that_cannot_start_is_reported() {
+    let dir = fake::scratch("cannot-start");
+    let target = Target::builtin("x86_64-linux").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let job = job(&target, &objects, &output);
+    let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    // An empty file, with no permission to run on Unix and no program on
+    // Windows.
+    fake::touch(&line.program);
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::Io { path, .. } if *path == line.program),
+        "{err:?}"
+    );
+}

@@ -518,3 +518,64 @@ fn lld_link_refuses_a_path_that_reads_as_an_option() {
     line(&lib, &windows, &objects, &output, build, &windows_host).unwrap();
     line(&lib, &linux, &objects, &output, build, &Host::default()).unwrap();
 }
+
+/// Asserts that `err` is the I/O error of `path`, printed after the path
+/// and given as the error's source.
+fn assert_io_error_of(err: &LinkError, path: &Path) {
+    use std::error::Error as _;
+
+    let LinkError::Io { path: at, source } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(at, path);
+    assert_eq!(err.to_string(), format!("{}: {source}", path.display()));
+    assert!(
+        err.source()
+            .is_some_and(|cause| cause.to_string() == source.to_string())
+    );
+}
+
+#[test]
+fn a_path_that_cannot_be_made_absolute_is_an_io_error() {
+    let dir = fake::scratch("not-absolute");
+    let target = builtin("x86_64-linux");
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, _, output) = project(&dir, &target);
+    // No path can be made of an empty one.
+    let objects = [PathBuf::new()];
+    let err = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    assert_io_error_of(&err, Path::new(""));
+}
+
+#[test]
+fn a_libs_file_that_cannot_be_read_is_an_io_error() {
+    use std::error::Error as _;
+
+    let dir = fake::scratch("libs-unreadable");
+    let target = builtin("x86_64-linux");
+    let lib = dir.join("lib");
+    // A folder where the file should be: it exists, but is no file.
+    let libs = lib.join("rt/x86_64-linux").join(mora_target::LIBS_FILE);
+    std::fs::create_dir_all(&libs).unwrap();
+    let (_, objects, output) = project(&dir, &target);
+    let err = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &Host::default(),
+    )
+    .unwrap_err();
+    assert_io_error_of(&err, &libs);
+    // Only an I/O error has a source.
+    assert!(LinkError::FileMissing(libs).source().is_none());
+}

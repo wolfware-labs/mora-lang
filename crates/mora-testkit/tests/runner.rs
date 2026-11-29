@@ -354,3 +354,36 @@ fn a_build_folder_of_this_run_that_exists_is_not_reused() {
     std::fs::create_dir(dir.join(format!("a-debug-{}", std::process::id()))).unwrap();
     let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
 }
+
+#[test]
+#[should_panic(expected = "this front end has no toolchain")]
+fn an_aot_run_on_a_front_end_without_a_toolchain_is_a_bug() {
+    let _ = front_end().run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+}
+
+/// A link that fails is no error of the program: the case fails with it.
+#[test]
+#[should_panic(expected = "reinstall the toolchain")]
+fn an_aot_build_whose_link_fails_fails_its_case() {
+    let dir = run_dir("aot-no-toolchain");
+    let aot = Aot::new(
+        mora_link::Toolchain::at(dir.join("missing")),
+        mora_target::Target::host().unwrap(),
+        dir.to_path_buf(),
+    );
+    let _ = front_end()
+        .with_aot(aot)
+        .run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+}
+
+#[test]
+fn a_debug_runner_cargo_cannot_build_is_reported_with_what_cargo_printed() {
+    let dir = run_dir("no-profile");
+    // The release runner's folder names the profile to build in.
+    let problem = Runners::build(dir.join("no-such-profile/jit-runner"), &dir).unwrap_err();
+    assert!(
+        problem.starts_with("cargo could not build jit-runner-debug:\n")
+            && problem.contains("no-such-profile"),
+        "{problem}"
+    );
+}
