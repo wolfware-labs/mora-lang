@@ -79,9 +79,12 @@ fn install() {
     let mut action: libc::sigaction = unsafe { MaybeUninit::zeroed().assume_init() };
     action.sa_sigaction = handler as libc::sighandler_t;
     action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+    // No other signal may cut the handler's read of `/proc/self/maps` short.
+    // SAFETY: `sa_mask` is a signal set valid for writes.
+    unsafe { libc::sigfillset(&mut action.sa_mask) };
     for signal in SIGNALS {
         // SAFETY: `action` names a handler with the `SA_SIGINFO`
-        // signature; its mask is empty from the zeroed start.
+        // signature, and its mask holds every signal.
         unsafe { libc::sigaction(signal, &action, ptr::null_mut()) };
     }
 }
@@ -1257,6 +1260,32 @@ not a mapping
         assert_eq!(succeeded(0), Some(()));
         assert_eq!(succeeded(-1), None);
         assert_eq!(succeeded(libc::EINVAL), None);
+    }
+
+    #[test]
+    fn the_handler_runs_with_every_other_signal_blocked() {
+        prepare_thread();
+        let handler: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) = on_fault;
+        for signal in SIGNALS {
+            let mut action = MaybeUninit::<libc::sigaction>::zeroed();
+            // SAFETY: a null new action only reads the current one into
+            // `action`, which is valid for writes.
+            unsafe { libc::sigaction(signal, ptr::null(), action.as_mut_ptr()) };
+            // SAFETY: zeroed is a valid `sigaction`, and the call filled it.
+            let action = unsafe { action.assume_init() };
+            assert_eq!(action.sa_sigaction, handler as libc::sighandler_t);
+            for other in [
+                libc::SIGINT,
+                libc::SIGTERM,
+                libc::SIGUSR1,
+                libc::SIGALRM,
+                libc::SIGCHLD,
+            ] {
+                // SAFETY: `sa_mask` is a valid signal set.
+                let blocked = unsafe { libc::sigismember(&action.sa_mask, other) };
+                assert_eq!(blocked, 1, "signal {other} while {signal} is handled");
+            }
+        }
     }
 
     #[test]
