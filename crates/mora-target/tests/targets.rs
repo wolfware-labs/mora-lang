@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use mora_target::{Capability, Endian, Error, Target, builtin_names};
+use mora_target::{
+    Capability, Endian, Error, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
+    builtin_names,
+};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -176,14 +179,35 @@ const REJECTED: &[(&str, &str)] = &[
         "`call-conv` sysv64 is not a convention of `arch` `aarch64`",
     ),
     (
+        "name-65-bytes.toml",
+        "`name` must be at most 64 bytes, not 65",
+    ),
+    (
+        "name-com1-uppercase.toml",
+        "`name` must not be a device name Windows reserves",
+    ),
+    (
+        "name-nul.toml",
+        "`name` must not be a device name Windows reserves",
+    ),
+    (
         "pointer-width-x86_64-32.toml",
         "`call-conv` sysv64 needs a `pointer-width` of 64, not 32",
+    ),
+    (
+        "triple-con-extension.toml",
+        "`triple` must not be a device name Windows reserves",
     ),
     ("triple-control.toml", "`triple` must start with"),
     ("triple-dot-dot.toml", "`triple` must start with"),
     ("triple-leading-dash.toml", "`triple` must start with"),
+    (
+        "triple-lpt9-extension.toml",
+        "`triple` must not be a device name Windows reserves",
+    ),
     ("triple-slash.toml", "`triple` must start with"),
     ("triple-space.toml", "`triple` must start with"),
+    ("triple-trailing-dot.toml", "`triple` must not end in `.`"),
     ("triple-uppercase.toml", "`triple` must start with"),
 ];
 
@@ -223,6 +247,118 @@ fn a_triple_is_lowercase_letters_digits_and_separators() {
             "{triple:?}: {message}"
         );
     }
+}
+
+/// `x86_64-linux` with `name` and `triple` replaced, for the path rules.
+fn with_name_and_triple(name: &str, triple: &str) -> String {
+    let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();
+    x86_64_linux()
+        .replacen("\"x86_64-linux\"", &quoted(name), 1)
+        .replacen("\"x86_64-unknown-linux-musl\"", &quoted(triple), 1)
+}
+
+#[test]
+fn a_reserved_device_name_is_refused_in_any_case_and_with_an_extension() {
+    let mut reserved: Vec<String> = ["con", "prn", "aux", "nul"].map(str::to_owned).to_vec();
+    for prefix in ["com", "lpt"] {
+        reserved.extend((0..=9).map(|n| format!("{prefix}{n}")));
+    }
+    for word in &reserved {
+        let upper = word.to_ascii_uppercase();
+        let mixed = format!("{}{}", &upper[..1], &word[1..]);
+        for name in [word.clone(), upper, mixed] {
+            let message = Target::parse(&with_name_and_triple(&name, "x86_64-unknown-linux-musl"))
+                .unwrap_err();
+            assert!(
+                message.contains("`name` must not be a device name Windows reserves"),
+                "{name}: {message}"
+            );
+            for triple in [name.clone(), format!("{name}.txt"), format!("{name}.a.b")] {
+                let message =
+                    Target::parse(&with_name_and_triple("x86_64-linux", &triple)).unwrap_err();
+                assert!(
+                    message.contains("`triple` must not be a device name Windows reserves"),
+                    "{triple}: {message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_that_only_starts_like_a_device_is_accepted() {
+    for name in [
+        "com10",
+        "lpt",
+        "nulx",
+        "auxiliary",
+        "con-x",
+        "con_x",
+        "xcon",
+    ] {
+        let target =
+            Target::parse(&with_name_and_triple(name, "x86_64-unknown-linux-musl")).unwrap();
+        assert_eq!(target.name, name);
+    }
+    for triple in ["com10.txt", "conx.y", "x.con", "a.nul"] {
+        let target = Target::parse(&with_name_and_triple("x86_64-linux", triple)).unwrap();
+        assert_eq!(target.triple, triple);
+    }
+}
+
+#[test]
+fn a_triple_must_not_end_in_a_dot() {
+    for triple in ["a.", "x86_64.", "a.b."] {
+        let message = Target::parse(&with_name_and_triple("x86_64-linux", triple)).unwrap_err();
+        assert!(
+            message.contains(&format!("`triple` must not end in `.`, not {triple:?}")),
+            "{triple}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_name_or_triple_is_at_most_64_bytes() {
+    let at_limit = "a".repeat(64);
+    let target = Target::parse(&with_name_and_triple(&at_limit, &at_limit)).unwrap();
+    assert_eq!((target.name.len(), target.triple.len()), (64, 64));
+    let over = "a".repeat(65);
+    let message =
+        Target::parse(&with_name_and_triple(&over, "x86_64-unknown-linux-musl")).unwrap_err();
+    assert!(
+        message.contains("`name` must be at most 64 bytes, not 65"),
+        "{message}"
+    );
+    let message = Target::parse(&with_name_and_triple("x86_64-linux", &over)).unwrap_err();
+    assert!(
+        message.contains("`triple` must be at most 64 bytes, not 65"),
+        "{message}"
+    );
+}
+
+#[test]
+fn each_runtime_names_its_library_file() {
+    assert_eq!(
+        Runtime::Hosted.library(RuntimeBuild::Release),
+        "libmora_rt.a"
+    );
+    assert_eq!(
+        Runtime::Hosted.library(RuntimeBuild::Debug),
+        "libmora_rt_debug.a"
+    );
+    assert_eq!(
+        Runtime::Core.library(RuntimeBuild::Release),
+        "libmora_rt_core.a"
+    );
+    assert_eq!(
+        Runtime::Core.library(RuntimeBuild::Debug),
+        "libmora_rt_core.a"
+    );
+}
+
+#[test]
+fn macos_executables_run_on_macos_11() {
+    assert_eq!(MACOS_DEPLOYMENT_TARGET, "11.0");
 }
 
 #[test]

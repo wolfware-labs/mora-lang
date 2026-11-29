@@ -5,6 +5,7 @@ use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use mora_target::{Runtime, RuntimeBuild};
 use serde::Serialize;
 
 /// The exit codes of §17.1.
@@ -317,6 +318,7 @@ fn version(format: MessageFormat, color: Color) -> ExitCode {
 /// The targets with a runtime library in the toolchain's `lib/rt/` (§19.2),
 /// found from the executable's place in `bin/`.
 fn runtime_targets() -> Vec<String> {
+    let runtime = Runtime::Hosted.library(RuntimeBuild::Release);
     let rt = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("lib/rt")))
@@ -325,7 +327,7 @@ fn runtime_targets() -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.path().join("libmora_rt.a").is_file())
+        .filter(|entry| entry.path().join(runtime).is_file())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     targets.sort();

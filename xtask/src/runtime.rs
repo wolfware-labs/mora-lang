@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use mora_target::{Runtime, RuntimeBuild};
+
 use crate::{paths, tools};
 
 /// A C program `--test` links against each runtime, and how it must end.
@@ -48,11 +50,11 @@ pub struct Variant {
 /// The release runtime and the debug runtime (§13.2).
 pub const VARIANTS: [Variant; 2] = [
     Variant {
-        file: "libmora_rt.a",
+        file: Runtime::Hosted.library(RuntimeBuild::Release),
         features: "start",
     },
     Variant {
-        file: "libmora_rt_debug.a",
+        file: Runtime::Hosted.library(RuntimeBuild::Debug),
         features: "start,debug",
     },
 ];

@@ -165,6 +165,31 @@ pub enum Runtime {
     Core,
 }
 
+impl Runtime {
+    /// The file name of this runtime's library in `lib/rt/<target>/` for
+    /// `build` (§19.2). The core runtime has one build.
+    pub const fn library(self, build: RuntimeBuild) -> &'static str {
+        match (self, build) {
+            (Runtime::Hosted, RuntimeBuild::Release) => "libmora_rt.a",
+            (Runtime::Hosted, RuntimeBuild::Debug) => "libmora_rt_debug.a",
+            (Runtime::Core, _) => "libmora_rt_core.a",
+        }
+    }
+}
+
+/// Which build of the runtime library a program links (§13.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeBuild {
+    /// The release runtime.
+    Release,
+    /// The debug runtime, with its extra checks.
+    Debug,
+}
+
+/// The oldest macOS version a macOS executable runs on, passed to the linker
+/// and used when the runtime is built (§14.14).
+pub const MACOS_DEPLOYMENT_TARGET: &str = "11.0";
+
 /// A platform capability (§19.4 rule 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -349,16 +374,10 @@ impl Target {
     }
 
     fn validate(&self) -> Result<(), String> {
-        // Neither `name` nor `triple` ever reads as an option, and neither holds
-        // a path separator. Names a file system reserves, such as `nul`, are the
-        // concern of whatever builds a path from one.
-        if !is_component(&self.name, &['-', '_']) {
-            return Err(format!(
-                "`name` must start with a lowercase letter or a digit and hold only lowercase \
-                 letters, digits, `-` and `_`, not {:?}",
-                self.name
-            ));
-        }
+        // `name` and `triple` become path components (`lib/rt/<name>/`) and
+        // linker arguments on every host, so `check_component` holds them to
+        // what a path component may be on each of them.
+        check_component("name", &self.name, &['-', '_'], "`-` and `_`")?;
         for (key, value) in [("os", &self.os), ("arch", &self.arch)] {
             if !is_name(value, &['_']) {
                 return Err(format!(
@@ -366,13 +385,7 @@ impl Target {
                 ));
             }
         }
-        if !is_component(&self.triple, &['_', '.', '-']) {
-            return Err(format!(
-                "`triple` must start with a lowercase letter or a digit and hold only lowercase \
-                 letters, digits, `_`, `.` and `-`, not {:?}",
-                self.triple
-            ));
-        }
+        check_component("triple", &self.triple, &['_', '.', '-'], "`_`, `.` and `-`")?;
         if !matches!(self.pointer_width, 32 | 64) {
             return Err(format!(
                 "`pointer-width` must be 32 or 64, not {}",
@@ -425,6 +438,56 @@ impl Target {
             ));
         }
         Ok(())
+    }
+}
+
+/// The longest `name` or `triple`, in bytes (§19.4 rule 1).
+const MAX_COMPONENT_BYTES: usize = 64;
+
+/// Checks `value`, the description's `key`, as a path component and a linker
+/// argument: it is no device name Windows reserves, starts with a lowercase
+/// letter or a digit and holds only those and `extra` (spelled `allowed` in
+/// the message), does not end in `.`, which Windows drops from a file name,
+/// and is at most [`MAX_COMPONENT_BYTES`] long. The device names are checked
+/// first, in any case, so that `COM1` is reported as one.
+fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Result<(), String> {
+    if is_reserved_device(value) {
+        return Err(format!(
+            "`{key}` must not be a device name Windows reserves (`con`, `prn`, `aux`, `nul`, \
+             `com0` to `com9` or `lpt0` to `lpt9`, in any case, with or without an \
+             extension), not {value:?}"
+        ));
+    }
+    if !is_component(value, extra) {
+        return Err(format!(
+            "`{key}` must start with a lowercase letter or a digit and hold only lowercase \
+             letters, digits, {allowed}, not {value:?}"
+        ));
+    }
+    if value.ends_with('.') {
+        return Err(format!("`{key}` must not end in `.`, not {value:?}"));
+    }
+    if value.len() > MAX_COMPONENT_BYTES {
+        return Err(format!(
+            "`{key}` must be at most {MAX_COMPONENT_BYTES} bytes, not {}",
+            value.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `s`, up to its first `.`, is a device name Windows reserves in
+/// every folder, in any case.
+fn is_reserved_device(s: &str) -> bool {
+    let stem = s.split_once('.').map_or(s, |(stem, _)| stem).as_bytes();
+    match stem {
+        [_, _, _] => [b"con", b"prn", b"aux", b"nul"]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(*name)),
+        [word @ .., digit] if word.len() == 3 && digit.is_ascii_digit() => [b"com", b"lpt"]
+            .iter()
+            .any(|name| word.eq_ignore_ascii_case(*name)),
+        _ => false,
     }
 }
 
