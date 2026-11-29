@@ -168,7 +168,7 @@ unsafe fn pass_on(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_voi
 /// handler runs with the runtime's full mask, which the thread keeps if the
 /// handler jumps out without restoring its mask. `pthread_sigmask` and
 /// `sigaddset` are async-signal-safe (signal-safety(7)).
-fn take_mask_of(signal: c_int, previous: &libc::sigaction) {
+pub fn take_mask_of(signal: c_int, previous: &libc::sigaction) {
     let mut mask = previous.sa_mask;
     if previous.sa_flags & libc::SA_NODEFER == 0 {
         // SAFETY: `mask` is a valid signal set.

@@ -24,6 +24,11 @@
 //!   makes when the main thread faults on Linux: `open`, `read` and `close`
 //!   of `/proc/self/maps` and the scan for its `[stack]` line, whose cost
 //!   grows with the mappings the process has. On Linux only.
+//! - `stack-guard/previous-handler-mask` times what the handler does before
+//!   it calls a handler installed before the runtime's, for a fault outside
+//!   the guard region: it sets the thread's mask to the one that handler's
+//!   action asks for. The thread's own mask is put back after it. On Unix
+//!   only.
 //! - `thread-setup/spawn-run-entry` times a new thread that calls
 //!   `run_entry` with a `main` that returns 0, so it pays for the setup of
 //!   a thread's first call (on Unix its guard region and alternate signal
@@ -42,7 +47,9 @@
 //!
 //! The panic and stack-overflow handlers run once and end the process, so
 //! they have no benchmark of their own; `stack-guard/main-thread-fault`
-//! measures the one part of the handler whose cost depends on the process.
+//! measures the one part of the handler whose cost depends on the process,
+//! and `stack-guard/previous-handler-mask` the one it adds before a handler
+//! installed before the runtime's, which need not end the process.
 //!
 //! `cargo bench -p mora-rt --bench entry_points`, or `cargo xtask
 //! bench-compare` to compare a branch with `origin/main`.
@@ -289,6 +296,16 @@ fn stack_guard(c: &mut Criterion) {
             b.iter(|| black_box(mora_rt::read_stack_end()));
         });
     }
+    c.bench_function("stack-guard/previous-handler-mask", |b| {
+        // SAFETY: zeroed is a valid `sigaction`, with an empty mask.
+        let previous: libc::sigaction = unsafe { std::mem::zeroed() };
+        let mut had = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: a null new set only reads the thread's mask into `had`.
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), had.as_mut_ptr()) };
+        b.iter(|| mora_rt::take_mask_of(black_box(libc::SIGSEGV), black_box(&previous)));
+        // SAFETY: `had` is the mask the call above filled.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, had.as_ptr(), std::ptr::null_mut()) };
+    });
 }
 
 /// Windows has no guard region to find.

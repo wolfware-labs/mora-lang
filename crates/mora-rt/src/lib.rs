@@ -37,4 +37,9 @@ pub use stack_overflow::guard_of_this_thread;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use stack_overflow::read_stack_end;
+// What the handler does before it calls a handler installed before the
+// runtime's, for the benchmarks.
+#[cfg(unix)]
+#[doc(hidden)]
+pub use stack_overflow::take_mask_of;
 pub use symbols::jit_symbols;
