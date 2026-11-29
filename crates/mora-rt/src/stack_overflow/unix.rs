@@ -1120,13 +1120,17 @@ mod tests {
     }
 
     /// Recurses until the stack reaches below `bottom`, then calls `then`.
-    fn descend_to(bottom: usize, then: fn() -> !) -> ! {
+    /// As in `stack_overflow::tests::recurse`, the call goes through a
+    /// pointer the compiler cannot see through and its result is used after
+    /// it, so an optimized build cannot make it a tail call that reuses the
+    /// frame and never descends.
+    fn descend_to(bottom: usize, then: fn() -> !) -> i32 {
         let frame = black_box([0u8; 256]);
         if (frame.as_ptr() as usize) < bottom {
             then()
         }
-        let deeper: fn(usize, fn() -> !) -> ! = black_box(descend_to);
-        deeper(bottom, then)
+        let deeper: fn(usize, fn() -> !) -> i32 = black_box(descend_to);
+        deeper(bottom, then).wrapping_add(i32::from(frame[0]))
     }
 
     /// A `/proc/self/maps` with the main thread's stack, a line that is not
