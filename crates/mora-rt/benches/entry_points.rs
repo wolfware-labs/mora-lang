@@ -49,12 +49,18 @@
 //!   stand-in, which writes through the stdout entry point. On Unix only:
 //!   stdout and stderr are pointed at the null device while each runs, so
 //!   the writes reach a real stream without filling the report.
+//! - `panic-text/*` times how a panic's text is formatted through
+//!   `mora_rt_core::line::Stream`, with no heap, before the panic ends the
+//!   process: `short` fits in one buffer, `long` (1 KiB) hands several full
+//!   buffers on. The buffers go to a closure that drops them, so the time is
+//!   the formatting alone, not the write to stderr.
 //!
 //! The panic and stack-overflow handlers run once and end the process, so
 //! they have no benchmark of their own; `stack-guard/main-thread-fault`
 //! measures the one part of the handler whose cost depends on the process,
 //! and `stack-guard/previous-handler-*` the work it adds before a handler
-//! installed before the runtime's, which need not end the process.
+//! installed before the runtime's, which need not end the process;
+//! `panic-text/*` measures how the panic path formats its text.
 //!
 //! `cargo bench -p mora-rt --bench entry_points`, or `cargo xtask
 //! bench-compare` to compare a branch with `origin/main`.
@@ -72,6 +78,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_rt::args::{collect_c, text_of_utf16};
 use mora_rt::string::{mora_rt_string_concat, new_string};
 use mora_rt_core::alloc::mora_rt_alloc;
+use mora_rt_core::line::Stream;
 use mora_rt_core::pal;
 use mora_rt_core::string::{BYTES_OFFSET, INLINE_MAX, MoraString, OBJECT_ALIGN};
 
@@ -359,6 +366,27 @@ fn thread_setup(c: &mut Criterion) {
 #[cfg(not(unix))]
 fn output(_: &mut Criterion) {}
 
+fn panic_text(c: &mut Criterion) {
+    let long = "x".repeat(1024);
+    let mut group = c.benchmark_group("panic-text");
+    for (name, text) in [
+        ("short", "index 5 is out of range"),
+        ("long", long.as_str()),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut stream = Stream::new(|full: &[u8]| {
+                    black_box(full);
+                });
+                std::fmt::Write::write_fmt(&mut stream, format_args!("{}", black_box(text)))
+                    .unwrap();
+                black_box(stream.rest().len())
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     alloc_free,
@@ -367,6 +395,7 @@ criterion_group!(
     stack_guard,
     thread_setup,
     args,
-    output
+    output,
+    panic_text
 );
 criterion_main!(benches);
