@@ -18,9 +18,10 @@ use mora_testkit::{Backend, Checked, Compiler, Output, Profile};
 /// JIT only, `aot-print text` under the AOT build only and `release-print
 /// text` in the release profile only, `exit n` sets the exit code and
 /// `aot-exit n` sets it under the AOT build only, `aot-backtrace` writes a
-/// backtrace to stderr under the AOT build only, `hir text` adds a line to the HIR, `mir text` one to
-/// the MIR, `unlowered MRnnnn` reports an error only when the program is
-/// lowered to MIR, and `panic` crashes the compiler.
+/// backtrace to stderr under the AOT build only and `aot-bare-backtrace`
+/// its `backtrace:` line with no frame, `hir text` adds a line to the HIR,
+/// `mir text` one to the MIR, `unlowered MRnnnn` reports an error only when
+/// the program is lowered to MIR, and `panic` crashes the compiler.
 struct Fake {
     backends: &'static [Backend],
 }
@@ -127,6 +128,9 @@ impl Compiler for Fake {
                     output
                         .stderr
                         .push_str("backtrace:\n   0: mora_rt::backtraces::print\n");
+                }
+                "aot-bare-backtrace" if backend == Backend::Aot => {
+                    output.stderr.push_str("backtrace:\n");
                 }
                 _ => {}
             }
@@ -501,6 +505,54 @@ fn a_backtrace_after_the_panic_is_left_out() {
         "{:?}",
         report.failures
     );
+}
+
+#[test]
+fn a_panic_in_the_aot_debug_build_must_print_a_backtrace_with_frames() {
+    // The AOT debug build links the debug runtime, which prints a
+    // backtrace after a panic's text (§11.4); left out of the comparison,
+    // it is still checked to be there. The release build and the JIT owe
+    // none.
+    let text = "// stderr: panic at a: boom\n// exit: 101\neprint panic at a: boom\nexit 101\n";
+    let root = suite_dir("run-no-backtrace", "run", &[("a.mr", text)]);
+    let problems = failure(&run(&BOTH, &root)).to_owned();
+    assert!(
+        problems.contains("aot debug: no backtrace after the panic"),
+        "{problems}"
+    );
+    assert!(!problems.contains("aot release"), "{problems}");
+    assert!(!problems.contains("jit"), "{problems}");
+
+    let text =
+        "// stderr: panic: boom\n// exit: 101\neprint panic: boom\naot-bare-backtrace\nexit 101\n";
+    let root = suite_dir("run-bare-backtrace", "run", &[("a.mr", text)]);
+    let problems = failure(&run(&BOTH, &root)).to_owned();
+    assert!(
+        problems.contains("aot debug: a backtrace with no frames"),
+        "{problems}"
+    );
+}
+
+#[test]
+fn a_panic_that_prints_no_backtrace_in_any_build_needs_none() {
+    // A stack overflow and running out of memory print no backtrace in any
+    // runtime (§11.4, §13.10); other output on stderr with exit 101 is not
+    // a panic.
+    for (name, line) in [
+        ("run-overflow", "panic: stack overflow"),
+        ("run-oom", "panic: out of memory allocating 64 bytes"),
+        ("run-not-a-panic", "warn"),
+    ] {
+        let text = format!("// stderr: {line}\n// exit: 101\neprint {line}\nexit 101\n");
+        let root = suite_dir(name, "run", &[("a.mr", &text)]);
+        let report = run(&BOTH, &root);
+        assert_eq!(
+            (report.passed, report.failures.len()),
+            (1, 0),
+            "{line}: {:?}",
+            report.failures
+        );
+    }
 }
 
 #[test]

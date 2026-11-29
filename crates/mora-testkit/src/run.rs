@@ -111,7 +111,11 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
 /// compiler has, in each profile, and compares each run's output, error
 /// output and exit code with the ones expected in that profile, and those
 /// of the AOT build with the JIT's in the same profile, which must agree
-/// (§20.1). Returns the problems, empty when the case passes.
+/// (§20.1). A backtrace after a panic's text is left out of both
+/// comparisons, since its frames differ between backends and targets; the
+/// AOT debug build, which links the debug runtime, must still print one
+/// with frames after a panic that owes one (§11.4). Returns the problems,
+/// empty when the case passes.
 pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
     let expectations = match expectations(text) {
         Ok(expectations) => expectations,
@@ -142,7 +146,14 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                     diff(&expected.stdout, &stdout)
                 ));
             }
-            let stderr = without_backtrace(&output.stderr.replace("\r\n", "\n")).to_owned();
+            let written = output.stderr.replace("\r\n", "\n");
+            if backend == Backend::Aot && *profile == Profile::Debug {
+                problems.extend(
+                    backtrace_problem(&written, output.exit)
+                        .map(|problem| format!("{name}: {problem}:\n{written}")),
+                );
+            }
+            let stderr = without_backtrace(&written).to_owned();
             if stderr != expected.stderr {
                 problems.push(format!(
                     "{name}: stderr differs (- expected, + actual):\n{}",
@@ -192,6 +203,50 @@ fn without_backtrace(stderr: &str) -> &str {
         Some(at) => &stderr[..=at],
         None => stderr,
     }
+}
+
+/// The exit code of a panic (§11.4).
+const PANIC_EXIT: i32 = 101;
+
+/// The starts of the panic messages after which no runtime prints a
+/// backtrace: a stack overflow's handler prints none (§13.10), and
+/// symbolizing one needs the heap that has run out (§11.4).
+const WITHOUT_BACKTRACE: [&str; 2] = ["stack overflow", "out of memory allocating "];
+
+/// What is wrong with the backtrace in `stderr`, written by a program built
+/// with the debug runtime that exited with `exit`: that runtime prints one
+/// after a panic's text (§11.4), so a panic that owes one and prints none,
+/// or a `backtrace:` line with no frame after it, is a problem.
+fn backtrace_problem(stderr: &str, exit: i32) -> Option<&'static str> {
+    match stderr.split_once(BACKTRACE_LINE) {
+        Some((_, frames)) if !frames.lines().any(is_frame) => Some("a backtrace with no frames"),
+        Some(_) => None,
+        None if exit == PANIC_EXIT && stderr.lines().last().is_some_and(owes_backtrace) => {
+            Some("no backtrace after the panic")
+        }
+        None => None,
+    }
+}
+
+/// Whether `line` is a panic's text, `panic: <message>` or `panic at
+/// <location>: <message>`, whose message is not one that prints no
+/// backtrace.
+fn owes_backtrace(line: &str) -> bool {
+    let Some((head, message)) = line.split_once(": ") else {
+        return false;
+    };
+    (head == "panic" || head.starts_with("panic at "))
+        && !WITHOUT_BACKTRACE
+            .iter()
+            .any(|start| message.starts_with(start))
+}
+
+/// Whether `line` is a frame of a backtrace: its number, a `:`, then the
+/// frame, as `   0: mora_rt::backtraces::print`.
+fn is_frame(line: &str) -> bool {
+    line.trim_start()
+        .split_once(':')
+        .is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// How the AOT build's output `aot` differs from the JIT's `jit` in
@@ -298,6 +353,47 @@ mod tests {
                 stderr: String::new(),
                 exit: 3,
             })
+        );
+    }
+
+    #[test]
+    fn a_frame_line_starts_with_its_number() {
+        for line in ["   0: mora_rt::backtraces::print", "12: f", "3:"] {
+            assert!(is_frame(line), "{line:?}");
+        }
+        for line in [
+            "",
+            "   : f",
+            "             at src/pal.rs:384:9",
+            "0x1f: f",
+            "1 2: f",
+        ] {
+            assert!(!is_frame(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_panic_that_prints_a_backtrace_owes_one() {
+        for line in [
+            "panic: boom",
+            "panic at src/Program.mr:4:29: division by zero",
+        ] {
+            assert!(owes_backtrace(line), "{line:?}");
+        }
+        for line in [
+            "panic: stack overflow",
+            "panic at src/Program.mr:1:1: out of memory allocating 8 bytes",
+            "panicked: boom",
+            "panic",
+            "warn: boom",
+        ] {
+            assert!(!owes_backtrace(line), "{line:?}");
+        }
+        // Only the panic's exit code makes the text a panic.
+        assert_eq!(backtrace_problem("panic: boom\n", 1), None);
+        assert_eq!(
+            backtrace_problem("panic: boom\n", 101),
+            Some("no backtrace after the panic")
         );
     }
 
