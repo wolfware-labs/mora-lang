@@ -4,5 +4,5 @@
 mod compile;
 mod stack;
 
-pub use compile::{BuildError, build, check, jit, object};
+pub use compile::{BuildError, build, check, is_project_name, jit, object};
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};

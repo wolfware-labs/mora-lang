@@ -128,8 +128,8 @@ pub fn build(
 /// Whether `name` is a project name of the manifest (§17.2): lowercase
 /// ASCII letters, digits and `-`, never empty. Such a name is one plain
 /// file name, which no path separator, `.` or `..` can turn into a path out
-/// of the folder it is joined to.
-fn is_project_name(name: &str) -> bool {
+/// of the folder it is joined to, so [`build`] names its files after it.
+pub fn is_project_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()

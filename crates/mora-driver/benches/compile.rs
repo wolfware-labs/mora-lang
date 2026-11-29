@@ -14,6 +14,11 @@
 //!   passes of `cold/check`, then code generation of the object file that
 //!   `mora_driver::build` links. The link runs an external program and is not
 //!   measured.
+//! - `project-name/<case>` runs [`mora_driver::is_project_name`], the check
+//!   `mora_driver::build` makes before it names any file after the project:
+//!   on a short valid name, on a valid name of 255 bytes, the longest file
+//!   name most file systems take, and on a refused one that reaches out of
+//!   the output folder, `../x`.
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -219,6 +224,23 @@ fn cold(c: &mut Criterion) {
     group.finish();
 }
 
+fn project_name(c: &mut Criterion) {
+    let long = "a-".repeat(127) + "a";
+    let cases = [
+        ("short", "users-api", true),
+        ("long", long.as_str(), true),
+        ("refused", "../x", false),
+    ];
+    let mut group = c.benchmark_group("project-name");
+    for (case, name, valid) in cases {
+        assert_eq!(mora_driver::is_project_name(name), valid, "{case}");
+        group.bench_function(case, |b| {
+            b.iter(|| black_box(mora_driver::is_project_name(black_box(name))));
+        });
+    }
+    group.finish();
+}
+
 /// The generated project must be valid and build, or the benchmarks
 /// measure error recovery instead of the common path.
 fn check_generated(_: &mut Criterion) {
@@ -247,6 +269,6 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .measurement_time(Duration::from_secs(10));
-    targets = check_generated, cold
+    targets = check_generated, cold, project_name
 }
 criterion_main!(benches);
