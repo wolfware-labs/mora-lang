@@ -16,10 +16,10 @@
 //!   the checks that find them in place; the arguments of a later call are
 //!   dropped, as only the first call keeps them.
 //! - `stack-guard/main-thread` times how the first `run_entry` on a thread
-//!   finds the guard region of its stack, on the thread a program starts
-//!   on: on Linux the end of the `[stack]` mapping in `/proc/self/maps` and
-//!   the stack's size limit. On Unix only: Windows has no guard region to
-//!   find.
+//!   finds where the guard region of its stack is, on the thread a program
+//!   starts on: on Linux the stack's size limit alone, since the handler
+//!   reads the end of the `[stack]` mapping in `/proc/self/maps` only when a
+//!   fault comes. On Unix only: Windows has no guard region to find.
 //! - `thread-setup/spawn-run-entry` times a new thread that calls
 //!   `run_entry` with a `main` that returns 0, so it pays for the setup of
 //!   a thread's first call (on Unix its guard region and alternate signal
@@ -37,7 +37,8 @@
 //!   the writes reach a real stream without filling the report.
 //!
 //! The panic and stack-overflow handlers run once and end the process, so
-//! they have no benchmark.
+//! they have no benchmark; that includes the read of `/proc/self/maps`
+//! when the main thread faults on Linux.
 //!
 //! `cargo bench -p mora-rt --bench entry_points`, or `cargo xtask
 //! bench-compare` to compare a branch with `origin/main`.

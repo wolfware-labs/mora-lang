@@ -18,9 +18,11 @@ pub(crate) use unix::prepare_thread;
 #[cfg(windows)]
 pub(crate) use windows::prepare_thread;
 
-/// The start and end of the guard region of the calling thread's stack,
-/// which `prepare_thread` finds the first time a thread calls it; empty
-/// when the system does not say where the stack is.
+/// Where the guard region of the calling thread's stack is, as
+/// `prepare_thread` finds it the first time a thread calls it: its start and
+/// end, empty when the system does not say where the stack is, or, for the
+/// main thread on Linux, the stack's size limit, below the end of its
+/// mapping, which the handler reads when a fault comes.
 #[cfg(unix)]
 pub use unix::guard_of_this_thread;
 

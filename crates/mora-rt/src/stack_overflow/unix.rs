@@ -4,9 +4,12 @@
 //! the overflow; any other fault goes to the action the signal had before.
 //!
 //! The handler reads only what it can read without a lock or an allocation:
-//! the calling thread's guard region, in a thread-local [`Cell`] set before
-//! the program runs, and the previous actions, stored once before the
-//! handler is installed.
+//! where the calling thread's guard region is, in a thread-local [`Cell`]
+//! set before the program runs, and the previous actions, stored once before
+//! the handler is installed. On Linux the main thread's region hangs from
+//! the end of its stack's mapping, which the handler reads from
+//! `/proc/self/maps` when a fault comes, with `open`, `read` and `close`
+//! into a buffer on its stack, so that startup does not pay for it.
 
 use std::cell::{Cell, OnceCell};
 use std::ffi::{c_int, c_void};
@@ -40,9 +43,9 @@ static INSTALL: Once = Once::new();
 static PREVIOUS: OnceLock<[libc::sigaction; 2]> = OnceLock::new();
 
 std::thread_local! {
-    /// The start and end of this thread's guard region, empty until the
-    /// thread is prepared.
-    static GUARD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// Where this thread's guard region is, an empty one until the thread
+    /// is prepared.
+    static GUARD: Cell<Guard> = const { Cell::new(Guard::Region(0, 0)) };
     /// Set once the thread is prepared: the alternate signal stack the
     /// runtime gave the thread, if the thread had none.
     static ALT_STACK: OnceCell<Option<AltStack>> = const { OnceCell::new() };
@@ -89,7 +92,7 @@ extern "C" fn on_fault(signal: c_int, info: *mut libc::siginfo_t, context: *mut 
     // SAFETY: the system passes the fault's `siginfo_t`, as `SA_SIGINFO`
     // asks.
     let address = unsafe { (*info).si_addr() } as usize;
-    let (start, end) = GUARD.get();
+    let (start, end) = GUARD.get().region();
     if (start..end).contains(&address) {
         report();
     }
@@ -163,109 +166,243 @@ fn guard_region(low: usize, guard: usize, page: usize) -> (usize, usize) {
     (low.saturating_sub(guard), low.saturating_add(guard))
 }
 
-/// The guard region of the calling thread's stack, or an empty one when the
-/// system does not say where the stack is.
-pub fn guard_of_this_thread() -> (usize, usize) {
-    stack_of_this_thread().map_or((0, 0), |(low, guard)| guard_region(low, guard, page_size()))
+/// Where the guard region of a thread's stack is, as the thread's setup
+/// finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    /// The start and end of the region; empty when the system does not say
+    /// where the stack is.
+    Region(usize, usize),
+    /// The main thread's on Linux: a page, `page` bytes, on each side of the
+    /// stack's lowest address, `limit` bytes below the end of its mapping,
+    /// which the handler reads when a fault comes ([`read_stack_end`]).
+    #[cfg(target_os = "linux")]
+    BelowStackEnd {
+        /// The stack's size limit (`RLIMIT_STACK`).
+        limit: usize,
+        /// The size of a page.
+        page: usize,
+    },
 }
 
-/// The lowest address of the calling thread's stack and the size of the
-/// guard the system put below it, or `None` when the system does not say.
-#[cfg(target_os = "linux")]
-fn stack_of_this_thread() -> Option<(usize, usize)> {
-    // SAFETY: neither call has preconditions.
-    let main = unsafe { libc::gettid() == libc::getpid() };
-    if main {
-        main_thread_stack()
-    } else {
-        other_thread_stack()
+impl Guard {
+    /// The start and end of the region, empty when it cannot be found. It
+    /// makes only calls a signal handler may make, and allocates nothing.
+    fn region(self) -> (usize, usize) {
+        match self {
+            Guard::Region(start, end) => (start, end),
+            #[cfg(target_os = "linux")]
+            Guard::BelowStackEnd { limit, page } => read_stack_end().map_or((0, 0), |end| {
+                guard_region(end.saturating_sub(limit), 0, page)
+            }),
+        }
     }
+}
+
+/// Where the guard region of the calling thread's stack is; an empty
+/// region when the system does not say where the stack is.
+pub fn guard_of_this_thread() -> Guard {
+    // SAFETY: neither call has preconditions.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::gettid() == libc::getpid() } {
+        return main_thread_guard();
+    }
+    let (start, end) =
+        stack_of_this_thread().map_or((0, 0), |(low, guard)| guard_region(low, guard, page_size()));
+    Guard::Region(start, end)
 }
 
 /// The main thread's stack: it grows on demand up to its size limit
 /// (`RLIMIT_STACK`) below the end of its mapping, the `[stack]` line of
 /// `/proc/self/maps`, which is where the system stops it. Some C libraries
 /// report only the part already in use as the main thread's stack, so the
-/// limit is read here instead. `None` when there is no limit, or the
-/// mapping cannot be read, see [`main_stack_low`].
+/// limit is kept instead; the end of the mapping is read only when a fault
+/// comes, so that a program pays nothing for it at startup. No region when
+/// there is no limit, see [`stack_limit`].
 #[cfg(target_os = "linux")]
-fn main_thread_stack() -> Option<(usize, usize)> {
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    let end = stack_end(&maps)?;
+fn main_thread_guard() -> Guard {
     let mut limit = libc::rlimit {
         rlim_cur: libc::RLIM_INFINITY,
         rlim_max: libc::RLIM_INFINITY,
     };
     // SAFETY: `limit` is valid for writes. A failure leaves no limit.
     unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) };
-    Some((main_stack_low(end, limit.rlim_cur)?, 0))
-}
-
-/// The lowest address of the main thread's stack: `limit` bytes, its size
-/// limit, below `end`, the end of its mapping. With no limit the stack
-/// grows until it meets other memory, at an address no one can say in
-/// advance, so there is no guard region, and an overflow ends the process
-/// by the signal's previous action (§13.10).
-#[cfg(target_os = "linux")]
-fn main_stack_low(end: usize, limit: libc::rlim_t) -> Option<usize> {
-    if limit == libc::RLIM_INFINITY {
-        return None;
-    }
-    Some(end.saturating_sub(usize::try_from(limit).unwrap_or(usize::MAX)))
-}
-
-/// The end of the main thread's stack mapping in `maps`, the text of
-/// `/proc/self/maps`.
-#[cfg(target_os = "linux")]
-fn stack_end(maps: &str) -> Option<usize> {
-    mappings(maps)
-        .find(|mapping| mapping.name == "[stack]")
-        .map(|mapping| mapping.end)
-}
-
-/// A line of `/proc/self/maps`.
-#[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the tests read where a mapping starts and its protection"
-    )
-)]
-struct Mapping<'a> {
-    /// The first address.
-    start: usize,
-    /// The address after the last.
-    end: usize,
-    /// Read, write, execute and private or shared, as `rw-p`.
-    permissions: &'a str,
-    /// The file up to its first space, or a name such as `[stack]`; empty for none.
-    name: &'a str,
-}
-
-/// The mappings `maps`, the text of `/proc/self/maps`, lists, in its order;
-/// a line that is not one is left out.
-#[cfg(target_os = "linux")]
-fn mappings(maps: &str) -> impl Iterator<Item = Mapping<'_>> {
-    maps.lines().filter_map(|line| {
-        let mut fields = line.split_ascii_whitespace();
-        let (start, end) = fields.next()?.split_once('-')?;
-        let permissions = fields.next()?;
-        // The offset, the device and the inode come before the name.
-        let name = fields.nth(3).unwrap_or("");
-        Some(Mapping {
-            start: usize::from_str_radix(start, 16).ok()?,
-            end: usize::from_str_radix(end, 16).ok()?,
-            permissions,
-            name,
-        })
+    stack_limit(limit.rlim_cur).map_or(Guard::Region(0, 0), |limit| Guard::BelowStackEnd {
+        limit,
+        page: page_size(),
     })
 }
 
-/// A thread other than the main one: the system made its stack whole, and
-/// says where it is.
+/// The size limit of the main thread's stack, `limit`, in bytes. With no
+/// limit the stack grows until it meets other memory, at an address no one
+/// can say in advance, so there is no guard region, and an overflow ends
+/// the process by the signal's previous action (§13.10).
 #[cfg(target_os = "linux")]
-fn other_thread_stack() -> Option<(usize, usize)> {
+fn stack_limit(limit: libc::rlim_t) -> Option<usize> {
+    if limit == libc::RLIM_INFINITY {
+        return None;
+    }
+    Some(usize::try_from(limit).unwrap_or(usize::MAX))
+}
+
+/// The bytes of `/proc/self/maps` the handler reads at a time, into a
+/// buffer on its stack: few, since the alternate stack a thread had before
+/// the runtime's setup may be as small as the system's default.
+#[cfg(target_os = "linux")]
+const MAPS_BUFFER: usize = 1024;
+
+/// The end of the main thread's stack mapping, read from `/proc/self/maps`
+/// with calls a signal handler may make (`open`, `read`, `close`), into a
+/// buffer on the stack; `None` when the file cannot be read or has no
+/// `[stack]` line.
+#[cfg(target_os = "linux")]
+fn read_stack_end() -> Option<usize> {
+    // SAFETY: the path ends with a 0 byte. A failure gives -1, which `read`
+    // and `close` refuse, so the scan below finds nothing.
+    let file = unsafe {
+        libc::open(
+            c"/proc/self/maps".as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        )
+    };
+    let mut buffer = [0u8; MAPS_BUFFER];
+    let mut scan = StackEndScan::default();
+    loop {
+        // SAFETY: `buffer` is valid for writes of its length.
+        let read = unsafe { libc::read(file, buffer.as_mut_ptr().cast(), buffer.len()) };
+        // Nothing read is the end of the file; -1 a failure.
+        let Ok(len @ 1..) = usize::try_from(read) else {
+            break;
+        };
+        scan.feed(&buffer[..len]);
+    }
+    // SAFETY: `file` is the descriptor `open` gave, or -1.
+    unsafe { libc::close(file) };
+    scan.finish()
+}
+
+/// The longest address range of a mapping: two addresses of 16 hex digits
+/// and the `-` between them.
+#[cfg(target_os = "linux")]
+const RANGE_MAX: usize = 2 * 16 + 1;
+
+/// The name of the main thread's stack mapping.
+#[cfg(target_os = "linux")]
+const STACK_NAME: &[u8] = b"[stack]";
+
+/// Finds the end of the first `[stack]` mapping in the text of
+/// `/proc/self/maps`, fed to it in pieces split anywhere, without
+/// allocating: of the line it is in, it keeps only the address range, the
+/// first field, and the name, the sixth, each as far as a `[stack]` line's
+/// reaches.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct StackEndScan {
+    /// The fields of the line that have ended so far.
+    fields: usize,
+    /// Whether the last byte was inside a field.
+    in_field: bool,
+    /// The address range, as `7ffc8e1f0000-7ffc8e212000`.
+    range: Field<RANGE_MAX>,
+    /// The name, as `[stack]` or a file's path up to its first space.
+    name: Field<{ STACK_NAME.len() }>,
+    /// The end of the first `[stack]` mapping, once a line has given it.
+    found: Option<usize>,
+}
+
+#[cfg(target_os = "linux")]
+impl StackEndScan {
+    /// Scans the next `bytes` of the text.
+    fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte == b'\n' {
+                self.end_line();
+            } else if byte.is_ascii_whitespace() {
+                if self.in_field {
+                    self.fields = self.fields.saturating_add(1);
+                }
+                self.in_field = false;
+            } else {
+                self.in_field = true;
+                match self.fields {
+                    0 => self.range.push(byte),
+                    5 => self.name.push(byte),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Ends the line scanned so far: keeps its end when it is the first
+    /// `[stack]` line, and starts the next.
+    fn end_line(&mut self) {
+        if self.name.get() == Some(STACK_NAME) {
+            self.found = self.found.or(self.range.get().and_then(range_end));
+        }
+        *self = StackEndScan {
+            found: self.found,
+            ..StackEndScan::default()
+        };
+    }
+
+    /// The end of the first `[stack]` mapping, once the whole text has been
+    /// fed; its last line needs no newline.
+    fn finish(mut self) -> Option<usize> {
+        self.end_line();
+        self.found
+    }
+}
+
+/// The end of `range`, an address range as `7ffc8e1f0000-7ffc8e212000`;
+/// `None` when it is not one.
+#[cfg(target_os = "linux")]
+fn range_end(range: &[u8]) -> Option<usize> {
+    let (start, end) = std::str::from_utf8(range).ok()?.split_once('-')?;
+    usize::from_str_radix(start, 16).ok()?;
+    usize::from_str_radix(end, 16).ok()
+}
+
+/// A field of a line, kept when it has `N` bytes at most; a longer one is
+/// not the field looked for.
+#[cfg(target_os = "linux")]
+struct Field<const N: usize> {
+    /// The first `N` bytes of the field.
+    bytes: [u8; N],
+    /// The bytes the field has had, kept or not.
+    len: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl<const N: usize> Default for Field<N> {
+    fn default() -> Self {
+        Field {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<const N: usize> Field<N> {
+    /// Adds `byte` to the field.
+    fn push(&mut self, byte: u8) {
+        if let Some(slot) = self.bytes.get_mut(self.len) {
+            *slot = byte;
+        }
+        self.len = self.len.saturating_add(1);
+    }
+
+    /// The field, or `None` when it is longer than `N` bytes.
+    fn get(&self) -> Option<&[u8]> {
+        self.bytes.get(..self.len)
+    }
+}
+
+/// The lowest address of the calling thread's stack, a thread other than
+/// the main one, and the size of the guard the system put below it, or
+/// `None` when the system does not say: the system made the stack whole.
+#[cfg(target_os = "linux")]
+fn stack_of_this_thread() -> Option<(usize, usize)> {
     let mut attr = MaybeUninit::<libc::pthread_attr_t>::zeroed();
     // SAFETY: `attr` is valid for writes; on success it is initialized and
     // destroyed below.
@@ -433,7 +570,7 @@ mod tests {
 
     use super::*;
     use crate::entry::run_entry;
-    use crate::test_util::{child, child_with_backtraces, only_in_child};
+    use crate::test_util::{child, child_with_backtraces, forbid_allocation, only_in_child};
 
     /// What the handler installed before the runtime's writes to stderr.
     const PREVIOUS_LINE: &[u8] = b"previous handler\n";
@@ -615,6 +752,39 @@ not a mapping
 7ffc8e3fe000-7ffc8e400000 r-xp 00000000 00:00 0
 ";
 
+    /// A line of `/proc/self/maps`.
+    #[cfg(target_os = "linux")]
+    struct Mapping<'a> {
+        /// The first address.
+        start: usize,
+        /// The address after the last.
+        end: usize,
+        /// Read, write, execute and private or shared, as `rw-p`.
+        permissions: &'a str,
+        /// The file up to its first space, or a name such as `[stack]`; empty for none.
+        name: &'a str,
+    }
+
+    /// The mappings `maps`, the text of `/proc/self/maps`, lists, in its
+    /// order; a line that is not one is left out. A test's reader, which
+    /// allocates; the handler has its own, [`StackEndScan`].
+    #[cfg(target_os = "linux")]
+    fn mappings(maps: &str) -> impl Iterator<Item = Mapping<'_>> {
+        maps.lines().filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let (start, end) = fields.next()?.split_once('-')?;
+            let permissions = fields.next()?;
+            // The offset, the device and the inode come before the name.
+            let name = fields.nth(3).unwrap_or("");
+            Some(Mapping {
+                start: usize::from_str_radix(start, 16).ok()?,
+                end: usize::from_str_radix(end, 16).ok()?,
+                permissions,
+                name,
+            })
+        })
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_main_stack_ends_where_its_mapping_does() {
@@ -646,19 +816,162 @@ not a mapping
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_main_stack_reaches_down_as_far_as_its_size_limit() {
-        let end = 0x7ffc_8e21_2000;
-        assert_eq!(main_stack_low(end, 8 << 20), Some(end - (8 << 20)));
-        assert_eq!(main_stack_low(0x1000, 0x2000), Some(0));
-        // No limit: no one can say where the stack stops.
-        assert_eq!(main_stack_low(end, libc::RLIM_INFINITY), None);
+    fn the_main_stack_reaches_its_size_limit_below_where_it_is_now() {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let now = mappings(&maps).find(|m| m.name == "[stack]").unwrap();
+        let (start, end) = main_thread_guard().region();
+        // No limit, no region.
+        let limited = stack_rlimit() != libc::RLIM_INFINITY;
+        assert_eq!(
+            start < end && end <= now.start,
+            limited,
+            "{start:#x}..{end:#x}"
+        );
+    }
+
+    /// The end of the `[stack]` mapping in `maps` fed to a scan in pieces of
+    /// `piece` bytes.
+    #[cfg(target_os = "linux")]
+    fn stack_end_in_pieces(maps: &[u8], piece: usize) -> Option<usize> {
+        let mut scan = StackEndScan::default();
+        for chunk in maps.chunks(piece) {
+            scan.feed(chunk);
+        }
+        scan.finish()
+    }
+
+    /// The end of the `[stack]` mapping in `maps` fed to a scan whole.
+    #[cfg(target_os = "linux")]
+    fn stack_end(maps: &str) -> Option<usize> {
+        stack_end_in_pieces(maps.as_bytes(), maps.len().max(1))
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_main_stack_reaches_its_size_limit_below_where_it_is_now() {
+    fn the_main_stack_ends_where_its_mapping_does_however_the_reads_split_the_text() {
+        for piece in 1..=MAPS.len() {
+            assert_eq!(
+                stack_end_in_pieces(MAPS.as_bytes(), piece),
+                Some(0x7ffc_8e21_2000),
+                "pieces of {piece}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_stack_end_without_a_stack_line() {
+        assert_eq!(stack_end(""), None);
+        assert_eq!(stack_end("\n\n"), None);
+        assert_eq!(
+            stack_end("55d0c0a00000-55d0c0a21000 r--p 00000000 08:02 1234 /usr/bin/program\n"),
+            None
+        );
+        // A mapping with no name, and the name in another field.
+        assert_eq!(
+            stack_end("7ffc8e1f0000-7ffc8e212000 rw-p 0 00:00 0\n"),
+            None
+        );
+        assert_eq!(
+            stack_end("7ffc8e1f0000-7ffc8e212000 [stack] 0 00:00 0 x\n"),
+            None
+        );
+        // A file whose path has a space before `[stack]`: the name is the
+        // path up to the space.
+        assert_eq!(stack_end("1000-2000 r--p 0 08:02 7 /tmp/a [stack]\n"), None);
+        // Names that start like it.
+        assert_eq!(stack_end("1000-2000 rw-p 0 00:00 0 [stac\n"), None);
+        assert_eq!(stack_end("1000-2000 rw-p 0 00:00 0 [stack]]\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_last_line_needs_no_newline() {
+        assert_eq!(stack_end("1000-2000 rw-p 0 00:00 0 [stack]"), Some(0x2000));
+        assert_eq!(
+            stack_end_in_pieces(b"1000-2000 rw-p 0 00:00 0 [stack]", 3),
+            Some(0x2000)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fields_are_split_by_any_run_of_spaces_and_tabs() {
+        assert_eq!(
+            stack_end("1000-2000\trw-p  0 \t00:00 0\t\t[stack]  \n"),
+            Some(0x2000)
+        );
+        assert_eq!(
+            stack_end("  1000-2000 rw-p 0 00:00 0 [stack]\n"),
+            Some(0x2000)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_stack_line_counts() {
+        let maps = "1000-2000 rw-p 0 00:00 0 [stack]\n3000-4000 rw-p 0 00:00 0 [stack]\n";
+        assert_eq!(stack_end(maps), Some(0x2000));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stack_line_needs_an_address_range_first() {
+        for range in [
+            "x-2000",
+            "1000",
+            "1000-",
+            "-2000",
+            "1000-2x",
+            "1000-2000-3000",
+        ] {
+            let line = format!("{range} rw-p 0 00:00 0 [stack]\n");
+            assert_eq!(stack_end(&line), None, "{line}");
+        }
+        // The widest range there is, and one digit more.
+        assert_eq!(
+            stack_end("ffffffffffff0000-ffffffffffffffff rw-p 0 00:00 0 [stack]"),
+            Some(usize::MAX)
+        );
+        assert_eq!(
+            stack_end("0ffffffffffff0000-ffffffffffffffff rw-p 0 00:00 0 [stack]"),
+            None
+        );
+        // An end past the largest address.
+        assert_eq!(
+            stack_end("1000-10000000000000000 rw-p 0 00:00 0 [stack]"),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_line_longer_than_a_read_is_skipped_whole() {
+        let path = "/a-very-long-directory-name".repeat(200);
+        assert!(path.len() > 2 * MAPS_BUFFER);
+        let maps = format!(
+            "1000-2000 r--p 0 08:02 7 {path}\n\
+             3000-4000 r--p 0 08:02 7 {path}[stack]\n\
+             5000-6000 r--p 0 08:02 7 [stack]{path}\n\
+             7000-8000 rw-p 0 00:00 0 [stack]\n"
+        );
+        assert_eq!(
+            stack_end_in_pieces(maps.as_bytes(), MAPS_BUFFER),
+            Some(0x8000)
+        );
+        assert_eq!(stack_end_in_pieces(maps.as_bytes(), 7), Some(0x8000));
+    }
+
+    /// The end of the main thread's stack mapping, read as a test may.
+    #[cfg(target_os = "linux")]
+    fn stack_end_now() -> usize {
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-        let now = mappings(&maps).find(|m| m.name == "[stack]").unwrap();
+        mappings(&maps).find(|m| m.name == "[stack]").unwrap().end
+    }
+
+    /// The calling process's limit on the main thread's stack.
+    #[cfg(target_os = "linux")]
+    fn stack_rlimit() -> libc::rlim_t {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -666,14 +979,129 @@ not a mapping
         // SAFETY: `limit` is valid for writes.
         let code = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) };
         assert_eq!(code, 0);
-        // No limit, no region.
-        let expected = (limit.rlim_cur != libc::RLIM_INFINITY)
-            .then(|| (now.end - usize::try_from(limit.rlim_cur).unwrap(), 0));
-        assert_eq!(main_thread_stack(), expected);
-        assert!(
-            expected.is_none_or(|(low, _)| low < now.start),
-            "{expected:x?}"
+        limit.rlim_cur
+    }
+
+    /// What the main thread's setup keeps of its stack.
+    #[cfg(target_os = "linux")]
+    fn main_guard_expected() -> Guard {
+        let limit = stack_rlimit();
+        (limit != libc::RLIM_INFINITY)
+            .then_some(limit)
+            .map_or(Guard::Region(0, 0), |limit| Guard::BelowStackEnd {
+                limit: usize::try_from(limit).unwrap(),
+                page: page_size(),
+            })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_fault_time_read_finds_the_end_of_the_main_stack() {
+        assert_eq!(read_stack_end(), Some(stack_end_now()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_size_limit_bounds_the_main_stack_unless_there_is_none() {
+        assert_eq!(stack_limit(8 << 20), Some(8 << 20));
+        assert_eq!(stack_limit(0), Some(0));
+        assert_eq!(stack_limit(libc::RLIM_INFINITY), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_main_thread_keeps_only_its_size_limit_at_setup() {
+        assert_eq!(main_thread_guard(), main_guard_expected());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn at_a_fault_the_main_guard_region_is_a_page_around_the_size_limit_below_the_stack_end() {
+        let end = stack_end_now();
+        let page = page_size();
+        let limit = 8 << 20;
+        let low = end - limit;
+        assert_eq!(
+            Guard::BelowStackEnd { limit, page }.region(),
+            (low - page, low + page)
         );
+        // A limit larger than the address space starts the stack at 0.
+        assert_eq!(
+            Guard::BelowStackEnd {
+                limit: usize::MAX,
+                page
+            }
+            .region(),
+            (0, page)
+        );
+        assert_eq!(Guard::Region(3, 9).region(), (3, 9));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_main_guard_is_found_at_a_fault_without_allocating() {
+        let out =
+            child("stack_overflow::unix::tests::child_finds_the_main_guard_without_allocating");
+        assert_eq!(out.status.code(), Some(0), "{}", out.status);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_finds_the_main_guard_without_allocating() {
+        only_in_child(|| {
+            let page = page_size();
+            let low = stack_end_now() - (8 << 20);
+            let expected = (low - page, low + page);
+            let guard = Guard::BelowStackEnd {
+                limit: 8 << 20,
+                page,
+            };
+            let setup_expected = main_guard_expected();
+            forbid_allocation();
+            let setup = main_thread_guard();
+            let found = guard.region();
+            // Exits at once: the test harness allocates after a test.
+            write_coverage_counts!();
+            let code = c_int::from(found != expected) | (c_int::from(setup != setup_expected) << 1);
+            // SAFETY: `_exit` has no preconditions.
+            unsafe { libc::_exit(code) }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_setup_reads_no_file_and_the_fault_time_read_fails_without_one() {
+        let out = child("stack_overflow::unix::tests::child_has_no_file_to_open");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_has_no_file_to_open() {
+        only_in_child(|| {
+            let expected = main_guard_expected();
+            let mut files = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `files` is valid for writes.
+            let code = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut files) };
+            assert_eq!(code, 0);
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: files.rlim_max,
+            };
+            // SAFETY: `none` is a valid limit, below the hard one.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) }, 0);
+            let (setup, end) = (main_thread_guard(), read_stack_end());
+            // SAFETY: `files` is the limit the process had.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &files) }, 0);
+            assert_eq!(setup, expected);
+            assert_eq!(end, None);
+        });
     }
 
     /// The calling thread's alternate signal stack, as `sigaltstack`
@@ -837,7 +1265,7 @@ not a mapping
         prepare_thread();
         let local = 0u8;
         let here = ptr::from_ref(&local) as usize;
-        let (start, end) = GUARD.get();
+        let (start, end) = GUARD.get().region();
         assert!(start < end, "{start:#x}..{end:#x}");
         assert!(end <= here, "{start:#x}..{end:#x} above {here:#x}");
     }
