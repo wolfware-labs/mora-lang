@@ -6,7 +6,6 @@
 //! have installed the toolchain for the host's target.
 
 use std::fs;
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -15,55 +14,26 @@ use mora_driver::BuildError;
 use mora_hir::test_support::{TestDb, app};
 use mora_link::Toolchain;
 use mora_target::Target;
+use mora_test_support::Scratch;
 
 /// A project folder's name that starts with `-` and holds a space and
 /// quotes; Windows allows no `"` in a file name.
 const ODD_NAME: &str = if cfg!(windows) { "-a b'c" } else { "-a b'c\"" };
 
-/// The development toolchain: `<CARGO_TARGET_DIR, else <workspace>/target>/sysroot`.
-/// A copy of the rule of xtask's `paths::target_dir`, which installs it
-/// there; the run suite of mora-testkit and mora-link's tests hold the
-/// others, since none of them may depend on xtask.
+/// The development toolchain, for the host's target.
 fn dev_toolchain(target: &Target) -> Toolchain {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
-    let lib = root.join(target_dir).join("sysroot");
-    assert!(
-        lib.join("ld").is_dir() && lib.join("rt").join(&target.name).is_dir(),
-        "no development toolchain in {}; run `rustup target add {} && cargo xtask sysroot && cargo xtask runtime`",
-        lib.display(),
-        target.triple
-    );
+    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple)
+        .unwrap_or_else(|problem| panic!("{problem}"));
     Toolchain::at(lib)
 }
 
-/// A new, empty folder of the test's own under `CARGO_TARGET_TMPDIR`,
-/// removed on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mora-driver");
-        fs::create_dir_all(&parent).unwrap();
-        let dir = parent.join(format!("{name}-{}", std::process::id()));
-        // A new folder of our own: fails if the name is already taken.
-        fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
-        Scratch(dir)
-    }
-}
-
-impl Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// A new, empty folder of the test `name` under
+/// `<CARGO_TARGET_TMPDIR>/mora-driver`, removed on drop.
+fn scratch(name: &str) -> Scratch {
+    Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("mora-driver"),
+        name,
+    )
 }
 
 /// The folder `<CARGO_TARGET_TMPDIR>/mora-driver/<name>`, emptied, which
@@ -100,7 +70,7 @@ fn run(executable: &Path) -> Output {
 #[test]
 fn hello_builds_and_runs_in_both_profiles() {
     for profile in [Profile::Debug, Profile::Release] {
-        let dir = Scratch::new(&format!("hello-{profile:?}"));
+        let dir = scratch(&format!("hello-{profile:?}"));
         let executable = build(HELLO, profile, &dir).unwrap();
         assert_eq!(executable.parent(), Some(&*dir));
         let output = run(&executable);
@@ -115,7 +85,7 @@ fn hello_builds_and_runs_in_both_profiles() {
 
 #[test]
 fn a_project_in_an_odd_folder_builds_and_runs() {
-    let dir = Scratch::new("odd");
+    let dir = scratch("odd");
     let out_dir = dir.join(ODD_NAME);
     fs::create_dir(&out_dir).unwrap();
     let executable = build(HELLO, Profile::Debug, &out_dir).unwrap();
@@ -130,7 +100,7 @@ fn a_project_in_an_odd_folder_builds_and_runs() {
 
 #[test]
 fn a_program_with_an_error_is_not_linked() {
-    let dir = Scratch::new("error");
+    let dir = scratch("error");
     let error = build("let x: int = \"one\";\n", Profile::Debug, &dir).err();
     assert!(matches!(error, Some(BuildError::Program(_))), "{error:?}");
     assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
@@ -138,7 +108,7 @@ fn a_program_with_an_error_is_not_linked() {
 
 #[test]
 fn a_missing_toolchain_is_a_link_error() {
-    let dir = Scratch::new("no-toolchain");
+    let dir = scratch("no-toolchain");
     let target = Target::host().unwrap();
     let toolchain = Toolchain::at(dir.join("missing"));
     let error = mora_driver::on_compiler_stack(|| {

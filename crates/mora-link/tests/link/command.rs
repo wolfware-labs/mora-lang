@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use mora_link::{Host, LinkCommand, LinkError, LinkJob, MacosSdk, Toolchain, command};
 use mora_target::{LinkerFlavor, ObjectFormat, Runtime, RuntimeBuild, Target};
 
-use crate::fake::{self, HOSTED, PROJECT, Scratch};
+use crate::fake::{self, HOSTED, PROJECT};
 
 /// The SDK a macOS host reports in these tests.
 fn sdk() -> MacosSdk {
@@ -64,7 +64,7 @@ fn builtin(name: &str) -> Target {
 
 #[test]
 fn each_hosted_target_links_with_its_flavor_line() {
-    let dir = Scratch::new("lines");
+    let dir = fake::scratch("lines");
     let targets = HOSTED.map(builtin);
     let lib = fake::toolchain(&dir, &targets.each_ref());
     let mut failures = Vec::new();
@@ -88,7 +88,7 @@ fn each_hosted_target_links_with_its_flavor_line() {
 
 #[test]
 fn the_debug_build_links_the_debug_runtime() {
-    let dir = Scratch::new("debug-runtime");
+    let dir = fake::scratch("debug-runtime");
     for name in HOSTED {
         let target = builtin(name);
         let lib = fake::toolchain(&dir, &[&target]);
@@ -113,7 +113,7 @@ fn the_debug_build_links_the_debug_runtime() {
 
 #[test]
 fn the_linker_program_has_the_host_suffix() {
-    let dir = Scratch::new("host-suffix");
+    let dir = fake::scratch("host-suffix");
     let linux = builtin("x86_64-linux");
     let windows = builtin("x86_64-windows");
     let lib = fake::toolchain(&dir, &[&linux, &windows]);
@@ -137,7 +137,7 @@ fn the_linker_program_has_the_host_suffix() {
 
 #[test]
 fn a_windows_target_links_from_another_host_with_the_same_arguments() {
-    let dir = Scratch::new("cross-windows");
+    let dir = fake::scratch("cross-windows");
     let target = builtin("x86_64-windows");
     let lib = fake::toolchain(&dir, &[&target]);
     let (_, objects, output) = project(&dir, &target);
@@ -169,7 +169,7 @@ fn output_arg(target: &Target, output: &Path) -> OsString {
 
 #[test]
 fn project_paths_are_whole_absolute_arguments() {
-    let dir = Scratch::new("project-paths");
+    let dir = fake::scratch("project-paths");
     let targets = HOSTED.map(builtin);
     let lib = fake::toolchain(&dir, &targets.each_ref());
     for target in &targets {
@@ -199,7 +199,7 @@ fn project_paths_are_whole_absolute_arguments() {
 
 #[test]
 fn relative_paths_become_absolute() {
-    let dir = Scratch::new("relative-paths");
+    let dir = fake::scratch("relative-paths");
     let cwd = std::env::current_dir().unwrap();
     for name in HOSTED {
         let target = builtin(name);
@@ -234,7 +234,7 @@ fn relative_paths_become_absolute() {
 #[test]
 fn a_relative_toolchain_becomes_absolute() {
     let target = builtin("x86_64-linux");
-    let dir = Scratch::new("relative-toolchain");
+    let dir = fake::scratch("relative-toolchain");
     let (_, objects, output) = project(&dir, &target);
     let relative = Path::new("no-such-toolchain");
     let err = line(
@@ -270,7 +270,7 @@ fn sysroot_files(command: &LinkCommand, lib: &Path, target: &Target) -> Vec<Stri
 
 #[test]
 fn the_recorded_libraries_follow_the_runtime() {
-    let dir = Scratch::new("recorded-libs");
+    let dir = fake::scratch("recorded-libs");
     let linux = builtin("x86_64-linux");
     let lib = fake::toolchain(&dir, &[&linux]);
     let (_, objects, output) = project(&dir, &linux);
@@ -327,7 +327,7 @@ fn the_recorded_libraries_follow_the_runtime() {
 
 #[test]
 fn a_libs_file_with_anything_but_libraries_is_refused() {
-    let dir = Scratch::new("bad-libs");
+    let dir = fake::scratch("bad-libs");
     for name in ["x86_64-linux", "aarch64-macos"] {
         let target = builtin(name);
         let lib = fake::toolchain(&dir, &[&target]);
@@ -369,7 +369,7 @@ fn a_libs_file_with_anything_but_libraries_is_refused() {
 
 #[test]
 fn a_missing_libs_file_is_a_missing_toolchain_file() {
-    let dir = Scratch::new("no-libs");
+    let dir = fake::scratch("no-libs");
     let target = builtin("x86_64-linux");
     let lib = dir.join("lib");
     let (_, objects, output) = project(&dir, &target);
@@ -391,7 +391,7 @@ fn a_missing_libs_file_is_a_missing_toolchain_file() {
 
 #[test]
 fn the_core_runtime_is_refused() {
-    let dir = Scratch::new("core");
+    let dir = fake::scratch("core");
     let mut target = builtin("x86_64-linux");
     target.runtime = Runtime::Core;
     let lib = fake::toolchain(&dir, &[&target]);
@@ -411,7 +411,7 @@ fn the_core_runtime_is_refused() {
 
 #[test]
 fn wasm_ld_is_refused() {
-    let dir = Scratch::new("wasm");
+    let dir = fake::scratch("wasm");
     let mut target = builtin("x86_64-linux");
     target.object_format = ObjectFormat::Wasm;
     target.linker.flavor = LinkerFlavor::WasmLd;
@@ -432,7 +432,7 @@ fn wasm_ld_is_refused() {
 
 #[test]
 fn an_arch_without_a_machine_name_is_refused() {
-    let dir = Scratch::new("arch");
+    let dir = fake::scratch("arch");
     for name in ["x86_64-windows", "aarch64-macos"] {
         let mut target = builtin(name);
         target.arch = "riscv64".to_owned();
@@ -455,7 +455,7 @@ fn an_arch_without_a_machine_name_is_refused() {
 
 #[test]
 fn a_macos_target_needs_the_sdk() {
-    let dir = Scratch::new("no-sdk");
+    let dir = fake::scratch("no-sdk");
     let target = builtin("aarch64-macos");
     let lib = fake::toolchain(&dir, &[&target]);
     let (_, objects, output) = project(&dir, &target);
@@ -477,7 +477,7 @@ fn a_macos_target_needs_the_sdk() {
 #[cfg(unix)]
 #[test]
 fn lld_link_refuses_a_path_that_reads_as_an_option() {
-    let dir = Scratch::new("ambiguous");
+    let dir = fake::scratch("ambiguous");
     let windows = builtin("x86_64-windows");
     let linux = builtin("x86_64-linux");
     let lib = fake::toolchain(&dir, &[&windows, &linux]);

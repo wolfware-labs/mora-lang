@@ -3,9 +3,10 @@
 //! Every workspace crate has a layer in [`LAYERS`], and an edge between
 //! workspace crates must point to a strictly lower layer. The runtime crates
 //! are isolated: `mora-rt-core` depends on no workspace crate and `mora-rt`
-//! only on `mora-rt-core`. Any crate may take `mora-testkit` as a
-//! dev-dependency, and nothing may depend on `xtask`, whose own edges are not
-//! restricted.
+//! only on `mora-rt-core`. Any crate may take `mora-testkit` and
+//! `mora-test-support` as a dev-dependency, only `mora-testkit` takes
+//! `mora-test-support` as a dependency, and nothing may depend on `xtask`,
+//! whose own edges are not restricted.
 
 use std::fmt;
 
@@ -13,6 +14,11 @@ use cargo_metadata::{DependencyKind, Metadata};
 
 /// The test kit. Dev-dependency edges to it are always allowed.
 pub const TESTKIT: &str = "mora-testkit";
+
+/// The helpers the crates' tests share. It depends on no workspace crate
+/// (layer 0, outside [`RUNTIME_DEPS`]); any crate may take it as a
+/// dev-dependency, and only [`TESTKIT`] as a dependency.
+pub const TEST_SUPPORT: &str = "mora-test-support";
 
 /// The repository tool. It sits outside the layers.
 pub const XTASK: &str = "xtask";
@@ -22,6 +28,7 @@ pub const XTASK: &str = "xtask";
 pub const LAYERS: &[(&str, u8)] = &[
     ("mora-rt-core", 0),
     ("mora-rt", 0),
+    ("mora-test-support", 0),
     ("mora-span", 1),
     ("mora-target", 1),
     ("mora-diag", 2),
@@ -54,6 +61,9 @@ pub enum Problem {
     RuntimeIsolation,
     /// An edge to `xtask`.
     OnXtask,
+    /// A normal or build edge to [`TEST_SUPPORT`] from a crate other than
+    /// [`TESTKIT`].
+    TestOnly,
 }
 
 /// A crate or an edge that breaks the layering rules.
@@ -97,6 +107,10 @@ impl fmt::Display for Violation {
                 Problem::OnXtask => {
                     write!(f, "{from} -> {to} ({kind}): nothing may depend on xtask")
                 }
+                Problem::TestOnly => write!(
+                    f,
+                    "{from} -> {to} ({kind}): only tests and {TESTKIT} may depend on the test support"
+                ),
             },
         }
     }
@@ -159,6 +173,12 @@ pub fn check(metadata: &Metadata) -> Vec<Violation> {
                 continue;
             }
             if dep.kind == DependencyKind::Development && to == TESTKIT {
+                continue;
+            }
+            if to == TEST_SUPPORT {
+                if dep.kind != DependencyKind::Development && from != TESTKIT {
+                    violations.push(violation(Problem::TestOnly));
+                }
                 continue;
             }
             if let Some(allowed) = runtime_deps {
@@ -400,6 +420,65 @@ mod tests {
                     to_layer: 9
                 }
             )
+        );
+    }
+
+    #[test]
+    fn dev_edge_to_test_support_passes_from_any_crate() {
+        let mut meta = workspace_json();
+        for from in ["mora-rt-core", "mora-rt", "mora-span", "mora-cli"] {
+            add_dep(&mut meta, from, TEST_SUPPORT, Some("dev"));
+        }
+        assert_eq!(run(meta), vec![]);
+    }
+
+    #[test]
+    fn only_the_testkit_takes_the_test_support_outside_its_tests() {
+        let mut meta = workspace_json();
+        add_dep(&mut meta, TESTKIT, TEST_SUPPORT, None);
+        add_dep(&mut meta, "mora-link", TEST_SUPPORT, None);
+        add_dep(&mut meta, "mora-rt", TEST_SUPPORT, Some("build"));
+        let violations = run(meta);
+        assert_eq!(
+            violations,
+            [
+                edge("mora-rt", TEST_SUPPORT, "build", Problem::TestOnly),
+                edge("mora-link", TEST_SUPPORT, "normal", Problem::TestOnly),
+            ]
+        );
+        assert_eq!(
+            violations[1].to_string(),
+            "mora-link -> mora-test-support (normal): only tests and mora-testkit may depend on the test support"
+        );
+    }
+
+    #[test]
+    fn the_test_support_depends_on_no_workspace_crate() {
+        let mut meta = workspace_json();
+        add_dep(&mut meta, TEST_SUPPORT, "mora-span", None);
+        add_dep(&mut meta, TEST_SUPPORT, "mora-rt-core", Some("dev"));
+        assert_eq!(
+            run(meta),
+            [
+                edge(
+                    TEST_SUPPORT,
+                    "mora-span",
+                    "normal",
+                    Problem::NotLower {
+                        from_layer: 0,
+                        to_layer: 1
+                    }
+                ),
+                edge(
+                    TEST_SUPPORT,
+                    "mora-rt-core",
+                    "dev",
+                    Problem::NotLower {
+                        from_layer: 0,
+                        to_layer: 0
+                    }
+                ),
+            ]
         );
     }
 

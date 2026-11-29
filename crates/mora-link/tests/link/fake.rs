@@ -2,11 +2,11 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use mora_link::LinkCommand;
 use mora_target::{LIBS_FILE, ObjectFormat, Target};
+use mora_test_support::Scratch;
 
 /// What the runtime build recorded for musl (CI run 46281332541). The
 /// `libs/` files are shared with the benchmarks.
@@ -30,33 +30,13 @@ pub const HOSTED: [&str; 6] = [
     "aarch64-windows",
 ];
 
-/// An empty folder of the test's own under `CARGO_TARGET_TMPDIR`, removed on
-/// drop.
-pub struct Scratch(PathBuf);
-
-impl Scratch {
-    pub fn new(name: &str) -> Scratch {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("mora-link")
-            .join(name);
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
-}
-
-impl Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// A new, empty folder of the test `name` under
+/// `<CARGO_TARGET_TMPDIR>/mora-link`, removed on drop.
+pub fn scratch(name: &str) -> Scratch {
+    Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("mora-link"),
+        name,
+    )
 }
 
 /// The libraries the runtime build of `target` records.

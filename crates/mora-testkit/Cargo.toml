@@ -23,6 +23,8 @@ mora-mir.workspace = true
 mora-rt.workspace = true
 mora-span.workspace = true
 mora-target.workspace = true
+# Each AOT build's folder, and where the development toolchain is.
+mora-test-support.workspace = true
 salsa.workspace = true
 
 [dev-dependencies]

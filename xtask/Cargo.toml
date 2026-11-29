@@ -20,3 +20,4 @@ ungrammar.workspace = true
 
 [dev-dependencies]
 mora-span.workspace = true
+mora-test-support.workspace = true

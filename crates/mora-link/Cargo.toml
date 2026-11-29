@@ -16,6 +16,7 @@ mora-target.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+mora-test-support.workspace = true
 object = { workspace = true, features = ["write"] }
 
 [[bench]]

@@ -24,6 +24,7 @@ mora-target.workspace = true
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
+mora-test-support.workspace = true
 object.workspace = true
 
 [[bench]]

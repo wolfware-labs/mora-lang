@@ -2,11 +2,12 @@
 #![allow(clippy::unwrap_used)]
 // Helpers below unwrap too, and `allow-unwrap-in-tests` covers only test functions.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use mora_hir::test_support::doubling;
+use mora_test_support::Scratch;
 use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile, Runners};
 
 /// The runner of each profile, the debug one built once for every test.
@@ -27,32 +28,10 @@ fn front_end() -> FrontEnd {
     FrontEnd::with_runners(runners())
 }
 
-/// The folder the AOT builds of a test go in, new and empty, removed with
-/// what is left in it on drop, a panic included.
-struct RunDir(PathBuf);
-
-impl std::ops::Deref for RunDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for RunDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The [`RunDir`] of the test `name`.
-fn run_dir(name: &str) -> RunDir {
-    let parent = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runner");
-    std::fs::create_dir_all(&parent).unwrap();
-    let dir = parent.join(format!("{name}-{}", std::process::id()));
-    // A new folder of our own: fails if the name is already taken.
-    std::fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
-    RunDir(dir)
+/// The folder the AOT builds of the test `name` go in, new and empty,
+/// removed with what is left in it on drop, a panic included.
+fn run_dir(name: &str) -> Scratch {
+    Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join("runner"), name)
 }
 
 /// A front end that also builds programs ahead of time, into `dir`.

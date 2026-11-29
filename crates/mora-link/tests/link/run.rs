@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use mora_link::{Host, LinkError, LinkJob, Toolchain, command, link};
 use mora_target::{LIBS_FILE, RuntimeBuild, Target};
 
-use crate::fake::{self, PROJECT, Scratch};
+use crate::fake::{self, PROJECT};
 
 /// The suffix of programs on the machine running the tests.
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -42,7 +42,7 @@ fn job<'a>(target: &'a Target, objects: &'a [PathBuf], output: &'a Path) -> Link
 
 #[test]
 fn a_toolchain_without_its_linker_is_reported() {
-    let dir = Scratch::new("no-linker");
+    let dir = fake::scratch("no-linker");
     for name in ["x86_64-linux", "x86_64-windows"] {
         let target = Target::builtin(name).unwrap();
         let lib = fake::toolchain(&dir, &[&target]);
@@ -87,7 +87,7 @@ fn assert_toolchain_lacks(err: &LinkError, lib: &Path, missing: &Path) {
 
 #[test]
 fn a_missing_input_is_reported_before_the_linker_runs() {
-    let dir = Scratch::new("missing-input");
+    let dir = fake::scratch("missing-input");
     let target = Target::builtin("x86_64-linux").unwrap();
     let lib = fake::toolchain(&dir, &[&target]);
     let (objects, output) = project(&dir, &target);
@@ -127,7 +127,7 @@ fn a_missing_input_is_reported_before_the_linker_runs() {
 
 #[test]
 fn no_toolchain_at_all_asks_for_a_reinstall() {
-    let dir = Scratch::new("no-toolchain");
+    let dir = fake::scratch("no-toolchain");
     let target = Target::builtin("x86_64-linux").unwrap();
     let lib = dir.join("missing");
     let (objects, output) = project(&dir, &target);
@@ -146,7 +146,7 @@ fn macos_link(dir: &Path, xcrun: &Path) -> LinkError {
 
 #[test]
 fn a_missing_xcrun_asks_for_the_developer_tools() {
-    let dir = Scratch::new("no-xcrun");
+    let dir = fake::scratch("no-xcrun");
     let xcrun = dir.join("missing/xcrun");
     let err = macos_link(&dir, &xcrun);
     assert!(
@@ -165,7 +165,7 @@ fn the_default_xcrun_is_the_system_one() {
 #[cfg(unix)]
 #[test]
 fn an_xcrun_without_developer_tools_asks_for_them() {
-    let dir = Scratch::new("xcrun-fails");
+    let dir = fake::scratch("xcrun-fails");
     let xcrun = dir.join("bin/xcrun");
     fake::script(
         &xcrun,
@@ -205,7 +205,7 @@ fn texts(args: &[std::ffi::OsString]) -> Vec<String> {
 #[cfg(unix)]
 #[test]
 fn a_macos_link_runs_xcrun_with_the_sdk_it_reports() {
-    let dir = Scratch::new("xcrun-ld");
+    let dir = fake::scratch("xcrun-ld");
     let target = Target::builtin("aarch64-macos").unwrap();
     let lib = fake::toolchain(&dir, &[&target]);
     let (objects, output) = project(&dir, &target);
@@ -246,7 +246,7 @@ fn a_macos_link_runs_xcrun_with_the_sdk_it_reports() {
 #[cfg(unix)]
 #[test]
 fn the_linker_gets_each_argument_whole() {
-    let dir = Scratch::new("whole-args");
+    let dir = fake::scratch("whole-args");
     let target = Target::builtin("x86_64-linux").unwrap();
     let lib = fake::toolchain(&dir, &[&target]);
     let (objects, output) = project(&dir, &target);
@@ -267,7 +267,7 @@ fn the_linker_gets_each_argument_whole() {
 #[cfg(unix)]
 #[test]
 fn a_failing_linker_is_reported_with_its_errors() {
-    let dir = Scratch::new("linker-fails");
+    let dir = fake::scratch("linker-fails");
     let target = Target::builtin("x86_64-linux").unwrap();
     let lib = fake::toolchain(&dir, &[&target]);
     let (objects, output) = project(&dir, &target);
@@ -290,28 +290,10 @@ fn a_failing_linker_is_reported_with_its_errors() {
     assert!(err.to_string().ends_with(":\nundefined symbol: x"), "{err}");
 }
 
-/// Set, to the project folder, in the child process of
-/// `the_linker_comes_from_the_toolchain`.
+/// Set in the child process of `the_linker_comes_from_the_toolchain`, which
+/// runs in the project folder.
 #[cfg(any(target_os = "linux", windows))]
 const CHILD_ENV: &str = "MORA_LINK_CHILD";
-
-/// The development toolchain: `<CARGO_TARGET_DIR, else <workspace>/target>/sysroot`,
-/// where `cargo xtask sysroot` and `cargo xtask runtime` install it. xtask's
-/// `paths::target_dir` writes there by the same rule.
-#[cfg(any(target_os = "linux", windows))]
-fn dev_toolchain(target: &Target) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
-    let lib = root.join(target_dir).join("sysroot");
-    let runtime = lib.join("rt").join(&target.name);
-    assert!(
-        lib.join("ld").is_dir() && runtime.is_dir(),
-        "no development toolchain in {}; run `rustup target add {} && cargo xtask sysroot && cargo xtask runtime`",
-        lib.display(),
-        target.triple
-    );
-    lib
-}
 
 /// A decoy of the linker the host's target uses, in `dir`, that leaves
 /// `marker` behind if it runs. On Windows it is no program at all, so the
@@ -337,7 +319,7 @@ fn the_linker_comes_from_the_toolchain() {
     use std::process::Command;
 
     let target = Target::host().unwrap();
-    let dir = Scratch::new("decoy");
+    let dir = fake::scratch("decoy");
     let project = dir.join(PROJECT);
     let decoys = dir.join("decoys");
     let marker = dir.join("decoy-ran");
@@ -349,9 +331,7 @@ fn the_linker_comes_from_the_toolchain() {
     let path =
         std::env::join_paths(std::iter::once(decoys.clone()).chain(std::env::split_paths(&path)))
             .unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args(["run::link_in_child", "--exact", "--ignored", "--nocapture"])
-        .env(CHILD_ENV, &project)
+    let child = mora_test_support::child_test("run::link_in_child", CHILD_ENV)
         .env("PATH", path)
         .current_dir(&project)
         .output()
@@ -373,18 +353,15 @@ fn the_linker_comes_from_the_toolchain() {
 #[test]
 #[ignore = "runs in a child process"]
 fn link_in_child() {
-    let Some(project) = std::env::var_os(CHILD_ENV) else {
-        return;
-    };
-    let project = PathBuf::from(project);
-    let target = Target::host().unwrap();
-    let object = project.join("main.o");
-    fs::write(&object, fake::object(&target)).unwrap();
-    let output = project.join(fake::executable(&target));
-    let objects = [object];
-    link(
-        &Toolchain::at(dev_toolchain(&target)),
-        &job(&target, &objects, &output),
-    )
-    .unwrap();
+    mora_test_support::only_in_child(CHILD_ENV, || {
+        let project = std::env::current_dir().unwrap();
+        let target = Target::host().unwrap();
+        let object = project.join("main.o");
+        fs::write(&object, fake::object(&target)).unwrap();
+        let output = project.join(fake::executable(&target));
+        let objects = [object];
+        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple)
+            .unwrap_or_else(|problem| panic!("{problem}"));
+        link(&Toolchain::at(lib), &job(&target, &objects, &output)).unwrap();
+    });
 }
