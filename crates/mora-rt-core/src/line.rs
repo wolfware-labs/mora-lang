@@ -101,17 +101,18 @@ impl<W: FnMut(&[u8])> fmt::Write for Stream<W> {
     /// between two writes, which go to the stream one after the other.
     fn write_str(&mut self, text: &str) -> fmt::Result {
         let mut text = text.as_bytes();
-        while !text.is_empty() {
-            if self.line.len == LINE_BYTES {
-                (self.write)(&self.line.bytes);
-                self.line.len = 0;
-            }
+        loop {
             let taken = text.len().min(LINE_BYTES - self.line.len);
             self.line.bytes[self.line.len..self.line.len + taken].copy_from_slice(&text[..taken]);
             self.line.len += taken;
             text = &text[taken..];
+            if text.is_empty() {
+                return Ok(());
+            }
+            // Text is left only when it filled the buffer.
+            (self.write)(&self.line.bytes);
+            self.line.len = 0;
         }
-        Ok(())
     }
 }
 
@@ -156,6 +157,18 @@ mod tests {
         let mut line = Line::new();
         assert!(line.write_str(&"x".repeat(LINE_TEXT + 1)).is_err());
         assert_eq!(finished(line), format!("{}{CUT}", "x".repeat(LINE_TEXT)));
+    }
+
+    #[test]
+    fn a_cut_line_fills_the_whole_buffer() {
+        // Counted from the buffer, not from `LINE_TEXT`: the text runs up to
+        // the room `CUT` needs at the end, and no further.
+        let mut line = Line::new();
+        assert!(line.write_str(&"x".repeat(LINE_BYTES + 1)).is_err());
+        assert_eq!(
+            finished(line),
+            format!("{}{CUT}", "x".repeat(LINE_BYTES - CUT.len()))
+        );
     }
 
     #[test]
