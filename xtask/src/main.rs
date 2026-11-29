@@ -111,31 +111,50 @@ fn run_spec_examples() -> CommandResult {
     })
 }
 
-/// Builds both runtime variants for each target, the host when none is
-/// given, and with `--test` checks each with the C test programs.
+/// Builds both runtime variants for each target triple, by default the
+/// triple of the built-in target of this machine, installs them into
+/// `target/sysroot/rt/<target>/`, and with `--test` checks each with the C
+/// test programs.
 fn run_runtime(args: &[&str]) -> CommandResult {
     let test = args.contains(&"--test");
-    let mut targets: Vec<String> = args
+    let mut triples: Vec<String> = args
         .iter()
         .filter(|arg| **arg != "--test")
         .map(|arg| (*arg).to_owned())
         .collect();
-    if targets.is_empty() {
-        targets.push(runtime::host()?);
+    if triples.is_empty() {
+        let host = mora_target::Target::host().map_err(|err| err.to_string())?;
+        triples.push(host.triple);
     }
     let root = root();
-    for target in &targets {
+    let target_dir = paths::target_dir(&root);
+    for triple in &triples {
+        let target = runtime::builtin_for_triple(triple)?;
+        let mut first_libs: Option<Vec<String>> = None;
         for variant in runtime::VARIANTS {
-            let built = runtime::build(&root, target, variant)?;
-            if test {
-                runtime::test(&root, target, &built)?;
+            let built = runtime::build(&root, &target, variant)?;
+            // Both variants share one libs file, so they must agree on it.
+            if let Some(libs) = &first_libs
+                && *libs != built.native_libs
+            {
+                return Err(format!(
+                    "{triple}: the runtime variants need different native libraries ({} and {})",
+                    libs.join(" "),
+                    built.native_libs.join(" ")
+                ));
             }
+            if test {
+                runtime::test(&root, triple, &built)?;
+            }
+            let dir = runtime::install(&target_dir, &target.name, variant.file, &built)?;
             println!(
-                "runtime: {target} {}{} (links {})",
+                "runtime: {triple} {}{} (links {}), installed into {}",
                 variant.file,
                 if test { ", test passed" } else { "" },
-                built.native_libs.join(" ")
+                built.native_libs.join(" "),
+                dir.display()
             );
+            first_libs.get_or_insert(built.native_libs);
         }
     }
     Ok(ExitCode::SUCCESS)

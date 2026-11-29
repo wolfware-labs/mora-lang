@@ -3161,6 +3161,7 @@ mora-<version>-<host>/
   bin/mora[.exe]
   lib/std/                      # standard library source
   lib/rt/<target>/libmora_rt.a  # hosted layer with mora-rt-core bundled; and libmora_rt_debug.a
+  lib/rt/<target>/libmora_rt.libs  # the system libraries both need, one -l<name> per line
   lib/rt/<target>/libmora_rt_core.a  # mora-rt-core alone, for bare-metal platform layers (post-MVP)
   lib/sysroot/<target>/         # musl or MinGW start files and libraries, e.g. x86_64-linux
   lib/ld/bin/ld.lld, lld-link   # one lld under each flavor's name
@@ -3168,7 +3169,7 @@ mora-<version>-<host>/
   LICENSES/                     # Mora, LLVM, musl, MinGW-w64, winpthreads
 ```
 
-An archive contains every Tier 1 and Tier 2 target that its host can build for. Every host, macOS included, ships `lld` and the Linux and Windows sysroots, so that it can cross-compile to those targets (§19.1); a macOS target links with the system `ld` (§14.14). `lld` and the MinGW-w64 pieces come from a pinned llvm-mingw release, and the musl pieces from the `rust-std` component of the pinned Rust toolchain. MinGW-w64's profiling code is under the GPL and is not shipped. `LICENSES/README.md` in the repository records which license covers which file. `cargo xtask sysroot` installs the same pieces into `target/sysroot`, laid out as `lib/`, after checking each download against its pinned SHA-256.
+An archive contains every Tier 1 and Tier 2 target that its host can build for. Every host, macOS included, ships `lld` and the Linux and Windows sysroots, so that it can cross-compile to those targets (§19.1); a macOS target links with the system `ld` (§14.14). `lld` and the MinGW-w64 pieces come from a pinned llvm-mingw release, and the musl pieces from the `rust-std` component of the pinned Rust toolchain. MinGW-w64's profiling code is under the GPL and is not shipped. `LICENSES/README.md` in the repository records which license covers which file. `cargo xtask sysroot` installs the same pieces into `target/sysroot`, laid out as `lib/`, after checking each download against its pinned SHA-256, and `cargo xtask runtime` builds the runtime libraries for the host's target (or the triples it is given) and installs them into `target/sysroot/rt/<target>/`, so a development build links from `target/sysroot` as an installed toolchain links from `lib/`. `libmora_rt.libs` records the system libraries the runtime build reports for its target (such as `-lunwind` and `-lc` for musl); `mora-link` links each of them after the runtime library, and refuses a file holding anything else.
 
 ### 19.4 Portability
 
