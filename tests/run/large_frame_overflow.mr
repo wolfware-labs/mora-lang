@@ -1,0 +1,81 @@
+// exit: 101
+// stderr: panic: stack overflow
+// Each call of Deeper holds a 2 MiB local, L8, far larger than the guard
+// page, and waits for the next call. A hundred calls of small frames would
+// fit, but these run out of stack within a few calls. The frame is probed
+// from the top down on entry, so the overflow reaches the guard page
+// instead of skipping it (§13.10).
+Console.WriteLine(Deeper(0));
+
+Deeper(depth: int): long {
+    if (depth == 100) {
+        return 0;
+    }
+    var big = new L8();
+    big.A.A.A.A.A.A.A.A.A = depth;
+    return Deeper(depth + 1) + big.A.A.A.A.A.A.A.A.A;
+}
+
+// 32 bytes, and four times as many in each level up.
+public struct L0 {
+    public A: long = 0;
+    public B: long = 0;
+    public C: long = 0;
+    public D: long = 0;
+}
+
+public struct L1 {
+    public A: L0 = new L0();
+    public B: L0 = new L0();
+    public C: L0 = new L0();
+    public D: L0 = new L0();
+}
+
+public struct L2 {
+    public A: L1 = new L1();
+    public B: L1 = new L1();
+    public C: L1 = new L1();
+    public D: L1 = new L1();
+}
+
+public struct L3 {
+    public A: L2 = new L2();
+    public B: L2 = new L2();
+    public C: L2 = new L2();
+    public D: L2 = new L2();
+}
+
+public struct L4 {
+    public A: L3 = new L3();
+    public B: L3 = new L3();
+    public C: L3 = new L3();
+    public D: L3 = new L3();
+}
+
+public struct L5 {
+    public A: L4 = new L4();
+    public B: L4 = new L4();
+    public C: L4 = new L4();
+    public D: L4 = new L4();
+}
+
+public struct L6 {
+    public A: L5 = new L5();
+    public B: L5 = new L5();
+    public C: L5 = new L5();
+    public D: L5 = new L5();
+}
+
+public struct L7 {
+    public A: L6 = new L6();
+    public B: L6 = new L6();
+    public C: L6 = new L6();
+    public D: L6 = new L6();
+}
+
+public struct L8 {
+    public A: L7 = new L7();
+    public B: L7 = new L7();
+    public C: L7 = new L7();
+    public D: L7 = new L7();
+}
