@@ -26,6 +26,11 @@ pub(crate) use windows::prepare_thread;
 #[cfg(unix)]
 pub use unix::guard_of_this_thread;
 
+/// The end of the main thread's stack mapping, which the handler reads when
+/// that thread faults on Linux.
+#[cfg(target_os = "linux")]
+pub use unix::read_stack_end;
+
 /// What the handler writes to stderr.
 const MESSAGE: &[u8] = b"panic: stack overflow\n";
 

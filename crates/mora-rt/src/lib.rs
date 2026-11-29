@@ -32,4 +32,9 @@ pub use pal::{alloc_recorded, free_recorded, realloc_recorded};
 #[cfg(unix)]
 #[doc(hidden)]
 pub use stack_overflow::guard_of_this_thread;
+// What the handler reads when the main thread faults on Linux, for the
+// benchmarks.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use stack_overflow::read_stack_end;
 pub use symbols::jit_symbols;

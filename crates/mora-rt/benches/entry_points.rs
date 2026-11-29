@@ -20,6 +20,10 @@
 //!   starts on: on Linux the stack's size limit alone, since the handler
 //!   reads the end of the `[stack]` mapping in `/proc/self/maps` only when a
 //!   fault comes. On Unix only: Windows has no guard region to find.
+//! - `stack-guard/main-thread-fault` times that read, which the handler
+//!   makes when the main thread faults on Linux: `open`, `read` and `close`
+//!   of `/proc/self/maps` and the scan for its `[stack]` line, whose cost
+//!   grows with the mappings the process has. On Linux only.
 //! - `thread-setup/spawn-run-entry` times a new thread that calls
 //!   `run_entry` with a `main` that returns 0, so it pays for the setup of
 //!   a thread's first call (on Unix its guard region and alternate signal
@@ -37,8 +41,8 @@
 //!   the writes reach a real stream without filling the report.
 //!
 //! The panic and stack-overflow handlers run once and end the process, so
-//! they have no benchmark; that includes the read of `/proc/self/maps`
-//! when the main thread faults on Linux.
+//! they have no benchmark of their own; `stack-guard/main-thread-fault`
+//! measures the one part of the handler whose cost depends on the process.
 //!
 //! `cargo bench -p mora-rt --bench entry_points`, or `cargo xtask
 //! bench-compare` to compare a branch with `origin/main`.
@@ -277,6 +281,14 @@ fn stack_guard(c: &mut Criterion) {
     c.bench_function("stack-guard/main-thread", |b| {
         b.iter(|| black_box(mora_rt::guard_of_this_thread()));
     });
+    // The read finds the line, so the benchmark measures the whole scan.
+    #[cfg(target_os = "linux")]
+    {
+        assert!(mora_rt::read_stack_end().is_some(), "no [stack] line");
+        c.bench_function("stack-guard/main-thread-fault", |b| {
+            b.iter(|| black_box(mora_rt::read_stack_end()));
+        });
+    }
 }
 
 /// Windows has no guard region to find.

@@ -256,7 +256,7 @@ const MAPS_BUFFER: usize = 1024;
 /// buffer on the stack; `None` when the file cannot be read or has no
 /// `[stack]` line.
 #[cfg(target_os = "linux")]
-fn read_stack_end() -> Option<usize> {
+pub fn read_stack_end() -> Option<usize> {
     // SAFETY: the path ends with a 0 byte. A failure gives -1, which `read`
     // and `close` refuse, so the scan below finds nothing.
     let file = unsafe {
@@ -337,7 +337,7 @@ impl StackEndScan {
     /// `[stack]` line, and starts the next.
     fn end_line(&mut self) {
         if self.name.get() == Some(STACK_NAME) {
-            self.found = self.found.or(self.range.get().and_then(range_end));
+            self.found = self.found.or(self.range.get().and_then(end_address));
         }
         *self = StackEndScan {
             found: self.found,
@@ -356,7 +356,7 @@ impl StackEndScan {
 /// The end of `range`, an address range as `7ffc8e1f0000-7ffc8e212000`;
 /// `None` when it is not one.
 #[cfg(target_os = "linux")]
-fn range_end(range: &[u8]) -> Option<usize> {
+fn end_address(range: &[u8]) -> Option<usize> {
     let (start, end) = std::str::from_utf8(range).ok()?.split_once('-')?;
     usize::from_str_radix(start, 16).ok()?;
     usize::from_str_radix(end, 16).ok()
@@ -817,16 +817,11 @@ not a mapping
     #[cfg(target_os = "linux")]
     #[test]
     fn the_main_stack_reaches_its_size_limit_below_where_it_is_now() {
-        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-        let now = mappings(&maps).find(|m| m.name == "[stack]").unwrap();
+        let (now, _) = stack_now();
         let (start, end) = main_thread_guard().region();
         // No limit, no region.
         let limited = stack_rlimit() != libc::RLIM_INFINITY;
-        assert_eq!(
-            start < end && end <= now.start,
-            limited,
-            "{start:#x}..{end:#x}"
-        );
+        assert_eq!(start < end && end <= now, limited, "{start:#x}..{end:#x}");
     }
 
     /// The end of the `[stack]` mapping in `maps` fed to a scan in pieces of
@@ -962,11 +957,13 @@ not a mapping
         assert_eq!(stack_end_in_pieces(maps.as_bytes(), 7), Some(0x8000));
     }
 
-    /// The end of the main thread's stack mapping, read as a test may.
+    /// The start and end of the main thread's stack mapping, read as a test
+    /// may.
     #[cfg(target_os = "linux")]
-    fn stack_end_now() -> usize {
+    fn stack_now() -> (usize, usize) {
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-        mappings(&maps).find(|m| m.name == "[stack]").unwrap().end
+        let stack = mappings(&maps).find(|m| m.name == "[stack]").unwrap();
+        (stack.start, stack.end)
     }
 
     /// The calling process's limit on the main thread's stack.
@@ -997,7 +994,8 @@ not a mapping
     #[cfg(target_os = "linux")]
     #[test]
     fn the_fault_time_read_finds_the_end_of_the_main_stack() {
-        assert_eq!(read_stack_end(), Some(stack_end_now()));
+        let (_, end) = stack_now();
+        assert_eq!(read_stack_end(), Some(end));
     }
 
     #[cfg(target_os = "linux")]
@@ -1017,7 +1015,7 @@ not a mapping
     #[cfg(target_os = "linux")]
     #[test]
     fn at_a_fault_the_main_guard_region_is_a_page_around_the_size_limit_below_the_stack_end() {
-        let end = stack_end_now();
+        let (_, end) = stack_now();
         let page = page_size();
         let limit = 8 << 20;
         let low = end - limit;
@@ -1051,7 +1049,8 @@ not a mapping
     fn child_finds_the_main_guard_without_allocating() {
         only_in_child(|| {
             let page = page_size();
-            let low = stack_end_now() - (8 << 20);
+            let (_, end) = stack_now();
+            let low = end - (8 << 20);
             let expected = (low - page, low + page);
             let guard = Guard::BelowStackEnd {
                 limit: 8 << 20,
