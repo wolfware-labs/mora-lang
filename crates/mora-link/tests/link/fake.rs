@@ -106,6 +106,8 @@ pub fn executable(target: &Target) -> &'static str {
 }
 
 /// An object file for `target` that defines `__mora_main`, returning 0.
+/// Only the hosts that link a real executable in the tests use it.
+#[cfg(any(target_os = "linux", windows))]
 pub fn object(target: &Target) -> Vec<u8> {
     use object::write::{Object, StandardSection, Symbol, SymbolSection};
     use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
