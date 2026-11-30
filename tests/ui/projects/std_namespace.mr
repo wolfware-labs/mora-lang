@@ -1,0 +1,3 @@
+// The standard library's namespace is not a project's. //~ ERROR MR0503
+//@ project namespace=Std
+return 0;

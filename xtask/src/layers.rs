@@ -32,6 +32,7 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("mora-span", 1),
     ("mora-target", 1),
     ("mora-diag", 2),
+    ("mora-std", 2),
     ("mora-syntax", 3),
     ("mora-hir", 4),
     ("mora-check", 5),

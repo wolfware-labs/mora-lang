@@ -39,6 +39,12 @@ pub struct Project {
     /// when it is loaded (§4.4).
     #[returns(ref)]
     pub dependencies: Vec<Dependency>,
+    /// Whether this is the standard library, built from the source embedded
+    /// in the toolchain (§14.15). Nothing in a manifest sets it: a project
+    /// named `std` or with the root namespace `Std` is not the standard
+    /// library.
+    #[returns(copy)]
+    pub is_std: bool,
 }
 
 /// What a project builds (§4.1).
@@ -117,7 +123,20 @@ mod tests {
             ProjectKind::App,
             "src/Program.mr".into(),
             Vec::new(),
+            false,
         );
+        let std = Project::new(
+            &db,
+            "std".into(),
+            Vec::new(),
+            "Std".into(),
+            ProjectKind::Lib,
+            "src/Program.mr".into(),
+            Vec::new(),
+            true,
+        );
+        assert!(!project.is_std(&db));
+        assert!(std.is_std(&db));
 
         assert_eq!(line_index(&db, a).line_count(), 3);
         assert_eq!(line_index(&db, b).line_count(), 2);

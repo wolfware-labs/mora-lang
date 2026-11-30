@@ -197,6 +197,7 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
         ProjectKind::App,
         "src/Program.mr".into(),
         Vec::new(),
+        false,
     );
     Generated { db, project, files }
 }

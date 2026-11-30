@@ -695,9 +695,10 @@ pub fn enclosing_types(
     std::iter::successors(start, |&idx| tree.item(idx).parent)
 }
 
-/// Whether `project` is the standard library itself.
+/// Whether `project` is the standard library itself, the one built from
+/// the embedded source (§14.15), whatever its name says.
 fn is_std(db: &dyn Db, project: Project) -> bool {
-    project.root_namespace(db) == STD
+    project.is_std(db)
 }
 
 /// The names of the prelude (§15.1) that are types, functions or values,
@@ -874,6 +875,7 @@ pub(crate) fn visible_names(
 #[cfg(test)]
 mod tests {
     use mora_span::{Dependency, ProjectKind};
+    use salsa::Setter;
 
     use crate::test_db::{
         TestDb, app, codes, file_named, function, item_named, messages, resolve, signature_of,
@@ -1374,8 +1376,22 @@ mod tests {
     }
 
     #[test]
-    fn with_the_standard_library_the_prelude_is_its_root_namespace() {
+    fn a_project_named_like_the_standard_library_still_stands_in_for_it() {
+        // Only the embedded source is the standard library; a project that
+        // takes its name is reported elsewhere (`MR0503`) and resolves the
+        // prelude as any other project does.
         let db = TestDb::new();
+        let project = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
+        let own = project.files(&db)[0];
+        assert_eq!(
+            resolve_path(&db, Scope::file(project, own), &["Option".to_owned()]),
+            Ok(Resolved::External)
+        );
+    }
+
+    #[test]
+    fn with_the_standard_library_the_prelude_is_its_root_namespace() {
+        let mut db = TestDb::new();
         let std = db.project(
             "std",
             ProjectKind::Lib,
@@ -1389,6 +1405,7 @@ mod tests {
             ],
             Vec::new(),
         );
+        std.set_is_std(&mut db).to(true);
         // The standard library itself has no `Std` to stand in for.
         let own = std.files(&db)[0];
         assert!(resolve_path(&db, Scope::file(std, own), &["Option".to_owned()]).is_err());

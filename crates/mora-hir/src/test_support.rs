@@ -87,6 +87,7 @@ impl TestDb {
             kind,
             "src/Program.mr".into(),
             dependencies,
+            false,
         )
     }
 }

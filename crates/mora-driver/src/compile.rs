@@ -9,14 +9,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use mora_codegen::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
-use mora_diag::Diagnostic;
+use mora_diag::{Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
-use mora_span::{Db, Project};
+use mora_span::{Db, Dependency, Project, SourceFile, Span, TextRange, TextSize};
 use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
 /// The diagnostics of `project`, in the order the passes report them.
 ///
-/// The lexical and syntax errors of each file come first, then the errors
+/// The errors about the project itself come first (`MR0503`), then the
+/// lexical and syntax errors of each file, then the errors
 /// of name resolution, signatures, types, control flow and entry points;
 /// when none of those is an error, the errors of constant evaluation, and
 /// when there is still none, those of the sizes of the types the project
@@ -27,7 +28,7 @@ use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
 pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = project_diagnostics(db, project);
     for &file in project.files(db) {
         let id = file.id(db);
         let errors = mora_hir::parse(db, file).errors();
@@ -44,6 +45,48 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         diagnostics.extend(error.diagnostic());
     }
     diagnostics
+}
+
+/// The standard library as the dependency `Std` of a project (§4.4), built
+/// from the embedded source by [`mora_std::project`], which `file` gives
+/// the inputs of its files.
+pub fn std_dependency(db: &dyn Db, file: impl FnMut(&str, &str) -> SourceFile) -> Dependency {
+    Dependency {
+        name: mora_hir::STD.to_owned(),
+        project: mora_std::project(db, file),
+    }
+}
+
+/// `MR0503` when `project` is not the standard library and its root
+/// namespace is `Std` or starts with `Std.` (§4.4), at the start of its
+/// entry file, or of its first file when it has no entry file. A project
+/// with no file has nowhere to point at and reports nothing.
+fn project_diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
+    let namespace = project.root_namespace(db);
+    let first = namespace.split('.').next().unwrap_or_default();
+    if project.is_std(db) || first != mora_hir::STD {
+        return Vec::new();
+    }
+    let files = project.files(db);
+    let entry = project.entry(db);
+    let Some(file) = files
+        .iter()
+        .find(|file| file.path(db) == entry)
+        .or_else(|| files.first())
+    else {
+        return Vec::new();
+    };
+    let start = Span::new(file.id(db), TextRange::empty(TextSize::new(0)));
+    vec![
+        Diagnostic::error(
+            codes::MR0503,
+            format!("the root namespace `{namespace}` belongs to the standard library"),
+            Label::new(start, "in this project"),
+        )
+        .with_note(
+            "rename the project or set `[project] namespace` to a name that does not start with `Std`",
+        ),
+    ]
 }
 
 /// `project` compiled for this process in `profile`, ready to run, when
@@ -209,13 +252,151 @@ impl BuildError {
 
 #[cfg(test)]
 mod tests {
-    use mora_hir::test_support::{TestDb, app, codes, doubling};
+    use mora_hir::test_support::{TestDb, app, codes, doubling, messages};
+    use mora_span::ProjectKind;
 
     use super::*;
 
     /// `text` as `src/Program.mr`, alone in an app.
     fn program(db: &TestDb, text: &str) -> mora_span::Project {
         app(db, &[("src/Program.mr", text)])
+    }
+
+    /// An app named `name` whose root namespace is `namespace`, with `text`
+    /// as its entry file.
+    fn named(db: &TestDb, name: &str, namespace: &str, text: &str) -> Project {
+        let file = db.file("src/Program.mr", text);
+        Project::new(
+            db,
+            name.to_owned(),
+            vec![file],
+            namespace.to_owned(),
+            ProjectKind::App,
+            "src/Program.mr".to_owned(),
+            Vec::new(),
+            false,
+        )
+    }
+
+    /// The standard library, its files made in `db`.
+    fn std_project(db: &TestDb) -> Project {
+        mora_std::project(db, |path, text| db.file(path, text))
+    }
+
+    #[test]
+    fn the_embedded_std_reports_nothing() {
+        let db = TestDb::new();
+        let std = std_project(&db);
+        assert!(std.is_std(&db));
+        assert_eq!(std.root_namespace(&db), mora_hir::STD);
+        assert_eq!(codes(&check(&db, std)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_root_namespace_std_is_mr0503() {
+        let db = TestDb::new();
+        for (name, namespace) in [
+            ("users-api", "Std"),
+            ("users-api", "Std.Collections"),
+            ("users-api", "Std.X.Y"),
+            ("std", "Std"),
+        ] {
+            let project = named(&db, name, namespace, "return 0;\n");
+            let found = check(&db, project);
+            assert_eq!(codes(&found), ["MR0503"], "{name} {namespace}");
+            assert_eq!(
+                messages(&found),
+                [format!(
+                    "the root namespace `{namespace}` belongs to the standard library"
+                )],
+            );
+            let entry = project.files(&db)[0];
+            assert_eq!(
+                found[0].primary.span,
+                Span::new(entry.id(&db), TextRange::empty(TextSize::new(0)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_named_std_takes_the_namespace_std() {
+        let db = TestDb::new();
+        let project = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
+        assert_eq!(codes(&check(&db, project)), ["MR0503"]);
+    }
+
+    #[test]
+    fn the_check_goes_on_after_mr0503() {
+        let db = TestDb::new();
+        let project = named(
+            &db,
+            "users-api",
+            "Std",
+            "let x: int = \"one\";\nreturn 0;\n",
+        );
+        assert_eq!(codes(&check(&db, project)), ["MR0503", "MR0203"]);
+    }
+
+    #[test]
+    fn mr0503_points_at_the_entry_file() {
+        let db = TestDb::new();
+        let other = db.file("src/Other.mr", "");
+        let entry = db.file("src/Main.mr", "return 0;\n");
+        let project = Project::new(
+            &db,
+            "users-api".to_owned(),
+            vec![other, entry],
+            "Std".to_owned(),
+            ProjectKind::App,
+            "src/Main.mr".to_owned(),
+            Vec::new(),
+            false,
+        );
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0503"]);
+        assert_eq!(found[0].primary.span.file, entry.id(&db));
+    }
+
+    #[test]
+    fn std_like_names_are_accepted() {
+        let db = TestDb::new();
+        for namespace in [
+            "StdLib",
+            "Standard",
+            "STD",
+            "Stdx",
+            "MyApp.Std",
+            "\u{405}td",
+        ] {
+            let project = named(&db, "users-api", namespace, "return 0;\n");
+            assert_eq!(
+                codes(&check(&db, project)),
+                Vec::<String>::new(),
+                "{namespace}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_real_std_is_not_mr0503() {
+        let db = TestDb::new();
+        let std = std_project(&db);
+        assert_eq!(codes(&project_diagnostics(&db, std)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_std_dependency_is_the_embedded_std_bound_to_std() {
+        let db = TestDb::new();
+        let dependency = std_dependency(&db, |path, text| db.file(path, text));
+        assert_eq!(dependency.name, mora_hir::STD);
+        assert!(dependency.project.is_std(&db));
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", "F(a: Console, b: Consle) {}\nreturn 0;\n")],
+            vec![dependency],
+        );
+        assert_eq!(messages(&check(&db, project)), ["cannot find `Consle`"]);
     }
 
     #[test]

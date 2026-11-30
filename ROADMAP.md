@@ -1206,7 +1206,7 @@ Done when:
 
 Spec: [§13.11](docs/design/mora.md#1311-standard-library-internals). Crates: `mora-hir`, `mora-mir`, `std`. Blocked by: M3.11.
 
-The private `unsafe` dialect of §13.11 accepted only when compiling `Std` (`MR0107` elsewhere), `RawPtr<T>`, `Uninit<T>`, the intrinsics, the `RawDeref` projection, and MIR checks skipping raw places. Documented in `std/README.md`. To settle in the spec: what makes a compilation the compilation of `Std` (the standard library sources of the toolchain archive, §19.2, and nothing a project, a dependency, a manifest key or a command-line option can claim), and how the dialect computes sizes and offsets so that an overflow panics in every profile instead of wrapping (§7.12).
+The private `unsafe` dialect of §13.11 accepted only when compiling `Std` (`MR0107` elsewhere), `RawPtr<T>`, `Uninit<T>`, the intrinsics, the `RawDeref` projection, and MIR checks skipping raw places. Documented in `std/README.md`. To settle in the spec: how the dialect computes sizes and offsets so that an overflow panics in every profile instead of wrapping (§7.12).
 
 Done when:
 

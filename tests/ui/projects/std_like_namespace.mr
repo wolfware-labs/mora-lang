@@ -1,0 +1,3 @@
+// Only the whole first segment `Std` is reserved.
+//@ project namespace=StdLib
+return 0;

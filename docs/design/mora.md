@@ -389,7 +389,7 @@ CompilationUnit = UsingDirective* TopLevelItem* ;
 TopLevelItem    = Attribute* Modifier* ( TypeDecl | FunctionDecl | ConstDecl | StaticDecl | ExtensionDecl ) | Statement ;
 ```
 
-- **Namespaces come from folders** (D-96). The project's **root namespace** is its `[project] namespace` value, which defaults to the project name in PascalCase (`users-api` gives `UsersApi`). A file directly under `src/` is in the root namespace; a file under a folder of `src/` is in the root namespace followed by each folder name in PascalCase: `src/Store/UserStore.mr` is in `UsersApi.Store`, and `src/http-client/Retry.mr` is in `UsersApi.HttpClient`. A file never names its namespace, so moving a file is how its items change namespace.
+- **Namespaces come from folders** (D-96). The project's **root namespace** is its `[project] namespace` value (not `Std`, §4.4), which defaults to the project name in PascalCase (`users-api` gives `UsersApi`). A file directly under `src/` is in the root namespace; a file under a folder of `src/` is in the root namespace followed by each folder name in PascalCase: `src/Store/UserStore.mr` is in `UsersApi.Store`, and `src/http-client/Retry.mr` is in `UsersApi.HttpClient`. A file never names its namespace, so moving a file is how its items change namespace.
 - A folder name that does not give a valid identifier in PascalCase (`src/2d/`), or two sibling folders that give the same one (`src/http-client/` and `src/HttpClient/`), is error `MR0121`.
 - Code in a namespace finds the items of that namespace and of every enclosing one by simple name (§14.5), among those visible to it (§4.5): a file in `UsersApi.Store` finds the `internal` and `public` items of `UsersApi`. Items of a nested namespace are reached through it, `Store.UserStore`, or opened with `using UsersApi.Store;`.
 - **Statements** are allowed at top level only in the entry file (§4.6); elsewhere they are error `MR0125`.
@@ -415,7 +415,7 @@ A project names its dependencies only in `mora.toml` (§17.2); source files have
 core = { path = "../core" }
 ```
 
-Each entry binds its key, in PascalCase, to the **root namespace** of that dependency, in every file of the project: with the entry above, `Core.Parse(...)` calls a function in the root namespace of the project at `../core`, and `using Core.Text;` opens a namespace inside it. The key decides the name, so two dependencies whose own root namespaces are the same never clash. A key that gives the same name as `Std`, as the project's own root namespace or as another key (`foo-bar` and `FooBar`) is error `MR0501`. The standard library is always available as `Std` and is not listed.
+Each entry binds its key, in PascalCase, to the **root namespace** of that dependency, in every file of the project: with the entry above, `Core.Parse(...)` calls a function in the root namespace of the project at `../core`, and `using Core.Text;` opens a namespace inside it. The key decides the name, so two dependencies whose own root namespaces are the same never clash. A key that gives the same name as `Std`, as the project's own root namespace or as another key (`foo-bar` and `FooBar`) is error `MR0501`. The standard library is always available as `Std` and is not listed. A project whose root namespace is `Std` or starts with `Std.`, whether its `[project] namespace` key says so or the default from a project named `std` gives it, is error `MR0503`: that namespace belongs to the standard library, and naming a project after it does not make it the standard library (§14.15).
 
 In the MVP an entry names a local project by `path`, relative to the manifest, and that project is compiled from source in the same build. Version, git, URL and registry sources are post-MVP (§18.5); in the MVP they are error `MR0122`. Dependencies never form a cycle: a project that depends on itself through other projects is error `MR0502`.
 
@@ -2104,6 +2104,7 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 |---|---|---|
 | `mora-span` | File ids, spans, line index, the database trait | `salsa` |
 | `mora-diag` | One diagnostic type for every crate, the error code registry and its explanations (`docs/errors/MRnnnn.md`), terminal and JSON rendering | `annotate-snippets`, `serde`, `serde_json` |
+| `mora-std` | The standard library's Mora source from `std/`, embedded, and the project input that compiles it | `mora-span` |
 | `mora-syntax` | Lexer, parser, lossless syntax tree, typed AST views | `logos`, `rowan`, `unicode-ident`, `unicode-normalization` |
 | `mora-hir` | Item tree, name resolution, types, inference, HIR bodies; defines the macro-runner interface | `salsa`, `la-arena` |
 | `mora-macro` | Compiles macros with the JIT, runs them in the sandbox, builds the `Std.Meta` model, parses `code` output, caches expansions | `cranelift-jit` through `mora-codegen` |
@@ -2125,7 +2126,7 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 
 `std/` holds the standard library's Mora source. The toolchain embeds it and compiles it with the program (§14.15). `xtask` holds repository tooling: the crate layering check (`cargo xtask layers`, as in the predecessor project), the error-code registry check, the syntax code generator (§14.4), the fuzz lockfile check (§20.1), the runtime builds (§13.2), the linker and sysroot install (§14.14) and `cargo xtask bench-compare`, which runs the benchmarks on `main` and on a branch and reports the change of each (§20.6). `cargo xtask spec-examples` runs the spec-example check, a test target of `mora-testkit` that `cargo test --workspace` leaves out (§20.4). `mora-diag` holds the one reader of what tests and examples expect (the `//~` annotations, the run expectations of §20.1 and the executable examples), which the test kit and the checks share. No `xtask` command depends on `mora-syntax` or a crate above it (`xtask` keeps only `mora-diag` and `mora-target`), so a change that leaves the compiler unbuildable never stops the code generator.
 
-**Layers.** A crate may depend only on crates in lower layers: (1) `mora-span`, `mora-target`; (2) `mora-diag`, since every diagnostic points at a span; (3) `mora-syntax`; (4) `mora-hir`; (5) `mora-check`, `mora-mir`; (6) `mora-codegen`, `mora-fmt`, `mora-link`; (7) `mora-macro`, `mora-pkg`, `mora-driver`, so that the driver links what it builds; (8) `mora-lsp`, `mora-repl`; (9) `mora-cli`, `mora-testkit`. The runtime crates sit below all of them: `mora-rt-core` depends on no other workspace crate, and `mora-rt` only on `mora-rt-core`. Any crate may take `mora-testkit` or `mora-test-support` as a dev-dependency. `mora-test-support` depends on no workspace crate, so the runtime crates can use it too, and only `mora-testkit` takes it as a dependency, so no crate that ships holds test code. `xtask` is outside the layers, and nothing may depend on it.
+**Layers.** A crate may depend only on crates in lower layers: (1) `mora-span`, `mora-target`; (2) `mora-diag`, since every diagnostic points at a span, and `mora-std`, which builds a project input; (3) `mora-syntax`; (4) `mora-hir`; (5) `mora-check`, `mora-mir`; (6) `mora-codegen`, `mora-fmt`, `mora-link`; (7) `mora-macro`, `mora-pkg`, `mora-driver`, so that the driver links what it builds; (8) `mora-lsp`, `mora-repl`; (9) `mora-cli`, `mora-testkit`. The runtime crates sit below all of them: `mora-rt-core` depends on no other workspace crate, and `mora-rt` only on `mora-rt-core`. Any crate may take `mora-testkit` or `mora-test-support` as a dev-dependency. `mora-test-support` depends on no workspace crate, so the runtime crates can use it too, and only `mora-testkit` takes it as a dependency, so no crate that ships holds test code. `xtask` is outside the layers, and nothing may depend on it.
 
 Crate versions are pinned in the workspace `Cargo.toml`. At the time of writing they are `salsa` 0.28, `rowan` 0.18 (an alpha release, so the parser keeps its use behind `mora-syntax`'s own API), `logos` 0.16, Cranelift 0.137, `lsp-server` 0.10, `mio` 1.2 and `annotate-snippets` 0.12 [verify each API before use].
 
@@ -2295,6 +2296,8 @@ No step requires Visual Studio or a C compiler on the user's machine except the 
 ### 14.15 Standard library compilation
 
 The MVP compiles the standard library from source together with the program, and the build caches the checked, generic MIR of `Std` on disk under `target/mora/cache/std-<toolchain hash>`. A program only pays for monomorphizing and generating code for what it uses. If hello world takes longer than the budget in §20.6 to build, a per-project on-disk cache of user code moves into the MVP.
+
+The compilation of `Std` is the compilation of the source tree embedded in the toolchain, and nothing else: no project name, `namespace` key or dependency key makes a project that one (`MR0503`, `MR0501`), and the copy in the toolchain archive (§19.2) is never compiled.
 
 ### 14.16 JIT and the REPL
 
@@ -3170,7 +3173,7 @@ Tier 1 targets block a release when any CI job fails. Tier 2 targets ship but a 
 ```text
 mora-<version>-<host>/
   bin/mora[.exe]
-  lib/std/                      # standard library source
+  lib/std/                      # a readable copy of the standard library source, for documentation and go-to-definition; never compiled (§14.15)
   lib/rt/<target>/libmora_rt.a  # hosted layer with mora-rt-core bundled; and libmora_rt_debug.a
   lib/rt/<target>/libmora_rt.libs  # the system libraries both need, one -l<name> per line
   lib/rt/<target>/libmora_rt_core.a  # mora-rt-core alone, for bare-metal platform layers (post-MVP)

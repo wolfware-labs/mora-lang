@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/mora-span",
     "crates/mora-diag",
+    "crates/mora-std",
     "crates/mora-target",
     "crates/mora-syntax",
     "crates/mora-hir",
@@ -48,6 +49,7 @@ undocumented_unsafe_blocks = "deny"
 [workspace.dependencies]
 mora-span = { path = "crates/mora-span", version = "0.0.0" }
 mora-diag = { path = "crates/mora-diag", version = "0.0.0" }
+mora-std = { path = "crates/mora-std", version = "0.0.0" }
 mora-target = { path = "crates/mora-target", version = "0.0.0" }
 mora-syntax = { path = "crates/mora-syntax", version = "0.0.0" }
 mora-hir = { path = "crates/mora-hir", version = "0.0.0" }

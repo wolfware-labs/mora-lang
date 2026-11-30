@@ -161,6 +161,7 @@ fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildE
             mora_span::ProjectKind::App,
             "src/Program.mr".to_owned(),
             Vec::new(),
+            false,
         );
         mora_driver::build(&db, project, &target, Profile::Debug, &toolchain, out_dir)
     })

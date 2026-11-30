@@ -202,6 +202,7 @@ impl FrontEnd {
             case.kind,
             case.entry,
             Vec::new(),
+            false,
         );
         let diagnostics = mora_driver::check(&db, project);
         Analysis {

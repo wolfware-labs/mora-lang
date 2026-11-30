@@ -526,6 +526,7 @@ mod tests {
             ProjectKind::Lib,
             "src/Program.mr".into(),
             Vec::new(),
+            false,
         );
         let map = def_map(&db, project);
         assert_eq!(map.namespace(map.outermost()).name, "Acme");
