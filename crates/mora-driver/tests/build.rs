@@ -13,6 +13,8 @@ use mora_codegen::Profile;
 use mora_driver::BuildError;
 use mora_hir::test_support::{TestDb, app};
 use mora_link::{Host, Toolchain};
+#[cfg(windows)]
+use mora_target::LIBS_FILE;
 use mora_target::Target;
 use mora_test_support::Scratch;
 
@@ -243,4 +245,91 @@ fn a_linux_executable_is_static_pie_and_hardened() {
         flags.is_some_and(|(_, value)| elf::DynamicFlags(*value).contains(elf::DF_BIND_NOW)),
         "{tags:?}"
     );
+}
+
+/// A Windows executable imports only system DLLs, and takes its C runtime
+/// from the Universal CRT, never the legacy `msvcrt.dll` (§14.14).
+#[cfg(windows)]
+#[test]
+fn a_windows_executable_imports_only_system_dlls() {
+    let target = Target::host().unwrap();
+    let toolchain = dev_toolchain(&target);
+    for profile in [Profile::Debug, Profile::Release] {
+        let dir = scratch(&format!("imports-{profile:?}"));
+        let executable = build(HELLO, profile, &dir).unwrap();
+        let data = fs::read(&executable).unwrap();
+        assert_system_imports(&toolchain, &target, &data);
+    }
+}
+
+/// Asserts that the Windows executable `data`, linked for `target` with
+/// `toolchain`, imports at least one DLL of the Universal CRT
+/// (`api-ms-win-crt-*`) and no DLL but those and the system ones its link
+/// brings: the Windows API sets (`api-ms-win-core-*`) and
+/// `bcryptprimitives.dll`, which the runtime's standard library imports by
+/// name, the DLL of each library the runtime recorded in its [`LIBS_FILE`],
+/// and those of the system libraries the linker line adds. `msvcrt.dll` is
+/// none of them.
+#[cfg(windows)]
+fn assert_system_imports(toolchain: &Toolchain, target: &Target, data: &[u8]) {
+    let libs_path = toolchain.lib.join("rt").join(&target.name).join(LIBS_FILE);
+    let text = fs::read_to_string(&libs_path).unwrap();
+    let allowed: Vec<String> = mora_link::recorded_libs(&libs_path, &text)
+        .unwrap()
+        .into_iter()
+        .chain([
+            "advapi32",
+            "shell32",
+            "user32",
+            "kernel32",
+            "bcryptprimitives",
+        ])
+        .map(|name| format!("{name}.dll"))
+        .collect();
+    let dlls: Vec<String> = imported_dlls(data)
+        .iter()
+        .map(|dll| dll.to_ascii_lowercase())
+        .collect();
+    assert!(
+        dlls.iter().any(|dll| dll.starts_with("api-ms-win-crt-")),
+        "no DLL of the Universal CRT: {dlls:?}"
+    );
+    assert!(
+        !dlls.iter().any(|dll| dll == "msvcrt.dll"),
+        "the legacy C runtime: {dlls:?}"
+    );
+    for dll in &dlls {
+        assert!(
+            dll.starts_with("api-ms-win-crt-")
+                || dll.starts_with("api-ms-win-core-")
+                || allowed.contains(dll),
+            "{dll} is no system DLL the link brings: {dlls:?}"
+        );
+    }
+}
+
+/// The DLLs the Windows executable `data` imports, from its import table
+/// and its delay-load import table, in the order they appear.
+#[cfg(windows)]
+fn imported_dlls(data: &[u8]) -> Vec<String> {
+    use object::LittleEndian as LE;
+    use object::read::pe::PeFile64;
+
+    let file = PeFile64::parse(data).unwrap();
+    let mut dlls = Vec::new();
+    if let Some(table) = file.import_table().unwrap() {
+        let mut descriptors = table.descriptors().unwrap();
+        while let Some(descriptor) = descriptors.next().unwrap() {
+            let name = table.name(descriptor.name.get(LE)).unwrap();
+            dlls.push(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    if let Some(table) = file.delay_load_import_table().unwrap() {
+        let mut descriptors = table.descriptors().unwrap();
+        while let Some(descriptor) = descriptors.next().unwrap() {
+            let name = table.name(descriptor.dll_name_rva.get(LE)).unwrap();
+            dlls.push(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    dlls
 }

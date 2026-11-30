@@ -332,7 +332,10 @@ const COFF_OPTIONS: [&str; 9] = [
 
 /// The MinGW-w64 libraries after the recorded ones, by file so that
 /// `libunwind.a` is the static library and not the import library of a
-/// DLL; `{arch}` stands for the target's `arch`.
+/// DLL; `{arch}` stands for the target's `arch`. In the UCRT build of
+/// llvm-mingw the toolchain pins, `libmsvcrt.a` is the import library of
+/// the Universal CRT (`api-ms-win-crt-*.dll`), the same file as
+/// `libucrt.a`, not of the legacy `msvcrt.dll`.
 const MINGW_LIBS: [&str; 10] = [
     "libmingw32.a",
     "libclang_rt.builtins-{arch}.a",
