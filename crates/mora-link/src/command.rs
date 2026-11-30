@@ -72,7 +72,7 @@ pub(crate) struct Plan {
     /// What to report when the program does not exist.
     pub missing_tool: LinkError,
     /// The name of the program when it is the toolchain's bundled linker,
-    /// which cannot fail to start unless the toolchain is incomplete.
+    /// which is executable unless the toolchain is incomplete.
     pub bundled: Option<&'static str>,
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn plan(
 /// `sysroot/<target>/` are left out, since the [`LIBS_FILE`] says which ones
 /// a link reads, and so are the libraries the bundled linker loads, which
 /// [`link`](crate::link) reports as an incomplete toolchain when the linker
-/// cannot start or its loader stops it. A test can check with it that an
+/// cannot be executed or its loader stops it. A test can check with it that an
 /// installed toolchain is whole before it links.
 ///
 /// # Errors

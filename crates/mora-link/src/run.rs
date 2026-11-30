@@ -1,6 +1,7 @@
 //! Running the linker (§14.14).
 
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -28,7 +29,7 @@ const LINKER_VARIABLES: [&str; 4] = ["LINK", "_LINK_", "LIB", "LLD_REPRODUCE"];
 ///
 /// Every [`LinkError`]: a missing tool or input, a line
 /// [`command()`](crate::command()) refuses, the toolchain's own linker
-/// unable to start or stopped by its loader for a missing library (a
+/// not executable or stopped by its loader for a library (a
 /// [`LinkError::ToolMissing`] that asks for a reinstall), or the linker's
 /// own failure with what it wrote to its standard error.
 pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
@@ -54,8 +55,9 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     for name in LINKER_VARIABLES {
         command.env_remove(name);
     }
-    // The toolchain's own linker fails to start, or its loader stops it,
-    // only when the toolchain lacks a file: the program's, or a library's.
+    // The toolchain's own linker cannot be executed, or its loader stops
+    // it, only when the toolchain lacks a file: the program's, or a
+    // library's.
     let broken = |cause: &str| {
         plan.bundled
             .map(|tool| LinkError::broken_linker(&plan.lib, tool, program.clone(), cause))
@@ -67,7 +69,10 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     {
         Ok(output) => output,
         Err(source) => {
-            return Err(broken(&source.to_string()).unwrap_or(LinkError::Io {
+            let broken = cannot_execute(&source)
+                .then(|| broken(&source.to_string()))
+                .flatten();
+            return Err(broken.unwrap_or(LinkError::Io {
                 path: program.clone(),
                 source,
             }));
@@ -89,18 +94,39 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     })
 }
 
-/// Windows' `STATUS_DLL_NOT_FOUND`, the exit code of a process whose
-/// loader finds no DLL it imports.
-const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
+/// The error a program that exists cannot be executed with, besides
+/// `NotFound` (Linux, for a missing interpreter) and `PermissionDenied`:
+/// `ENOEXEC` on Unix, `ERROR_BAD_EXE_FORMAT` on Windows.
+#[cfg(not(windows))]
+const NOT_A_PROGRAM: i32 = 8;
+#[cfg(windows)]
+const NOT_A_PROGRAM: i32 = 193;
+
+/// Whether starting a program failed with `err` because the file cannot be
+/// executed, rather than for a passing reason such as a line too long or
+/// too little memory.
+fn cannot_execute(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    ) || err.raw_os_error() == Some(NOT_A_PROGRAM)
+}
+
+/// The exit codes of a process Windows' loader stopped before it ran, for
+/// a DLL it imports: `STATUS_DLL_NOT_FOUND` (none found),
+/// `STATUS_ENTRYPOINT_NOT_FOUND` (an older DLL of the same name, found
+/// first, lacks a function) and `STATUS_INVALID_IMAGE_FORMAT` (a DLL built
+/// for another architecture).
+const LOADER_STATUSES: [u32; 3] = [0xC000_0135, 0xC000_0139, 0xC000_007B];
 
 /// Whether a program that exited with `code` and wrote `stderr` was
-/// stopped by the loader before it ran, for a library it loads is missing:
-/// on Linux, exit 127 with the loader's message; on Windows,
-/// [`STATUS_DLL_NOT_FOUND`].
+/// stopped by the loader before it ran, for a library it loads: on Linux,
+/// exit 127 with the loader's message; on Windows, one of
+/// [`LOADER_STATUSES`].
 fn loader_failed(code: Option<i32>, stderr: &str) -> bool {
     match code {
         Some(127) => stderr.contains("error while loading shared libraries"),
-        Some(code) => code.cast_unsigned() == STATUS_DLL_NOT_FOUND,
+        Some(code) => LOADER_STATUSES.contains(&code.cast_unsigned()),
         None => false,
     }
 }
@@ -159,8 +185,40 @@ mod tests {
         assert!(!loader_failed(Some(1), linux));
         // `ExitStatus::code` gives the NTSTATUS as an `i32`.
         assert!(loader_failed(Some(0xC000_0135_u32.cast_signed()), ""));
+        // An older DLL of the same name, found first, lacks an entry point.
+        assert!(loader_failed(Some(0xC000_0139_u32.cast_signed()), ""));
+        // A DLL built for another architecture.
+        assert!(loader_failed(Some(0xC000_007B_u32.cast_signed()), ""));
         assert!(!loader_failed(Some(0xC000_0005_u32.cast_signed()), ""));
         assert!(!loader_failed(None, linux));
+    }
+
+    /// `E2BIG`, `EAGAIN` and `ENOMEM` on Linux and macOS; on Windows,
+    /// `ERROR_FILENAME_EXCED_RANGE` and `ERROR_NOT_ENOUGH_MEMORY`.
+    #[cfg(target_os = "linux")]
+    const PASSING: [i32; 3] = [7, 11, 12];
+    #[cfg(target_os = "macos")]
+    const PASSING: [i32; 3] = [7, 35, 12];
+    #[cfg(windows)]
+    const PASSING: [i32; 2] = [206, 8];
+
+    #[test]
+    fn only_a_file_that_cannot_be_executed_breaks_the_toolchain() {
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            assert!(cannot_execute(&io::Error::from(kind)), "{kind:?}");
+        }
+        // `ENOEXEC` on Unix, `ERROR_BAD_EXE_FORMAT` on Windows.
+        let not_a_program = if cfg!(windows) { 193 } else { 8 };
+        assert!(cannot_execute(&io::Error::from_raw_os_error(not_a_program)));
+        for code in PASSING {
+            assert!(
+                !cannot_execute(&io::Error::from_raw_os_error(code)),
+                "{code}"
+            );
+        }
+        assert!(!cannot_execute(&io::Error::from(
+            io::ErrorKind::OutOfMemory
+        )));
     }
 
     #[test]
