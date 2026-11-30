@@ -20,7 +20,7 @@ const LINKER_VARIABLES: [&str; 4] = ["LINK", "_LINK_", "LIB", "LLD_REPRODUCE"];
 
 /// Links `job` with `toolchain`: reads the facts of this machine (the macOS
 /// SDK, from `xcrun`, for a macOS target), checks that the linker and every
-/// file its line names exist, and runs it in the linker's own folder with
+/// file its line names is a file, and runs it in the linker's own folder with
 /// each argument passed whole, through no shell and no response file, and
 /// without the environment variables it would read options, library
 /// folders or an archive path from (`LINK`, `_LINK_`, `LIB`,
@@ -40,7 +40,8 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     if !program.is_file() {
         return Err(plan.missing_tool);
     }
-    if let Some(missing) = plan.inputs.iter().find(|input| !input.exists()) {
+    // A folder where a file belongs is as good as none.
+    if let Some(missing) = plan.inputs.iter().find(|input| !input.is_file()) {
         // The toolchain's own files are its to hold; the objects are the
         // project's.
         return Err(if missing.starts_with(&plan.lib) {

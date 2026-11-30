@@ -140,6 +140,35 @@ fn a_missing_input_is_reported_before_the_linker_runs() {
     }
 }
 
+/// A folder where an input belongs is no input: one under the toolchain
+/// asks for a reinstall, one for the project's object is a missing file.
+#[test]
+fn a_folder_in_place_of_an_input_is_reported_as_missing() {
+    let dir = fake::scratch("folder-input");
+    let target = Target::builtin("x86_64-linux").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let job = job(&target, &objects, &output);
+    let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    // A linker that is not a program: running it would fail otherwise.
+    fake::touch(&line.program);
+    let start = lib.join("sysroot").join("x86_64-linux").join("rcrt1.o");
+    fs::remove_file(&start).unwrap();
+    fs::create_dir(&start).unwrap();
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    assert_toolchain_lacks(&err, &lib, &start);
+    fs::remove_dir(&start).unwrap();
+    fake::touch(&start);
+    fs::remove_file(&objects[0]).unwrap();
+    fs::create_dir(&objects[0]).unwrap();
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::FileMissing(path) if *path == objects[0]),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn no_toolchain_at_all_asks_for_a_reinstall() {
     let dir = fake::scratch("no-toolchain");

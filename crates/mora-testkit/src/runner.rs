@@ -485,7 +485,7 @@ mod tests {
         internal(write, "out/app.o: disk full");
         let link =
             mora_driver::BuildError::Link(mora_link::LinkError::FileMissing("out/app.o".into()));
-        internal(link, "the linker input out/app.o does not exist");
+        internal(link, "the linker input out/app.o is not a file");
         let name = mora_driver::BuildError::ProjectName("../x".to_owned());
         internal(name, "not a project name: \"../x\"");
     }

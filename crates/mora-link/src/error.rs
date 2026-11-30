@@ -18,11 +18,12 @@ pub enum LinkError {
         /// What to do about it.
         fix: String,
     },
-    /// A file of the project, an object, that the linker would read does not
-    /// exist.
+    /// A file of the project, an object, that the linker would read is not a
+    /// file: it does not exist, or a folder stands in its place.
     FileMissing(PathBuf),
-    /// A file the toolchain holds, which the linker would read, does not
-    /// exist: the toolchain is incomplete.
+    /// A file the toolchain holds, which the linker would read, is not a
+    /// file (it does not exist, or a folder stands in its place): the
+    /// toolchain is incomplete.
     ToolchainFileMissing {
         /// The toolchain's `lib/` folder.
         lib: PathBuf,
@@ -112,11 +113,11 @@ impl fmt::Display for LinkError {
                 write!(f, "cannot run {tool} at {}: {fix}", path.display())
             }
             LinkError::FileMissing(path) => {
-                write!(f, "the linker input {} does not exist", path.display())
+                write!(f, "the linker input {} is not a file", path.display())
             }
             LinkError::ToolchainFileMissing { lib, path } => write!(
                 f,
-                "the linker input {} does not exist: {}",
+                "the linker input {} is not a file: {}",
                 path.display(),
                 reinstall(lib)
             ),
