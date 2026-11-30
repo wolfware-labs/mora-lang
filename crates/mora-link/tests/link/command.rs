@@ -2,6 +2,7 @@
 //! recorded libraries, and what is refused.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use mora_link::{
@@ -496,12 +497,13 @@ fn a_toolchain_without_its_libs_file_lists_it() {
 #[test]
 fn a_macos_target_without_an_sdk_needs_only_the_runtime() {
     let dir = fake::scratch("toolchain-files-macos");
-    for name in ["aarch64-macos", "x86_64-macos"] {
-        let target = builtin(name);
-        let lib = fake::toolchain(&dir, &[&target]);
+    let targets = ["aarch64-macos", "x86_64-macos"].map(builtin);
+    let lib = fake::toolchain(&dir, &targets.each_ref());
+    for target in &targets {
+        let name = &target.name;
         let rt = Path::new("rt").join(name);
         assert_eq!(
-            files_of(&lib, &target, &Host::default()),
+            files_of(&lib, target, &Host::default()),
             [
                 rt.join("libmora_rt.a"),
                 rt.join("libmora_rt_debug.a"),
@@ -549,7 +551,7 @@ fn a_folder_in_place_of_the_libs_file_is_listed_without_libraries() {
     let target = builtin("x86_64-linux");
     let lib = dir.join("lib");
     let libs = Path::new("rt").join("x86_64-linux").join(LIBS_FILE);
-    std::fs::create_dir_all(lib.join(&libs)).unwrap();
+    fs::create_dir_all(lib.join(&libs)).unwrap();
     let files = files_of(&lib, &target, &Host::default());
     assert!(files.contains(&libs), "{files:?}");
     let sysroot = Path::new("sysroot").join("x86_64-linux");
@@ -566,15 +568,14 @@ fn the_toolchain_files_report_an_unreadable_libs_file() {
 
     let dir = fake::scratch("toolchain-files-unreadable");
     let target = builtin("x86_64-linux");
-    let lib = std::path::absolute(dir.join("lib")).unwrap();
+    let lib = dir.join("lib");
     let path = fake::write_libs(&lib, &target, fake::MUSL_LIBS);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     // A user who reads every file anyway, as root does, cannot test this.
-    if std::fs::read(&path).is_ok() {
+    if fs::read(&path).is_ok() {
         return;
     }
     let err = toolchain_files(&lib, &target, &Host::default()).unwrap_err();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_io_error_of(&err, &path);
 }
 
@@ -592,7 +593,7 @@ fn a_toolchain_missing_a_start_file_is_named_by_it() {
         }
     }
     let start = Path::new("sysroot").join("x86_64-linux").join("rcrt1.o");
-    std::fs::remove_file(lib.join(&start)).unwrap();
+    fs::remove_file(lib.join(&start)).unwrap();
     let problem = mora_test_support::toolchain_at(&lib, &target.name, &target.triple, |lib| {
         toolchain_files(lib, &target, &host).map_err(|error| error.to_string())
     })
@@ -769,7 +770,7 @@ fn a_libs_file_that_cannot_be_read_is_an_io_error() {
         .join("rt")
         .join("x86_64-linux")
         .join(mora_target::LIBS_FILE);
-    std::fs::create_dir_all(&libs).unwrap();
+    fs::create_dir_all(&libs).unwrap();
     let (_, objects, output) = project(&dir, &target);
     let err = line(
         &lib,
