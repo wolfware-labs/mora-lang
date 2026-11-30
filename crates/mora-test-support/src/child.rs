@@ -23,22 +23,41 @@ pub fn child_test(test: &str, marker: &str) -> Command {
     command
 }
 
-/// Runs `command`, a [`child_test`], and passes when the child does.
+/// Runs `command`, a [`child_test`], and passes when the child ran one
+/// test and it passed. A name that matches no test runs none, and the test
+/// binary still exits with success, so the count is checked too.
 ///
 /// # Panics
 ///
-/// When the child cannot be started, or fails: the message is what it
-/// wrote to stdout and stderr.
+/// When the child cannot be started, fails, or ran no test or more than
+/// one: the message is what it wrote to stdout and stderr.
 pub fn assert_child_passes(command: &mut Command) {
     let child = command
         .output()
         .unwrap_or_else(|error| panic!("the child test: {error}"));
-    assert!(
-        child.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
-    );
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{stdout}{stderr}");
+    match passed(&stdout) {
+        Some(1) => {}
+        Some(0) | None => panic!("the child test ran no test:\n{stdout}{stderr}"),
+        Some(count) => panic!("the child test ran {count} tests, not one:\n{stdout}{stderr}"),
+    }
+}
+
+/// How many tests passed, by the last `test result: ok. <n> passed; ...`
+/// line of a test binary's `stdout`; `None` when it has no such line.
+fn passed(stdout: &str) -> Option<u64> {
+    let summary = stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("test result: ok. "))?;
+    summary
+        .split("; ")
+        .next()?
+        .strip_suffix(" passed")?
+        .parse()
+        .ok()
 }
 
 /// Runs `body` only in the child process [`child_test`] started with
@@ -96,6 +115,33 @@ mod tests {
     #[should_panic(expected = "the reason the child failed")]
     fn a_child_that_fails_panics_with_what_it_wrote() {
         assert_child_passes(&mut child_test("child::tests::child_fails", MARKER));
+    }
+
+    #[test]
+    fn the_passed_count_is_read_from_the_summary_line() {
+        let ok = "\nrunning 1 test\ntest a ... ok\n\n\
+                  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; \
+                  9 filtered out; finished in 0.00s\n\n";
+        assert_eq!(passed(ok), Some(1));
+        assert_eq!(
+            passed("test result: ok. 0 passed; 0 failed; 0 ignored"),
+            Some(0)
+        );
+        assert_eq!(passed("test result: ok. 12 passed; 0 failed"), Some(12));
+        // A test that prints a summary of its own comes before libtest's.
+        assert_eq!(
+            passed("test result: ok. 5 passed;\ntest result: ok. 1 passed; 0 failed"),
+            Some(1)
+        );
+        assert_eq!(passed("test result: FAILED. 0 passed; 1 failed"), None);
+        assert_eq!(passed("running 0 tests\n"), None);
+    }
+
+    /// A name that matches no test runs none, and libtest exits 0 then.
+    #[test]
+    #[should_panic(expected = "ran no test")]
+    fn a_child_name_that_matches_no_test_panics() {
+        assert_child_passes(&mut child_test("child::tests::no_such_child_test", MARKER));
     }
 
     #[test]
