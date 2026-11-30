@@ -14,12 +14,13 @@ use crate::bodies::{
 };
 use crate::defs::ItemId;
 use crate::diverging::calls_diverging;
+use crate::extensions::{ExtensionMemberId, extension_member, extension_signature};
 use crate::inference::constant::{self, Value};
 use crate::inference::{
     Callee, Context, NamedProblem, NewTarget, TypeError, converts, is_known, numeric, same, ty_name,
 };
 use crate::items::{ItemKind, ValueKind};
-use crate::resolve::{Resolved, is_visible, members_named};
+use crate::resolve::{Resolved, extension_candidates, is_visible, members_named};
 use crate::signature::instance_methods;
 use crate::ty::{ParamMode, Ty};
 
@@ -531,8 +532,11 @@ impl<'a> Check<'a> {
     /// call through a value of any other type, or of a static method, is
     /// not checked yet (D-137).
     fn methods(&self, receiver: Option<&Ty>, name: &str) -> Callees<'a> {
-        let Some(ty) = receiver.and_then(Ty::as_struct) else {
+        let Some(receiver) = receiver else {
             return Callees::Unknown;
+        };
+        let Some(ty) = receiver.as_struct() else {
+            return self.extension_methods(receiver, name);
         };
         let named: Vec<_> = instance_methods(self.db, ty, name).collect();
         // A field or a getter of a type that is not a function type is not
@@ -544,8 +548,13 @@ impl<'a> Check<'a> {
                 return Callees::Unknown;
             }
             let value = self
-                .field(receiver, name)
+                .field(Some(receiver), name)
                 .or_else(|| self.getter_type(ty, name));
+            // A name the struct does not declare may be an extension
+            // member's (§6.9).
+            if value.is_none() && !self.declares(ty, name) {
+                return self.extension_methods(receiver, name);
+            }
             return self.not_callable(value);
         };
         // Only the methods visible from the call are candidates, as name
@@ -567,6 +576,63 @@ impl<'a> Check<'a> {
             };
         }
         Callees::Functions(methods)
+    }
+
+    /// The extension methods named `name` that a call through a value of
+    /// type `receiver` may call; a getter of the name is not callable
+    /// (`MR0208`). Two blocks of one level are ambiguous, which the member
+    /// access the callee is reports (`MR0128`).
+    fn extension_methods(&self, receiver: &Ty, name: &str) -> Callees<'a> {
+        let Some(found) = self.extensions(receiver, name).ok().flatten() else {
+            return Callees::Unknown;
+        };
+        let (methods, getters): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|&member| extension_member(self.db, member).is_method);
+        if methods.is_empty() {
+            let getter = getters.first();
+            return self.not_callable(getter.map(|&getter| self.extension_type(getter)));
+        }
+        Callees::Functions(
+            methods
+                .into_iter()
+                .map(|member| self.extension_candidate(member))
+                .collect(),
+        )
+    }
+
+    /// The extension members named `name` of a value of type `receiver`, at
+    /// the first level of the lookup that has one (§6.9): `Ok(None)` when
+    /// none does, or when values of the type have no extensions yet, and
+    /// `Err` with the members of more than one block. Only a struct, a
+    /// primitive type and `string` are looked up; a receiver is never
+    /// converted.
+    pub(super) fn extensions(
+        &self,
+        receiver: &Ty,
+        name: &str,
+    ) -> Result<Option<Vec<ExtensionMemberId>>, Vec<ExtensionMemberId>> {
+        if !matches!(receiver, Ty::Struct(_) | Ty::Primitive(_) | Ty::String) {
+            return Ok(None);
+        }
+        let found = extension_candidates(self.db, self.scope, name, receiver)?;
+        Ok((!found.is_empty()).then_some(found))
+    }
+
+    /// The type a read of the extension getter `getter` gives.
+    pub(super) fn extension_type(&self, getter: ExtensionMemberId) -> Ty {
+        extension_signature(self.db, getter).ret.clone()
+    }
+
+    /// Whether the struct `item` declares a member named `name`: a nested
+    /// type, a method or a value member, `static` or not.
+    pub(super) fn declares(&self, item: ItemId, name: &str) -> bool {
+        members_named(self.db, item, name).next().is_some()
+            || self
+                .item_data(item)
+                .values
+                .iter()
+                .any(|value| value.name == name)
     }
 
     /// Whether the struct `item` declares a static field, a static getter
@@ -612,6 +678,29 @@ impl<'a> Check<'a> {
             unchecked: function.is_generic || function.is_async || function.has_params(),
             no_return: function.no_return,
         })
+    }
+
+    /// The extension method `member` as a candidate; its receiver is not
+    /// among the parameters a call binds.
+    fn extension_candidate(&self, member: ExtensionMemberId) -> Candidate<'a> {
+        let function = extension_signature(self.db, member);
+        Candidate {
+            origin: Callee::Extension(member),
+            name: &extension_member(self.db, member).name,
+            params: function
+                .params
+                .iter()
+                .map(|param| Parameter {
+                    name: &param.name,
+                    mode: param.mode,
+                    has_default: param.has_default,
+                    ty: Cow::Borrowed(&param.ty),
+                })
+                .collect(),
+            ret: Cow::Borrowed(&function.ret),
+            unchecked: function.is_generic || function.is_async || function.has_params(),
+            no_return: function.no_return,
+        }
     }
 
     /// The local function `local` as a candidate.

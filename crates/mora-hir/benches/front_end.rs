@@ -46,9 +46,10 @@ impl salsa::Database for Database {}
 #[salsa::db]
 impl mora_span::Db for Database {}
 
-/// One file of the generated project: structs, a class and free functions
-/// whose bodies use locals, control flow, calls, a branch that ends in a
-/// call that never returns, and interpolation. `edit`
+/// One file of the generated project: structs, an extension block, a class
+/// and free functions whose bodies use locals, control flow, calls, calls
+/// of extension members, a branch that ends in a call that never returns,
+/// and interpolation. `edit`
 /// changes one function body without changing any declaration.
 fn file_text(folder: usize, file: usize, edit: u32) -> String {
     let mut text = String::new();
@@ -82,13 +83,21 @@ fn file_text(folder: usize, file: usize, edit: u32) -> String {
     }
     writeln!(
         text,
+        "public extension (p: Point{n}_0) {{\n\
+         \x20   public Sum(): int => p.X + p.Y;\n\
+         \x20   public Area: int => p.X * p.Y;\n\
+         }}\n"
+    )
+    .unwrap();
+    writeln!(
+        text,
         "public class Store{n} {{\n\
          \x20   private _count: int;\n\
          \x20   private _last: Point{n}_0;\n\
          \n\
          \x20   public Add(p: Point{n}_0): int {{\n\
          \x20       _last = p;\n\
-         \x20       _count = _count + p.Length();\n\
+         \x20       _count = _count + p.Length() + p.Sum() + p.Area;\n\
          \x20       return _count;\n\
          \x20   }}\n\
          \n\

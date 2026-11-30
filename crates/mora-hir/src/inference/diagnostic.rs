@@ -1,5 +1,6 @@
 //! The diagnostics for type errors: `MR0010`, `MR0127` for a type, a type
-//! keyword or a namespace used as a value, `MR0185`, `MR0186`, `MR0203` and
+//! keyword or a namespace used as a value, `MR0128` for extension members of
+//! two blocks, `MR0185`, `MR0186`, `MR0203` and
 //! `MR0204`, those of calls, `MR0205` to `MR0208`, in [`call`], and those of
 //! memberwise creation, `MR0143`, `MR0144`, `MR0147` and `MR0148`, with
 //! `MR0129` for a field it cannot see, in [`struct_new`]. A static member
@@ -17,8 +18,11 @@ use super::{
     Context, InstanceMember, InstanceUse, NotAPlace, Propagated, TypeError, constant, is_known,
     numeric, ty_name,
 };
-use crate::bodies::{BinaryOp, Body, BodySourceMap, Expr, ExprId, Literal, StmtId, UnaryOp};
-use crate::items::ItemKind;
+use crate::bodies::{
+    BinaryOp, Body, BodySourceMap, Expr, ExprId, Literal, StmtId, UnaryOp, owner_name,
+};
+use crate::extensions::ExtensionMemberId;
+use crate::items::{ItemKind, item_source_map};
 use crate::report::{Declared, entry_return_error, full_name, kind_name};
 use crate::resolve::{Resolved, item_data};
 use crate::ty::{Construct, Primitive, Ty, Unsupported};
@@ -199,6 +203,11 @@ pub(crate) fn type_error(source: &Source<'_>, error: &TypeError) -> Diagnostic {
         } => call::ambiguous(source, *expr, name, candidates),
         TypeError::NamedArgument { arg, problem } => call::named(source, *arg, problem),
         TypeError::NotCallable { expr, ty } => call::not_callable(source, *expr, ty),
+        TypeError::AmbiguousExtension {
+            expr,
+            name,
+            candidates,
+        } => ambiguous_extension(source, *expr, name, candidates),
         TypeError::MissingField { expr, ty, field } => {
             struct_new::missing_field(source, *expr, ty, field)
         }
@@ -375,6 +384,48 @@ fn type_as_value(source: &Source<'_>, expr: ExprId, named: &Resolved) -> Diagnos
             )),
         _ => diagnostic.with_note("a type or a namespace names no value"),
     }
+}
+
+/// `MR0128`: the member access `expr` of `name` finds the extension
+/// members `candidates`, of more than one block of one level (§6.9).
+fn ambiguous_extension(
+    source: &Source<'_>,
+    expr: ExprId,
+    name: &str,
+    candidates: &[ExtensionMemberId],
+) -> Diagnostic {
+    let db = source.db;
+    let file = source.file.id(db);
+    let at = source.map.member_names.get(&expr).copied();
+    let span = at.map_or_else(|| source.span(expr), |at| Span::new(file, at));
+    let names: Vec<String> = candidates
+        .iter()
+        .map(|member| {
+            let name = owner_name(db, member.project, member.file, member.owner());
+            format!("the extension member `{name}`")
+        })
+        .collect();
+    let mut diagnostic = Diagnostic::error(
+        codes::MR0128,
+        format!("`{name}` is ambiguous"),
+        Label::new(
+            span,
+            format!("`{name}` names {} declarations", candidates.len()),
+        ),
+    )
+    .with_note(format!(
+        "it could be {}; rename one of them",
+        names.join(" or ")
+    ));
+    for member in candidates {
+        let declared =
+            item_source_map(db, member.file).extension_member(member.block, member.member);
+        if let Some(declared) = declared {
+            let span = Span::new(member.file.id(db), declared);
+            diagnostic = diagnostic.with_secondary(Label::new(span, "declared here"));
+        }
+    }
+    diagnostic
 }
 
 /// `MR0127`: `expr`, a type keyword, stands where a value is expected.

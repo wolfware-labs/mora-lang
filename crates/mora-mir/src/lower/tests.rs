@@ -3849,10 +3849,9 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
             "B",
             "a call of an overload with an option type is not lowered until M3.5",
         ),
-        (
-            "C",
-            "a call of an extension member is not lowered until M3.12",
-        ),
+        // A call of an extension member has its callee; the member access
+        // waits for the extension members' milestone.
+        ("C", "an extension member is not lowered until M3.12"),
         // A field is no extension member: its type decides.
         (
             "D",
@@ -4317,7 +4316,7 @@ fn every_owner_lowered_later_names_its_milestone() {
         (
             "struct P {\n    public X: int;\n}\nextension (p: P) {\n    Twice(): int => p.X + p.X;\n}\n",
             |_| BodyOwner::Extension(0, 0),
-            "extension#0: an extension block is not lowered until M3.12",
+            "UsersApi.extension(P): an extension block is not lowered until M3.12",
         ),
         (
             "struct P {\n    public X: int;\n    ~P() {}\n}\n",
@@ -4338,7 +4337,7 @@ fn every_owner_lowered_later_names_its_milestone() {
         (
             "struct P {\n    public X: int;\n}\nextension (p: P) {\n    Twice(): int => p.X + p.X;\n}\n",
             |_| BodyOwner::Extension(0, 1),
-            "extension#0.Twice: an extension member is not lowered until M3.12",
+            "UsersApi.extension(P).Twice: an extension member is not lowered until M3.12",
         ),
         (
             "class C {\n    const K: int = 1;\n}\n",

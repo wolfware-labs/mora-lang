@@ -127,6 +127,12 @@ pub struct Body {
     pub type_params: FxHashMap<TypeId, Vec<String>>,
     /// The parameters of the function, in order.
     pub params: Vec<LocalId>,
+    /// The mode of each parameter, in the order of [`Body::params`]
+    /// (§10.3).
+    pub modes: Vec<ParamMode>,
+    /// Whether one of its parameters is `params`, which takes the rest of
+    /// the arguments.
+    pub has_params: bool,
     /// The default value of each parameter that has one.
     pub defaults: Vec<(LocalId, ExprId)>,
     /// The parameter and return types of a declaration whose signature the
@@ -1398,8 +1404,8 @@ mod tests {
              init UsersApi.Level.Low => 1;\n\n\
              init UsersApi.Level.High => Low{enum member UsersApi.Level.Low} + 1;\n\n\
              init UsersApi.Limit => 10;\n\n\
-             fn extension#0.Doubled(m#0) => m#0 + m#0;\n\n\
-             get extension#0.Zero(m#0) => m#0.Cents == 0;\n"
+             fn UsersApi.extension(Money).Doubled(m#0) => m#0 + m#0;\n\n\
+             get UsersApi.extension(Money).Zero(m#0) => m#0.Cents == 0;\n"
         );
         assert_eq!(reported(text), Vec::<String>::new());
     }
@@ -1773,11 +1779,11 @@ set UsersApi.Square.this[](name#0, value#1) {
 
 fn UsersApi.Release(x#0) {}
 
-fn extension#0.First(items#0, fallback#1, other#2) {
+fn UsersApi.extension(T[]).First(items#0, fallback#1, other#2) {
     return other#2;
 }
 
-get extension#0.Empty(items#0) => items#0[0];
+get UsersApi.extension(T[]).Empty(items#0) => items#0[0];
 "#
         );
     }

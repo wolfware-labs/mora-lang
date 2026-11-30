@@ -30,8 +30,8 @@ use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
     Expr, ExprId, FnSignature, Inference, Item, ItemId, ItemKind, Literal, LocalKind, ParamMode,
     Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp, ValueKind, ValueMember, body,
-    body_resolution, creation, enclosing_types, infer, instance_fields, instance_methods,
-    is_generic_type, item_tree, local_functions, same, signature, struct_field,
+    body_resolution, creation, enclosing_types, extension_signature, infer, instance_fields,
+    instance_methods, is_generic_type, item_tree, local_functions, same, signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile};
 
@@ -394,6 +394,7 @@ fn call_omitted_defaults(
     let count = match callee {
         Callee::Item(item) => signature(db, item).as_function().map(|f| f.params.len()),
         Callee::Local(id) => local(id).map(|function| function.params.len()),
+        Callee::Extension(member) => Some(extension_signature(db, member).params.len()),
     };
     let omitted: Vec<usize> = (0..count.unwrap_or_default())
         .filter(|index| !bound.contains(index))
@@ -409,6 +410,17 @@ fn call_omitted_defaults(
             (
                 declared,
                 declared.hir.params.as_slice(),
+                declared.hir.defaults.as_slice(),
+            )
+        }
+        // The receiver comes before the parameters a call binds.
+        Callee::Extension(member) => {
+            let declared = Declared::of(db, member.project, member.file, member.owner());
+            let params = declared.hir.params.as_slice();
+            let receivers = params.len().saturating_sub(count.unwrap_or_default());
+            (
+                declared,
+                &params[receivers..],
                 declared.hir.defaults.as_slice(),
             )
         }
@@ -1033,7 +1045,7 @@ impl Uses {
                         Some(Callee::Item(item)) => {
                             Some(item_tree(db, item.file).item(item.item).is_static)
                         }
-                        Some(Callee::Local(_)) => Some(false),
+                        Some(Callee::Local(_) | Callee::Extension(_)) => Some(false),
                         None => None,
                     };
                     callees.insert(*callee, resolved);

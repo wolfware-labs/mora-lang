@@ -1,7 +1,11 @@
 use mora_span::{Db, Project, SourceFile};
 
 use crate::defs::{ItemId, NamespaceRef, def_map};
+use crate::extensions::{
+    ExtensionMemberId, extension_members, extension_receiver, extension_visibility,
+};
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
+use crate::ty::Ty;
 
 /// The name of the standard library's root namespace (§4.4).
 pub const STD: &str = "Std";
@@ -268,7 +272,9 @@ pub(crate) fn member_visible(db: &dyn Db, ty: ItemId, visibility: Visibility, fr
 /// `ty`: [`member_visible`] for code that sees `ty`, so that the members
 /// of one type ask [`is_visible`] once.
 pub(crate) fn member_reaches(db: &dyn Db, ty: ItemId, visibility: Visibility, from: Scope) -> bool {
-    reaches(db, visibility, ty, from, || Some(ty.item))
+    reaches(db, visibility, (ty.project, ty.file), from, || {
+        Some(ty.item)
+    })
 }
 
 /// The first segment, through the levels of the lookup in order.
@@ -652,39 +658,99 @@ pub fn is_visible(db: &dyn Db, item: ItemId, from: Scope) -> bool {
             .find(|&idx| tree.item(idx).visibility == Visibility::Private)
             .and_then(|idx| tree.item(idx).parent)
     };
-    reaches(db, effective_visibility(db, item), item, from, owner)
+    let declared = (item.project, item.file);
+    reaches(db, effective_visibility(db, item), declared, from, owner)
 }
 
 /// Whether code in `from` is inside what `visibility` gives a declaration
-/// of `decl`'s project and file. For `private`, that is inside the type
-/// `owner` gives, which is looked up only then.
+/// of the project and file `declared`. For `private`, that is inside the
+/// type `owner` gives, which is looked up only then.
 fn reaches(
     db: &dyn Db,
     visibility: Visibility,
-    decl: ItemId,
+    declared: (Project, SourceFile),
     from: Scope,
     owner: impl FnOnce() -> Option<ItemIdx>,
 ) -> bool {
-    let same_project = decl.project == from.project;
+    let (project, file) = declared;
+    let same_project = project == from.project;
     match visibility {
         Visibility::Public => true,
         Visibility::Internal => same_project,
         // Another project's code never sees it, so its def map is not read.
         Visibility::Folder => {
             same_project && {
-                let map = def_map(db, decl.project);
-                map.file_namespace(decl.file) == map.file_namespace(from.file)
+                let map = def_map(db, project);
+                map.file_namespace(file) == map.file_namespace(from.file)
             }
         }
-        Visibility::File => same_project && decl.file == from.file,
+        Visibility::File => same_project && file == from.file,
         Visibility::Private => {
             same_project
-                && decl.file == from.file
+                && file == from.file
                 && owner().is_some_and(|owner| {
                     enclosing_types(item_tree(db, from.file), from.within).any(|ty| ty == owner)
                 })
         }
     }
+}
+
+/// The extension members named `name` whose block's receiver type is
+/// `receiver`, visible from `scope`, at the first level of the lookup that
+/// has one (§6.9): each enclosing namespace from the innermost out, then
+/// the namespaces the `using` directives open, then `Std`. `Err` with all
+/// of them when they come from more than one block, which is ambiguous;
+/// the members of one block are overloads.
+pub(crate) fn extension_candidates(
+    db: &dyn Db,
+    scope: Scope,
+    name: &str,
+    receiver: &Ty,
+) -> Result<Vec<ExtensionMemberId>, Vec<ExtensionMemberId>> {
+    let map = def_map(db, scope.project);
+    let enclosing = map
+        .enclosing_namespaces(map.file_namespace(scope.file))
+        .map(|id| {
+            vec![NamespaceRef {
+                project: scope.project,
+                id,
+            }]
+        });
+    let opened = imports(db, scope.project, scope.file).namespaces.clone();
+    let std = dependency(db, scope.project, STD).map(|std| vec![std]);
+    for level in enclosing.chain([opened]).chain(std) {
+        let found: Vec<ExtensionMemberId> = level
+            .iter()
+            .filter_map(|namespace| {
+                extension_members(db, namespace.project, namespace.id).get(name)
+            })
+            .flatten()
+            .copied()
+            .filter(|&member| {
+                extension_receiver(db, member).as_ref() == Some(receiver)
+                    && reaches(
+                        db,
+                        extension_visibility(db, member),
+                        (member.project, member.file),
+                        scope,
+                        || None,
+                    )
+            })
+            .collect();
+        let Some(first) = found.first() else {
+            continue;
+        };
+        let block = (first.file, first.block);
+        return if found
+            .iter()
+            .all(|member| (member.file, member.block) == block)
+        {
+            Ok(found)
+        } else {
+            Err(found)
+        };
+    }
+    Ok(Vec::new())
 }
 
 /// `start` and the types around it, from the innermost out.

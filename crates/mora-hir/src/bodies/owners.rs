@@ -9,6 +9,7 @@ use super::lower::Lower;
 use super::{BodyKind, BodyOwner, Expr, FileBodies, LocalKind, Lowered};
 use crate::items::{ItemIdx, Visibility, Written, item_nodes};
 use crate::name::name_of;
+use crate::ty::ParamMode;
 
 /// Lowers every body of `file`: the top-level statements first, then the
 /// others in the order of the text.
@@ -125,6 +126,7 @@ fn callable(kind: BodyKind, name: String, it: Callable) -> Lowered {
     if let Some(at) = it.value {
         let local = lower.declare_named("value".to_owned(), at, LocalKind::Param, None);
         lower.body.params.push(local);
+        lower.body.modes.push(ParamMode::In);
     }
     if it.check_types
         && let Some(ret) = it.ret

@@ -15,6 +15,7 @@
 use std::fmt::Write;
 
 use mora_span::{Db, Project, SourceFile};
+use rustc_hash::FxHashMap;
 
 use super::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, CaptureTarget, Expr, ExprId,
@@ -22,8 +23,9 @@ use super::{
     body, body_owners, body_resolution,
 };
 use crate::arena::arena_index;
-use crate::defs::ItemId;
-use crate::inference::{Inference, infer, is_known, ty_name};
+use crate::defs::{ItemId, def_map};
+use crate::extensions::{ExtensionMemberId, extension_receiver};
+use crate::inference::{Callee, Inference, infer, is_known, ty_name};
 use crate::items::{ItemKind, ValueKind, item_tree};
 use crate::report::{full_name, item_full_name};
 use crate::resolve::{Resolved, Scope, item_data};
@@ -35,11 +37,13 @@ pub fn hir_dump(db: &dyn Db, project: Project, file: SourceFile) -> String {
     let mut out = String::new();
     for owner in body_owners(db, file) {
         let body = body(db, file, owner);
+        let inference = infer(db, project, file, owner);
         let mut printer = Printer {
             db,
             body,
             resolution: body_resolution(db, project, file, owner),
-            inference: infer(db, project, file, owner),
+            inference,
+            extensions: extension_members(body, inference),
             out: String::new(),
             indent: 0,
         };
@@ -57,6 +61,23 @@ pub fn hir_dump(db: &dyn Db, project: Project, file: SourceFile) -> String {
     out
 }
 
+/// The extension member that each member access of `body` names: a
+/// getter it reads, or a method its call calls.
+fn extension_members(body: &Body, inference: &Inference) -> FxHashMap<ExprId, ExtensionMemberId> {
+    body.exprs
+        .iter()
+        .filter_map(|(id, expr)| {
+            let Some(Callee::Extension(member)) = inference.callee(id) else {
+                return None;
+            };
+            match expr {
+                Expr::Call { callee, .. } => Some((*callee, member)),
+                _ => Some((id, member)),
+            }
+        })
+        .collect()
+}
+
 /// The name the dumps, and the symbols code generation derives from them,
 /// give the body of the top-level statements.
 pub const TOP_LEVEL: &str = "top-level";
@@ -64,8 +85,9 @@ pub const TOP_LEVEL: &str = "top-level";
 /// The name the dumps give the body of `owner` in `file`: [`TOP_LEVEL`] for
 /// the top-level statements, the full name of a function, `Type.Member`
 /// for a value member, a getter, an operator or an accessor, the type's
-/// name for a constructor or a destructor, and `extension#n` for an
-/// extension block and `extension#n.Member` for its members.
+/// name for a constructor or a destructor, and for an extension block its
+/// namespace and receiver type, `App.extension(string)`, followed by
+/// `.Member` for its members.
 pub fn owner_name(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -> String {
     let scope = Scope::file(project, file);
     let item = |item| item_full_name(db, scope.item(item));
@@ -83,10 +105,39 @@ pub fn owner_name(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOw
                 _ => format!("{}.{}", item(ty), body.name),
             }
         }
-        BodyOwner::Extension(index, 0) => format!("extension#{index}"),
-        BodyOwner::Extension(index, _) => {
-            format!("extension#{index}.{}", body(db, file, owner).name)
+        BodyOwner::Extension(block, member) => {
+            let id = ExtensionMemberId {
+                project,
+                file,
+                block,
+                member,
+            };
+            let block = extension_name(db, id);
+            match member {
+                0 => block,
+                _ => format!("{block}.{}", body(db, file, owner).name),
+            }
         }
+    }
+}
+
+/// The name of the block of `member`: its namespace and the segment
+/// `extension(<receiver type>)` (§13.7), the type as written when it is
+/// not known, as a generic block's.
+fn extension_name(db: &dyn Db, member: ExtensionMemberId) -> String {
+    let receiver = extension_receiver(db, member)
+        .filter(is_known)
+        .map(|ty| ty_name(db, &ty))
+        .or_else(|| {
+            let block = body(db, member.file, member.block_owner());
+            let ty = block.locals[*block.params.first()?].ty?;
+            Some(type_text(&block.types[ty]))
+        })
+        .unwrap_or_else(|| "_".to_owned());
+    let map = def_map(db, member.project);
+    match map.file_namespace(member.file) {
+        Some(namespace) => format!("{}.extension({receiver})", map.namespace_path(namespace)),
+        None => format!("extension({receiver})"),
     }
 }
 
@@ -95,6 +146,8 @@ struct Printer<'a> {
     body: &'a Body,
     resolution: &'a BodyResolution,
     inference: &'a Inference,
+    /// The extension member each member access names.
+    extensions: FxHashMap<ExprId, ExtensionMemberId>,
     out: String,
     indent: usize,
 }
@@ -496,6 +549,9 @@ impl Printer<'_> {
                 if let Some(resolution) = self.resolution.paths.get(&expr) {
                     let target = self.target(&resolution.target);
                     let _ = write!(self.out, "{{{target}}}");
+                } else if let Some(&member) = self.extensions.get(&expr) {
+                    let name = owner_name(self.db, member.project, member.file, member.owner());
+                    let _ = write!(self.out, "{{extension {name}}}");
                 }
             }
             Expr::Call { callee, args } => {

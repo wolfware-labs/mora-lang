@@ -30,6 +30,9 @@ impl Lowerer<'_> {
         match self.owner.inference.callee(expr) {
             Some(mora_hir::Callee::Item(item)) => self.item_call(expr, item, callee, args, dest),
             Some(mora_hir::Callee::Local(local)) => self.local_call(expr, local, args, dest),
+            // A body that calls an extension member waits for the milestone
+            // that lowers it (`later`).
+            Some(mora_hir::Callee::Extension(_)) => self.ice(expr, "an extension member is called"),
             None => {
                 // A method of a value that never exists is never called:
                 // its receiver does not return.

@@ -284,6 +284,9 @@ pub struct ItemSourceMap {
     usings: Vec<UsingSource>,
     /// The first top-level statement.
     first_statement: Option<TextRange>,
+    /// The name of each member of each extension block, indexed like
+    /// [`ItemTree::extensions`].
+    extensions: Vec<Vec<TextRange>>,
 }
 
 impl ItemSourceMap {
@@ -297,6 +300,15 @@ impl ItemSourceMap {
 
     pub fn first_statement(&self) -> Option<TextRange> {
         self.first_statement
+    }
+
+    /// The name of member `member` (counting from 1) of extension block
+    /// `block`, or the member itself when it has no name.
+    pub fn extension_member(&self, block: u32, member: u32) -> Option<TextRange> {
+        let members = self.extensions.get(usize::try_from(block).ok()?)?;
+        members
+            .get(usize::try_from(member).ok()?.checked_sub(1)?)
+            .copied()
     }
 }
 
@@ -342,7 +354,9 @@ fn lower(file: &ast::SourceFile) -> Lowered {
     for top in file.top_level_items() {
         match top {
             ast::TopLevelItem::Item(ast::Item::ExtensionDecl(extension)) => {
-                lower.tree.extensions.push(extension_decl(&extension));
+                let (decl, names) = extension_decl(&extension);
+                lower.tree.extensions.push(decl);
+                lower.map.extensions.push(names);
             }
             ast::TopLevelItem::Item(item) => {
                 if let Some(idx) = lower.item(item.syntax(), None) {
@@ -363,8 +377,9 @@ fn lower(file: &ast::SourceFile) -> Lowered {
 
 /// An extension block's visibility and members, numbered as its bodies
 /// are: every method and getter counts, whatever else is wrong with it.
-fn extension_decl(extension: &ast::ExtensionDecl) -> ExtensionDecl {
-    let members = extension
+/// Each member comes with where its name is.
+fn extension_decl(extension: &ast::ExtensionDecl) -> (ExtensionDecl, Vec<TextRange>) {
+    let (members, names) = extension
         .member_list()
         .into_iter()
         .flat_map(|list| list.members())
@@ -377,19 +392,24 @@ fn extension_decl(extension: &ast::ExtensionDecl) -> ExtensionDecl {
                 ast::Member::GetterDecl(it) => (it.name(), it.modifiers(), false, false),
                 _ => return None,
             };
-            Some(ExtensionMember {
+            let range = name
+                .and_then(|name| name.ident_token())
+                .map_or(member.syntax().text_range(), |token| token.text_range());
+            let member = ExtensionMember {
                 name: name_of(name).unwrap_or_default(),
                 is_method,
                 is_generic,
                 visibility: Written::of(modifiers).visibility_or_folder(),
-            })
+            };
+            Some((member, range))
         })
-        .collect();
-    ExtensionDecl {
+        .unzip();
+    let decl = ExtensionDecl {
         visibility: Written::of(extension.modifiers()).visibility_or_folder(),
         is_generic: extension.type_param_list().is_some(),
         members,
-    }
+    };
+    (decl, names)
 }
 
 /// The parts of a declaration the item tree keeps.

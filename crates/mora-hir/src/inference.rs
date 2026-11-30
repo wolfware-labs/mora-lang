@@ -37,6 +37,7 @@ use rustc_hash::FxHashMap;
 use crate::arena::arena_index;
 use crate::bodies::{ArgMode, BinaryOp, BodyOwner, ExprId, LocalId, StmtId, TypeId, UnaryOp};
 use crate::defs::ItemId;
+use crate::extensions::ExtensionMemberId;
 use crate::items::Visibility;
 use crate::resolve::{Resolved, Scope, item_data};
 use crate::ty::{ParamMode, Primitive, TupleElem, Ty};
@@ -435,6 +436,13 @@ pub(crate) enum TypeError {
     /// The callee `expr` has the type `ty`, which is not a function type
     /// (`MR0208`).
     NotCallable { expr: ExprId, ty: Ty },
+    /// The member access `expr` of `name` finds extension members of more
+    /// than one block at one level of the lookup (`MR0128`, §6.9).
+    AmbiguousExtension {
+        expr: ExprId,
+        name: String,
+        candidates: Vec<ExtensionMemberId>,
+    },
     /// The memberwise creation `expr` of a struct, `ty`, does not assign
     /// the field `field`, which has no initializer (`MR0143`).
     MissingField { expr: ExprId, ty: Ty, field: String },
@@ -563,6 +571,10 @@ pub enum Callee {
     Item(ItemId),
     /// A local function of the body.
     Local(LocalId),
+    /// A method or a getter of an extension block (§6.9): a call of the
+    /// method, or a read of the getter by the member access itself. The
+    /// receiver is its first argument.
+    Extension(ExtensionMemberId),
 }
 
 impl Callee {
@@ -570,7 +582,7 @@ impl Callee {
     pub fn item(self) -> Option<ItemId> {
         match self {
             Callee::Item(item) => Some(item),
-            Callee::Local(_) => None,
+            Callee::Local(_) | Callee::Extension(_) => None,
         }
     }
 }

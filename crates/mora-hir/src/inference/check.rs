@@ -25,6 +25,7 @@ use crate::bodies::{
     body_resolution, body_scope,
 };
 use crate::defs::ItemId;
+use crate::extensions::extension_member;
 use crate::items::{Item, ItemKind, ItemTree, ValueKind, ValueMember, item_tree};
 use crate::resolve::{Resolved, Scope, is_visible, member_reaches, value_visible};
 use crate::signature::{
@@ -904,7 +905,11 @@ impl Check<'_> {
                 if *optional {
                     return None;
                 }
-                self.field(receiver.as_ref(), name)
+                let receiver = receiver?;
+                match receiver.as_struct() {
+                    Some(item) if self.declares(item, name) => self.field(Some(&receiver), name),
+                    _ => self.extension_getter(expr, &receiver, name),
+                }
             }
             Expr::Call { callee, args } => self.call(expr, *callee, args),
             Expr::Index { base, args, .. } => {
@@ -1053,6 +1058,31 @@ impl Check<'_> {
         };
         let ty = self.exprs[arena_index(*receiver)].as_ref()?.as_struct()?;
         Some((ty, name.as_str()))
+    }
+
+    /// A member access `expr` of `name`, which the type of `receiver` does
+    /// not declare: the type of an extension getter, whose read is a call
+    /// of it. Two blocks of one level with the name are `MR0128`; an
+    /// extension method is a function used as a value, which closures
+    /// bring.
+    fn extension_getter(&mut self, expr: ExprId, receiver: &Ty, name: &str) -> Option<Ty> {
+        let found = match self.extensions(receiver, name) {
+            Ok(found) => found?,
+            Err(candidates) => {
+                self.errors.push(TypeError::AmbiguousExtension {
+                    expr,
+                    name: name.to_owned(),
+                    candidates,
+                });
+                return None;
+            }
+        };
+        let getter = found
+            .into_iter()
+            .find(|&member| !extension_member(self.db, member).is_method)?;
+        self.calls.insert(expr, Callee::Extension(getter));
+        self.arguments.insert(expr, Vec::new());
+        Some(self.extension_type(getter))
     }
 
     /// The type of the field `name` of a value of type `receiver`, when it
