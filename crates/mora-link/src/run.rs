@@ -26,8 +26,10 @@ const LINKER_VARIABLES: [&str; 4] = ["LINK", "_LINK_", "LIB", "LLD_REPRODUCE"];
 /// # Errors
 ///
 /// Every [`LinkError`]: a missing tool or input, a line
-/// [`command()`](crate::command()) refuses, or the linker's own failure with
-/// what it wrote to its standard error.
+/// [`command()`](crate::command()) refuses, the toolchain's own linker
+/// unable to start or stopped by its loader for a missing library (a
+/// [`LinkError::ToolMissing`] that asks for a reinstall), or the linker's
+/// own failure with what it wrote to its standard error.
 pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     let host = host(toolchain, job.target)?;
     let plan = command::plan(toolchain, job, &host)?;
@@ -51,22 +53,59 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     for name in LINKER_VARIABLES {
         command.env_remove(name);
     }
-    let output = command
+    // The toolchain's own linker fails to start, or its loader stops it,
+    // only when the toolchain lacks a file: the program's, or a library's.
+    let broken = |cause: &str| {
+        plan.bundled
+            .map(|tool| LinkError::broken_linker(&plan.lib, tool, program.clone(), cause))
+    };
+    let output = match command
         .args(&plan.command.args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|source| LinkError::Io {
-            path: program.clone(),
-            source,
-        })?;
+    {
+        Ok(output) => output,
+        Err(source) => {
+            return Err(broken(&source.to_string()).unwrap_or(LinkError::Io {
+                path: program.clone(),
+                source,
+            }));
+        }
+    };
     if output.status.success() {
         return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if loader_failed(output.status.code(), &stderr) {
+        let cause = match stderr.trim() {
+            "" => output.status.to_string(),
+            stderr => stderr.to_owned(),
+        };
+        if let Some(err) = broken(&cause) {
+            return Err(err);
+        }
     }
     Err(LinkError::LinkerFailed {
         program: program.clone(),
         status: output.status,
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stderr: stderr.into_owned(),
     })
+}
+
+/// Windows' `STATUS_DLL_NOT_FOUND`, the exit code of a process whose
+/// loader finds no DLL it imports.
+const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
+
+/// Whether a program that exited with `code` and wrote `stderr` was
+/// stopped by the loader before it ran, for a library it loads is missing:
+/// on Linux, exit 127 with the loader's message; on Windows,
+/// [`STATUS_DLL_NOT_FOUND`].
+fn loader_failed(code: Option<i32>, stderr: &str) -> bool {
+    match code {
+        Some(127) => stderr.contains("error while loading shared libraries"),
+        Some(code) => code.cast_unsigned() == STATUS_DLL_NOT_FOUND,
+        None => false,
+    }
 }
 
 /// The facts of this machine that a link of `target` needs.
@@ -98,4 +137,22 @@ fn xcrun(path: &Path, query: &str) -> Result<String, LinkError> {
         return Err(LinkError::no_developer_tools(path));
     }
     Ok(answer.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_loader_signatures_are_told_from_a_linker_failure() {
+        let linux = "ld.lld: error while loading shared libraries: libLLVM.so.23: \
+                     cannot open shared object file: No such file or directory\n";
+        assert!(loader_failed(Some(127), linux));
+        assert!(!loader_failed(Some(127), "undefined symbol: x\n"));
+        assert!(!loader_failed(Some(1), linux));
+        // `ExitStatus::code` gives the NTSTATUS as an `i32`.
+        assert!(loader_failed(Some(0xC000_0135_u32.cast_signed()), ""));
+        assert!(!loader_failed(Some(0xC000_0005_u32.cast_signed()), ""));
+        assert!(!loader_failed(None, linux));
+    }
 }

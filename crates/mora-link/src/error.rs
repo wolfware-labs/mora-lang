@@ -81,6 +81,20 @@ impl LinkError {
             fix: reinstall(lib),
         }
     }
+
+    /// The toolchain at `lib` holds its linker `tool` at `path`, but the
+    /// linker cannot run, for `cause`: a library it loads is missing, or the
+    /// file is no program.
+    pub(crate) fn broken_linker(lib: &Path, tool: &str, path: PathBuf, cause: &str) -> LinkError {
+        LinkError::ToolMissing {
+            tool: tool.to_owned(),
+            path,
+            fix: format!(
+                "the toolchain at {} is incomplete ({cause}); reinstall the toolchain",
+                lib.display()
+            ),
+        }
+    }
 }
 
 /// What to do about a toolchain at `lib` that lacks one of its files.

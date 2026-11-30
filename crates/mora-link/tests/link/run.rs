@@ -458,12 +458,31 @@ fn link_in_child() {
     });
 }
 
-/// A linker that exists but cannot be started is reported with the reason.
+/// Asserts that `err` reports the toolchain's linker `tool` at `program`
+/// as unable to run, names `cause`, and asks for the toolchain at `lib` to
+/// be reinstalled.
+fn assert_linker_broken(err: &LinkError, lib: &Path, tool: &str, program: &Path, cause: &str) {
+    assert!(
+        matches!(err, LinkError::ToolMissing { tool: name, path, .. } if name == tool && path == program),
+        "{err:?}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains(&format!("cannot run {tool} at {}:", program.display()))
+            && message.contains(&format!("the toolchain at {} is incomplete", lib.display()))
+            && message.contains(cause)
+            && message.contains("reinstall"),
+        "{message}"
+    );
+}
+
+/// A toolchain whose linker exists but cannot be started is incomplete: the
+/// error names the linker and the reason, and asks for a reinstall.
 #[test]
-fn a_linker_that_cannot_start_is_reported() {
+fn a_linker_that_cannot_start_asks_for_a_reinstall() {
     let dir = fake::scratch("cannot-start");
     let target = Target::builtin("x86_64-linux").unwrap();
-    let lib = fake::toolchain(&dir, &[&target]);
+    let lib = std::path::absolute(fake::toolchain(&dir, &[&target])).unwrap();
     let (objects, output) = project(&dir, &target);
     let job = job(&target, &objects, &output);
     let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
@@ -472,8 +491,38 @@ fn a_linker_that_cannot_start_is_reported() {
     // Windows.
     fake::touch(&line.program);
     let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    let LinkError::ToolMissing { .. } = &err else {
+        panic!("{err:?}");
+    };
+    let cause = std::process::Command::new(&line.program)
+        .output()
+        .unwrap_err()
+        .to_string();
+    assert_linker_broken(&err, &lib, "ld.lld", &line.program, &cause);
+}
+
+/// A linker the loader stops at once, since a library it loads is missing,
+/// leaves the toolchain incomplete; a linker that exits 127 for another
+/// reason failed on its inputs.
+#[cfg(unix)]
+#[test]
+fn a_linker_missing_a_library_asks_for_a_reinstall() {
+    let dir = fake::scratch("missing-library");
+    let target = Target::builtin("x86_64-linux").unwrap();
+    let lib = std::path::absolute(fake::toolchain(&dir, &[&target])).unwrap();
+    let (objects, output) = project(&dir, &target);
+    let job = job(&target, &objects, &output);
+    let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    let loader = "ld.lld: error while loading shared libraries: libLLVM.so.23: \
+                  cannot open shared object file: No such file or directory";
+    fake::script(&line.program, &format!("echo '{loader}' >&2\nexit 127\n"));
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
+    assert_linker_broken(&err, &lib, "ld.lld", &line.program, loader);
+    fake::script(&line.program, "echo 'undefined symbol: x' >&2\nexit 127\n");
+    let err = link(&Toolchain::at(&lib), &job).unwrap_err();
     assert!(
-        matches!(&err, LinkError::Io { path, .. } if *path == line.program),
+        matches!(&err, LinkError::LinkerFailed { status, .. } if status.code() == Some(127)),
         "{err:?}"
     );
 }

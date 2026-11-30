@@ -71,6 +71,9 @@ pub(crate) struct Plan {
     pub inputs: Vec<PathBuf>,
     /// What to report when the program does not exist.
     pub missing_tool: LinkError,
+    /// The name of the program when it is the toolchain's bundled linker,
+    /// which cannot fail to start unless the toolchain is incomplete.
+    pub bundled: Option<&'static str>,
 }
 
 /// The [`Plan`] that links `job`; [`command`] gives its errors.
@@ -109,8 +112,10 @@ pub(crate) fn plan(
 /// unless `xcrun` finds the macOS one, each build of the runtime library and
 /// its [`LIBS_FILE`] (§19.2). The start files and system libraries in
 /// `sysroot/<target>/` are left out, since the [`LIBS_FILE`] says which ones
-/// a link reads. A test can check with it that an installed toolchain is
-/// whole before it links.
+/// a link reads, and so are the libraries the bundled linker loads, which
+/// [`link`](crate::link) reports as an incomplete toolchain when the linker
+/// cannot start or its loader stops it. A test can check with it that an
+/// installed toolchain is whole before it links.
 ///
 /// # Errors
 ///
@@ -201,13 +206,15 @@ impl Parts<'_> {
     }
 }
 
-/// A line being built, with the input files it names and the error to
-/// report when its program is missing.
+/// A line being built, with the input files it names, the error to
+/// report when its program is missing, and the program's name when the
+/// toolchain bundles it.
 struct Line {
     program: PathBuf,
     args: Vec<OsString>,
     inputs: Vec<PathBuf>,
     missing_tool: LinkError,
+    bundled: Option<&'static str>,
 }
 
 impl Line {
@@ -217,6 +224,7 @@ impl Line {
             args: Vec::new(),
             inputs: Vec::new(),
             missing_tool,
+            bundled: None,
         }
     }
 
@@ -251,16 +259,18 @@ impl Line {
             lib,
             inputs: self.inputs,
             missing_tool: self.missing_tool,
+            bundled: self.bundled,
         }
     }
 }
 
 /// The line that runs the toolchain's linker `tool` on `host` with the
 /// target's own arguments.
-fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> Line {
+fn bundled(lib: &Path, tool: &'static str, host: &Host, target: &Target) -> Line {
     let program = lib.join(bundled_program(tool, host));
     let missing = LinkError::no_linker(lib, tool, program.clone());
     let mut line = Line::new(program, missing);
+    line.bundled = Some(tool);
     line.args(&target.linker.args);
     line
 }
