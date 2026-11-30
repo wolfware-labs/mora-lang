@@ -321,7 +321,7 @@ fn runtime_targets() -> Vec<String> {
     let runtime = Runtime::Hosted.library(RuntimeBuild::Release);
     let rt = std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("lib/rt")))
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("lib").join("rt")))
         .unwrap_or_default();
     let mut targets: Vec<String> = std::fs::read_dir(rt)
         .into_iter()

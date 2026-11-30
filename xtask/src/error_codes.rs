@@ -403,7 +403,7 @@ pub fn load(root: &Path) -> io::Result<Repo> {
                 .collect()
         });
     }
-    for file in paths::files_with_extension(&root.join("tests/ui"), "mr")? {
+    for file in paths::files_with_extension(&root.join("tests").join("ui"), "mr")? {
         let text = fs::read_to_string(&file)?;
         scan(&paths::relative(root, &file), &text, &mut uses, |line| {
             expectations::line_annotations(line)

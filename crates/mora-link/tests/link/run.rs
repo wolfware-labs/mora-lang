@@ -45,7 +45,8 @@ fn a_toolchain_without_its_linker_is_reported() {
     let dir = fake::scratch("no-linker");
     for name in ["x86_64-linux", "x86_64-windows"] {
         let target = Target::builtin(name).unwrap();
-        let lib = fake::toolchain(&dir, &[&target]);
+        // Absolute, as the error names it.
+        let lib = std::path::absolute(fake::toolchain(&dir, &[&target])).unwrap();
         let (objects, output) = project(&dir, &target);
         let job = job(&target, &objects, &output);
         let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
@@ -67,6 +68,14 @@ fn a_toolchain_without_its_linker_is_reported() {
         let message = err.to_string();
         assert!(
             message.contains(&lib.display().to_string()) && message.contains("reinstall"),
+            "{message}"
+        );
+        // The linker's path prints with the host's separator throughout, as
+        // Windows keeps a `/` inside a joined name.
+        let sep = std::path::MAIN_SEPARATOR;
+        let linker = format!("{}{sep}ld{sep}bin{sep}{program}{EXE}", lib.display());
+        assert!(
+            message.contains(&format!("cannot run {program} at {linker}:")),
             "{message}"
         );
     }

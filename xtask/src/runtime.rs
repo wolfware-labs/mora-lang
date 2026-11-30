@@ -152,7 +152,7 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
     })?;
     // Cargo runs in `root`, so it resolves the target directory as `paths` does.
     let target_dir = paths::target_dir(root);
-    let built = target_dir.join(triple).join("release/libmora_rt.a");
+    let built = target_dir.join(triple).join("release").join("libmora_rt.a");
     let dir = target_dir.join("runtime").join(triple);
     let lib = dir.join(variant.file);
     fs::create_dir_all(&dir)
@@ -171,7 +171,7 @@ pub fn install(
     built: &Built,
 ) -> Result<PathBuf, String> {
     let libs = libs_file(&built.native_libs)?;
-    let dir = target_dir.join("sysroot/rt").join(name);
+    let dir = target_dir.join("sysroot").join("rt").join(name);
     fs::create_dir_all(&dir)
         .and_then(|()| fs::copy(&built.lib, dir.join(file)))
         .and_then(|_| fs::write(dir.join(LIBS_FILE), libs))
@@ -258,9 +258,11 @@ fn self_contained(target: &str) -> Option<PathBuf> {
         .ok()?;
     let sysroot = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let dir = Path::new(&sysroot)
-        .join("lib/rustlib")
+        .join("lib")
+        .join("rustlib")
         .join(target)
-        .join("lib/self-contained");
+        .join("lib")
+        .join("self-contained");
     dir.is_dir().then_some(dir)
 }
 

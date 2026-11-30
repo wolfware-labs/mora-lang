@@ -283,7 +283,7 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
 
 /// Installs `lld` and the MinGW-w64 pieces from an unpacked llvm-mingw.
 fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
-    let bin = out.join("ld/bin");
+    let bin = out.join("ld").join("bin");
     if cfg!(windows) {
         // lld and the DLLs it loads, which Windows finds beside it.
         let dlls = ["libLLVM-", "libc++.dll", "libunwind.dll"];
@@ -295,7 +295,7 @@ fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
     } else {
         copy_files(&root.join("bin"), &bin, |name| name == "lld")?;
         // lld finds it through `$ORIGIN/../lib` or `@loader_path/../lib`.
-        copy_files(&root.join("lib"), &out.join("ld/lib"), |name| {
+        copy_files(&root.join("lib"), &out.join("ld").join("lib"), |name| {
             name.starts_with("libLLVM")
         })?;
         link_lld(&bin)?;
@@ -307,12 +307,12 @@ fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
             !MINGW_EXCLUDED.contains(&name) && !name.ends_with(".la")
         })?;
         let builtins = format!("libclang_rt.builtins-{arch}.a");
-        let clang = root.join("lib/clang");
+        let clang = root.join("lib").join("clang");
         let versions = fs::read_dir(&clang)
             .map_err(|err| format!("cannot read {}: {err}", clang.display()))?;
         let mut found = 0;
         for version in versions.flatten() {
-            found += copy_files(&version.path().join("lib/windows"), &dir, |name| {
+            found += copy_files(&version.path().join("lib").join("windows"), &dir, |name| {
                 name == builtins
             })
             .unwrap_or(0);
@@ -496,7 +496,8 @@ pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Inst
 /// loads is missing.
 fn lld_version(out: &Path) -> Result<String, String> {
     let lld = out
-        .join("ld/bin")
+        .join("ld")
+        .join("bin")
         .join(format!("ld.lld{}", std::env::consts::EXE_SUFFIX));
     let output = Command::new(&lld)
         .arg("--version")

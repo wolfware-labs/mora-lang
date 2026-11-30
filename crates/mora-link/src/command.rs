@@ -220,7 +220,7 @@ impl Line {
 /// target's own arguments.
 fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> Line {
     let suffix = if host.windows { ".exe" } else { "" };
-    let program = lib.join("ld/bin").join(format!("{tool}{suffix}"));
+    let program = lib.join("ld").join("bin").join(format!("{tool}{suffix}"));
     let missing = LinkError::no_linker(lib, tool, program.clone());
     let mut line = Line::new(program, missing);
     line.args(&target.linker.args);
