@@ -1,0 +1,84 @@
+top-level {
+    Console{external}.WriteLine{external}(Deeper{fn App.Deeper}(0));
+}
+
+fn App.Deeper(depth#0) {
+    if (depth#0 == 100) {
+        return 0;
+    }
+    var big#1: L8 = new L8();
+    big#1.A.A.A.A.A.A.A.A.A = depth#0;
+    return Deeper{fn App.Deeper}(depth#0 + 1) + big#1.A.A.A.A.A.A.A.A.A;
+}
+
+init App.L0.A => 0;
+
+init App.L0.B => 0;
+
+init App.L0.C => 0;
+
+init App.L0.D => 0;
+
+init App.L1.A => new L0();
+
+init App.L1.B => new L0();
+
+init App.L1.C => new L0();
+
+init App.L1.D => new L0();
+
+init App.L2.A => new L1();
+
+init App.L2.B => new L1();
+
+init App.L2.C => new L1();
+
+init App.L2.D => new L1();
+
+init App.L3.A => new L2();
+
+init App.L3.B => new L2();
+
+init App.L3.C => new L2();
+
+init App.L3.D => new L2();
+
+init App.L4.A => new L3();
+
+init App.L4.B => new L3();
+
+init App.L4.C => new L3();
+
+init App.L4.D => new L3();
+
+init App.L5.A => new L4();
+
+init App.L5.B => new L4();
+
+init App.L5.C => new L4();
+
+init App.L5.D => new L4();
+
+init App.L6.A => new L5();
+
+init App.L6.B => new L5();
+
+init App.L6.C => new L5();
+
+init App.L6.D => new L5();
+
+init App.L7.A => new L6();
+
+init App.L7.B => new L6();
+
+init App.L7.C => new L6();
+
+init App.L7.D => new L6();
+
+init App.L8.A => new L7();
+
+init App.L8.B => new L7();
+
+init App.L8.C => new L7();
+
+init App.L8.D => new L7();

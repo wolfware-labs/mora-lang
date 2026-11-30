@@ -988,6 +988,8 @@ name = "mora-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "mora-target",
+ "mora-test-support",
  "serde",
  "serde_json",
  "toml",
@@ -1010,6 +1012,7 @@ dependencies = [
  "mora-rt-core",
  "mora-span",
  "mora-target",
+ "mora-test-support",
  "object",
  "target-lexicon",
 ]
@@ -1033,8 +1036,12 @@ dependencies = [
  "mora-codegen",
  "mora-diag",
  "mora-hir",
+ "mora-link",
  "mora-mir",
  "mora-span",
+ "mora-target",
+ "mora-test-support",
+ "object",
 ]
 
 [[package]]
@@ -1057,6 +1064,12 @@ dependencies = [
 [[package]]
 name = "mora-link"
 version = "0.0.0"
+dependencies = [
+ "codspeed-criterion-compat",
+ "mora-target",
+ "mora-test-support",
+ "object",
+]
 
 [[package]]
 name = "mora-lsp"
@@ -1093,6 +1106,7 @@ dependencies = [
  "codspeed-criterion-compat",
  "libc",
  "mora-rt-core",
+ "mora-test-support",
  "windows-sys 0.61.2",
 ]
 
@@ -1128,21 +1142,30 @@ name = "mora-target"
 version = "0.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "mora-test-support",
  "serde",
  "toml",
 ]
 
 [[package]]
+name = "mora-test-support"
+version = "0.0.0"
+
+[[package]]
 name = "mora-testkit"
 version = "0.0.0"
 dependencies = [
+ "cargo_metadata",
  "mora-codegen",
  "mora-diag",
  "mora-driver",
  "mora-hir",
+ "mora-link",
  "mora-mir",
  "mora-rt",
  "mora-span",
+ "mora-target",
+ "mora-test-support",
  "salsa",
 ]
 
@@ -1886,6 +1909,7 @@ dependencies = [
  "mora-diag",
  "mora-span",
  "mora-target",
+ "mora-test-support",
  "serde_json",
  "sha2",
  "toml",

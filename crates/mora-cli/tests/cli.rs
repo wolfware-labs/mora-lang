@@ -159,8 +159,7 @@ fn color_follows_the_option() {
 
 #[test]
 fn version_lists_the_runtimes_installed_beside_the_executable() {
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("toolchain");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = mora_test_support::Scratch::new(env!("CARGO_TARGET_TMPDIR"), "toolchain");
     let exe = std::path::Path::new(env!("CARGO_BIN_EXE_mora"));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();

@@ -1,28 +1,64 @@
-//! The `jit-runner` process and the front end that starts it.
+//! The runner processes and the front end that starts them.
 #![allow(clippy::unwrap_used)]
 // Helpers below unwrap too, and `allow-unwrap-in-tests` covers only test functions.
 
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use mora_hir::test_support::doubling;
-use mora_testkit::{Backend, Compiler, FrontEnd, Profile};
+use mora_test_support::Scratch;
+use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile, Runners};
 
-fn front_end() -> FrontEnd {
-    FrontEnd::with_runner(env!("CARGO_BIN_EXE_jit-runner").into())
+/// The runner of each profile, the debug one built once for every test.
+fn runners() -> Runners {
+    static RUNNERS: OnceLock<Runners> = OnceLock::new();
+    RUNNERS
+        .get_or_init(|| {
+            Runners::build(
+                env!("CARGO_BIN_EXE_jit-runner").into(),
+                &Path::new(env!("CARGO_TARGET_TMPDIR")).join(".."),
+            )
+            .unwrap_or_else(|problem| panic!("{problem}"))
+        })
+        .clone()
 }
 
-/// What the runner gives for the program `input` as `a.mr`.
+fn front_end() -> FrontEnd {
+    FrontEnd::with_runners(runners())
+}
+
+/// The folder the AOT builds of the test `name` go in, new and empty,
+/// removed with what is left in it on drop, a panic included.
+fn run_dir(name: &str) -> Scratch {
+    Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join("runner"), name)
+}
+
+/// A front end that also builds programs ahead of time, into `dir`.
+fn with_aot(dir: &Path) -> FrontEnd {
+    front_end().with_aot(Aot::dev(dir.to_owned()).unwrap_or_else(|problem| panic!("{problem}")))
+}
+
+/// What the release runner gives for the program `input` as `a.mr`.
 fn runner_with(input: &[u8]) -> std::process::Output {
+    runner_output(&runners().release, "release", input)
+}
+
+/// What `runner` gives for the program `input` as `a.mr`, built in the
+/// profile named `profile`.
+fn runner_output(runner: &Path, profile: &str, input: &[u8]) -> std::process::Output {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_jit-runner"))
-        .args(["a.mr", "debug"])
+    let mut child = Command::new(runner)
+        .args(["a.mr", profile])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // A runner that refuses its arguments exits without reading its input
+    // and closes the pipe, which the exit code and stderr then show.
+    let _ = child.stdin.take().unwrap().write_all(input);
     child.wait_with_output().unwrap()
 }
 
@@ -67,6 +103,27 @@ fn a_panic_reaches_stderr_with_exit_101() {
 }
 
 #[test]
+fn each_profile_runs_with_its_runtime() {
+    // The debug runtime prints a backtrace after a panic's text (§11.4);
+    // the release runtime prints none, since the runner clears
+    // `MORA_BACKTRACE`. A division by zero panics in both profiles.
+    let text = "Div(a: int, b: int): int => a / b;\nConsole.WriteLine(Div(7, 0));\n";
+    let debug = front_end()
+        .run("a.mr", text, Backend::Jit, Profile::Debug)
+        .unwrap();
+    assert!(
+        debug.stderr.contains("\nbacktrace:\n   0: "),
+        "{}",
+        debug.stderr
+    );
+    let release = front_end()
+        .run("a.mr", text, Backend::Jit, Profile::Release)
+        .unwrap();
+    assert_eq!(release.exit, 101, "{}", release.stderr);
+    assert!(!release.stderr.contains("backtrace:"), "{}", release.stderr);
+}
+
+#[test]
 fn a_program_with_errors_is_not_run() {
     let checked = front_end()
         .run("a.mr", "let x = y;\n", Backend::Jit, Profile::Debug)
@@ -88,12 +145,12 @@ fn a_program_that_runs_too_long_fails_its_case() {
 #[test]
 #[should_panic(expected = "cannot start")]
 fn a_missing_runner_fails_the_case() {
-    let _ = FrontEnd::with_runner("/nonexistent/jit-runner".into()).run(
-        "a.mr",
-        "return 0;\n",
-        Backend::Jit,
-        Profile::Debug,
-    );
+    let missing = Runners {
+        release: "/nonexistent/jit-runner".into(),
+        debug: "/nonexistent/jit-runner-debug".into(),
+    };
+    let _ =
+        FrontEnd::with_runners(missing).run("a.mr", "return 0;\n", Backend::Jit, Profile::Debug);
 }
 
 #[test]
@@ -113,6 +170,38 @@ fn input_that_is_not_text_is_an_internal_error() {
         stderr.starts_with("jit-runner: internal error: cannot read the program"),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_runner_refuses_the_profile_of_the_other_runtime() {
+    let runners = runners();
+    for (runner, profile, problem) in [
+        (
+            &runners.release,
+            "debug",
+            "the debug profile runs on the debug runtime, and this runner links the release runtime",
+        ),
+        (
+            &runners.debug,
+            "release",
+            "the release profile runs on the release runtime, and this runner links the debug runtime",
+        ),
+    ] {
+        let output = runner_output(runner, profile, b"return 0;\n");
+        assert_eq!(output.status.code(), Some(70), "{profile}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("jit-runner: internal error: {problem}\n")
+        );
+    }
+    // Each runs the profile of its runtime.
+    assert_eq!(
+        runner_output(&runners.debug, "debug", b"return 3;\n")
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(runner_with(b"return 3;\n").status.code(), Some(3));
 }
 
 #[test]
@@ -163,5 +252,157 @@ fn a_tuple_too_large_is_shown_as_its_diagnostic() {
     assert!(
         shown.starts_with("error[MR0156]: a value of `(S28, S28)` would take more than"),
         "{shown}"
+    );
+}
+
+#[test]
+fn the_aot_build_runs_a_program_and_leaves_no_files() {
+    let dir = run_dir("aot-runs");
+    let front_end = with_aot(&dir);
+    assert_eq!(front_end.backends(), [Backend::Jit, Backend::Aot]);
+    for profile in [Profile::Debug, Profile::Release] {
+        let output = front_end
+            .run(
+                "tests/run/a.mr",
+                "Console.WriteLine(1);\nreturn 3;\n",
+                Backend::Aot,
+                profile,
+            )
+            .unwrap();
+        assert_eq!(output.stdout.replace("\r\n", "\n"), "1\n");
+        assert_eq!(output.stderr, "");
+        assert_eq!(output.exit, 3);
+    }
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
+/// A case whose name holds `%`, which lld cannot write to, builds and
+/// runs: the build folder's name does not come from the case.
+#[test]
+fn a_case_named_with_a_percent_builds_ahead_of_time() {
+    let dir = run_dir("aot-percent");
+    let output = with_aot(&dir)
+        .run(
+            "tests/run/foo%bar.mr",
+            "return 4;\n",
+            Backend::Aot,
+            Profile::Debug,
+        )
+        .unwrap();
+    assert_eq!(output.exit, 4);
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_panic_of_an_aot_build_reaches_stderr_with_exit_101() {
+    let dir = run_dir("aot-panic");
+    let text =
+        "let max = 2147483647;\nlet one = 1;\nlet sum = max + one;\nConsole.WriteLine(sum);\n";
+    let output = with_aot(&dir)
+        .run("a.mr", text, Backend::Aot, Profile::Debug)
+        .unwrap();
+    assert!(
+        output
+            .stderr
+            .starts_with("panic at src/Program.mr:3:11: arithmetic overflow"),
+        "{}",
+        output.stderr
+    );
+    assert_eq!(output.exit, 101);
+}
+
+#[test]
+fn an_aot_build_with_errors_returns_them() {
+    let dir = run_dir("aot-errors");
+    let front_end = with_aot(&dir);
+    let checked = front_end
+        .run("a.mr", "let x = y;\n", Backend::Aot, Profile::Debug)
+        .unwrap_err();
+    assert_eq!(checked.diagnostics.len(), 1);
+    // An error only code generation finds comes back as its diagnostic too.
+    let checked = front_end
+        .run("a.mr", &tuple_too_large(), Backend::Aot, Profile::Debug)
+        .unwrap_err();
+    let codes: Vec<String> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.to_string())
+        .collect();
+    assert_eq!(codes, ["MR0156"]);
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
+#[test]
+#[should_panic(expected = "ran longer than")]
+fn an_aot_build_that_runs_too_long_fails_its_case() {
+    let dir = run_dir("aot-timeout");
+    let _ = with_aot(&dir).with_timeout(Duration::from_millis(500)).run(
+        "a.mr",
+        "while (true) {}\n",
+        Backend::Aot,
+        Profile::Debug,
+    );
+}
+
+/// A run killed before it cleaned up leaves its build folder; a later run,
+/// or one beside it, builds in a folder of its own and leaves that one be.
+#[test]
+fn a_build_folder_left_by_another_run_is_not_in_the_way() {
+    let dir = run_dir("aot-left");
+    // This run's first build folder, without a process id and with another's.
+    let left = [dir.join("build-0-debug"), dir.join("build-0-debug-1")];
+    for folder in &left {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("kept"), "x").unwrap();
+    }
+    let output = with_aot(&dir)
+        .run("a.mr", "return 4;\n", Backend::Aot, Profile::Debug)
+        .unwrap();
+    assert_eq!(output.exit, 4);
+    for folder in &left {
+        assert!(folder.join("kept").is_file(), "{}", folder.display());
+    }
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), left.len());
+}
+
+#[test]
+#[should_panic(expected = "build-0-debug-")]
+fn a_build_folder_of_this_run_that_exists_is_not_reused() {
+    let dir = run_dir("aot-taken");
+    // The folder of the first build of this run's front end.
+    std::fs::create_dir(dir.join(format!("build-0-debug-{}", std::process::id()))).unwrap();
+    let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+}
+
+#[test]
+#[should_panic(expected = "this front end has no toolchain")]
+fn an_aot_run_on_a_front_end_without_a_toolchain_is_a_bug() {
+    let _ = front_end().run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+}
+
+/// A link that fails is no error of the program: the case fails with it.
+#[test]
+#[should_panic(expected = "reinstall the toolchain")]
+fn an_aot_build_whose_link_fails_fails_its_case() {
+    let dir = run_dir("aot-no-toolchain");
+    let aot = Aot::new(
+        mora_link::Toolchain::at(dir.join("missing")),
+        mora_target::Target::host().unwrap(),
+        dir.to_path_buf(),
+    );
+    let _ = front_end()
+        .with_aot(aot)
+        .run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+}
+
+#[test]
+fn a_debug_runner_cargo_cannot_build_is_reported_with_what_cargo_printed() {
+    let dir = run_dir("no-profile");
+    // The release runner's folder names the profile to build in.
+    let problem = Runners::build(dir.join("no-such-profile/jit-runner"), &dir).unwrap_err();
+    assert!(
+        problem.starts_with("cargo could not build jit-runner-debug:\n")
+            && problem.contains("no-such-profile"),
+        "{problem}"
     );
 }

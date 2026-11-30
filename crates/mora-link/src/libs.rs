@@ -1,0 +1,32 @@
+//! The system libraries a runtime build records (§19.2).
+
+use std::path::Path;
+
+use mora_target::is_library_name;
+
+use crate::error::LinkError;
+
+/// The library names in `text`, the contents of the
+/// [`LIBS_FILE`](mora_target::LIBS_FILE) at `path`, in order.
+///
+/// # Errors
+///
+/// [`LinkError::LibsLine`] for the first line that holds anything but
+/// `-l<name>` arguments.
+pub fn recorded_libs<'a>(path: &Path, text: &'a str) -> Result<Vec<&'a str>, LinkError> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        for token in line.split_whitespace() {
+            match token.strip_prefix("-l") {
+                Some(name) if is_library_name(name) => names.push(name),
+                _ => {
+                    return Err(LinkError::LibsLine {
+                        path: path.to_owned(),
+                        line: line.trim().to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(names)
+}

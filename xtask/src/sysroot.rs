@@ -283,7 +283,7 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
 
 /// Installs `lld` and the MinGW-w64 pieces from an unpacked llvm-mingw.
 fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
-    let bin = out.join("ld/bin");
+    let bin = out.join("ld").join("bin");
     if cfg!(windows) {
         // lld and the DLLs it loads, which Windows finds beside it.
         let dlls = ["libLLVM-", "libc++.dll", "libunwind.dll"];
@@ -295,24 +295,24 @@ fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
     } else {
         copy_files(&root.join("bin"), &bin, |name| name == "lld")?;
         // lld finds it through `$ORIGIN/../lib` or `@loader_path/../lib`.
-        copy_files(&root.join("lib"), &out.join("ld/lib"), |name| {
+        copy_files(&root.join("lib"), &out.join("ld").join("lib"), |name| {
             name.starts_with("libLLVM")
         })?;
         link_lld(&bin)?;
     }
     for (arch, target) in MINGW_TARGETS {
         let dir = out.join("sysroot").join(target);
-        let lib = root.join(format!("{arch}-w64-mingw32/lib"));
+        let lib = root.join(format!("{arch}-w64-mingw32")).join("lib");
         copy_files(&lib, &dir, |name| {
             !MINGW_EXCLUDED.contains(&name) && !name.ends_with(".la")
         })?;
         let builtins = format!("libclang_rt.builtins-{arch}.a");
-        let clang = root.join("lib/clang");
+        let clang = root.join("lib").join("clang");
         let versions = fs::read_dir(&clang)
             .map_err(|err| format!("cannot read {}: {err}", clang.display()))?;
         let mut found = 0;
         for version in versions.flatten() {
-            found += copy_files(&version.path().join("lib/windows"), &dir, |name| {
+            found += copy_files(&version.path().join("lib").join("windows"), &dir, |name| {
                 name == builtins
             })
             .unwrap_or(0);
@@ -344,9 +344,13 @@ fn link_lld(_: &Path) -> Result<(), String> {
 
 /// Installs the musl pieces from an unpacked `rust-std`.
 fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<(), String> {
-    let from = root.join(format!(
-        "rust-std-{target}/lib/rustlib/{target}/lib/self-contained"
-    ));
+    let from = root
+        .join(format!("rust-std-{target}"))
+        .join("lib")
+        .join("rustlib")
+        .join(target)
+        .join("lib")
+        .join("self-contained");
     let copied = copy_files(&from, &out.join("sysroot").join(dir), |_| true)?;
     if copied == 0 {
         return Err(format!("{} is empty", from.display()));
@@ -496,7 +500,8 @@ pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Inst
 /// loads is missing.
 fn lld_version(out: &Path) -> Result<String, String> {
     let lld = out
-        .join("ld/bin")
+        .join("ld")
+        .join("bin")
         .join(format!("ld.lld{}", std::env::consts::EXE_SUFFIX));
     let output = Command::new(&lld)
         .arg("--version")
@@ -715,9 +720,15 @@ mod tests {
     /// `into` with its release name, and returns the tarball's path.
     fn pack_rust_std(dir: &Path, target: &str, into: &Path) -> PathBuf {
         let top = format!("rust-std-{RUST_VERSION}-{target}");
-        let contained = dir.join("src").join(&top).join(format!(
-            "rust-std-{target}/lib/rustlib/{target}/lib/self-contained"
-        ));
+        let contained = dir
+            .join("src")
+            .join(&top)
+            .join(format!("rust-std-{target}"))
+            .join("lib")
+            .join("rustlib")
+            .join(target)
+            .join("lib")
+            .join("self-contained");
         fs::create_dir_all(&contained).unwrap();
         fs::write(contained.join("crt1.o"), "crt1").unwrap();
         fs::write(contained.join("libc.a"), "libc").unwrap();
@@ -866,30 +877,12 @@ mod tests {
         );
     }
 
-    /// Runs `f` again while running the fake `ld.lld` fails with "Text file
-    /// busy": a process another test thread starts at that moment can still
-    /// hold the just-written script open for writing.
-    #[cfg(unix)]
-    fn retry_busy<T, E: std::fmt::Display>(f: impl Fn() -> Result<T, E>) -> Result<T, E> {
-        for _ in 0..10 {
-            match f() {
-                Err(err) if err.to_string().contains("Text file busy") => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                other => return other,
-            }
-        }
-        f()
-    }
-
     /// Installs a shell script as `ld.lld`.
     #[cfg(unix)]
     fn fake_lld(out: &Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::create_dir_all(out.join("ld/bin")).unwrap();
+        fs::create_dir_all(out).unwrap();
         let lld = out.join(stamp_lld(out));
-        fs::write(&lld, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&lld, fs::Permissions::from_mode(0o755)).unwrap();
+        mora_test_support::write_script(&lld, &format!("{script}\n"));
     }
 
     #[cfg(unix)]
@@ -901,11 +894,11 @@ mod tests {
             "echo 'LLD 21.1.0 (compatible with GNU linkers)'; echo more",
         );
         assert_eq!(
-            retry_busy(|| lld_version(&dir)).unwrap(),
+            lld_version(&dir).unwrap(),
             "LLD 21.1.0 (compatible with GNU linkers)"
         );
         fake_lld(&dir, "echo 'libLLVM missing' >&2; exit 1");
-        let error = retry_busy(|| lld_version(&dir)).unwrap_err();
+        let error = lld_version(&dir).unwrap_err();
         assert!(
             error.contains("--version failed") && error.contains("libLLVM missing"),
             "{error}"
@@ -919,14 +912,7 @@ mod tests {
         let licenses = licenses(&dir);
         let out = dir.join("out");
         fake_lld(&out, "echo LLD");
-        // Wait until the script runs: when `install` finds it busy, it treats
-        // the install as broken and removes `ld/`, so retrying `install`
-        // itself would find nothing to run.
-        retry_busy(|| lld_version(&out)).unwrap();
-        assert_eq!(
-            retry_busy(|| install(&[], &licenses, &out)),
-            Ok(Installed::UpToDate)
-        );
+        assert_eq!(install(&[], &licenses, &out), Ok(Installed::UpToDate));
         assert!(out.join("LICENSES/MIT.txt").is_file());
     }
 

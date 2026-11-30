@@ -12,6 +12,7 @@ mod target;
 pub use builtin::builtin_names;
 pub use error::Error;
 pub use target::{
-    Align, Backend, CallConv, Capability, Endian, Linker, LinkerFlavor, ObjectFormat, Runtime,
-    Target,
+    Align, Backend, CallConv, Capability, Endian, LIBS_FILE, Linker, LinkerFlavor,
+    MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, is_library_name,
+    is_portable_file_name,
 };

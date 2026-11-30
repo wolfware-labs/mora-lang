@@ -214,7 +214,7 @@ pub fn collect(home: &Path) -> Result<Vec<Comparison>, String> {
                 pending.push(path);
             }
         }
-        let new = dir.join("new/estimates.json");
+        let new = dir.join("new").join("estimates.json");
         let base = dir.join(BASELINE).join("estimates.json");
         if !new.is_file() && !base.is_file() {
             continue;
@@ -223,7 +223,7 @@ pub fn collect(home: &Path) -> Result<Vec<Comparison>, String> {
             id: paths::relative(home, &dir),
             new: read_if_file(&new, mean)?,
             base: read_if_file(&base, mean)?,
-            change: read_if_file(&dir.join("change/estimates.json"), relative_change)?,
+            change: read_if_file(&dir.join("change").join("estimates.json"), relative_change)?,
         });
     }
     found.sort_by(|a, b| a.id.cmp(&b.id));

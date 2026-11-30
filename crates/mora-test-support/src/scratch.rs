@@ -1,0 +1,126 @@
+//! A folder of one test's own.
+
+use std::fs;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+
+/// A new, empty folder of one test's own, removed with what it holds when
+/// the value drops, a panic of the test included.
+///
+/// It is always made by an exclusive create, which fails when the name is
+/// taken, so a test never works in, or removes, a folder it did not make.
+#[derive(Debug)]
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    /// The folder `<parent>/<name>-<pid>` of this process, `parent` made
+    /// when missing.
+    ///
+    /// # Panics
+    ///
+    /// When `parent` or the folder cannot be created, or the folder exists.
+    pub fn new(parent: impl AsRef<Path>, name: &str) -> Scratch {
+        let parent = parent.as_ref();
+        fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+        Scratch::create(parent.join(format!("{name}-{}", std::process::id())))
+    }
+
+    /// The folder `dir`, which must not exist; its parent must.
+    ///
+    /// # Panics
+    ///
+    /// When the folder cannot be created, or exists: something else made
+    /// it, or a test that stopped before it cleaned up left it.
+    fn create(dir: PathBuf) -> Scratch {
+        // Fails when the name is taken.
+        fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+        Scratch(dir)
+    }
+
+    /// The folder's path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parent folder of these tests' own, under the system's temporary
+    /// folder, which unit tests have no cargo folder for.
+    fn parent(name: &str) -> Scratch {
+        Scratch::new(std::env::temp_dir(), &format!("mora-test-support-{name}"))
+    }
+
+    #[test]
+    fn a_scratch_folder_is_new_empty_and_named_for_the_process() {
+        let parent = parent("named");
+        let dir = Scratch::new(parent.join("made"), "case");
+        assert_eq!(
+            dir.path(),
+            parent
+                .join("made")
+                .join(format!("case-{}", std::process::id()))
+        );
+        assert!(dir.is_dir());
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_scratch_folder_goes_with_what_it_holds() {
+        let parent = parent("dropped");
+        let dir = Scratch::create(parent.join("case"));
+        fs::create_dir(dir.join("inner")).unwrap();
+        fs::write(dir.join("inner/file"), "x").unwrap();
+        drop(dir);
+        assert_eq!(fs::read_dir(&*parent).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_scratch_folder_goes_when_its_test_panics() {
+        let parent = parent("panicked");
+        let path = parent.join("case");
+        let ended = std::panic::catch_unwind(|| {
+            let _dir = Scratch::create(path.clone());
+            panic!("the test fails");
+        });
+        assert!(ended.is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_taken_name_is_never_reused() {
+        let parent = parent("taken");
+        let path = parent.join("case");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("kept"), "x").unwrap();
+        let taken = std::panic::catch_unwind(|| Scratch::create(path.clone()));
+        let message = *taken.unwrap_err().downcast::<String>().unwrap();
+        assert!(
+            message.starts_with(&path.display().to_string()),
+            "{message}"
+        );
+        assert!(path.join("kept").is_file(), "the other folder was emptied");
+    }
+}

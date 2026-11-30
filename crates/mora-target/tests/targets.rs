@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use mora_target::{Capability, Endian, Error, Target, builtin_names};
+use mora_target::{
+    Capability, Endian, Error, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
+    builtin_names, is_library_name, is_portable_file_name,
+};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -176,14 +179,35 @@ const REJECTED: &[(&str, &str)] = &[
         "`call-conv` sysv64 is not a convention of `arch` `aarch64`",
     ),
     (
+        "name-65-bytes.toml",
+        "`name` must be at most 64 bytes, not 65",
+    ),
+    (
+        "name-com1-uppercase.toml",
+        "`name` must not be a device name Windows reserves",
+    ),
+    (
+        "name-nul.toml",
+        "`name` must not be a device name Windows reserves",
+    ),
+    (
         "pointer-width-x86_64-32.toml",
         "`call-conv` sysv64 needs a `pointer-width` of 64, not 32",
+    ),
+    (
+        "triple-con-extension.toml",
+        "`triple` must not be a device name Windows reserves",
     ),
     ("triple-control.toml", "`triple` must start with"),
     ("triple-dot-dot.toml", "`triple` must start with"),
     ("triple-leading-dash.toml", "`triple` must start with"),
+    (
+        "triple-lpt9-extension.toml",
+        "`triple` must not be a device name Windows reserves",
+    ),
     ("triple-slash.toml", "`triple` must start with"),
     ("triple-space.toml", "`triple` must start with"),
+    ("triple-trailing-dot.toml", "`triple` must not end in `.`"),
     ("triple-uppercase.toml", "`triple` must start with"),
 ];
 
@@ -223,6 +247,224 @@ fn a_triple_is_lowercase_letters_digits_and_separators() {
             "{triple:?}: {message}"
         );
     }
+}
+
+/// `x86_64-linux` with `name` and `triple` replaced, for the path rules.
+fn with_name_and_triple(name: &str, triple: &str) -> String {
+    let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();
+    x86_64_linux()
+        .replacen("\"x86_64-linux\"", &quoted(name), 1)
+        .replacen("\"x86_64-unknown-linux-musl\"", &quoted(triple), 1)
+}
+
+#[test]
+fn a_reserved_device_name_is_refused_in_any_case_and_with_an_extension() {
+    let mut reserved: Vec<String> = ["con", "prn", "aux", "nul"].map(str::to_owned).to_vec();
+    for prefix in ["com", "lpt"] {
+        reserved.extend((1..=9).map(|n| format!("{prefix}{n}")));
+        // The superscript digits one, two and three of ISO-8859-1 too.
+        reserved.extend(['\u{b9}', '\u{b2}', '\u{b3}'].map(|digit| format!("{prefix}{digit}")));
+    }
+    for word in &reserved {
+        let upper = word.to_ascii_uppercase();
+        let mixed = format!("{}{}", &upper[..1], &word[1..]);
+        for name in [word.clone(), upper, mixed] {
+            let message = Target::parse(&with_name_and_triple(&name, "x86_64-unknown-linux-musl"))
+                .unwrap_err();
+            assert!(
+                message.contains("`name` must not be a device name Windows reserves"),
+                "{name}: {message}"
+            );
+            for triple in [name.clone(), format!("{name}.txt"), format!("{name}.a.b")] {
+                let message =
+                    Target::parse(&with_name_and_triple("x86_64-linux", &triple)).unwrap_err();
+                assert!(
+                    message.contains("`triple` must not be a device name Windows reserves"),
+                    "{triple}: {message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_that_only_starts_like_a_device_is_accepted() {
+    for name in [
+        "com10",
+        "lpt",
+        "nulx",
+        "auxiliary",
+        "con-x",
+        "con_x",
+        "xcon",
+        // Three letters of a device and a fourth that is no digit.
+        "coma",
+        // Zero is no device number.
+        "com0",
+        "lpt0",
+    ] {
+        let target =
+            Target::parse(&with_name_and_triple(name, "x86_64-unknown-linux-musl")).unwrap();
+        assert_eq!(target.name, name);
+    }
+    for triple in [
+        "com10.txt",
+        "conx.y",
+        "x.con",
+        "a.nul",
+        "comx.y",
+        "com0.txt",
+        "lpt0",
+    ] {
+        let target = Target::parse(&with_name_and_triple("x86_64-linux", triple)).unwrap();
+        assert_eq!(target.triple, triple);
+    }
+    // Upper case is refused as upper case, not as a device.
+    let message =
+        Target::parse(&with_name_and_triple("LPTX", "x86_64-unknown-linux-musl")).unwrap_err();
+    assert!(
+        message.contains("`name` must start with a lowercase letter"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_triple_must_not_end_in_a_dot() {
+    for triple in ["a.", "x86_64.", "a.b."] {
+        let message = Target::parse(&with_name_and_triple("x86_64-linux", triple)).unwrap_err();
+        assert!(
+            message.contains(&format!("`triple` must not end in `.`, not {triple:?}")),
+            "{triple}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_name_or_triple_is_at_most_64_bytes() {
+    let at_limit = "a".repeat(64);
+    let target = Target::parse(&with_name_and_triple(&at_limit, &at_limit)).unwrap();
+    assert_eq!((target.name.len(), target.triple.len()), (64, 64));
+    let over = "a".repeat(65);
+    let message =
+        Target::parse(&with_name_and_triple(&over, "x86_64-unknown-linux-musl")).unwrap_err();
+    assert!(
+        message.contains("`name` must be at most 64 bytes, not 65"),
+        "{message}"
+    );
+    let message = Target::parse(&with_name_and_triple("x86_64-linux", &over)).unwrap_err();
+    assert!(
+        message.contains("`triple` must be at most 64 bytes, not 65"),
+        "{message}"
+    );
+    // A value that also breaks the character rule is reported by its length,
+    // so the message never quotes an over-long value.
+    let upper = "A".repeat(65);
+    let message =
+        Target::parse(&with_name_and_triple(&upper, "x86_64-unknown-linux-musl")).unwrap_err();
+    assert!(
+        message.contains("`name` must be at most 64 bytes, not 65"),
+        "{message}"
+    );
+    assert!(!message.contains(&upper), "{message}");
+    // So is an over-long value that is also a device name before its `.`.
+    let device = format!("con.{}", "a".repeat(200));
+    let message = Target::parse(&with_name_and_triple("x86_64-linux", &device)).unwrap_err();
+    assert!(
+        message.contains("`triple` must be at most 64 bytes, not 204"),
+        "{message}"
+    );
+    assert!(!message.contains(&device), "{message}");
+    // A device name of exactly 64 bytes is within the limit, so it is
+    // reported as a device name.
+    let device = format!("con.{}", "a".repeat(60));
+    let message = Target::parse(&with_name_and_triple("x86_64-linux", &device)).unwrap_err();
+    assert!(
+        message.contains("`triple` must not be a device name Windows reserves"),
+        "{message}"
+    );
+}
+
+#[test]
+fn each_runtime_names_its_library_file() {
+    assert_eq!(
+        Runtime::Hosted.library(RuntimeBuild::Release),
+        "libmora_rt.a"
+    );
+    assert_eq!(
+        Runtime::Hosted.library(RuntimeBuild::Debug),
+        "libmora_rt_debug.a"
+    );
+    assert_eq!(
+        Runtime::Core.library(RuntimeBuild::Release),
+        "libmora_rt_core.a"
+    );
+    assert_eq!(
+        Runtime::Core.library(RuntimeBuild::Debug),
+        "libmora_rt_core.a"
+    );
+}
+
+#[test]
+fn a_library_name_is_one_file_name_and_one_argument() {
+    for name in [
+        "c",
+        "unwind",
+        "ws2_32",
+        "System",
+        "clang_rt.builtins-x86_64",
+    ] {
+        assert!(is_library_name(name), "{name:?}");
+    }
+    for name in [
+        "",
+        "sub/x",
+        "sub\\x",
+        "../x",
+        ":libc.a",
+        "c -static",
+        "c\n",
+        "é",
+    ] {
+        assert!(!is_library_name(name), "{name:?}");
+    }
+}
+
+/// A name the toolchain makes one file name of, such as a project's, is no
+/// device name Windows reserves and is at most 64 bytes, on every host.
+#[test]
+fn a_portable_file_name_is_no_reserved_device_and_at_most_64_bytes() {
+    let at_limit = "a".repeat(64);
+    for name in [
+        "users-api",
+        "coma",
+        "com10",
+        "lpt",
+        "nuls",
+        "com0",
+        "LPT0.txt",
+        at_limit.as_str(),
+    ] {
+        assert!(is_portable_file_name(name), "{name:?}");
+    }
+    let over = "a".repeat(65);
+    for name in [
+        "con",
+        "nul",
+        "com1",
+        "lpt9",
+        "COM1",
+        "aux.txt",
+        "com\u{b9}",
+        "LPT\u{b3}.txt",
+        over.as_str(),
+    ] {
+        assert!(!is_portable_file_name(name), "{name:?}");
+    }
+}
+
+#[test]
+fn macos_executables_run_on_macos_11() {
+    assert_eq!(MACOS_DEPLOYMENT_TARGET, "11.0");
 }
 
 #[test]
@@ -377,8 +619,7 @@ fn a_bad_file_names_its_path() {
     assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     assert!(std::error::Error::source(&Target::resolve("x86_64-freebsd").unwrap_err()).is_none());
 
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-target");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = mora_test_support::Scratch::new(env!("CARGO_TARGET_TMPDIR"), "bad-target");
     let path = dir.join("bad.toml");
     std::fs::write(
         &path,
@@ -386,7 +627,6 @@ fn a_bad_file_names_its_path() {
     )
     .unwrap();
     let message = Target::load(&path).unwrap_err().to_string();
-    std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         message.starts_with(&format!("{}: ", path.display())),
         "{message}"

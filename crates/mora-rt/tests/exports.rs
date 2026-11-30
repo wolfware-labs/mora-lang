@@ -14,9 +14,10 @@
 // Calls into `mora-rt`, a crate allowed `unsafe` code (CONTRIBUTING.md).
 #![allow(unsafe_code)]
 
-use std::process::{Command, Output};
+use std::process::Output;
 
 use mora_rt_core::pal;
+use mora_test_support::{child_test, only_in_child};
 // Defines the `mora_pal_*` functions the core calls.
 use mora_rt as _;
 
@@ -66,9 +67,7 @@ fn the_output_entry_points_take_an_empty_write_and_a_flush() {
 /// Runs the ignored test `test` of this file in a child process, with
 /// `MORA_BACKTRACE` cleared, and returns what it wrote and how it ended.
 fn child(test: &str) -> Output {
-    Command::new(std::env::current_exe().unwrap())
-        .args([test, "--exact", "--ignored", "--nocapture"])
-        .env(CHILD_ENV, "1")
+    child_test(test, CHILD_ENV)
         .env_remove(mora_rt::BACKTRACE_SETTING)
         .output()
         .unwrap()
@@ -84,10 +83,10 @@ fn a_diagnostic_then_an_abort_end_the_process() {
 #[test]
 #[ignore = "runs in a child process"]
 fn child_writes_and_aborts() {
-    if std::env::var_os(CHILD_ENV).is_some() {
+    only_in_child(CHILD_ENV, || {
         pal::write_diagnostic(b"written\n");
         pal::abort();
-    }
+    });
 }
 
 #[test]
@@ -109,7 +108,5 @@ fn a_panic_ends_the_process_with_101() {
 #[test]
 #[ignore = "runs in a child process"]
 fn child_panics() {
-    if std::env::var_os(CHILD_ENV).is_some() {
-        pal::panic(b"panic: written\n");
-    }
+    only_in_child(CHILD_ENV, || pal::panic(b"panic: written\n"));
 }

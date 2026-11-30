@@ -1,0 +1,1323 @@
+fn top-level() -> () {
+    let _0: ();
+    let _1: int;
+    let _2: in int;
+    let _3: long;
+
+    bb0: {
+        storage_live(_1); // 8:26
+        _1 = 0; // 8:26
+        storage_live(_2); // 8:26
+        _2 = &in _1; // 8:26
+        storage_live(_3); // 8:19
+        _3 = call App.Deeper{fn App.Deeper}(copy _2) -> bb1; // 8:19
+    }
+
+    bb1: {
+        call Console.WriteLine{external}(copy _3) -> bb2; // 8:1
+    }
+
+    bb2: {
+        storage_dead(_3); // 8:1
+        storage_dead(_2); // 8:1
+        storage_dead(_1); // 8:1
+        _0 = (); // 8:30
+        return; // 8:30
+    }
+}
+
+fn App.Deeper(depth#0: in int) -> long {
+    let _0: long;
+    let depth#0: in int;
+    let mut big#1: L8;
+    let _3: bool;
+    let _4: L7;
+    let _5: L7;
+    let _6: L7;
+    let _7: L7;
+    let _8: int;
+    let _9: in int;
+    let _10: long;
+
+    bb0: {
+        storage_live(_3); // 11:9
+        _3 = copy (*depth#0) == 100; // 11:9
+        switch copy _3 [false -> bb2] otherwise bb1; // 11:9
+    }
+
+    bb1: {
+        storage_dead(_3); // 11:9
+        _0 = 0; // 12:16
+        return; // 12:9
+    }
+
+    bb2: {
+        storage_dead(_3); // 11:9
+        goto bb3; // 11:5
+    }
+
+    bb3: {
+        storage_live(big#1); // 14:9
+        storage_live(_4); // 14:15
+        _4 = call App.L8{struct App.L8}.A{init}() -> bb4; // 14:15
+    }
+
+    bb4: {
+        storage_live(_5); // 14:15
+        _5 = call App.L8{struct App.L8}.B{init}() -> bb5; // 14:15
+    }
+
+    bb5: {
+        storage_live(_6); // 14:15
+        _6 = call App.L8{struct App.L8}.C{init}() -> bb6; // 14:15
+    }
+
+    bb6: {
+        storage_live(_7); // 14:15
+        _7 = call App.L8{struct App.L8}.D{init}() -> bb7; // 14:15
+    }
+
+    bb7: {
+        big#1 = App.L8{struct App.L8}(copy _4, copy _5, copy _6, copy _7); // 14:15
+        storage_dead(_7); // 14:15
+        storage_dead(_6); // 14:15
+        storage_dead(_5); // 14:15
+        storage_dead(_4); // 14:15
+        big#1.A.A.A.A.A.A.A.A.A = (implicit long)copy (*depth#0); // 15:29
+        storage_live(_8); // 16:19
+        _8 = copy (*depth#0) + 1; // 16:19
+        storage_live(_9); // 16:19
+        _9 = &in _8; // 16:19
+        storage_live(_10); // 16:12
+        _10 = call App.Deeper{fn App.Deeper}(copy _9) -> bb8; // 16:12
+    }
+
+    bb8: {
+        _0 = copy _10 + copy big#1.A.A.A.A.A.A.A.A.A; // 16:12
+        storage_dead(_10); // 16:5
+        storage_dead(_9); // 16:5
+        storage_dead(_8); // 16:5
+        storage_dead(big#1); // 16:5
+        return; // 16:5
+    }
+}
+
+fn App.L0.A() -> long {
+    let _0: long;
+
+    bb0: {
+        _0 = 0; // 21:22
+        return; // 21:22
+    }
+}
+
+fn App.L0.B() -> long {
+    let _0: long;
+
+    bb0: {
+        _0 = 0; // 22:22
+        return; // 22:22
+    }
+}
+
+fn App.L0.C() -> long {
+    let _0: long;
+
+    bb0: {
+        _0 = 0; // 23:22
+        return; // 23:22
+    }
+}
+
+fn App.L0.D() -> long {
+    let _0: long;
+
+    bb0: {
+        _0 = 0; // 24:22
+        return; // 24:22
+    }
+}
+
+fn App.L1.A() -> L0 {
+    let _0: L0;
+    let _1: long;
+    let _2: long;
+    let _3: long;
+    let _4: long;
+
+    bb0: {
+        storage_live(_1); // 28:20
+        _1 = call App.L0{struct App.L0}.A{init}() -> bb1; // 28:20
+    }
+
+    bb1: {
+        storage_live(_2); // 28:20
+        _2 = call App.L0{struct App.L0}.B{init}() -> bb2; // 28:20
+    }
+
+    bb2: {
+        storage_live(_3); // 28:20
+        _3 = call App.L0{struct App.L0}.C{init}() -> bb3; // 28:20
+    }
+
+    bb3: {
+        storage_live(_4); // 28:20
+        _4 = call App.L0{struct App.L0}.D{init}() -> bb4; // 28:20
+    }
+
+    bb4: {
+        _0 = App.L0{struct App.L0}(copy _1, copy _2, copy _3, copy _4); // 28:20
+        storage_dead(_4); // 28:20
+        storage_dead(_3); // 28:20
+        storage_dead(_2); // 28:20
+        storage_dead(_1); // 28:20
+        return; // 28:20
+    }
+}
+
+fn App.L1.B() -> L0 {
+    let _0: L0;
+    let _1: long;
+    let _2: long;
+    let _3: long;
+    let _4: long;
+
+    bb0: {
+        storage_live(_1); // 29:20
+        _1 = call App.L0{struct App.L0}.A{init}() -> bb1; // 29:20
+    }
+
+    bb1: {
+        storage_live(_2); // 29:20
+        _2 = call App.L0{struct App.L0}.B{init}() -> bb2; // 29:20
+    }
+
+    bb2: {
+        storage_live(_3); // 29:20
+        _3 = call App.L0{struct App.L0}.C{init}() -> bb3; // 29:20
+    }
+
+    bb3: {
+        storage_live(_4); // 29:20
+        _4 = call App.L0{struct App.L0}.D{init}() -> bb4; // 29:20
+    }
+
+    bb4: {
+        _0 = App.L0{struct App.L0}(copy _1, copy _2, copy _3, copy _4); // 29:20
+        storage_dead(_4); // 29:20
+        storage_dead(_3); // 29:20
+        storage_dead(_2); // 29:20
+        storage_dead(_1); // 29:20
+        return; // 29:20
+    }
+}
+
+fn App.L1.C() -> L0 {
+    let _0: L0;
+    let _1: long;
+    let _2: long;
+    let _3: long;
+    let _4: long;
+
+    bb0: {
+        storage_live(_1); // 30:20
+        _1 = call App.L0{struct App.L0}.A{init}() -> bb1; // 30:20
+    }
+
+    bb1: {
+        storage_live(_2); // 30:20
+        _2 = call App.L0{struct App.L0}.B{init}() -> bb2; // 30:20
+    }
+
+    bb2: {
+        storage_live(_3); // 30:20
+        _3 = call App.L0{struct App.L0}.C{init}() -> bb3; // 30:20
+    }
+
+    bb3: {
+        storage_live(_4); // 30:20
+        _4 = call App.L0{struct App.L0}.D{init}() -> bb4; // 30:20
+    }
+
+    bb4: {
+        _0 = App.L0{struct App.L0}(copy _1, copy _2, copy _3, copy _4); // 30:20
+        storage_dead(_4); // 30:20
+        storage_dead(_3); // 30:20
+        storage_dead(_2); // 30:20
+        storage_dead(_1); // 30:20
+        return; // 30:20
+    }
+}
+
+fn App.L1.D() -> L0 {
+    let _0: L0;
+    let _1: long;
+    let _2: long;
+    let _3: long;
+    let _4: long;
+
+    bb0: {
+        storage_live(_1); // 31:20
+        _1 = call App.L0{struct App.L0}.A{init}() -> bb1; // 31:20
+    }
+
+    bb1: {
+        storage_live(_2); // 31:20
+        _2 = call App.L0{struct App.L0}.B{init}() -> bb2; // 31:20
+    }
+
+    bb2: {
+        storage_live(_3); // 31:20
+        _3 = call App.L0{struct App.L0}.C{init}() -> bb3; // 31:20
+    }
+
+    bb3: {
+        storage_live(_4); // 31:20
+        _4 = call App.L0{struct App.L0}.D{init}() -> bb4; // 31:20
+    }
+
+    bb4: {
+        _0 = App.L0{struct App.L0}(copy _1, copy _2, copy _3, copy _4); // 31:20
+        storage_dead(_4); // 31:20
+        storage_dead(_3); // 31:20
+        storage_dead(_2); // 31:20
+        storage_dead(_1); // 31:20
+        return; // 31:20
+    }
+}
+
+fn App.L2.A() -> L1 {
+    let _0: L1;
+    let _1: L0;
+    let _2: L0;
+    let _3: L0;
+    let _4: L0;
+
+    bb0: {
+        storage_live(_1); // 35:20
+        _1 = call App.L1{struct App.L1}.A{init}() -> bb1; // 35:20
+    }
+
+    bb1: {
+        storage_live(_2); // 35:20
+        _2 = call App.L1{struct App.L1}.B{init}() -> bb2; // 35:20
+    }
+
+    bb2: {
+        storage_live(_3); // 35:20
+        _3 = call App.L1{struct App.L1}.C{init}() -> bb3; // 35:20
+    }
+
+    bb3: {
+        storage_live(_4); // 35:20
+        _4 = call App.L1{struct App.L1}.D{init}() -> bb4; // 35:20
+    }
+
+    bb4: {
+        _0 = App.L1{struct App.L1}(copy _1, copy _2, copy _3, copy _4); // 35:20
+        storage_dead(_4); // 35:20
+        storage_dead(_3); // 35:20
+        storage_dead(_2); // 35:20
+        storage_dead(_1); // 35:20
+        return; // 35:20
+    }
+}
+
+fn App.L2.B() -> L1 {
+    let _0: L1;
+    let _1: L0;
+    let _2: L0;
+    let _3: L0;
+    let _4: L0;
+
+    bb0: {
+        storage_live(_1); // 36:20
+        _1 = call App.L1{struct App.L1}.A{init}() -> bb1; // 36:20
+    }
+
+    bb1: {
+        storage_live(_2); // 36:20
+        _2 = call App.L1{struct App.L1}.B{init}() -> bb2; // 36:20
+    }
+
+    bb2: {
+        storage_live(_3); // 36:20
+        _3 = call App.L1{struct App.L1}.C{init}() -> bb3; // 36:20
+    }
+
+    bb3: {
+        storage_live(_4); // 36:20
+        _4 = call App.L1{struct App.L1}.D{init}() -> bb4; // 36:20
+    }
+
+    bb4: {
+        _0 = App.L1{struct App.L1}(copy _1, copy _2, copy _3, copy _4); // 36:20
+        storage_dead(_4); // 36:20
+        storage_dead(_3); // 36:20
+        storage_dead(_2); // 36:20
+        storage_dead(_1); // 36:20
+        return; // 36:20
+    }
+}
+
+fn App.L2.C() -> L1 {
+    let _0: L1;
+    let _1: L0;
+    let _2: L0;
+    let _3: L0;
+    let _4: L0;
+
+    bb0: {
+        storage_live(_1); // 37:20
+        _1 = call App.L1{struct App.L1}.A{init}() -> bb1; // 37:20
+    }
+
+    bb1: {
+        storage_live(_2); // 37:20
+        _2 = call App.L1{struct App.L1}.B{init}() -> bb2; // 37:20
+    }
+
+    bb2: {
+        storage_live(_3); // 37:20
+        _3 = call App.L1{struct App.L1}.C{init}() -> bb3; // 37:20
+    }
+
+    bb3: {
+        storage_live(_4); // 37:20
+        _4 = call App.L1{struct App.L1}.D{init}() -> bb4; // 37:20
+    }
+
+    bb4: {
+        _0 = App.L1{struct App.L1}(copy _1, copy _2, copy _3, copy _4); // 37:20
+        storage_dead(_4); // 37:20
+        storage_dead(_3); // 37:20
+        storage_dead(_2); // 37:20
+        storage_dead(_1); // 37:20
+        return; // 37:20
+    }
+}
+
+fn App.L2.D() -> L1 {
+    let _0: L1;
+    let _1: L0;
+    let _2: L0;
+    let _3: L0;
+    let _4: L0;
+
+    bb0: {
+        storage_live(_1); // 38:20
+        _1 = call App.L1{struct App.L1}.A{init}() -> bb1; // 38:20
+    }
+
+    bb1: {
+        storage_live(_2); // 38:20
+        _2 = call App.L1{struct App.L1}.B{init}() -> bb2; // 38:20
+    }
+
+    bb2: {
+        storage_live(_3); // 38:20
+        _3 = call App.L1{struct App.L1}.C{init}() -> bb3; // 38:20
+    }
+
+    bb3: {
+        storage_live(_4); // 38:20
+        _4 = call App.L1{struct App.L1}.D{init}() -> bb4; // 38:20
+    }
+
+    bb4: {
+        _0 = App.L1{struct App.L1}(copy _1, copy _2, copy _3, copy _4); // 38:20
+        storage_dead(_4); // 38:20
+        storage_dead(_3); // 38:20
+        storage_dead(_2); // 38:20
+        storage_dead(_1); // 38:20
+        return; // 38:20
+    }
+}
+
+fn App.L3.A() -> L2 {
+    let _0: L2;
+    let _1: L1;
+    let _2: L1;
+    let _3: L1;
+    let _4: L1;
+
+    bb0: {
+        storage_live(_1); // 42:20
+        _1 = call App.L2{struct App.L2}.A{init}() -> bb1; // 42:20
+    }
+
+    bb1: {
+        storage_live(_2); // 42:20
+        _2 = call App.L2{struct App.L2}.B{init}() -> bb2; // 42:20
+    }
+
+    bb2: {
+        storage_live(_3); // 42:20
+        _3 = call App.L2{struct App.L2}.C{init}() -> bb3; // 42:20
+    }
+
+    bb3: {
+        storage_live(_4); // 42:20
+        _4 = call App.L2{struct App.L2}.D{init}() -> bb4; // 42:20
+    }
+
+    bb4: {
+        _0 = App.L2{struct App.L2}(copy _1, copy _2, copy _3, copy _4); // 42:20
+        storage_dead(_4); // 42:20
+        storage_dead(_3); // 42:20
+        storage_dead(_2); // 42:20
+        storage_dead(_1); // 42:20
+        return; // 42:20
+    }
+}
+
+fn App.L3.B() -> L2 {
+    let _0: L2;
+    let _1: L1;
+    let _2: L1;
+    let _3: L1;
+    let _4: L1;
+
+    bb0: {
+        storage_live(_1); // 43:20
+        _1 = call App.L2{struct App.L2}.A{init}() -> bb1; // 43:20
+    }
+
+    bb1: {
+        storage_live(_2); // 43:20
+        _2 = call App.L2{struct App.L2}.B{init}() -> bb2; // 43:20
+    }
+
+    bb2: {
+        storage_live(_3); // 43:20
+        _3 = call App.L2{struct App.L2}.C{init}() -> bb3; // 43:20
+    }
+
+    bb3: {
+        storage_live(_4); // 43:20
+        _4 = call App.L2{struct App.L2}.D{init}() -> bb4; // 43:20
+    }
+
+    bb4: {
+        _0 = App.L2{struct App.L2}(copy _1, copy _2, copy _3, copy _4); // 43:20
+        storage_dead(_4); // 43:20
+        storage_dead(_3); // 43:20
+        storage_dead(_2); // 43:20
+        storage_dead(_1); // 43:20
+        return; // 43:20
+    }
+}
+
+fn App.L3.C() -> L2 {
+    let _0: L2;
+    let _1: L1;
+    let _2: L1;
+    let _3: L1;
+    let _4: L1;
+
+    bb0: {
+        storage_live(_1); // 44:20
+        _1 = call App.L2{struct App.L2}.A{init}() -> bb1; // 44:20
+    }
+
+    bb1: {
+        storage_live(_2); // 44:20
+        _2 = call App.L2{struct App.L2}.B{init}() -> bb2; // 44:20
+    }
+
+    bb2: {
+        storage_live(_3); // 44:20
+        _3 = call App.L2{struct App.L2}.C{init}() -> bb3; // 44:20
+    }
+
+    bb3: {
+        storage_live(_4); // 44:20
+        _4 = call App.L2{struct App.L2}.D{init}() -> bb4; // 44:20
+    }
+
+    bb4: {
+        _0 = App.L2{struct App.L2}(copy _1, copy _2, copy _3, copy _4); // 44:20
+        storage_dead(_4); // 44:20
+        storage_dead(_3); // 44:20
+        storage_dead(_2); // 44:20
+        storage_dead(_1); // 44:20
+        return; // 44:20
+    }
+}
+
+fn App.L3.D() -> L2 {
+    let _0: L2;
+    let _1: L1;
+    let _2: L1;
+    let _3: L1;
+    let _4: L1;
+
+    bb0: {
+        storage_live(_1); // 45:20
+        _1 = call App.L2{struct App.L2}.A{init}() -> bb1; // 45:20
+    }
+
+    bb1: {
+        storage_live(_2); // 45:20
+        _2 = call App.L2{struct App.L2}.B{init}() -> bb2; // 45:20
+    }
+
+    bb2: {
+        storage_live(_3); // 45:20
+        _3 = call App.L2{struct App.L2}.C{init}() -> bb3; // 45:20
+    }
+
+    bb3: {
+        storage_live(_4); // 45:20
+        _4 = call App.L2{struct App.L2}.D{init}() -> bb4; // 45:20
+    }
+
+    bb4: {
+        _0 = App.L2{struct App.L2}(copy _1, copy _2, copy _3, copy _4); // 45:20
+        storage_dead(_4); // 45:20
+        storage_dead(_3); // 45:20
+        storage_dead(_2); // 45:20
+        storage_dead(_1); // 45:20
+        return; // 45:20
+    }
+}
+
+fn App.L4.A() -> L3 {
+    let _0: L3;
+    let _1: L2;
+    let _2: L2;
+    let _3: L2;
+    let _4: L2;
+
+    bb0: {
+        storage_live(_1); // 49:20
+        _1 = call App.L3{struct App.L3}.A{init}() -> bb1; // 49:20
+    }
+
+    bb1: {
+        storage_live(_2); // 49:20
+        _2 = call App.L3{struct App.L3}.B{init}() -> bb2; // 49:20
+    }
+
+    bb2: {
+        storage_live(_3); // 49:20
+        _3 = call App.L3{struct App.L3}.C{init}() -> bb3; // 49:20
+    }
+
+    bb3: {
+        storage_live(_4); // 49:20
+        _4 = call App.L3{struct App.L3}.D{init}() -> bb4; // 49:20
+    }
+
+    bb4: {
+        _0 = App.L3{struct App.L3}(copy _1, copy _2, copy _3, copy _4); // 49:20
+        storage_dead(_4); // 49:20
+        storage_dead(_3); // 49:20
+        storage_dead(_2); // 49:20
+        storage_dead(_1); // 49:20
+        return; // 49:20
+    }
+}
+
+fn App.L4.B() -> L3 {
+    let _0: L3;
+    let _1: L2;
+    let _2: L2;
+    let _3: L2;
+    let _4: L2;
+
+    bb0: {
+        storage_live(_1); // 50:20
+        _1 = call App.L3{struct App.L3}.A{init}() -> bb1; // 50:20
+    }
+
+    bb1: {
+        storage_live(_2); // 50:20
+        _2 = call App.L3{struct App.L3}.B{init}() -> bb2; // 50:20
+    }
+
+    bb2: {
+        storage_live(_3); // 50:20
+        _3 = call App.L3{struct App.L3}.C{init}() -> bb3; // 50:20
+    }
+
+    bb3: {
+        storage_live(_4); // 50:20
+        _4 = call App.L3{struct App.L3}.D{init}() -> bb4; // 50:20
+    }
+
+    bb4: {
+        _0 = App.L3{struct App.L3}(copy _1, copy _2, copy _3, copy _4); // 50:20
+        storage_dead(_4); // 50:20
+        storage_dead(_3); // 50:20
+        storage_dead(_2); // 50:20
+        storage_dead(_1); // 50:20
+        return; // 50:20
+    }
+}
+
+fn App.L4.C() -> L3 {
+    let _0: L3;
+    let _1: L2;
+    let _2: L2;
+    let _3: L2;
+    let _4: L2;
+
+    bb0: {
+        storage_live(_1); // 51:20
+        _1 = call App.L3{struct App.L3}.A{init}() -> bb1; // 51:20
+    }
+
+    bb1: {
+        storage_live(_2); // 51:20
+        _2 = call App.L3{struct App.L3}.B{init}() -> bb2; // 51:20
+    }
+
+    bb2: {
+        storage_live(_3); // 51:20
+        _3 = call App.L3{struct App.L3}.C{init}() -> bb3; // 51:20
+    }
+
+    bb3: {
+        storage_live(_4); // 51:20
+        _4 = call App.L3{struct App.L3}.D{init}() -> bb4; // 51:20
+    }
+
+    bb4: {
+        _0 = App.L3{struct App.L3}(copy _1, copy _2, copy _3, copy _4); // 51:20
+        storage_dead(_4); // 51:20
+        storage_dead(_3); // 51:20
+        storage_dead(_2); // 51:20
+        storage_dead(_1); // 51:20
+        return; // 51:20
+    }
+}
+
+fn App.L4.D() -> L3 {
+    let _0: L3;
+    let _1: L2;
+    let _2: L2;
+    let _3: L2;
+    let _4: L2;
+
+    bb0: {
+        storage_live(_1); // 52:20
+        _1 = call App.L3{struct App.L3}.A{init}() -> bb1; // 52:20
+    }
+
+    bb1: {
+        storage_live(_2); // 52:20
+        _2 = call App.L3{struct App.L3}.B{init}() -> bb2; // 52:20
+    }
+
+    bb2: {
+        storage_live(_3); // 52:20
+        _3 = call App.L3{struct App.L3}.C{init}() -> bb3; // 52:20
+    }
+
+    bb3: {
+        storage_live(_4); // 52:20
+        _4 = call App.L3{struct App.L3}.D{init}() -> bb4; // 52:20
+    }
+
+    bb4: {
+        _0 = App.L3{struct App.L3}(copy _1, copy _2, copy _3, copy _4); // 52:20
+        storage_dead(_4); // 52:20
+        storage_dead(_3); // 52:20
+        storage_dead(_2); // 52:20
+        storage_dead(_1); // 52:20
+        return; // 52:20
+    }
+}
+
+fn App.L5.A() -> L4 {
+    let _0: L4;
+    let _1: L3;
+    let _2: L3;
+    let _3: L3;
+    let _4: L3;
+
+    bb0: {
+        storage_live(_1); // 56:20
+        _1 = call App.L4{struct App.L4}.A{init}() -> bb1; // 56:20
+    }
+
+    bb1: {
+        storage_live(_2); // 56:20
+        _2 = call App.L4{struct App.L4}.B{init}() -> bb2; // 56:20
+    }
+
+    bb2: {
+        storage_live(_3); // 56:20
+        _3 = call App.L4{struct App.L4}.C{init}() -> bb3; // 56:20
+    }
+
+    bb3: {
+        storage_live(_4); // 56:20
+        _4 = call App.L4{struct App.L4}.D{init}() -> bb4; // 56:20
+    }
+
+    bb4: {
+        _0 = App.L4{struct App.L4}(copy _1, copy _2, copy _3, copy _4); // 56:20
+        storage_dead(_4); // 56:20
+        storage_dead(_3); // 56:20
+        storage_dead(_2); // 56:20
+        storage_dead(_1); // 56:20
+        return; // 56:20
+    }
+}
+
+fn App.L5.B() -> L4 {
+    let _0: L4;
+    let _1: L3;
+    let _2: L3;
+    let _3: L3;
+    let _4: L3;
+
+    bb0: {
+        storage_live(_1); // 57:20
+        _1 = call App.L4{struct App.L4}.A{init}() -> bb1; // 57:20
+    }
+
+    bb1: {
+        storage_live(_2); // 57:20
+        _2 = call App.L4{struct App.L4}.B{init}() -> bb2; // 57:20
+    }
+
+    bb2: {
+        storage_live(_3); // 57:20
+        _3 = call App.L4{struct App.L4}.C{init}() -> bb3; // 57:20
+    }
+
+    bb3: {
+        storage_live(_4); // 57:20
+        _4 = call App.L4{struct App.L4}.D{init}() -> bb4; // 57:20
+    }
+
+    bb4: {
+        _0 = App.L4{struct App.L4}(copy _1, copy _2, copy _3, copy _4); // 57:20
+        storage_dead(_4); // 57:20
+        storage_dead(_3); // 57:20
+        storage_dead(_2); // 57:20
+        storage_dead(_1); // 57:20
+        return; // 57:20
+    }
+}
+
+fn App.L5.C() -> L4 {
+    let _0: L4;
+    let _1: L3;
+    let _2: L3;
+    let _3: L3;
+    let _4: L3;
+
+    bb0: {
+        storage_live(_1); // 58:20
+        _1 = call App.L4{struct App.L4}.A{init}() -> bb1; // 58:20
+    }
+
+    bb1: {
+        storage_live(_2); // 58:20
+        _2 = call App.L4{struct App.L4}.B{init}() -> bb2; // 58:20
+    }
+
+    bb2: {
+        storage_live(_3); // 58:20
+        _3 = call App.L4{struct App.L4}.C{init}() -> bb3; // 58:20
+    }
+
+    bb3: {
+        storage_live(_4); // 58:20
+        _4 = call App.L4{struct App.L4}.D{init}() -> bb4; // 58:20
+    }
+
+    bb4: {
+        _0 = App.L4{struct App.L4}(copy _1, copy _2, copy _3, copy _4); // 58:20
+        storage_dead(_4); // 58:20
+        storage_dead(_3); // 58:20
+        storage_dead(_2); // 58:20
+        storage_dead(_1); // 58:20
+        return; // 58:20
+    }
+}
+
+fn App.L5.D() -> L4 {
+    let _0: L4;
+    let _1: L3;
+    let _2: L3;
+    let _3: L3;
+    let _4: L3;
+
+    bb0: {
+        storage_live(_1); // 59:20
+        _1 = call App.L4{struct App.L4}.A{init}() -> bb1; // 59:20
+    }
+
+    bb1: {
+        storage_live(_2); // 59:20
+        _2 = call App.L4{struct App.L4}.B{init}() -> bb2; // 59:20
+    }
+
+    bb2: {
+        storage_live(_3); // 59:20
+        _3 = call App.L4{struct App.L4}.C{init}() -> bb3; // 59:20
+    }
+
+    bb3: {
+        storage_live(_4); // 59:20
+        _4 = call App.L4{struct App.L4}.D{init}() -> bb4; // 59:20
+    }
+
+    bb4: {
+        _0 = App.L4{struct App.L4}(copy _1, copy _2, copy _3, copy _4); // 59:20
+        storage_dead(_4); // 59:20
+        storage_dead(_3); // 59:20
+        storage_dead(_2); // 59:20
+        storage_dead(_1); // 59:20
+        return; // 59:20
+    }
+}
+
+fn App.L6.A() -> L5 {
+    let _0: L5;
+    let _1: L4;
+    let _2: L4;
+    let _3: L4;
+    let _4: L4;
+
+    bb0: {
+        storage_live(_1); // 63:20
+        _1 = call App.L5{struct App.L5}.A{init}() -> bb1; // 63:20
+    }
+
+    bb1: {
+        storage_live(_2); // 63:20
+        _2 = call App.L5{struct App.L5}.B{init}() -> bb2; // 63:20
+    }
+
+    bb2: {
+        storage_live(_3); // 63:20
+        _3 = call App.L5{struct App.L5}.C{init}() -> bb3; // 63:20
+    }
+
+    bb3: {
+        storage_live(_4); // 63:20
+        _4 = call App.L5{struct App.L5}.D{init}() -> bb4; // 63:20
+    }
+
+    bb4: {
+        _0 = App.L5{struct App.L5}(copy _1, copy _2, copy _3, copy _4); // 63:20
+        storage_dead(_4); // 63:20
+        storage_dead(_3); // 63:20
+        storage_dead(_2); // 63:20
+        storage_dead(_1); // 63:20
+        return; // 63:20
+    }
+}
+
+fn App.L6.B() -> L5 {
+    let _0: L5;
+    let _1: L4;
+    let _2: L4;
+    let _3: L4;
+    let _4: L4;
+
+    bb0: {
+        storage_live(_1); // 64:20
+        _1 = call App.L5{struct App.L5}.A{init}() -> bb1; // 64:20
+    }
+
+    bb1: {
+        storage_live(_2); // 64:20
+        _2 = call App.L5{struct App.L5}.B{init}() -> bb2; // 64:20
+    }
+
+    bb2: {
+        storage_live(_3); // 64:20
+        _3 = call App.L5{struct App.L5}.C{init}() -> bb3; // 64:20
+    }
+
+    bb3: {
+        storage_live(_4); // 64:20
+        _4 = call App.L5{struct App.L5}.D{init}() -> bb4; // 64:20
+    }
+
+    bb4: {
+        _0 = App.L5{struct App.L5}(copy _1, copy _2, copy _3, copy _4); // 64:20
+        storage_dead(_4); // 64:20
+        storage_dead(_3); // 64:20
+        storage_dead(_2); // 64:20
+        storage_dead(_1); // 64:20
+        return; // 64:20
+    }
+}
+
+fn App.L6.C() -> L5 {
+    let _0: L5;
+    let _1: L4;
+    let _2: L4;
+    let _3: L4;
+    let _4: L4;
+
+    bb0: {
+        storage_live(_1); // 65:20
+        _1 = call App.L5{struct App.L5}.A{init}() -> bb1; // 65:20
+    }
+
+    bb1: {
+        storage_live(_2); // 65:20
+        _2 = call App.L5{struct App.L5}.B{init}() -> bb2; // 65:20
+    }
+
+    bb2: {
+        storage_live(_3); // 65:20
+        _3 = call App.L5{struct App.L5}.C{init}() -> bb3; // 65:20
+    }
+
+    bb3: {
+        storage_live(_4); // 65:20
+        _4 = call App.L5{struct App.L5}.D{init}() -> bb4; // 65:20
+    }
+
+    bb4: {
+        _0 = App.L5{struct App.L5}(copy _1, copy _2, copy _3, copy _4); // 65:20
+        storage_dead(_4); // 65:20
+        storage_dead(_3); // 65:20
+        storage_dead(_2); // 65:20
+        storage_dead(_1); // 65:20
+        return; // 65:20
+    }
+}
+
+fn App.L6.D() -> L5 {
+    let _0: L5;
+    let _1: L4;
+    let _2: L4;
+    let _3: L4;
+    let _4: L4;
+
+    bb0: {
+        storage_live(_1); // 66:20
+        _1 = call App.L5{struct App.L5}.A{init}() -> bb1; // 66:20
+    }
+
+    bb1: {
+        storage_live(_2); // 66:20
+        _2 = call App.L5{struct App.L5}.B{init}() -> bb2; // 66:20
+    }
+
+    bb2: {
+        storage_live(_3); // 66:20
+        _3 = call App.L5{struct App.L5}.C{init}() -> bb3; // 66:20
+    }
+
+    bb3: {
+        storage_live(_4); // 66:20
+        _4 = call App.L5{struct App.L5}.D{init}() -> bb4; // 66:20
+    }
+
+    bb4: {
+        _0 = App.L5{struct App.L5}(copy _1, copy _2, copy _3, copy _4); // 66:20
+        storage_dead(_4); // 66:20
+        storage_dead(_3); // 66:20
+        storage_dead(_2); // 66:20
+        storage_dead(_1); // 66:20
+        return; // 66:20
+    }
+}
+
+fn App.L7.A() -> L6 {
+    let _0: L6;
+    let _1: L5;
+    let _2: L5;
+    let _3: L5;
+    let _4: L5;
+
+    bb0: {
+        storage_live(_1); // 70:20
+        _1 = call App.L6{struct App.L6}.A{init}() -> bb1; // 70:20
+    }
+
+    bb1: {
+        storage_live(_2); // 70:20
+        _2 = call App.L6{struct App.L6}.B{init}() -> bb2; // 70:20
+    }
+
+    bb2: {
+        storage_live(_3); // 70:20
+        _3 = call App.L6{struct App.L6}.C{init}() -> bb3; // 70:20
+    }
+
+    bb3: {
+        storage_live(_4); // 70:20
+        _4 = call App.L6{struct App.L6}.D{init}() -> bb4; // 70:20
+    }
+
+    bb4: {
+        _0 = App.L6{struct App.L6}(copy _1, copy _2, copy _3, copy _4); // 70:20
+        storage_dead(_4); // 70:20
+        storage_dead(_3); // 70:20
+        storage_dead(_2); // 70:20
+        storage_dead(_1); // 70:20
+        return; // 70:20
+    }
+}
+
+fn App.L7.B() -> L6 {
+    let _0: L6;
+    let _1: L5;
+    let _2: L5;
+    let _3: L5;
+    let _4: L5;
+
+    bb0: {
+        storage_live(_1); // 71:20
+        _1 = call App.L6{struct App.L6}.A{init}() -> bb1; // 71:20
+    }
+
+    bb1: {
+        storage_live(_2); // 71:20
+        _2 = call App.L6{struct App.L6}.B{init}() -> bb2; // 71:20
+    }
+
+    bb2: {
+        storage_live(_3); // 71:20
+        _3 = call App.L6{struct App.L6}.C{init}() -> bb3; // 71:20
+    }
+
+    bb3: {
+        storage_live(_4); // 71:20
+        _4 = call App.L6{struct App.L6}.D{init}() -> bb4; // 71:20
+    }
+
+    bb4: {
+        _0 = App.L6{struct App.L6}(copy _1, copy _2, copy _3, copy _4); // 71:20
+        storage_dead(_4); // 71:20
+        storage_dead(_3); // 71:20
+        storage_dead(_2); // 71:20
+        storage_dead(_1); // 71:20
+        return; // 71:20
+    }
+}
+
+fn App.L7.C() -> L6 {
+    let _0: L6;
+    let _1: L5;
+    let _2: L5;
+    let _3: L5;
+    let _4: L5;
+
+    bb0: {
+        storage_live(_1); // 72:20
+        _1 = call App.L6{struct App.L6}.A{init}() -> bb1; // 72:20
+    }
+
+    bb1: {
+        storage_live(_2); // 72:20
+        _2 = call App.L6{struct App.L6}.B{init}() -> bb2; // 72:20
+    }
+
+    bb2: {
+        storage_live(_3); // 72:20
+        _3 = call App.L6{struct App.L6}.C{init}() -> bb3; // 72:20
+    }
+
+    bb3: {
+        storage_live(_4); // 72:20
+        _4 = call App.L6{struct App.L6}.D{init}() -> bb4; // 72:20
+    }
+
+    bb4: {
+        _0 = App.L6{struct App.L6}(copy _1, copy _2, copy _3, copy _4); // 72:20
+        storage_dead(_4); // 72:20
+        storage_dead(_3); // 72:20
+        storage_dead(_2); // 72:20
+        storage_dead(_1); // 72:20
+        return; // 72:20
+    }
+}
+
+fn App.L7.D() -> L6 {
+    let _0: L6;
+    let _1: L5;
+    let _2: L5;
+    let _3: L5;
+    let _4: L5;
+
+    bb0: {
+        storage_live(_1); // 73:20
+        _1 = call App.L6{struct App.L6}.A{init}() -> bb1; // 73:20
+    }
+
+    bb1: {
+        storage_live(_2); // 73:20
+        _2 = call App.L6{struct App.L6}.B{init}() -> bb2; // 73:20
+    }
+
+    bb2: {
+        storage_live(_3); // 73:20
+        _3 = call App.L6{struct App.L6}.C{init}() -> bb3; // 73:20
+    }
+
+    bb3: {
+        storage_live(_4); // 73:20
+        _4 = call App.L6{struct App.L6}.D{init}() -> bb4; // 73:20
+    }
+
+    bb4: {
+        _0 = App.L6{struct App.L6}(copy _1, copy _2, copy _3, copy _4); // 73:20
+        storage_dead(_4); // 73:20
+        storage_dead(_3); // 73:20
+        storage_dead(_2); // 73:20
+        storage_dead(_1); // 73:20
+        return; // 73:20
+    }
+}
+
+fn App.L8.A() -> L7 {
+    let _0: L7;
+    let _1: L6;
+    let _2: L6;
+    let _3: L6;
+    let _4: L6;
+
+    bb0: {
+        storage_live(_1); // 77:20
+        _1 = call App.L7{struct App.L7}.A{init}() -> bb1; // 77:20
+    }
+
+    bb1: {
+        storage_live(_2); // 77:20
+        _2 = call App.L7{struct App.L7}.B{init}() -> bb2; // 77:20
+    }
+
+    bb2: {
+        storage_live(_3); // 77:20
+        _3 = call App.L7{struct App.L7}.C{init}() -> bb3; // 77:20
+    }
+
+    bb3: {
+        storage_live(_4); // 77:20
+        _4 = call App.L7{struct App.L7}.D{init}() -> bb4; // 77:20
+    }
+
+    bb4: {
+        _0 = App.L7{struct App.L7}(copy _1, copy _2, copy _3, copy _4); // 77:20
+        storage_dead(_4); // 77:20
+        storage_dead(_3); // 77:20
+        storage_dead(_2); // 77:20
+        storage_dead(_1); // 77:20
+        return; // 77:20
+    }
+}
+
+fn App.L8.B() -> L7 {
+    let _0: L7;
+    let _1: L6;
+    let _2: L6;
+    let _3: L6;
+    let _4: L6;
+
+    bb0: {
+        storage_live(_1); // 78:20
+        _1 = call App.L7{struct App.L7}.A{init}() -> bb1; // 78:20
+    }
+
+    bb1: {
+        storage_live(_2); // 78:20
+        _2 = call App.L7{struct App.L7}.B{init}() -> bb2; // 78:20
+    }
+
+    bb2: {
+        storage_live(_3); // 78:20
+        _3 = call App.L7{struct App.L7}.C{init}() -> bb3; // 78:20
+    }
+
+    bb3: {
+        storage_live(_4); // 78:20
+        _4 = call App.L7{struct App.L7}.D{init}() -> bb4; // 78:20
+    }
+
+    bb4: {
+        _0 = App.L7{struct App.L7}(copy _1, copy _2, copy _3, copy _4); // 78:20
+        storage_dead(_4); // 78:20
+        storage_dead(_3); // 78:20
+        storage_dead(_2); // 78:20
+        storage_dead(_1); // 78:20
+        return; // 78:20
+    }
+}
+
+fn App.L8.C() -> L7 {
+    let _0: L7;
+    let _1: L6;
+    let _2: L6;
+    let _3: L6;
+    let _4: L6;
+
+    bb0: {
+        storage_live(_1); // 79:20
+        _1 = call App.L7{struct App.L7}.A{init}() -> bb1; // 79:20
+    }
+
+    bb1: {
+        storage_live(_2); // 79:20
+        _2 = call App.L7{struct App.L7}.B{init}() -> bb2; // 79:20
+    }
+
+    bb2: {
+        storage_live(_3); // 79:20
+        _3 = call App.L7{struct App.L7}.C{init}() -> bb3; // 79:20
+    }
+
+    bb3: {
+        storage_live(_4); // 79:20
+        _4 = call App.L7{struct App.L7}.D{init}() -> bb4; // 79:20
+    }
+
+    bb4: {
+        _0 = App.L7{struct App.L7}(copy _1, copy _2, copy _3, copy _4); // 79:20
+        storage_dead(_4); // 79:20
+        storage_dead(_3); // 79:20
+        storage_dead(_2); // 79:20
+        storage_dead(_1); // 79:20
+        return; // 79:20
+    }
+}
+
+fn App.L8.D() -> L7 {
+    let _0: L7;
+    let _1: L6;
+    let _2: L6;
+    let _3: L6;
+    let _4: L6;
+
+    bb0: {
+        storage_live(_1); // 80:20
+        _1 = call App.L7{struct App.L7}.A{init}() -> bb1; // 80:20
+    }
+
+    bb1: {
+        storage_live(_2); // 80:20
+        _2 = call App.L7{struct App.L7}.B{init}() -> bb2; // 80:20
+    }
+
+    bb2: {
+        storage_live(_3); // 80:20
+        _3 = call App.L7{struct App.L7}.C{init}() -> bb3; // 80:20
+    }
+
+    bb3: {
+        storage_live(_4); // 80:20
+        _4 = call App.L7{struct App.L7}.D{init}() -> bb4; // 80:20
+    }
+
+    bb4: {
+        _0 = App.L7{struct App.L7}(copy _1, copy _2, copy _3, copy _4); // 80:20
+        storage_dead(_4); // 80:20
+        storage_dead(_3); // 80:20
+        storage_dead(_2); // 80:20
+        storage_dead(_1); // 80:20
+        return; // 80:20
+    }
+}

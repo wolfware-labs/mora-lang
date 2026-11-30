@@ -177,9 +177,7 @@ pub(crate) const CHILD_ENV: &str = "MORA_CODEGEN_CHILD";
 /// Runs `body` in the child process of [`child`] only, so that the test that
 /// holds it returns at once when it runs on its own.
 pub(crate) fn only_in_child(body: impl FnOnce()) {
-    if std::env::var_os(CHILD_ENV).is_some() {
-        body();
-    }
+    mora_test_support::only_in_child(CHILD_ENV, body);
 }
 
 /// Runs the ignored test `test` of this crate in a child process, and
@@ -193,17 +191,8 @@ pub(crate) fn child(test: &str) -> std::process::Output {
 /// process, with `MORA_BACKTRACE` cleared, so that the stderr a test
 /// expects does not depend on the environment the tests run in (§11.4).
 fn child_command(test: &str) -> std::process::Command {
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            test,
-            "--exact",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, "1")
-        .env_remove(mora_rt::BACKTRACE_SETTING);
+    let mut command = mora_test_support::child_test(test, CHILD_ENV);
+    command.env_remove(mora_rt::BACKTRACE_SETTING);
     command
 }
 

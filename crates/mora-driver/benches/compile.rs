@@ -9,6 +9,16 @@
 //!   same project plus a function, called from the top-level statements,
 //!   whose frame is too large: the same passes, then code generation, whose
 //!   failure on that function becomes the program's error.
+//! - `cold/object-debug` and `cold/object-release` run
+//!   [`mora_driver::object`] on a fresh database for the host's target: the
+//!   passes of `cold/check`, then code generation of the object file that
+//!   `mora_driver::build` links. The link runs an external program and is not
+//!   measured.
+//! - `project-name/<case>` runs [`mora_driver::is_project_name`], the check
+//!   `mora_driver::build` makes before it names any file after the project:
+//!   on a short valid name, on a valid name of 64 bytes, the longest a
+//!   project name may be, and on a refused one that reaches out of the
+//!   output folder, `../x`.
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -33,6 +43,7 @@ use mora_codegen::Profile;
 use mora_driver::BuildError;
 use mora_hir::test_support::{TestDb, app, codes, doubling};
 use mora_span::Project;
+use mora_target::Target;
 
 /// Files of structs, constants and functions in the generated project.
 const FILES: usize = 10;
@@ -183,6 +194,23 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    let target = Target::host().unwrap();
+    for (profile, name) in [
+        (Profile::Debug, "object-debug"),
+        (Profile::Release, "object-release"),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || generate(false),
+                |(db, project)| {
+                    let object = mora_driver::object(&db, black_box(project), &target, profile);
+                    black_box(object.map(|bytes| bytes.len()).is_ok());
+                    (db, project)
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
     group.bench_function("jit-error", |b| {
         b.iter_batched(
             || generate(true),
@@ -196,6 +224,23 @@ fn cold(c: &mut Criterion) {
     group.finish();
 }
 
+fn project_name(c: &mut Criterion) {
+    let long = "a-".repeat(31) + "aa";
+    let cases = [
+        ("short", "users-api", true),
+        ("long", long.as_str(), true),
+        ("refused", "../x", false),
+    ];
+    let mut group = c.benchmark_group("project-name");
+    for (case, name, valid) in cases {
+        assert_eq!(mora_driver::is_project_name(name), valid, "{case}");
+        group.bench_function(case, |b| {
+            b.iter(|| black_box(mora_driver::is_project_name(black_box(name))));
+        });
+    }
+    group.finish();
+}
+
 /// The generated project must be valid and build, or the benchmarks
 /// measure error recovery instead of the common path.
 fn check_generated(_: &mut Criterion) {
@@ -204,6 +249,12 @@ fn check_generated(_: &mut Criterion) {
     assert!(found.is_empty(), "{found:#?}");
     if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
         panic!("the generated project does not build: {error:?}");
+    }
+    let target = Target::host().unwrap();
+    for profile in [Profile::Debug, Profile::Release] {
+        if let Err(error) = mora_driver::object(&db, project, &target, profile) {
+            panic!("the generated project has no {profile:?} object file: {error:?}");
+        }
     }
     let (db, project) = generate(true);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
@@ -218,6 +269,6 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .measurement_time(Duration::from_secs(10));
-    targets = check_generated, cold
+    targets = check_generated, cold, project_name
 }
 criterion_main!(benches);

@@ -272,6 +272,7 @@ mod tests {
     use mora_diag::expectations::expects;
     use mora_diag::{Diagnostic, Files, Label, Severity};
     use mora_span::{Span, TextRange};
+    use mora_test_support::Scratch;
 
     use crate::{Backend, Checked, Output, Profile, Unbuilt};
 
@@ -481,18 +482,14 @@ F();
 
     #[test]
     fn pages_are_the_files_in_the_pages_directory() {
-        let root = std::env::temp_dir().join(format!("mora-testkit-{}-pages", std::process::id()));
-        // A new folder of our own: fails if the name is already taken.
-        fs::create_dir(&root).unwrap_or_else(|error| panic!("{}: {error}", root.display()));
+        let root = Scratch::new(std::env::temp_dir(), "mora-testkit-pages");
         assert_eq!(read_pages(&root).unwrap(), Vec::<(String, String)>::new());
         let pages = root.join(PAGES);
         fs::create_dir_all(pages.join("dir.md")).unwrap();
         fs::write(pages.join("MR0002.md"), "two").unwrap();
         fs::write(pages.join("MR0001.md"), "one").unwrap();
-        let found = read_pages(&root);
-        fs::remove_dir_all(&root).unwrap();
         assert_eq!(
-            found.unwrap(),
+            read_pages(&root).unwrap(),
             [
                 ("MR0001.md".to_owned(), "one".to_owned()),
                 ("MR0002.md".to_owned(), "two".to_owned()),

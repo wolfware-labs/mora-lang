@@ -16,12 +16,16 @@ mora-check.workspace = true
 mora-codegen.workspace = true
 mora-diag.workspace = true
 mora-hir.workspace = true
+mora-link.workspace = true
 mora-mir.workspace = true
 mora-span.workspace = true
+mora-target.workspace = true
 
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
+mora-test-support.workspace = true
+object.workspace = true
 
 [[bench]]
 name = "compile"

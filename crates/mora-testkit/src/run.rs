@@ -6,9 +6,10 @@
 //! for that profile.
 
 use mora_diag::expectations::{EXIT, EXPECT, STDERR, split_marker};
+use mora_rt::panic::PANIC_EXIT_CODE;
 
 use crate::Profile;
-use crate::compiler::{Compiler, PROFILES, profile_name, profile_named};
+use crate::compiler::{Backend, Compiler, Output, PROFILES, profile_name, profile_named};
 use crate::diff::diff;
 use crate::ui::rendered;
 
@@ -109,8 +110,13 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
 
 /// Checks one case: builds and runs `text` as `path` with every backend the
 /// compiler has, in each profile, and compares each run's output, error
-/// output and exit code with the ones expected in that profile. Returns the
-/// problems, empty when the case passes.
+/// output and exit code with the ones expected in that profile, and those
+/// of the AOT build with the JIT's in the same profile, which must agree
+/// (§20.1). A backtrace after a panic's text is left out of both
+/// comparisons, since its frames differ between backends and targets; a
+/// debug build, which runs with the debug runtime through either backend,
+/// must still print one with frames after a panic that owes one (§11.4).
+/// Returns the problems, empty when the case passes.
 pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
     let expectations = match expectations(text) {
         Ok(expectations) => expectations,
@@ -121,6 +127,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
         return vec!["the compiler has no backend to run programs with".to_owned()];
     }
     let mut problems = Vec::new();
+    let mut outputs = Vec::new();
     for &backend in backends {
         for (profile, expected) in &expectations {
             let name = format!("{} {}", backend.name(), profile_name(*profile));
@@ -140,7 +147,14 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                     diff(&expected.stdout, &stdout)
                 ));
             }
-            let stderr = output.stderr.replace("\r\n", "\n");
+            let written = output.stderr.replace("\r\n", "\n");
+            if *profile == Profile::Debug {
+                problems.extend(
+                    backtrace_problem(&written, output.exit)
+                        .map(|problem| format!("{name}: {problem}:\n{written}")),
+                );
+            }
+            let stderr = without_backtrace(&written, output.exit).to_owned();
             if stderr != expected.stderr {
                 problems.push(format!(
                     "{name}: stderr differs (- expected, + actual):\n{}",
@@ -153,7 +167,126 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                     output.exit, expected.exit
                 ));
             }
+            let exit = output.exit;
+            outputs.push((
+                backend,
+                *profile,
+                Output {
+                    stdout,
+                    stderr,
+                    exit,
+                },
+            ));
         }
+    }
+    let of = |backend: Backend| {
+        outputs
+            .iter()
+            .filter(move |(which, _, _)| *which == backend)
+    };
+    for (_, profile, aot) in of(Backend::Aot) {
+        if let Some((_, _, jit)) = of(Backend::Jit).find(|(_, same, _)| same == profile) {
+            problems.extend(disagreement(*profile, jit, aot));
+        }
+    }
+    problems
+}
+
+/// The line a backtrace starts with, after a panic's text (§11.4).
+const BACKTRACE_LINE: &str = "\nbacktrace:\n";
+
+/// Where the backtrace the debug runtime prints after a panic's text
+/// (§11.4) starts in `stderr`, written by a program that exited with
+/// `exit`: at the last [`BACKTRACE_LINE`], when the program exited with the
+/// panic's code and the line before it is a panic's text that owes one. A
+/// `backtrace:` line anywhere else is the program's own output.
+fn backtrace_start(stderr: &str, exit: i32) -> Option<usize> {
+    if exit != PANIC_EXIT_CODE {
+        return None;
+    }
+    let at = stderr.rfind(BACKTRACE_LINE)?;
+    stderr[..at]
+        .lines()
+        .last()
+        .is_some_and(owes_backtrace)
+        .then_some(at)
+}
+
+/// `stderr`, written by a program that exited with `exit`, up to the end
+/// of a panic's text: the backtrace the debug runtime prints after it
+/// (§11.4), whose frames depend on the backend and the target, is left out.
+fn without_backtrace(stderr: &str, exit: i32) -> &str {
+    match backtrace_start(stderr, exit) {
+        // The panic's text keeps its newline.
+        Some(at) => &stderr[..=at],
+        None => stderr,
+    }
+}
+
+/// The starts of the panic messages after which no runtime prints a
+/// backtrace: a stack overflow's handler prints none (§13.10), and
+/// symbolizing one needs the heap that has run out (§11.4).
+const WITHOUT_BACKTRACE: [&str; 2] = ["stack overflow", "out of memory allocating "];
+
+/// What is wrong with the backtrace in `stderr`, written by a program built
+/// with the debug runtime that exited with `exit`: that runtime prints one
+/// after a panic's text (§11.4), so a panic that owes one and prints none,
+/// or a `backtrace:` line with no frame after it, is a problem.
+fn backtrace_problem(stderr: &str, exit: i32) -> Option<&'static str> {
+    match backtrace_start(stderr, exit) {
+        Some(at) if !stderr[at + BACKTRACE_LINE.len()..].lines().any(is_frame) => {
+            Some("a backtrace with no frames")
+        }
+        Some(_) => None,
+        None if exit == PANIC_EXIT_CODE && stderr.lines().last().is_some_and(owes_backtrace) => {
+            Some("no backtrace after the panic")
+        }
+        None => None,
+    }
+}
+
+/// Whether `line` is a panic's text, `panic: <message>` or `panic at
+/// <location>: <message>`, whose message is not one that prints no
+/// backtrace.
+fn owes_backtrace(line: &str) -> bool {
+    let Some((head, message)) = line.split_once(": ") else {
+        return false;
+    };
+    (head == "panic" || head.starts_with("panic at "))
+        && !WITHOUT_BACKTRACE
+            .iter()
+            .any(|start| message.starts_with(start))
+}
+
+/// Whether `line` is a frame of a backtrace: its number, a `:`, then the
+/// frame, as `   0: mora_rt::backtraces::print`.
+fn is_frame(line: &str) -> bool {
+    line.trim_start()
+        .split_once(':')
+        .is_some_and(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// How the AOT build's output `aot` differs from the JIT's `jit` in
+/// `profile`, one problem for each of stdout, stderr and the exit code.
+fn disagreement(profile: Profile, jit: &Output, aot: &Output) -> Vec<String> {
+    let name = format!("{} {}", Backend::Aot.name(), profile_name(profile));
+    let mut problems = Vec::new();
+    for (stream, jit, aot) in [
+        ("stdout", &jit.stdout, &aot.stdout),
+        ("stderr", &jit.stderr, &aot.stderr),
+    ] {
+        if jit != aot {
+            problems.push(format!(
+                "{name}: {stream} differs from the JIT's (- JIT, + AOT):\n{}",
+                diff(jit, aot)
+            ));
+        }
+    }
+    if jit.exit != aot.exit {
+        problems.push(format!(
+            "{name}: exit code {}, the JIT's {}",
+            aot.exit, jit.exit
+        ));
     }
     problems
 }
@@ -237,6 +370,60 @@ mod tests {
                 stderr: String::new(),
                 exit: 3,
             })
+        );
+    }
+
+    #[test]
+    fn a_frame_line_starts_with_its_number() {
+        for line in ["   0: mora_rt::backtraces::print", "12: f", "3:"] {
+            assert!(is_frame(line), "{line:?}");
+        }
+        for line in [
+            "",
+            "   : f",
+            "             at src/pal.rs:384:9",
+            "0x1f: f",
+            "1 2: f",
+        ] {
+            assert!(!is_frame(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_panic_that_prints_a_backtrace_owes_one() {
+        for line in [
+            "panic: boom",
+            "panic at src/Program.mr:4:29: division by zero",
+        ] {
+            assert!(owes_backtrace(line), "{line:?}");
+        }
+        for line in [
+            "panic: stack overflow",
+            "panic at src/Program.mr:1:1: out of memory allocating 8 bytes",
+            "panicked: boom",
+            "panic",
+            "warn: boom",
+        ] {
+            assert!(!owes_backtrace(line), "{line:?}");
+        }
+        // Only the panic's exit code makes the text a panic.
+        assert_eq!(backtrace_problem("panic: boom\n", 1), None);
+        assert_eq!(
+            backtrace_problem("panic: boom\n", 101),
+            Some("no backtrace after the panic")
+        );
+    }
+
+    #[test]
+    fn only_a_panic_with_the_panic_exit_code_is_followed_by_a_backtrace() {
+        let written = "panic: boom\nbacktrace:\n   0: f\n";
+        assert_eq!(without_backtrace(written, PANIC_EXIT_CODE), "panic: boom\n");
+        // The same text from a program that did not panic is its own.
+        assert_eq!(without_backtrace(written, 0), written);
+        assert_eq!(backtrace_problem("panic: boom\nbacktrace:\n", 0), None);
+        assert_eq!(
+            backtrace_problem("panic: boom\nbacktrace:\n", PANIC_EXIT_CODE),
+            Some("a backtrace with no frames")
         );
     }
 

@@ -33,7 +33,9 @@ pub fn root() -> PathBuf {
 }
 
 /// The cargo target directory: `$CARGO_TARGET_DIR`, which cargo resolves
-/// against `root` when it is relative, or `root/target`.
+/// against `root` when it is relative, or `root/target`. The tests find the
+/// toolchain installed there by the same rule, through
+/// `mora_test_support::dev_toolchain`.
 pub fn target_dir(root: &Path) -> PathBuf {
     root.join(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
 }
@@ -84,42 +86,14 @@ fn is_build_dir(dir: &Path) -> bool {
     dir.join("CACHEDIR.TAG").is_file()
 }
 
-/// An empty directory for one test, under the system's temporary
-/// directory, removed with what it holds when the value is dropped, so
-/// also when the test panics.
 #[cfg(test)]
-pub struct Scratch(PathBuf);
+pub use mora_test_support::Scratch;
 
-#[cfg(test)]
-impl std::ops::Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(test)]
-impl AsRef<Path> for Scratch {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(test)]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A [`Scratch`] directory named for the test `name` and this process.
+/// A [`Scratch`] directory for the test `name`, under the system's
+/// temporary directory, which unit tests have no cargo folder for.
 #[cfg(test)]
 pub fn scratch(name: &str) -> Scratch {
-    let dir = env::temp_dir().join(format!("mora-xtask-{}-{name}", std::process::id()));
-    // A new folder of our own: fails if the name is already taken.
-    fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
-    Scratch(dir)
+    Scratch::new(env::temp_dir(), &format!("mora-xtask-{name}"))
 }
 
 #[cfg(test)]
@@ -142,19 +116,6 @@ mod tests {
         let root = Path::new("repo");
         let dir = env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
         assert_eq!(target_dir(root), root.join(dir));
-    }
-
-    #[test]
-    fn a_scratch_directory_is_removed_when_its_test_ends_or_panics() {
-        let kept = std::panic::catch_unwind(|| {
-            let dir = scratch("removed-on-panic");
-            fs::write(dir.join("file"), "").unwrap();
-            let path = dir.to_path_buf();
-            std::panic::panic_any(path);
-        })
-        .unwrap_err();
-        let path = kept.downcast::<PathBuf>().unwrap();
-        assert!(!path.exists(), "{}", path.display());
     }
 
     #[test]

@@ -14,6 +14,16 @@ The Cargo workspace, `rust-toolchain.toml` and `deny.toml` arrive with M0.2 ([#1
    cargo install cargo-deny --locked
    ```
 
+4. Install the development toolchain that the tests link executables with (§14.14): the pinned linker and C runtime, then both runtime libraries for the host's Mora target. Add that target's triple first: `x86_64-unknown-linux-musl` (listed in `rust-toolchain.toml`) or `aarch64-unknown-linux-musl` on Linux, `aarch64-apple-darwin` on macOS, `x86_64-pc-windows-gnullvm` or `aarch64-pc-windows-gnullvm` on Windows:
+
+   ```sh
+   rustup target add x86_64-unknown-linux-musl
+   cargo xtask sysroot
+   cargo xtask runtime
+   ```
+
+   Both install into `target/sysroot`, under `CARGO_TARGET_DIR` when it is set, which is where the tests look. Without them the tests that link fail at once and print these commands.
+
 The design is in the [specification](docs/design/mora.md). Section 14.2 lists the crates and which crate may depend on which; `cargo xtask layers` enforces it.
 
 ## Checks
@@ -24,19 +34,19 @@ These are the checks CI runs on every pull request (§20.5 of the spec). They ar
 | --- | --- |
 | Formatting | `cargo fmt --all --check` |
 | Lints | `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo clippy -p mora-testkit --test spec_examples --locked -- -D warnings` for the spec-example target, which `--all-targets` leaves out |
-| Tests | `cargo test --workspace --locked` |
+| Tests | `cargo test --workspace --locked`, after installing the development toolchain (Setup, step 4) |
 | Docs | `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS=-D warnings` |
 | Crate layers and target names (§14.2, §19.4) | `cargo xtask layers` |
 | Dependency policy | `cargo deny check` |
-| Spec and error-page examples | `cargo xtask spec-examples` (builds `jit-runner` first) |
+| Spec and error-page examples | `cargo xtask spec-examples` (builds `jit-runner` and `jit-runner-debug` first) |
 | Generated syntax code (§14.4): `SyntaxKind` and the AST views, from `crates/mora-syntax/mora.ungram` and §3.4 | `cargo xtask codegen`; CI runs `cargo xtask codegen --check` |
 | Test coverage (§20.5) | `cargo llvm-cov --workspace --open` after `cargo install cargo-llvm-cov` and `rustup component add llvm-tools`; CI uploads it to Codecov, with a second report from the runtime crates' tests on the debug runtime |
 | Mutation testing (§20.5) | `git diff origin/main... > pr.diff && cargo mutants --in-diff pr.diff`, after `cargo install cargo-mutants`; the mutation check on every pull request runs it, and a surviving mutant fails it |
 | Parser fuzzing (§20.1) | `cargo +nightly fuzz run parse` in `fuzz/`, after `cargo install cargo-fuzz`; the nightly workflow runs it for 10 minutes from the parser test files. `fuzz/Cargo.lock` is committed, and `cargo xtask fuzz-lock --check` asks `cargo metadata` what the workspace and the fuzz crate resolve. It fails when `fuzz/Cargo.lock` does not match `fuzz/Cargo.toml`, or when the two builds differ on `mora-syntax` or any crate it reaches through normal and build dependencies, recursively and on any platform (a build dependency and what it is built on run on the host for a build script): the version, the source (the registry or git source, or a path crate's folder), or the dependencies it is built on. Other crates, such as the fuzzing runtime's or the workspace's tools, are not compared. Features those crates are built with are compared too, but a difference prints a warning and does not fail the check: cargo turns a feature on for every crate of a workspace build when one member asks for it, so tools and benchmarks turn on features the fuzz build has no need for. An optional dependency such a feature turns on belongs to the warning, which names the feature and the dependency; a dependency only one build has for any other reason fails the check. After changing `Cargo.lock` or a dependency of `mora-syntax`, run `cargo xtask fuzz-lock`, which rebuilds `fuzz/Cargo.lock` from `Cargo.lock`. Dependabot pull requests that move a shared crate in either lockfile may need it run and pushed to their branch. When a crate is still built differently after the rebuild, the rebuild leaves `fuzz/Cargo.lock` as it was, and the two builds resolve that crate differently: make `Cargo.toml` and `fuzz/Cargo.toml`, and the cargo config each build reads, resolve it the same way, for example with the same `[patch]` in both manifests, or move the workspace to the fuzz crate's version with the `cargo update -p <spec> --precise <version>` the message names, then run `cargo xtask fuzz-lock` again |
 | Cranelift's frame limit (§13.5) | `cargo test -p mora-codegen --lib -- --ignored --exact cranelift::tests::a_frame_too_large_for_the_code_generator_is_reported_at_its_function`, which takes minutes; the nightly workflow runs it |
 | Error-code registry | `cargo xtask error-codes` |
-| Runtime libraries (§13.2) | `cargo xtask runtime --test` for the host; CI builds and tests every hosted target. Set `CC` to a C compiler for the target, such as `musl-gcc` for `x86_64-unknown-linux-musl`, and `CFLAGS` to any flags it needs, such as `-arch x86_64` for `x86_64-apple-darwin` on an arm64 Mac |
-| Linker and sysroots (§14.14) | `cargo xtask sysroot` installs the pinned `lld`, musl and MinGW-w64 pieces into `target/sysroot`; CI installs them on every host |
+| Runtime libraries (§13.2) | `cargo xtask runtime [--test] [triple...]` builds both runtime libraries for each triple into `target/runtime/<triple>/` and installs them, with the `libmora_rt.libs` file of the system libraries they need, into `target/sysroot/rt/<target>/` as §19.2 lays out `lib/rt/`. Without a triple it builds the host's Mora target (Setup, step 4), not rustc's host. `--test` links a C program against each library and checks how it ends; CI builds and tests every hosted target. With `--test`, set `CC` to a C compiler for the target, such as `musl-gcc` for `x86_64-unknown-linux-musl`, and `CFLAGS` to any flags it needs, such as `-arch x86_64` for `x86_64-apple-darwin` on an arm64 Mac |
+| Linker and sysroots (§14.14) | `cargo xtask sysroot` installs the pinned `lld`, musl and MinGW-w64 pieces into `target/sysroot`; CI installs them, and the runtime of the host's target, on every host before the tests |
 | Portability guards (§19.4) | `rustup target add thumbv7em-none-eabihf`, then `cargo build -p mora-rt-core --target thumbv7em-none-eabihf`. The run tests on `riscv64gc-linux` under QEMU join with M1.18 |
 
 CI sets `RUSTFLAGS=-D warnings`, so a warning fails the build. Set the same flags locally: `export RUSTFLAGS="-D warnings" RUSTDOCFLAGS="-D warnings"` in a Unix shell, or `$env:RUSTFLAGS="-D warnings"` and `$env:RUSTDOCFLAGS="-D warnings"` in PowerShell.

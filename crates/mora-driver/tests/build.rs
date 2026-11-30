@@ -1,0 +1,359 @@
+// Test code may unwrap (CONTRIBUTING.md, Code rules).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Builds of executables with the development toolchain, linked and run
+//! (§14.14). They need `cargo xtask sysroot` and `cargo xtask runtime` to
+//! have installed the toolchain for the host's target.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use mora_codegen::Profile;
+use mora_driver::BuildError;
+use mora_hir::test_support::{TestDb, app};
+use mora_link::{Host, Toolchain};
+#[cfg(windows)]
+use mora_target::LIBS_FILE;
+use mora_target::Target;
+use mora_test_support::Scratch;
+
+/// A project folder's name that starts with `-` and holds a space and
+/// quotes; Windows allows no `"` in a file name.
+const ODD_NAME: &str = if cfg!(windows) { "-a b'c" } else { "-a b'c\"" };
+
+/// The development toolchain, for the host's target, with every file its
+/// links read.
+fn dev_toolchain(target: &Target) -> Toolchain {
+    let host = Host {
+        sdk: None,
+        windows: cfg!(windows),
+    };
+    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
+        mora_link::toolchain_files(lib, target, &host).map_err(|error| error.to_string())
+    })
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    Toolchain::at(lib)
+}
+
+/// A new, empty folder of the test `name` under
+/// `<CARGO_TARGET_TMPDIR>/mora-driver`, removed on drop.
+fn scratch(name: &str) -> Scratch {
+    Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("mora-driver"),
+        name,
+    )
+}
+
+/// The folder `<CARGO_TARGET_TMPDIR>/mora-driver/<name>`, emptied, which
+/// stays after the test so that CI can read what it holds.
+#[cfg(target_os = "linux")]
+fn kept_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("mora-driver")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
+
+/// Builds `text` as the entry file of an app into `out_dir` for the host in
+/// `profile`.
+fn build(text: &str, profile: Profile, out_dir: &Path) -> Result<PathBuf, BuildError> {
+    let target = Target::host().unwrap();
+    let toolchain = dev_toolchain(&target);
+    mora_driver::on_compiler_stack(|| {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        mora_driver::build(&db, project, &target, profile, &toolchain, out_dir)
+    })
+    .unwrap()
+}
+
+fn run(executable: &Path) -> Output {
+    Command::new(executable).output().unwrap()
+}
+
+#[test]
+fn hello_builds_and_runs_in_both_profiles() {
+    for profile in [Profile::Debug, Profile::Release] {
+        let dir = scratch(&format!("hello-{profile:?}"));
+        let executable = build(HELLO, profile, &dir).unwrap();
+        assert_eq!(executable.parent(), Some(&*dir));
+        let output = run(&executable);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+            "Hello, world!\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        assert_eq!(output.status.code(), Some(0), "{profile:?}");
+    }
+}
+
+#[test]
+fn a_project_in_an_odd_folder_builds_and_runs() {
+    let dir = scratch("odd");
+    let out_dir = dir.join(ODD_NAME);
+    fs::create_dir(&out_dir).unwrap();
+    let executable = build(HELLO, Profile::Debug, &out_dir).unwrap();
+    assert!(executable.starts_with(&out_dir), "{}", executable.display());
+    let output = run(&executable);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "Hello, world!\n"
+    );
+}
+
+#[test]
+fn a_program_with_an_error_is_not_linked() {
+    let dir = scratch("error");
+    let error = build("let x: int = \"one\";\n", Profile::Debug, &dir).err();
+    assert!(matches!(error, Some(BuildError::Program(_))), "{error:?}");
+    assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
+/// lld cannot write to a folder whose path holds `%`, so a build there is
+/// refused with a link error that names the executable.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn an_output_folder_with_a_percent_is_a_link_error() {
+    let dir = scratch("percent");
+    let out_dir = dir.join("a%41b");
+    fs::create_dir(&out_dir).unwrap();
+    let error = build(HELLO, Profile::Debug, &out_dir).unwrap_err();
+    let BuildError::Link(link) = &error else {
+        panic!("{error:?}");
+    };
+    let mora_link::LinkError::PercentInOutput(path) = link else {
+        panic!("{link:?}");
+    };
+    assert!(path.starts_with(&out_dir), "{}", path.display());
+    let message = link.to_string();
+    assert!(
+        message.contains("use a folder whose path holds no `%`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_missing_toolchain_is_a_link_error() {
+    let dir = scratch("no-toolchain");
+    let error = build_named("users-api", HELLO, &dir).err();
+    assert!(matches!(error, Some(BuildError::Link(_))), "{error:?}");
+}
+
+/// Builds the app `name` of `text` into `out_dir` with a toolchain that
+/// does not exist.
+fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildError> {
+    let target = Target::host().unwrap();
+    let toolchain = Toolchain::at(out_dir.join("missing"));
+    mora_driver::on_compiler_stack(|| {
+        let db = TestDb::new();
+        let file = db.file("src/Program.mr", text);
+        let project = mora_span::Project::new(
+            &db,
+            name.to_owned(),
+            vec![file],
+            "UsersApi".to_owned(),
+            mora_span::ProjectKind::App,
+            "src/Program.mr".to_owned(),
+            Vec::new(),
+        );
+        mora_driver::build(&db, project, &target, Profile::Debug, &toolchain, out_dir)
+    })
+    .unwrap()
+}
+
+/// The project's name becomes the names of the files the build writes, so
+/// a name that is not one plain file name on every host (§17.2), such as one
+/// that would reach out of the output folder, a device name Windows reserves
+/// or one longer than 64 bytes, is refused before anything is written.
+#[test]
+fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
+    let dir = scratch("bad-name");
+    let out_dir = dir.join("out");
+    fs::create_dir(&out_dir).unwrap();
+    let absolute = dir.join("abs").display().to_string();
+    let long = "a".repeat(65);
+    for name in [
+        "../x",
+        absolute.as_str(),
+        "a/b",
+        "a\\b",
+        "..",
+        "",
+        "Users",
+        "con",
+        long.as_str(),
+        "-x",
+        "-",
+    ] {
+        let error = build_named(name, HELLO, &out_dir).err();
+        assert!(
+            matches!(&error, Some(BuildError::ProjectName(refused)) if refused == name),
+            "{name}: {error:?}"
+        );
+    }
+    // The name is checked before the program, so a program with an error
+    // is refused for its name too.
+    let error = build_named("../x", "let x: int = \"one\";\n", &out_dir).err();
+    assert!(
+        matches!(&error, Some(BuildError::ProjectName(refused)) if refused == "../x"),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 0);
+}
+
+#[test]
+fn an_object_file_that_cannot_be_written_is_reported() {
+    let dir = scratch("no-out-dir");
+    let out_dir = dir.join("missing");
+    let error = build_named("users-api", HELLO, &out_dir).err();
+    assert!(
+        matches!(&error, Some(BuildError::Write { path, .. }) if *path == out_dir.join("users-api.o")),
+        "{error:?}"
+    );
+}
+
+/// The executable is a static position-independent ELF file with no
+/// interpreter and no shared library, a stack that is not executable,
+/// relocations made read-only and bound at start, and an index of its
+/// unwind tables for backtraces (§14.14). The executable stays in
+/// `<CARGO_TARGET_TMPDIR>/mora-driver/static-pie/`, where CI also shows
+/// what `file` makes of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_executable_is_static_pie_and_hardened() {
+    use object::elf;
+    use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader};
+
+    let dir = kept_dir("static-pie");
+    let executable = build(HELLO, Profile::Release, &dir).unwrap();
+    let data = fs::read(&executable).unwrap();
+    let file = ElfFile64::<object::Endianness>::parse(&*data).unwrap();
+    let endian = file.endian();
+    assert_eq!(file.elf_header().e_type(endian), elf::ET_DYN);
+    let headers = file.elf_program_headers();
+    let of_type = |kind| headers.iter().filter(move |h| h.p_type(endian) == kind);
+    assert_eq!(of_type(elf::PT_INTERP).count(), 0, "an interpreter");
+    let stack: Vec<_> = of_type(elf::PT_GNU_STACK).collect();
+    assert_eq!(stack.len(), 1);
+    assert!(
+        !stack[0].p_flags(endian).contains(elf::PF_X),
+        "an executable stack"
+    );
+    assert_eq!(of_type(elf::PT_GNU_RELRO).count(), 1, "no RELRO");
+    assert_eq!(
+        of_type(elf::PT_GNU_EH_FRAME).count(),
+        1,
+        "no unwind table index, so a backtrace finds no frames"
+    );
+    let dynamic = headers
+        .iter()
+        .find_map(|h| h.dynamic(endian, &*data).unwrap())
+        .expect("a dynamic segment");
+    let tags: Vec<_> = dynamic
+        .iter()
+        .map(|d| (d.d_tag(endian), d.d_val(endian)))
+        .collect();
+    assert!(
+        !tags.iter().any(|(tag, _)| *tag == elf::DT_NEEDED),
+        "{tags:?}"
+    );
+    let flags = tags.iter().find(|(tag, _)| *tag == elf::DT_FLAGS);
+    assert!(
+        flags.is_some_and(|(_, value)| elf::DynamicFlags(*value).contains(elf::DF_BIND_NOW)),
+        "{tags:?}"
+    );
+}
+
+/// A Windows executable imports only system DLLs, and takes its C runtime
+/// from the Universal CRT, never the legacy `msvcrt.dll` (§14.14).
+#[cfg(windows)]
+#[test]
+fn a_windows_executable_imports_only_system_dlls() {
+    let target = Target::host().unwrap();
+    let toolchain = dev_toolchain(&target);
+    for profile in [Profile::Debug, Profile::Release] {
+        let dir = scratch(&format!("imports-{profile:?}"));
+        let executable = build(HELLO, profile, &dir).unwrap();
+        let data = fs::read(&executable).unwrap();
+        assert_system_imports(&toolchain, &target, &data);
+    }
+}
+
+/// Asserts that the Windows executable `data`, linked for `target` with
+/// `toolchain`, imports at least one DLL of the Universal CRT
+/// (`api-ms-win-crt-*`) and no DLL but those and the system ones its link
+/// brings: the Windows API sets (`api-ms-win-core-*`) and
+/// `bcryptprimitives.dll`, which the runtime's standard library imports by
+/// name, the DLL of each library the runtime recorded in its [`LIBS_FILE`],
+/// and those of the system libraries the linker line adds. `msvcrt.dll` is
+/// none of them.
+#[cfg(windows)]
+fn assert_system_imports(toolchain: &Toolchain, target: &Target, data: &[u8]) {
+    let libs_path = toolchain.lib.join("rt").join(&target.name).join(LIBS_FILE);
+    let text = fs::read_to_string(&libs_path).unwrap();
+    let allowed: Vec<String> = mora_link::recorded_libs(&libs_path, &text)
+        .unwrap()
+        .into_iter()
+        .chain([
+            "advapi32",
+            "shell32",
+            "user32",
+            "kernel32",
+            "bcryptprimitives",
+        ])
+        .map(|name| format!("{name}.dll"))
+        .collect();
+    let dlls: Vec<String> = imported_dlls(data)
+        .iter()
+        .map(|dll| dll.to_ascii_lowercase())
+        .collect();
+    assert!(
+        dlls.iter().any(|dll| dll.starts_with("api-ms-win-crt-")),
+        "no DLL of the Universal CRT: {dlls:?}"
+    );
+    assert!(
+        !dlls.iter().any(|dll| dll == "msvcrt.dll"),
+        "the legacy C runtime: {dlls:?}"
+    );
+    for dll in &dlls {
+        assert!(
+            dll.starts_with("api-ms-win-crt-")
+                || dll.starts_with("api-ms-win-core-")
+                || allowed.contains(dll),
+            "{dll} is no system DLL the link brings: {dlls:?}"
+        );
+    }
+}
+
+/// The DLLs the Windows executable `data` imports, from its import table
+/// and its delay-load import table, in the order they appear.
+#[cfg(windows)]
+fn imported_dlls(data: &[u8]) -> Vec<String> {
+    use object::LittleEndian as LE;
+    use object::read::pe::PeFile64;
+
+    let file = PeFile64::parse(data).unwrap();
+    let mut dlls = Vec::new();
+    if let Some(table) = file.import_table().unwrap() {
+        let mut descriptors = table.descriptors().unwrap();
+        while let Some(descriptor) = descriptors.next().unwrap() {
+            let name = table.name(descriptor.name.get(LE)).unwrap();
+            dlls.push(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    if let Some(table) = file.delay_load_import_table().unwrap() {
+        let mut descriptors = table.descriptors().unwrap();
+        while let Some(descriptor) = descriptors.next().unwrap() {
+            let name = table.name(descriptor.dll_name_rva.get(LE)).unwrap();
+            dlls.push(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    dlls
+}

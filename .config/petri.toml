@@ -1,0 +1,6 @@
+# Petri's mutation run (spec §20.5) runs these before it builds: the tests
+# link executables with the development toolchain (§14.14), the linker and
+# C runtime from `cargo xtask sysroot` and the runtime libraries of the
+# host's target from `cargo xtask runtime`, both under target/sysroot.
+[prepare]
+setup = [["cargo", "xtask", "sysroot"], ["cargo", "xtask", "runtime"]]

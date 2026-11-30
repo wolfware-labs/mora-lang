@@ -12,13 +12,19 @@ publish = false
 workspace = true
 
 [dependencies]
+# Reads what `Runners::build` builds.
+cargo_metadata.workspace = true
 mora-codegen.workspace = true
 mora-diag.workspace = true
 mora-driver.workspace = true
 mora-hir.workspace = true
+mora-link.workspace = true
 mora-mir.workspace = true
 mora-rt.workspace = true
 mora-span.workspace = true
+mora-target.workspace = true
+# Each AOT build's folder, and where the development toolchain is.
+mora-test-support.workspace = true
 salsa.workspace = true
 
 [dev-dependencies]
@@ -48,3 +54,17 @@ test = false
 name = "jit-runner"
 path = "src/bin/jit-runner.rs"
 test = false
+
+# `jit-runner` with the debug runtime, for programs built in the debug
+# profile. `Runners::build` builds it with a cargo of its own: one build
+# gives `mora-rt` the same features throughout, so the feature cannot be on
+# for one runner and off for the other.
+[[bin]]
+name = "jit-runner-debug"
+path = "src/bin/jit-runner-debug.rs"
+test = false
+required-features = ["debug-runtime"]
+
+[features]
+# The debug runtime (§13.2), for `jit-runner-debug` only.
+debug-runtime = ["mora-rt/debug"]

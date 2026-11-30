@@ -126,18 +126,9 @@ const CHILD_ENV: &str = "MORA_RT_CHILD";
 /// The command that runs the ignored test `test` of this crate in a child
 /// process.
 fn child_command(test: &str) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            test,
-            "--exact",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, "1")
-        // Only the tests that ask for backtraces get them.
-        .env_remove(BACKTRACE_SETTING);
+    let mut command = mora_test_support::child_test(test, CHILD_ENV);
+    // Only the tests that ask for backtraces get them.
+    command.env_remove(BACKTRACE_SETTING);
     command
 }
 
@@ -334,9 +325,7 @@ fn aborts_after(test: &str, stderr: &str, writes: &str) {
 /// Runs `body` in the child process of [`child`] only, so that the ignored
 /// test that holds it returns at once when it runs on its own.
 pub(crate) fn only_in_child(body: impl FnOnce()) {
-    if std::env::var_os(CHILD_ENV).is_some() {
-        body();
-    }
+    mora_test_support::only_in_child(CHILD_ENV, body);
 }
 
 #[cfg(test)]

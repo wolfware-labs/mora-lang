@@ -1,23 +1,33 @@
 //! The child process of a JIT run (§14.16). A panic in a Mora program exits
 //! the process with code 101, so the harness runs each program in a
-//! `jit-runner` process of its own and reads what it printed.
+//! `jit-runner` process of its own and reads what it printed. An executable
+//! built ahead of time runs through the same helpers.
+//!
+//! A program built in the debug profile runs with the debug runtime and one
+//! built in the release profile with the release runtime (§13.2), so each
+//! profile has a runner of its own, [`Runners`]: `jit-runner`, and
+//! `jit-runner-debug`, the same program with the debug runtime.
 //!
 //! The protocol is `jit-runner <shown path> <profile>`, the profile being
 //! `debug` or `release`, with the text of the case on standard input. The
 //! runner's standard output and error and its exit code are the program's,
 //! unless the program has errors that only code generation finds: then it
 //! exits with [`COMPILE_ERROR_EXIT`] and writes [`COMPILE_ERROR_PREFIX`] and
-//! the diagnostics.
+//! the diagnostics. A runner refuses a profile whose runtime it does not
+//! link, as an internal error.
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cargo_metadata::Message;
 use mora_codegen::{JitProgram, Profile};
 
+use crate::Aot;
 use crate::compiler::{Analysis, Checked, FrontEnd, Output, profile_name, profile_named};
 use crate::harness::{panic_text, without_panic_output};
 use crate::ui::rendered;
@@ -47,6 +57,103 @@ pub const INTERNAL_ERROR_EXIT: i32 = 70;
 /// build the program.
 pub const INTERNAL_ERROR_PREFIX: &str = "jit-runner: internal error: ";
 
+/// The runner with the debug runtime, a binary of this package that only
+/// [`Runners::build`] builds.
+pub const DEBUG_RUNNER: &str = "jit-runner-debug";
+
+/// The runner of each profile, each linking that profile's runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runners {
+    /// `jit-runner`, with the release runtime.
+    pub release: PathBuf,
+    /// [`DEBUG_RUNNER`], with the debug runtime.
+    pub debug: PathBuf,
+}
+
+impl Runners {
+    /// The runner that runs programs built in `profile`.
+    pub fn of(&self, profile: Profile) -> &Path {
+        match profile {
+            Profile::Debug => &self.debug,
+            Profile::Release => &self.release,
+        }
+    }
+
+    /// `release`, the `jit-runner` cargo built for the tests in
+    /// `target_dir`, and the [`DEBUG_RUNNER`] that `cargo build` builds in
+    /// the same target folder and profile, so that it shares what does not
+    /// depend on the runtime. One build cannot hold the runtime both with
+    /// and without its `debug` feature, since cargo gives a package the same
+    /// features throughout a build, so the debug runner takes a build of its
+    /// own. A test finds `target_dir` as the parent of its
+    /// `CARGO_TARGET_TMPDIR`, which a coverage run moves along with the
+    /// executables.
+    ///
+    /// # Errors
+    ///
+    /// When cargo cannot be started, fails, or builds no debug runner: the
+    /// message holds what cargo printed.
+    pub fn build(release: PathBuf, target_dir: &Path) -> Result<Runners, String> {
+        let output = debug_runner_command(&release, target_dir)
+            .output()
+            .map_err(|error| format!("cannot run cargo: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "cargo could not build {DEBUG_RUNNER}:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let debug = built_executable(&output.stdout, DEBUG_RUNNER)
+            .ok_or_else(|| format!("cargo built no {DEBUG_RUNNER}"))?;
+        Ok(Runners { release, debug })
+    }
+}
+
+/// The `cargo build` of [`DEBUG_RUNNER`] into `target_dir`, in the profile
+/// `release` was built in, which reports what it built as JSON on standard
+/// output. `$CARGO` is the cargo that runs the tests.
+fn debug_runner_command(release: &Path, target_dir: &Path) -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "mora-testkit",
+            "--bin",
+            DEBUG_RUNNER,
+        ])
+        .args(["--features", "debug-runtime"])
+        .args(["--message-format", "json-render-diagnostics"])
+        .arg("--target-dir")
+        .arg(target_dir)
+        .args(profile_args(release));
+    command
+}
+
+/// The arguments that make cargo build in the profile whose folder holds
+/// `executable`: none for `debug`, the folder of the default profile.
+fn profile_args(executable: &Path) -> Vec<&OsStr> {
+    match executable.parent().and_then(Path::file_name) {
+        Some(folder) if folder != "debug" => vec![OsStr::new("--profile"), folder],
+        _ => Vec::new(),
+    }
+}
+
+/// The executable of the binary `name` among the messages cargo printed as
+/// JSON to `stdout`.
+fn built_executable(stdout: &[u8], name: &str) -> Option<PathBuf> {
+    Message::parse_stream(stdout)
+        .filter_map(Result::ok)
+        .find_map(|message| match message {
+            Message::CompilerArtifact(artifact) if artifact.target.name == name => {
+                artifact.executable.map(PathBuf::from)
+            }
+            _ => None,
+        })
+}
+
 /// Runs the program of the case on standard input, shown as the path in the
 /// first argument and built in the profile the second names, and exits with
 /// its exit code. Without both arguments it exits with a usage error.
@@ -60,6 +167,9 @@ pub fn main() -> ! {
     else {
         fail("usage: jit-runner <path> <debug|release>, with the program on standard input")
     };
+    if let Some(problem) = runtime_problem(profile, mora_rt::DEBUG) {
+        fail(&problem)
+    }
     let mut text = String::new();
     let built = match std::io::stdin().read_to_string(&mut text) {
         Ok(_) => build_quietly(&path, &text, profile),
@@ -72,6 +182,23 @@ pub fn main() -> ! {
         Err(BuildError::Program(checked)) => compile_error(&checked),
         Err(BuildError::Internal(reason)) => fail(&reason),
     }
+}
+
+/// Why a runner that links the debug runtime when `debug_runtime` holds,
+/// the release runtime otherwise, cannot run a program built in `profile`:
+/// each profile runs on its own runtime (§13.2), so a mismatch means the
+/// caller started the wrong runner.
+fn runtime_problem(profile: Profile, debug_runtime: bool) -> Option<String> {
+    let runtime = |debug: bool| if debug { "debug" } else { "release" };
+    let needed = profile == Profile::Debug;
+    (needed != debug_runtime).then(|| {
+        format!(
+            "the {} profile runs on the {} runtime, and this runner links the {} runtime",
+            profile_name(profile),
+            runtime(needed),
+            runtime(debug_runtime)
+        )
+    })
 }
 
 /// Reports the errors of the program and exits.
@@ -120,13 +247,51 @@ pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgr
 /// database, where the queries the analysis ran keep their results; only
 /// the size check, which is not a query, runs again.
 fn compile(analysis: Analysis, profile: Profile) -> Result<JitProgram, BuildError> {
-    mora_driver::jit(&analysis.db, analysis.project, profile).map_err(|error| match error {
+    mora_driver::jit(&analysis.db, analysis.project, profile)
+        .map_err(|error| from_driver(error, analysis.checked))
+}
+
+/// Analyzes `text` as `path` and builds it ahead of time in `profile` with
+/// `aot` into the folder `out_dir`, on a thread with the compiler's stack,
+/// and returns the executable's path. The errors are those of [`build`].
+pub(crate) fn build_executable(
+    path: &str,
+    text: &str,
+    profile: Profile,
+    aot: &Aot,
+    out_dir: &Path,
+) -> Result<PathBuf, BuildError> {
+    caught(|| {
+        FrontEnd::new().analyzed(path, text, |analysis| {
+            mora_driver::build(
+                &analysis.db,
+                analysis.project,
+                &aot.target,
+                profile,
+                &aot.toolchain,
+                out_dir,
+            )
+            .map_err(|error| from_driver(error, analysis.checked))
+        })
+    })
+}
+
+/// The driver's `error` in a build whose analysis found `checked`.
+fn from_driver(error: mora_driver::BuildError, checked: Checked) -> BuildError {
+    match error {
         mora_driver::BuildError::Program(diagnostics) => BuildError::Program(Checked {
             diagnostics,
-            ..analysis.checked
+            ..checked
         }),
         mora_driver::BuildError::Internal(error) => BuildError::Internal(error.to_string()),
-    })
+        mora_driver::BuildError::Write { path, source } => {
+            BuildError::Internal(format!("{}: {source}", path.display()))
+        }
+        mora_driver::BuildError::Link(error) => BuildError::Internal(error.to_string()),
+        mora_driver::BuildError::ProjectName(name) => {
+            BuildError::Internal(format!("not a project name: {name:?}"))
+        }
+    }
 }
 
 /// What `compile` gives, with a panic in it as an internal error: its
@@ -159,22 +324,47 @@ pub(crate) fn run_child(
     profile: Profile,
     timeout: Duration,
 ) -> Result<Output, String> {
-    let mut child = runner_command(runner, path, profile)
+    let ended = spawn(runner_command(runner, path, profile), text, timeout);
+    output_of(ended.code, &ended.stdout, &ended.stderr)
+}
+
+/// How a process ended: its exit code (`None` when a signal ended it) and
+/// what it wrote to standard output and error.
+pub(crate) struct Ended {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Runs `command` with `input` on its standard input and waits for it to
+/// end.
+///
+/// # Panics
+///
+/// When the process cannot be started or runs longer than `timeout`, which
+/// fails only the case.
+pub(crate) fn spawn(mut command: Command, input: &str, timeout: Duration) -> Ended {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|error| panic!("cannot start {}: {error}", runner.display()));
+        .unwrap_or_else(|error| {
+            panic!(
+                "cannot start {}: {error}",
+                Path::new(command.get_program()).display()
+            )
+        });
     let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     // The pipes are read and written on threads of their own, so a program
     // that fills one cannot stop the others.
-    let text = text.to_owned();
+    let input = input.to_owned();
     let writer = thread::spawn(move || {
         let mut stdin = stdin;
         // A program that exits without reading its input closes the pipe.
-        let _ = stdin.write_all(text.as_bytes());
+        let _ = stdin.write_all(input.as_bytes());
     });
     let stdout = thread::spawn(move || read_all(stdout));
     let stderr = thread::spawn(move || read_all(stderr));
@@ -192,19 +382,27 @@ pub(crate) fn run_child(
         thread::sleep(Duration::from_millis(5));
     };
     let _ = writer.join();
-    let stdout = stdout.join().unwrap();
-    let stderr = stderr.join().unwrap();
-    output_of(status.code(), &stdout, &stderr)
+    Ended {
+        code: status.code(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
 }
 
 /// The command that runs the case at `path` in a `runner` process, built in
-/// `profile`. `MORA_BACKTRACE` is cleared, so that the stderr a case
-/// expects does not depend on the environment the tests run in (§11.4).
+/// `profile`, as [`program_command`] starts it.
 fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
-    let mut command = Command::new(runner);
+    let mut command = program_command(runner);
+    command.args([path, profile_name(profile)]);
     command
-        .args([path, profile_name(profile)])
-        .env_remove(mora_rt::BACKTRACE_SETTING);
+}
+
+/// The command that starts `program`, the runner or an executable built
+/// ahead of time. `MORA_BACKTRACE` is cleared, so that the stderr a case
+/// expects does not depend on the environment the tests run in (§11.4).
+pub(crate) fn program_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_remove(mora_rt::BACKTRACE_SETTING);
     command
 }
 
@@ -229,24 +427,38 @@ fn read_all(mut pipe: impl Read) -> Vec<u8> {
 /// The rendered diagnostics, when the runner reported that the program has
 /// errors.
 pub(crate) fn output_of(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Output, String> {
-    let stdout = String::from_utf8_lossy(stdout).into_owned();
-    let stderr = String::from_utf8_lossy(stderr).into_owned();
-    let Some(exit) = code else {
-        panic!("the program was killed by a signal:\n{stderr}");
-    };
-    if exit == INTERNAL_ERROR_EXIT && stderr.contains(INTERNAL_ERROR_PREFIX) {
-        panic!("{stderr}");
+    let output = finished(Ended {
+        code,
+        stdout: stdout.to_owned(),
+        stderr: stderr.to_owned(),
+    });
+    if output.exit == INTERNAL_ERROR_EXIT && output.stderr.contains(INTERNAL_ERROR_PREFIX) {
+        panic!("{}", output.stderr);
     }
-    if exit == COMPILE_ERROR_EXIT
-        && let Some(shown) = stderr.strip_prefix(COMPILE_ERROR_PREFIX)
+    if output.exit == COMPILE_ERROR_EXIT
+        && let Some(shown) = output.stderr.strip_prefix(COMPILE_ERROR_PREFIX)
     {
         return Err(shown.to_owned());
     }
-    Ok(Output {
+    Ok(output)
+}
+
+/// What a process that `ended` did.
+///
+/// # Panics
+///
+/// When a signal ended it, which fails the case.
+pub(crate) fn finished(ended: Ended) -> Output {
+    let stdout = String::from_utf8_lossy(&ended.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&ended.stderr).into_owned();
+    let Some(exit) = ended.code else {
+        panic!("the program was killed by a signal:\n{stderr}");
+    };
+    Output {
         stdout,
         stderr,
         exit,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -255,6 +467,109 @@ mod tests {
     use crate::Compiler;
     use crate::compiler::PROFILES;
     use crate::harness::{HOOK_MARK, assert_gives_the_hook_back};
+
+    #[test]
+    fn a_build_that_fails_outside_the_program_is_internal() {
+        let internal = |error, expected: &str| {
+            let checked = FrontEnd::new().check("a.mr", "return 0;\n");
+            let built = from_driver(error, checked);
+            assert!(
+                matches!(&built, BuildError::Internal(reason) if reason == expected),
+                "not {expected:?}"
+            );
+        };
+        let write = mora_driver::BuildError::Write {
+            path: "out/app.o".into(),
+            source: std::io::Error::other("disk full"),
+        };
+        internal(write, "out/app.o: disk full");
+        let link =
+            mora_driver::BuildError::Link(mora_link::LinkError::FileMissing("out/app.o".into()));
+        internal(link, "the linker input out/app.o is not a file");
+        let name = mora_driver::BuildError::ProjectName("../x".to_owned());
+        internal(name, "not a project name: \"../x\"");
+    }
+
+    #[test]
+    fn a_runner_runs_only_the_profile_of_its_runtime() {
+        assert_eq!(runtime_problem(Profile::Debug, true), None);
+        assert_eq!(runtime_problem(Profile::Release, false), None);
+        assert_eq!(
+            runtime_problem(Profile::Debug, false).as_deref(),
+            Some(
+                "the debug profile runs on the debug runtime, and this runner links the release runtime"
+            )
+        );
+        assert_eq!(
+            runtime_problem(Profile::Release, true).as_deref(),
+            Some(
+                "the release profile runs on the release runtime, and this runner links the debug runtime"
+            )
+        );
+    }
+
+    #[test]
+    fn each_profile_has_its_runner() {
+        let runners = Runners {
+            release: "r".into(),
+            debug: "d".into(),
+        };
+        assert_eq!(runners.of(Profile::Debug), Path::new("d"));
+        assert_eq!(runners.of(Profile::Release), Path::new("r"));
+    }
+
+    #[test]
+    fn the_debug_runner_is_built_in_the_profile_of_the_release_one() {
+        let args = |path: &'static str| profile_args(Path::new(path));
+        assert!(args("target/debug/jit-runner").is_empty());
+        assert!(args("jit-runner").is_empty());
+        assert_eq!(args("target/release/jit-runner"), ["--profile", "release"]);
+        assert_eq!(
+            args("target/x86_64-unknown-linux-gnu/fast/jit-runner"),
+            ["--profile", "fast"]
+        );
+        let command =
+            debug_runner_command(Path::new("target/release/jit-runner"), Path::new("target"));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "build",
+                "--locked",
+                "-p",
+                "mora-testkit",
+                "--bin",
+                DEBUG_RUNNER,
+                "--features",
+                "debug-runtime",
+                "--message-format",
+                "json-render-diagnostics",
+                "--target-dir",
+                "target",
+                "--profile",
+                "release"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_debug_runner_is_found_among_cargo_s_messages() {
+        let artifact = |name: &str, executable: &str| {
+            format!(
+                r#"{{"reason":"compiler-artifact","package_id":"path+file:///w#mora-testkit@0.0.0","manifest_path":"/w/Cargo.toml","target":{{"kind":["bin"],"crate_types":["bin"],"name":"{name}","src_path":"/w/src/main.rs","edition":"2024","doc":true,"doctest":false,"test":false}},"profile":{{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false}},"features":[],"filenames":["{executable}"],"executable":"{executable}","fresh":true}}"#
+            )
+        };
+        let stdout = format!(
+            "{}\n{}\n{{\"reason\":\"build-finished\",\"success\":true}}\n",
+            artifact("jit-runner", "/t/jit-runner"),
+            artifact(DEBUG_RUNNER, "/t/jit-runner-debug"),
+        );
+        assert_eq!(
+            built_executable(stdout.as_bytes(), DEBUG_RUNNER),
+            Some(PathBuf::from("/t/jit-runner-debug"))
+        );
+        assert_eq!(built_executable(stdout.as_bytes(), "other"), None);
+    }
 
     #[test]
     fn the_runner_runs_without_the_developers_backtrace_setting() {
