@@ -302,7 +302,7 @@ fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
     }
     for (arch, target) in MINGW_TARGETS {
         let dir = out.join("sysroot").join(target);
-        let lib = root.join(format!("{arch}-w64-mingw32/lib"));
+        let lib = root.join(format!("{arch}-w64-mingw32")).join("lib");
         copy_files(&lib, &dir, |name| {
             !MINGW_EXCLUDED.contains(&name) && !name.ends_with(".la")
         })?;
