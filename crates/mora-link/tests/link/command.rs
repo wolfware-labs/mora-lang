@@ -117,7 +117,7 @@ fn the_linker_program_has_the_host_suffix() {
     let linux = builtin("x86_64-linux");
     let windows = builtin("x86_64-windows");
     let lib = fake::toolchain(&dir, &[&linux, &windows]);
-    let bin = lib.join("ld/bin");
+    let bin = lib.join("ld").join("bin");
     let unix_host = Host::default();
     let windows_host = Host {
         sdk: None,
@@ -248,7 +248,8 @@ fn a_relative_toolchain_becomes_absolute() {
     .unwrap_err();
     let toolchain = std::env::current_dir().unwrap().join(relative);
     let expected = toolchain
-        .join("rt/x86_64-linux")
+        .join("rt")
+        .join("x86_64-linux")
         .join(mora_target::LIBS_FILE);
     assert!(
         matches!(&err, LinkError::ToolchainFileMissing { lib, path } if *lib == toolchain && *path == expected),
@@ -382,7 +383,10 @@ fn a_missing_libs_file_is_a_missing_toolchain_file() {
         &Host::default(),
     )
     .unwrap_err();
-    let expected = lib.join("rt/x86_64-linux").join(mora_target::LIBS_FILE);
+    let expected = lib
+        .join("rt")
+        .join("x86_64-linux")
+        .join(mora_target::LIBS_FILE);
     assert!(
         matches!(&err, LinkError::ToolchainFileMissing { lib: at, path } if *at == lib && *path == expected),
         "{err:?}"
@@ -563,7 +567,10 @@ fn a_libs_file_that_cannot_be_read_is_an_io_error() {
     let target = builtin("x86_64-linux");
     let lib = dir.join("lib");
     // A folder where the file should be: it exists, but is no file.
-    let libs = lib.join("rt/x86_64-linux").join(mora_target::LIBS_FILE);
+    let libs = lib
+        .join("rt")
+        .join("x86_64-linux")
+        .join(mora_target::LIBS_FILE);
     std::fs::create_dir_all(&libs).unwrap();
     let (_, objects, output) = project(&dir, &target);
     let err = line(

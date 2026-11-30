@@ -60,7 +60,10 @@ fn a_toolchain_without_its_linker_is_reported() {
             panic!("{name}: {err:?}");
         };
         assert_eq!(tool, program);
-        assert_eq!(*path, lib.join("ld/bin").join(format!("{program}{EXE}")));
+        assert_eq!(
+            *path,
+            lib.join("ld").join("bin").join(format!("{program}{EXE}"))
+        );
         let message = err.to_string();
         assert!(
             message.contains(&lib.display().to_string()) && message.contains("reinstall"),
@@ -110,12 +113,15 @@ fn a_missing_input_is_reported_before_the_linker_runs() {
     );
     fake::touch(&objects[0]);
     // A start file, a recorded system library, the runtime library and the
-    // file that records those libraries come from the toolchain.
+    // file that records those libraries come from the toolchain. Each path
+    // is joined a component at a time, as Windows prints `\` between them.
+    let sysroot = lib.join("sysroot").join("x86_64-linux");
+    let rt = lib.join("rt").join("x86_64-linux");
     for missing in [
-        lib.join("sysroot/x86_64-linux/rcrt1.o"),
-        lib.join("sysroot/x86_64-linux/libc.a"),
-        lib.join("rt/x86_64-linux/libmora_rt.a"),
-        lib.join("rt/x86_64-linux").join(LIBS_FILE),
+        sysroot.join("rcrt1.o"),
+        sysroot.join("libc.a"),
+        rt.join("libmora_rt.a"),
+        rt.join(LIBS_FILE),
     ] {
         let saved = fs::read(&missing).unwrap();
         fs::remove_file(&missing).unwrap();
@@ -132,7 +138,8 @@ fn no_toolchain_at_all_asks_for_a_reinstall() {
     let lib = dir.join("missing");
     let (objects, output) = project(&dir, &target);
     let err = link(&Toolchain::at(&lib), &job(&target, &objects, &output)).unwrap_err();
-    assert_toolchain_lacks(&err, &lib, &lib.join("rt/x86_64-linux").join(LIBS_FILE));
+    let libs = lib.join("rt").join("x86_64-linux").join(LIBS_FILE);
+    assert_toolchain_lacks(&err, &lib, &libs);
 }
 
 /// A macOS link whose `xcrun` is `xcrun`.
