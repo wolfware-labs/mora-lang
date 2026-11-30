@@ -311,6 +311,48 @@ fn unreachable_code_reports_nothing() {
     assert_eq!(reported("F() {\n    return;\n    break;\n}\n"), ["MR0183"]);
 }
 
+/// The codes `text` reports in an app whose standard library is `std`,
+/// built by hand.
+fn reported_with_std(std: &str, text: &str) -> Vec<String> {
+    let db = TestDb::new();
+    let std = db.std_project(&[("src/Lib.mr", std)]);
+    let dependency = mora_span::Dependency {
+        name: mora_hir::STD.into(),
+        project: std,
+    };
+    let project = db.project(
+        "users-api",
+        mora_span::ProjectKind::App,
+        &[("src/Program.mr", text)],
+        vec![dependency],
+    );
+    codes(crate::diagnostics(&db, project))
+}
+
+#[test]
+fn a_call_of_a_no_return_function_ends_the_path() {
+    let std = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\n\
+               public extern Stop(): ();\npublic Go() {}\n\
+               @NoReturn public Mixed(n: int): int => n;\npublic Mixed(s: string): int => 0;\n";
+    for (text, expected) in [
+        ("F(): int {\n    Stop();\n}\n", vec![]),
+        ("F(): int {\n    Std.Stop();\n}\n", vec![]),
+        ("F(): int {\n    Mixed(1);\n}\n", vec![]),
+        ("F(): int {\n    Go();\n}\n", vec!["MR0184"]),
+        ("F(): int {\n    Mixed(\"a\");\n}\n", vec!["MR0184"]),
+        (
+            "F() {\n    Stop();\n    let a: int;\n    let b = a;\n}\n",
+            vec![],
+        ),
+        (
+            "F() {\n    Go();\n    let a: int;\n    let b = a;\n}\n",
+            vec!["MR0181"],
+        ),
+    ] {
+        assert_eq!(reported_with_std(std, text), expected, "{text}");
+    }
+}
+
 #[test]
 fn every_kind_of_expression_is_walked_for_reads() {
     let text = "let x: int;\nlet a = (x, [x], $\"{x,x}\", x.Y, x[x], -x, x + x, x ?? x, \

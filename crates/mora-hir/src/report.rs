@@ -21,7 +21,7 @@ use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_
 use crate::suggest::closest;
 use crate::ty::Signature;
 use crate::type_ref::{SignatureRefKind, TypeRef, type_keywords};
-use modifiers::modifier_diagnostics;
+use modifiers::{modifier_diagnostics, std_only};
 
 pub(crate) use modifiers::remove_keyword;
 
@@ -30,7 +30,9 @@ pub(crate) use modifiers::remove_keyword;
 /// `MR0123`), the member names of its types (`MR0146`), the modifiers
 /// written twice, that conflict or that do not apply (`MR0111`, `MR0112`,
 /// `MR0113`), its constants without a value (`MR0114`), the members its
-/// declarations cannot have (`MR0115`), the locals of its bodies
+/// declarations cannot have (`MR0115`), outside the standard library its
+/// `extern` functions (`MR0452`) and `@NoReturn` attributes (`MR0255`),
+/// the locals of its bodies
 /// (`MR0180`), the types in its bodies (`MR0010`, `MR0203`, `MR0204`) and
 /// its entry point (`MR0124`, `MR0125`). Lexical and syntax errors come
 /// from [`crate::parse`].
@@ -46,6 +48,9 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         signatures(db, project, file, &mut out);
         member_names(db, file, &mut out);
         out.extend(modifier_diagnostics(db, file).iter().cloned());
+        if !project.is_std(db) {
+            out.extend(std_only(db, file).iter().cloned());
+        }
         out.extend(body_diagnostics(db, project, file).iter().cloned());
     }
     entry_point(db, project, map, &mut out);

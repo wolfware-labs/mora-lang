@@ -38,6 +38,20 @@ struct Candidate<'a> {
     /// parameter, or an `async` one, which takes every argument by `move`
     /// and gives a future (§10.3, §12).
     unchecked: bool,
+    /// Whether a call of it never returns (`@NoReturn`, §11.4).
+    no_return: bool,
+}
+
+impl Candidate<'_> {
+    /// The type of a call that calls it: its return type, or the never
+    /// type when it never returns (§11.4).
+    fn call_type(&self) -> Ty {
+        if self.no_return {
+            Ty::Never
+        } else {
+            Ty::clone(&self.ret)
+        }
+    }
 }
 
 /// A parameter of a [`Candidate`].
@@ -596,6 +610,7 @@ impl<'a> Check<'a> {
                 .collect(),
             ret: Cow::Borrowed(&function.ret),
             unchecked: function.is_generic || function.is_async || function.has_params(),
+            no_return: function.no_return,
         })
     }
 
@@ -634,6 +649,7 @@ impl<'a> Check<'a> {
                 .collect(),
             ret: Cow::Owned(ret),
             unchecked: generic || function.is_async || function.has_params,
+            no_return: false,
         })
     }
 
@@ -670,7 +686,7 @@ impl<'a> Check<'a> {
                     },
                     Unbound::AlreadyGiven(arg) => already_given(args, arg),
                 });
-                return Some(Ty::clone(&candidate.ret));
+                return Some(candidate.call_type());
             }
         };
         for ((arg, argument), &param) in args.iter().zip(arguments).zip(&params) {
@@ -693,7 +709,7 @@ impl<'a> Check<'a> {
             self.argument(arg.expr, argument, parameter);
         }
         self.record_call(expr, candidate.origin, params);
-        Some(Ty::clone(&candidate.ret))
+        Some(candidate.call_type())
     }
 
     /// A call of overloads: the best applicable one is called (§6.9).
@@ -805,7 +821,7 @@ impl<'a> Check<'a> {
             self.argument(arg.expr, argument, &candidate.params[param]);
         }
         self.record_call(expr, candidate.origin, params.to_vec());
-        Some(Ty::clone(&candidate.ret))
+        Some(candidate.call_type())
     }
 
     /// Records that the call `expr` calls `callee`, each argument going to

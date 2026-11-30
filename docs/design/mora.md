@@ -946,6 +946,7 @@ Attributes are compile-time only (D-10). An attribute is `@` and a name, with ar
 | `@RequiresCapability("net.listen")` | function | Declares that calling it uses the capability (§6.14, §18.6) |
 | `@Blocking` | function | Declares that calling it blocks the executor thread (§6.14) |
 | `@Cheap` | function, getter, index `get` accessor; `Std` only | Asserts amortized constant time, such as a hash lookup. The getter check (§6.9) counts a call to it as not looping, whatever it calls; whether it allocates, mutates or fails is still inferred. Using it outside `Std` is error `MR0254` |
+| `@NoReturn` | function; `Std` only | A call of the function has the never type (§11.4) and the code after it is unreachable. Using it outside `Std` is error `MR0255` |
 | `@SoleWriter("X")` | method | Makes the method the only code that assigns field `X` of its type, apart from the field's initializer, constructors and memberwise creation. Any other assignment, or passing `X` by `ref`, is error `MR0253`, with a fix that calls the method instead. Macros such as `@Observable` put it on the methods they generate (§9.9) |
 
 ### 6.12 Newtypes
@@ -1813,7 +1814,7 @@ A panic prints `panic at src/Store.mr:42:17: <message>` to stderr and, in debug 
 
 The runtime formats a panic's text as it writes it, into a fixed buffer on the stack that goes to stderr each time it fills. A panic therefore uses no heap, works when memory has run out, and prints its whole message, however long it is. An out-of-memory panic prints no backtrace, since symbolizing one needs the heap. For any other panic the backtrace is best effort: when the heap is exhausted, printing it may end the process by an abort, after the panic's text is out. A stack overflow is a panic too, which its own handler reports (§13.10).
 
-`panic`, `Unreachable` and `Todo` are expressions of the never type, which converts to any type, so `let x = cond ? 1 : panic("no");` compiles. The never type cannot be named in source.
+`panic`, `Unreachable` and `Todo` are declared with `@NoReturn` (§6.11); a call of them is an expression of the never type, which converts to any type, so `let x = cond ? 1 : panic("no");` compiles. The never type cannot be named in source.
 
 Whether a panic in one task of a server should end only that task is OQ-1.
 
@@ -2052,6 +2053,8 @@ extern GetPid(): int;
 ```
 
 An `extern` function has `;` instead of a body and MUST carry `@Import` (`MR0451`). In the MVP, an `extern` function's parameter and return types MUST be plain types, `nint`, or `ReadOnlySpan<byte>` / `Span<byte>` (passed as pointer plus `nint` length) (`MR0450`). The import is resolved at link time against the named library. Calling an imported function is the only way a Mora program can break the guarantees of §10.14, and post-MVP packages that use `@Import` require the `ffi` capability (§18.6). `@Export` makes a Mora function callable from C under a fixed name.
+
+Until M5.19, foreign functions, brings them to every project, only `Std` declares `extern` functions; an `extern` function in any other project is error `MR0452`.
 
 ### 13.10 Stacks
 

@@ -47,7 +47,8 @@ impl salsa::Database for Database {}
 impl mora_span::Db for Database {}
 
 /// One file of the generated project: structs, a class and free functions
-/// whose bodies use locals, control flow, calls and interpolation. `edit`
+/// whose bodies use locals, control flow, calls, a branch that ends in a
+/// call that never returns, and interpolation. `edit`
 /// changes one function body without changing any declaration.
 fn file_text(folder: usize, file: usize, edit: u32) -> String {
     let mut text = String::new();
@@ -101,6 +102,9 @@ fn file_text(folder: usize, file: usize, edit: u32) -> String {
         writeln!(
             text,
             "public Helper{n}_{f}(a: int, b: string, flag: bool): int {{\n\
+             \x20   if (a < 0) {{\n\
+             \x20       Todo();\n\
+             \x20   }}\n\
              \x20   var sum = 0;\n\
              \x20   for (var i = 0; i < a; i++) {{\n\
              \x20       if (flag && i % 2 == 0) {{\n\

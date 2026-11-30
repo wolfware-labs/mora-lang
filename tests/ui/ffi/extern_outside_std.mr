@@ -1,0 +1,5 @@
+// Only the standard library declares `extern` functions until M5.19.
+@Import(Lib = "c", Name = "getpid")
+extern GetPid(): int; //~ ERROR MR0452
+
+return 0;

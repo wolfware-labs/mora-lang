@@ -262,6 +262,9 @@ pub struct FnSignature {
     /// method and `move` for a `move` one (§10.3). `None` for a function
     /// that takes no receiver: one at namespace level, or a `static` one.
     pub receiver: Option<ParamMode>,
+    /// Whether the function is marked `@NoReturn`, so that a call of it has
+    /// the never type and the code after it is not reached (§6.11, §11.4).
+    pub no_return: bool,
 }
 
 impl FnSignature {

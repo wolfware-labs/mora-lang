@@ -1,0 +1,7 @@
+// `@NoReturn` belongs to the standard library.
+@NoReturn //~ ERROR MR0255
+Stop(code: int): int {
+    return code;
+}
+
+return Stop(0);

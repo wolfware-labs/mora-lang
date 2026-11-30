@@ -244,6 +244,7 @@ fn item_signature(
                 let data = tree.item(item);
                 (data.parent.is_some() && !data.is_static).then_some(*receiver)
             },
+            no_return: tree.item(item).no_return,
         }),
         SignatureRefKind::Struct(fields) => {
             let owner = lower.member;

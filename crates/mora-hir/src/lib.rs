@@ -60,8 +60,8 @@ pub use inference::{
     is_entry_return, is_known, literal_constant, real_text, same, ty_name,
 };
 pub use items::{
-    Item, ItemIdx, ItemKind, ItemSource, ItemSourceMap, ItemTree, Using, UsingSource, ValueKind,
-    ValueMember, ValueSource, Visibility, item_source_map, item_tree, parse,
+    Import, Item, ItemIdx, ItemKind, ItemSource, ItemSourceMap, ItemTree, Using, UsingSource,
+    ValueKind, ValueMember, ValueSource, Visibility, item_source_map, item_tree, parse,
 };
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};

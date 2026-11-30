@@ -3,14 +3,15 @@
 //! [`modifier_diagnostics`] reports a modifier written twice (`MR0111`),
 //! one that conflicts with an earlier one (`MR0112`; §4.5, §10.3), one that
 //! does not apply (`MR0113`), a constant without a value (`MR0114`) and a
-//! member its declaration cannot have (`MR0115`).
+//! member its declaration cannot have (`MR0115`); [`std_only`] reports
+//! what only the standard library declares (`MR0452`, `MR0255`).
 
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{Db, FileId, SourceFile, Span, TextRange, to_text_size};
 use mora_syntax::ast::{self, AstNode};
 use mora_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxNodeChildren};
 
-use crate::items::parse;
+use crate::items::{NO_RETURN, attribute_name, parse};
 
 /// `MR0111`, `MR0112` and `MR0113`: a modifier written again in the
 /// modifiers of one declaration, parameter or lambda, one that conflicts
@@ -82,6 +83,68 @@ pub(super) fn modifier_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnos
         .into_iter()
         .map(|(_, diagnostic)| diagnostic)
         .collect()
+}
+
+/// `MR0452` and `MR0255`: what only the standard library declares. Until
+/// M5.19 brings foreign functions to every project, an `extern` function,
+/// at namespace level, in a type or local, is `MR0452` at its name (§13.9),
+/// and `@NoReturn`, which makes a call of a function the never type, is
+/// `MR0255` wherever it is written (§6.11), with a fix that removes it.
+/// The caller leaves both out for the standard library itself.
+#[salsa::tracked(returns(ref))]
+pub(super) fn std_only(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
+    let id = file.id(db);
+    let text = file.text(db);
+    let mut found = Vec::new();
+    for node in parse(db, file).syntax().descendants() {
+        if let Some(function) = ast::FunctionDecl::cast(node)
+            && function.modifiers().any(|modifier| {
+                modifier.kind().map(|token| token.kind()) == Some(SyntaxKind::ExternKw)
+            })
+            && let Some(name) = function.name().and_then(|name| name.ident_token())
+        {
+            found.push(
+                Diagnostic::error(
+                    codes::MR0452,
+                    format!(
+                        "`{}` is an `extern` function, which only the standard library declares until M5.19",
+                        name.text()
+                    ),
+                    Label::new(Span::new(id, name.text_range()), "declared `extern` here"),
+                )
+                .with_note(
+                    "foreign functions (§13.9) come to every project with M5.19; until then, \
+                     a program reaches the system through the standard library",
+                ),
+            );
+        }
+        if let Some(attribute) = ast::Attribute::cast(node)
+            && attribute_name(attribute).as_deref() == Some(NO_RETURN)
+            && let Some(range) = written_range(attribute.syntax())
+        {
+            found.push(
+                Diagnostic::error(
+                    codes::MR0255,
+                    "`@NoReturn` is only for the standard library",
+                    Label::new(Span::new(id, range), "written here"),
+                )
+                .with_note(
+                    "a function that never returns ends in `panic`, `Unreachable` or `Todo`, \
+                     whose calls end the path already",
+                )
+                .with_fix(remove_keyword(id, text, range, "remove `@NoReturn`")),
+            );
+        }
+    }
+    found
+}
+
+/// Where `node` is written, from its first token to its last, trivia aside.
+fn written_range(node: &SyntaxNode) -> Option<TextRange> {
+    let mut tokens = node.tokens().filter(|token| !token.kind().is_trivia());
+    let start = tokens.next()?.text_range();
+    let end = tokens.last().map_or(start, |token| token.text_range());
+    Some(start.cover(end))
 }
 
 /// A node on the way down the walk of [`modifier_diagnostics`].
@@ -1698,5 +1761,53 @@ mod tests {
         assert!(member_rule_may_apply(K::StructDecl, K::MacroDecl));
         assert!(!member_rule_may_apply(K::StructDecl, K::FieldDecl));
         assert!(!member_rule_may_apply(K::ClassDecl, K::FunctionDecl));
+    }
+
+    #[test]
+    fn only_the_standard_library_declares_extern_and_no_return() {
+        let text = "@Import(Lib = \"c\", Name = \"getpid\")\nextern GetPid(): int;\n\
+                    struct S {\n    @NoReturn public extern M(): int;\n    @NoReturn X: int;\n}\n\
+                    F() {\n    extern L(): int;\n    @NoReturn let x = 1;\n}\n\
+                    @NoReturn @NoReturn G() {}\n@NoReturn(1) struct T {}\n\
+                    @Std.NoReturn H() {}\n@Cheap K() {}\n";
+        let found = diagnostics_of(text);
+        let shown: Vec<_> = found
+            .iter()
+            .map(|d| (d.code.to_string(), &text[d.primary.span.range]))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("MR0452".into(), "GetPid"),
+                ("MR0452".into(), "M"),
+                ("MR0255".into(), "@NoReturn"),
+                ("MR0255".into(), "@NoReturn"),
+                ("MR0452".into(), "L"),
+                ("MR0255".into(), "@NoReturn"),
+                ("MR0255".into(), "@NoReturn"),
+                ("MR0255".into(), "@NoReturn"),
+                ("MR0255".into(), "@NoReturn(1)"),
+            ]
+        );
+        assert_eq!(
+            messages(&found[1..3]),
+            [
+                "`M` is an `extern` function, which only the standard library declares until M5.19",
+                "`@NoReturn` is only for the standard library",
+            ]
+        );
+        let fixed = crate::test_support::apply_fixes(text, diagnostics_of);
+        assert!(!fixed.text.contains("@NoReturn"), "{}", fixed.text);
+        assert_eq!(fixed.edits, 6);
+        // The standard library may write both.
+        let db = crate::test_db::TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", text)]);
+        assert_eq!(
+            codes(crate::diagnostics(&db, std))
+                .iter()
+                .filter(|code| *code == "MR0452" || *code == "MR0255")
+                .count(),
+            0
+        );
     }
 }

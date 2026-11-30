@@ -1,0 +1,12 @@
+error[MR0255]: `@NoReturn` is only for the standard library
+ --> tests/ui/attributes/no_return_outside_std.mr:2:1
+  |
+2 | @NoReturn //~ ERROR MR0255
+  | ^^^^^^^^^ written here
+  |
+  = note: a function that never returns ends in `panic`, `Unreachable` or `Todo`, whose calls end the path already
+help: remove `@NoReturn`
+  |
+2 - @NoReturn //~ ERROR MR0255
+2 + //~ ERROR MR0255
+  |

@@ -120,6 +120,23 @@ pub struct Item {
     pub is_positional: bool,
     /// Whether it declares a constructor, `T(...) { ... }` (§6.9).
     pub has_constructor: bool,
+    /// Whether the declaration has the `extern` modifier (§13.9).
+    pub is_extern: bool,
+    /// What its `@Import(Lib = "...", Name = "...")` attribute names
+    /// (§13.9), when it has one with both arguments as plain strings.
+    pub import: Option<Import>,
+    /// Whether it carries `@NoReturn`: a call of it has the never type
+    /// (§6.11, §11.4).
+    pub no_return: bool,
+}
+
+/// The function of a library that an `extern` function imports (§13.9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    /// The library, `Lib`.
+    pub lib: String,
+    /// The symbol in the library, `Name`.
+    pub name: String,
 }
 
 impl Item {
@@ -370,6 +387,7 @@ impl Lowered {
         let mut decl = decl(node, parent.is_some())?;
         let name = decl.name?.ident_token()?;
         let written = Written::of(decl.modifiers.iter().copied());
+        let attributes = Attributes::of(node);
         let (values, value_sources) = std::mem::take(&mut decl.values).into_iter().unzip();
         let has_constructor = decl
             .members
@@ -385,6 +403,9 @@ impl Lowered {
             values,
             is_positional: decl.is_positional,
             has_constructor,
+            is_extern: written.is_extern,
+            import: attributes.import,
+            no_return: attributes.no_return,
         });
         self.map.items.push(ItemSource {
             name: name.text_range(),
@@ -566,6 +587,8 @@ pub(crate) struct Written<'a> {
     pub(crate) is_const: bool,
     /// Whether `async` is among them.
     pub(crate) is_async: bool,
+    /// Whether `extern` is among them.
+    pub(crate) is_extern: bool,
     /// Whether `mut` is among them and none of them has a write scope, so
     /// any code that sees the declaration may write it (§6.9). A `mut`
     /// written twice is `MR0111`; until it is fixed, a write scope on any
@@ -590,6 +613,7 @@ impl<'a> Written<'a> {
                 SyntaxKind::StaticKw => written.is_static = true,
                 SyntaxKind::ConstKw => written.is_const = true,
                 SyntaxKind::AsyncKw => written.is_async = true,
+                SyntaxKind::ExternKw => written.is_extern = true,
                 kind => {
                     if written.visibility.is_none() {
                         written.visibility = visibility(kind).map(|v| (v, token));
@@ -605,6 +629,72 @@ impl<'a> Written<'a> {
         self.visibility
             .map_or(Visibility::Folder, |(visibility, _)| visibility)
     }
+}
+
+/// The built-in attributes the item tree reads on a declaration (§6.11).
+/// Attributes are not resolved before macros run (M4), so only the bare
+/// names `Import` and `NoReturn` count; any other attribute is left alone.
+#[derive(Default)]
+struct Attributes {
+    /// `@Import(Lib = "...", Name = "...")`, with both arguments named and
+    /// each a plain string literal, in either order.
+    import: Option<Import>,
+    /// `@NoReturn`, written once or more.
+    no_return: bool,
+}
+
+impl Attributes {
+    fn of(node: &SyntaxNode) -> Self {
+        let mut found = Self::default();
+        for attribute in node.children().filter_map(ast::Attribute::cast) {
+            match attribute_name(attribute).as_deref() {
+                Some(NO_RETURN) => found.no_return = true,
+                Some("Import") => found.import = found.import.or_else(|| import(attribute)),
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
+/// The name of the attribute that makes a call of a function the never
+/// type (§6.11).
+pub(crate) const NO_RETURN: &str = "NoReturn";
+
+/// The name of `attribute` when its path is one segment, in NFC.
+pub(crate) fn attribute_name(attribute: ast::Attribute) -> Option<String> {
+    let mut segments = attribute.path()?.path_segments();
+    let name = segments.next()?.name_ref()?.ident_token()?;
+    segments.next().is_none().then(|| token_name(name))
+}
+
+/// The library and the name an `@Import` attribute gives, when both are
+/// named arguments that are plain string literals.
+fn import(attribute: ast::Attribute) -> Option<Import> {
+    let (mut lib, mut name) = (None, None);
+    for arg in attribute.attribute_arg_list()?.attribute_args() {
+        let key = arg.name_ref()?.ident_token()?;
+        let ast::Expr::LiteralExpr(literal) = arg.expr()? else {
+            return None;
+        };
+        let token = literal.value()?;
+        if token.kind() != SyntaxKind::String {
+            return None;
+        }
+        let (value, utf8) = mora_syntax::lexer::literal::string_value(token.text())?;
+        if utf8 {
+            return None;
+        }
+        match key.text() {
+            "Lib" => lib = Some(value),
+            "Name" => name = Some(value),
+            _ => return None,
+        }
+    }
+    Some(Import {
+        lib: lib?,
+        name: name?,
+    })
 }
 
 /// The start of the first child of a declaration that is not an attribute
@@ -740,6 +830,55 @@ mod tests {
                 ("Area", ItemKind::Function),
                 ("Log", ItemKind::Macro),
                 ("Square", ItemKind::Class),
+            ]
+        );
+    }
+
+    #[test]
+    fn item_trees_keep_extern_imports_and_no_return() {
+        let db = TestDb::new();
+        let text = "@Import(Lib = \"mora_rt\", Name = \"x\") internal extern F(): int;\n\
+                    @Import(Name = \"y\", Lib = \"c\")\nextern G(): ();\n\
+                    @NoReturn @Import(Lib = \"mora_rt\", Name = \"z\") public extern Stop(): ();\n\
+                    @Unknown(Lib = \"c\", Name = \"w\") H() {}\n\
+                    @Import(Lib = \"c\") extern NoName(): ();\n\
+                    @Import(\"c\", \"v\") extern Positional(): ();\n\
+                    @Import(Lib = `c`, Name = \"u\") extern Raw(): ();\n\
+                    @NoReturn @NoReturn Twice() {}\n\
+                    @Std.NoReturn Qualified() {}\n\
+                    @Import(Lib = \"c\"u8, Name = \"t\") extern Bytes(): ();\n\
+                    @Import(Lib = \"c\", Name = \"s\", Other = \"o\") extern Extra(): ();\n\
+                    @Import(Lib = c, Name = \"e\") extern NotLiteral(): ();\n\
+                    @Import(Lib = \"c\", Name = \"a\") @Import(Lib = \"d\", Name = \"b\")\n\
+                    extern TwoImports(): ();\n";
+        let file = db.file("src/A.mr", text);
+        let tree = item_tree(&db, file);
+        let summary: Vec<_> = tree
+            .items()
+            .map(|(_, item)| {
+                let import = item
+                    .import
+                    .as_ref()
+                    .map(|import| (import.lib.as_str(), import.name.as_str()));
+                (item.name.as_str(), item.is_extern, import, item.no_return)
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("F", true, Some(("mora_rt", "x")), false),
+                ("G", true, Some(("c", "y")), false),
+                ("Stop", true, Some(("mora_rt", "z")), true),
+                ("H", false, None, false),
+                ("NoName", true, None, false),
+                ("Positional", true, None, false),
+                ("Raw", true, None, false),
+                ("Twice", false, None, true),
+                ("Qualified", false, None, false),
+                ("Bytes", true, None, false),
+                ("Extra", true, None, false),
+                ("NotLiteral", true, None, false),
+                ("TwoImports", true, Some(("c", "a")), false),
             ]
         );
     }

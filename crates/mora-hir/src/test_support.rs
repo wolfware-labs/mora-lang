@@ -72,6 +72,24 @@ impl TestDb {
         files: &[(&str, &str)],
         dependencies: Vec<Dependency>,
     ) -> Project {
+        self.new_project(name, kind, files, dependencies, false)
+    }
+
+    /// A standard library of the files `files`, as path and text: the
+    /// project `std`, root namespace `Std`, that a test builds by hand in
+    /// place of the embedded one.
+    pub fn std_project(&self, files: &[(&str, &str)]) -> Project {
+        self.new_project("std", ProjectKind::Lib, files, Vec::new(), true)
+    }
+
+    fn new_project(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        files: &[(&str, &str)],
+        dependencies: Vec<Dependency>,
+        is_std: bool,
+    ) -> Project {
         let Some(namespace) = pascal_case(name) else {
             panic!("not a project name: {name}");
         };
@@ -87,7 +105,7 @@ impl TestDb {
             kind,
             "src/Program.mr".into(),
             dependencies,
-            false,
+            is_std,
         )
     }
 }

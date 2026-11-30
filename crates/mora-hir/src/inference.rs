@@ -2930,6 +2930,51 @@ mod tests {
         assert_eq!(conversions(text), Vec::<String>::new());
     }
 
+    /// The codes `text` reports and the types of its locals, in an app whose
+    /// standard library is `std`, built by hand.
+    fn with_std(std: &str, text: &str) -> (Vec<String>, Vec<String>) {
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", std)]);
+        let dependency = mora_span::Dependency {
+            name: STD.into(),
+            project: std,
+        };
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            vec![dependency],
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        (
+            codes(diagnostics(&db, project)),
+            types_of_locals(&db, project, file, BodyOwner::TopLevel),
+        )
+    }
+
+    #[test]
+    fn a_call_of_a_no_return_function_has_the_never_type() {
+        let std = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\n\
+                   public extern Stop(): ();\npublic Go(): int => 1;\n\
+                   @NoReturn public Halt(n: int): int => n;\n\
+                   @NoReturn public Halt(s: string): int => 0;\n\
+                   @NoReturn public Mixed(n: int): int => n;\npublic Mixed(s: string): int => 0;\n";
+        let text = "let c = 1 < 2;\nlet x: int = c ? 1 : Std.Stop();\nlet y = Stop();\n\
+                    let z = Go();\nlet h = Halt(1);\nlet m = Mixed(1);\nlet n = Mixed(\"a\");\n";
+        let (reported, types) = with_std(std, text);
+        assert_eq!(reported, Vec::<String>::new());
+        assert_eq!(
+            types,
+            [
+                "c: bool", "x: int", "y: !", "z: int", "h: !", "m: !", "n: int"
+            ]
+        );
+        // A call with the wrong arguments says so, and still never returns.
+        let (reported, types) = with_std(std, "let c = 1 < 2;\nlet k: int = c ? 1 : Stop(2);\n");
+        assert_eq!(reported, ["MR0205"]);
+        assert_eq!(types, ["c: bool", "k: int"]);
+    }
+
     #[test]
     fn the_initializer_of_a_struct_field_has_the_field_type() {
         assert_eq!(

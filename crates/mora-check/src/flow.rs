@@ -6,11 +6,14 @@
 //! states join: a local is definitely assigned when it is on every path that
 //! reaches the point, and may be assigned when it is on one.
 
+use std::cell::OnceCell;
+
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_hir::{
-    Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, CaptureTarget, Expr,
-    ExprId, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Stmt, StmtId, Ty, UnaryOp,
-    arena_index, body_resolution, calls_diverging, is_literal_bool, item_tree, signature,
+    Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Callee, CaptureTarget,
+    Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Stmt, StmtId, Ty,
+    UnaryOp, arena_index, body_resolution, calls_diverging, infer, is_literal_bool, item_tree,
+    signature,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange};
 
@@ -164,7 +167,10 @@ pub(crate) fn check(
     let resolution = body_resolution(db, project, file, owner);
     let mut flow = Flow {
         db,
+        project,
         file,
+        owner,
+        inference: OnceCell::new(),
         body,
         map,
         resolution,
@@ -240,8 +246,14 @@ fn returns_value(ret: &Ty) -> bool {
 struct Flow<'a> {
     /// The database the names are read from.
     db: &'a dyn Db,
+    /// The project of the body.
+    project: Project,
     /// The file of the body, which the spans name.
     file: SourceFile,
+    /// What the body is the body of.
+    owner: BodyOwner,
+    /// The types of the body, inferred at the first call that needs them.
+    inference: OnceCell<&'a Inference>,
     /// The body.
     body: &'a Body,
     /// Where its parts are.
@@ -725,7 +737,7 @@ impl Flow<'_> {
             Expr::Call { callee, args } => {
                 self.expr(*callee);
                 self.args(args);
-                if self.diverges(*callee) {
+                if self.diverges(expr, *callee) {
                     self.state = self.unreachable();
                 }
             }
@@ -812,9 +824,20 @@ impl Flow<'_> {
         }
     }
 
-    /// Whether a call of `callee` never returns (D-138).
-    fn diverges(&self, callee: ExprId) -> bool {
-        calls_diverging(self.body, self.resolution, callee)
+    /// Whether the call `call` of `callee` never returns (D-138): it calls
+    /// a function marked `@NoReturn` (§11.4).
+    fn diverges(&self, call: ExprId, callee: ExprId) -> bool {
+        if calls_diverging(self.body, self.resolution, callee) {
+            return true;
+        }
+        let inference = self
+            .inference
+            .get_or_init(|| infer(self.db, self.project, self.file, self.owner));
+        inference
+            .callee(call)
+            .and_then(Callee::item)
+            .and_then(|item| signature(self.db, item).as_function())
+            .is_some_and(|function| function.no_return)
     }
 
     /// A read of `local` at `expr`: `MR0181` when it may not be assigned.

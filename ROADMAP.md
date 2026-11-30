@@ -1201,6 +1201,7 @@ Done when:
 | [M5.16](#m516-secrett) | `Secret<T>` | `std` | M5.11, M5.15, M3.18 |
 | [M5.17](#m517-report-and-context) | `Report` and `Context` | `std` | M5.2 |
 | [M5.18](#m518-standard-library-api-reference) | Standard library API reference | `docs` | M5.9, M5.12, M5.13, M5.14, M5.15, M5.16, M5.17 |
+| [M5.19](#m519-foreign-functions) | Foreign functions | `codegen` | M5.1, M2.9 |
 
 ### M5.1 Standard library internals
 
@@ -1440,6 +1441,18 @@ Done when:
 - The check fails when a member named in §15 is missing from `std/`.
 - `#Assert` and `Assert.Equal` on a `Secret<T>` print `Secret<string>(***)` in the failure message.
 - A `Report` chain that holds a `Secret<T>` prints `Secret<string>(***)`.
+
+### M5.19 Foreign functions
+
+Spec: [§13.9](docs/design/mora.md#139-foreign-functions). Crates: `mora-hir`, `mora-codegen`, `mora-link`. Blocked by: M5.1, M2.9.
+
+`extern` functions with `@Import` in any project, which lifts `MR0452`: `MR0450` for a parameter or return type that is not plain, `nint`, `ReadOnlySpan<byte>` or `Span<byte>`, `MR0451` for an `extern` function without `@Import`, calls through the C calling convention of the target, and linking the library each import names.
+
+Done when:
+
+- Run test in `dev` and in `release`, JIT and AOT on every Tier 1 runner: a program that declares `@Import(Lib = "c", Name = "abs") extern Abs(n: int): int;` prints `5` for `Abs(-5)`.
+- UI tests: an `extern` function with a struct parameter reports `MR0450`, one without `@Import` reports `MR0451`, and an `extern` function with `@Import` in a user project reports nothing.
+- An import of a symbol the named library does not have fails the build with an error that names the symbol and the library.
 
 ## M6: Async and HTTP
 
