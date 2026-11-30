@@ -374,6 +374,14 @@ fn a_name_or_triple_is_at_most_64_bytes() {
         "{message}"
     );
     assert!(!message.contains(&device), "{message}");
+    // A device name of exactly 64 bytes is within the limit, so it is
+    // reported as a device name.
+    let device = format!("con.{}", "a".repeat(60));
+    let message = Target::parse(&with_name_and_triple("x86_64-linux", &device)).unwrap_err();
+    assert!(
+        message.contains("`triple` must not be a device name Windows reserves"),
+        "{message}"
+    );
 }
 
 #[test]
