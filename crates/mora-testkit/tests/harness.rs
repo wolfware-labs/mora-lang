@@ -500,7 +500,8 @@ fn run_compares_the_aot_build_with_the_jit() {
 fn a_backtrace_after_the_panic_is_left_out() {
     // The debug runtime prints a backtrace after a panic's text (§11.4),
     // whose frames depend on the backend and the target.
-    let text = "// stderr: panic at a\n// exit: 101\neprint panic at a\nbacktrace\nexit 101\n";
+    let text =
+        "// stderr: panic at a: boom\n// exit: 101\neprint panic at a: boom\nbacktrace\nexit 101\n";
     let root = suite_dir("run-backtrace", "run", &[("a.mr", text)]);
     let report = run(&BOTH, &root);
     assert_eq!(
@@ -547,6 +548,39 @@ fn a_panic_in_a_debug_build_must_print_a_backtrace_with_frames() {
             "{problems}"
         );
     }
+}
+
+#[test]
+fn a_backtrace_line_the_program_prints_is_its_own_output() {
+    // Only after a panic's text that owes one, with the panic's exit code,
+    // does the runtime print a backtrace (§11.4): a `backtrace:` line
+    // anywhere else is the program's own, compared in full.
+    let own = "// stderr: note\n// stderr: backtrace:\n// stderr: more\n\
+               eprint note\neprint backtrace:\neprint more\n";
+    for (name, exit) in [("run-own-backtrace", 0), ("run-own-backtrace-101", 101)] {
+        let text = format!("// exit: {exit}\n{own}exit {exit}\n");
+        let root = suite_dir(name, "run", &[("a.mr", &text)]);
+        let report = run(&BOTH, &root);
+        assert_eq!(
+            (report.passed, report.failures.len()),
+            (1, 0),
+            "exit {exit}: {:?}",
+            report.failures
+        );
+    }
+    // Printed before a panic, it is kept, and the runtime's backtrace after
+    // the panic's text is still left out.
+    let text = format!(
+        "// exit: 101\n{own}// stderr: panic: boom\neprint panic: boom\nbacktrace\nexit 101\n"
+    );
+    let root = suite_dir("run-own-backtrace-then-panic", "run", &[("a.mr", &text)]);
+    let report = run(&BOTH, &root);
+    assert_eq!(
+        (report.passed, report.failures.len()),
+        (1, 0),
+        "{:?}",
+        report.failures
+    );
 }
 
 #[test]

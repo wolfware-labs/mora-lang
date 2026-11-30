@@ -154,7 +154,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                         .map(|problem| format!("{name}: {problem}:\n{written}")),
                 );
             }
-            let stderr = without_backtrace(&written).to_owned();
+            let stderr = without_backtrace(&written, output.exit).to_owned();
             if stderr != expected.stderr {
                 problems.push(format!(
                     "{name}: stderr differs (- expected, + actual):\n{}",
@@ -195,11 +195,28 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
 /// The line a backtrace starts with, after a panic's text (§11.4).
 const BACKTRACE_LINE: &str = "\nbacktrace:\n";
 
-/// `stderr` up to the end of a panic's text: the backtrace the debug
-/// runtime prints after it (§11.4), whose frames depend on the backend and
-/// the target, is left out.
-fn without_backtrace(stderr: &str) -> &str {
-    match stderr.find(BACKTRACE_LINE) {
+/// Where the backtrace the debug runtime prints after a panic's text
+/// (§11.4) starts in `stderr`, written by a program that exited with
+/// `exit`: at the last [`BACKTRACE_LINE`], when the program exited with the
+/// panic's code and the line before it is a panic's text that owes one. A
+/// `backtrace:` line anywhere else is the program's own output.
+fn backtrace_start(stderr: &str, exit: i32) -> Option<usize> {
+    if exit != PANIC_EXIT_CODE {
+        return None;
+    }
+    let at = stderr.rfind(BACKTRACE_LINE)?;
+    stderr[..at]
+        .lines()
+        .last()
+        .is_some_and(owes_backtrace)
+        .then_some(at)
+}
+
+/// `stderr`, written by a program that exited with `exit`, up to the end
+/// of a panic's text: the backtrace the debug runtime prints after it
+/// (§11.4), whose frames depend on the backend and the target, is left out.
+fn without_backtrace(stderr: &str, exit: i32) -> &str {
+    match backtrace_start(stderr, exit) {
         // The panic's text keeps its newline.
         Some(at) => &stderr[..=at],
         None => stderr,
@@ -216,8 +233,10 @@ const WITHOUT_BACKTRACE: [&str; 2] = ["stack overflow", "out of memory allocatin
 /// after a panic's text (§11.4), so a panic that owes one and prints none,
 /// or a `backtrace:` line with no frame after it, is a problem.
 fn backtrace_problem(stderr: &str, exit: i32) -> Option<&'static str> {
-    match stderr.split_once(BACKTRACE_LINE) {
-        Some((_, frames)) if !frames.lines().any(is_frame) => Some("a backtrace with no frames"),
+    match backtrace_start(stderr, exit) {
+        Some(at) if !stderr[at + BACKTRACE_LINE.len()..].lines().any(is_frame) => {
+            Some("a backtrace with no frames")
+        }
         Some(_) => None,
         None if exit == PANIC_EXIT_CODE && stderr.lines().last().is_some_and(owes_backtrace) => {
             Some("no backtrace after the panic")
@@ -392,6 +411,19 @@ mod tests {
         assert_eq!(
             backtrace_problem("panic: boom\n", 101),
             Some("no backtrace after the panic")
+        );
+    }
+
+    #[test]
+    fn only_a_panic_with_the_panic_exit_code_is_followed_by_a_backtrace() {
+        let written = "panic: boom\nbacktrace:\n   0: f\n";
+        assert_eq!(without_backtrace(written, PANIC_EXIT_CODE), "panic: boom\n");
+        // The same text from a program that did not panic is its own.
+        assert_eq!(without_backtrace(written, 0), written);
+        assert_eq!(backtrace_problem("panic: boom\nbacktrace:\n", 0), None);
+        assert_eq!(
+            backtrace_problem("panic: boom\nbacktrace:\n", PANIC_EXIT_CODE),
+            Some("a backtrace with no frames")
         );
     }
 
