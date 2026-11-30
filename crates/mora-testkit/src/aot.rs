@@ -163,6 +163,13 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "not a case path inside the tree")]
+    fn a_case_path_that_starts_with_this_folder_is_refused() {
+        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-here");
+        let _build = aot_in(&dir).build_dir("./x.mr", Profile::Debug);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a case path inside the tree")]
     fn an_absolute_case_path_is_refused() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-root");
         let absolute = std::env::temp_dir().join("x.mr");

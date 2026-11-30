@@ -825,3 +825,63 @@ fn an_output_path_with_a_percent_is_refused_for_lld() {
         line(&lib, target, &objects, &output, build, &host).unwrap();
     }
 }
+
+/// Set in the child process of
+/// `a_relative_output_is_checked_for_a_percent_where_it_lands`, which runs
+/// in a folder whose path holds `%`.
+const PERCENT_CHILD: &str = "MORA_LINK_PERCENT_CHILD";
+
+/// The output is checked for `%` once made absolute: a relative one
+/// written in a folder whose path holds `%` is refused with the path it
+/// names.
+#[test]
+fn a_relative_output_is_checked_for_a_percent_where_it_lands() {
+    let dir = fake::scratch("percent-relative");
+    let folder = dir.join("a%41b");
+    fs::create_dir_all(&folder).unwrap();
+    let child =
+        mora_test_support::child_test("command::relative_percent_output_in_child", PERCENT_CHILD)
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn relative_percent_output_in_child() {
+    mora_test_support::only_in_child(PERCENT_CHILD, || {
+        let here = std::env::current_dir().unwrap();
+        let dir = fake::scratch("percent-relative-child");
+        let target = builtin("x86_64-linux");
+        let lib = fake::toolchain(&dir, &[&target]);
+        let objects = [dir.join("main.o")];
+        let output = Path::new("main");
+        let build = RuntimeBuild::Release;
+        let err = line(&lib, &target, &objects, output, build, &Host::default()).unwrap_err();
+        assert!(
+            matches!(&err, LinkError::PercentInOutput(path) if *path == here.join("main")),
+            "{err:?}"
+        );
+    });
+}
+
+/// A toolchain whose folder holds `%` lists its files as any other: only
+/// an output is refused for `%`, and the toolchain is no output.
+#[test]
+fn a_toolchain_in_a_folder_with_a_percent_lists_its_files() {
+    let dir = fake::scratch("percent-toolchain");
+    let target = builtin("x86_64-linux");
+    let plain = fake::toolchain(&dir, &[&target]);
+    let percent = fake::toolchain(&dir.join("a%41b"), &[&target]);
+    let host = Host::default();
+    assert_eq!(
+        files_of(&percent, &target, &host),
+        files_of(&plain, &target, &host)
+    );
+}
