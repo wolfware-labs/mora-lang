@@ -71,10 +71,10 @@ impl Aot {
     ///
     /// # Panics
     ///
-    /// When `path` is not a path inside the tree (it is empty, absolute, or
-    /// holds `.` or `..`), when the folder cannot be created, or when
-    /// something has its name: a build never runs in a folder it did not
-    /// make.
+    /// When `path` is not a path inside the tree (it is empty or absolute,
+    /// starts with `.`, or holds `..`), when the folder cannot be created,
+    /// or when something has its name: a build never runs in a folder it did
+    /// not make.
     pub(crate) fn build_dir(&self, path: &str, profile: Profile) -> Scratch {
         let case = Path::new(path.strip_suffix(".mr").unwrap_or(path));
         let parts: Vec<String> = case
@@ -84,9 +84,10 @@ impl Aot {
                 _ => panic!("not a case path inside the tree: {path:?}"),
             })
             .collect();
-        if parts.is_empty() {
-            panic!("not a case path inside the tree: {path:?}");
-        }
+        assert!(
+            !parts.is_empty(),
+            "not a case path inside the tree: {path:?}"
+        );
         let case = parts.join("+_");
         Scratch::new(&self.dir, &format!("{case}-{}", profile_name(profile)))
     }
@@ -99,11 +100,7 @@ mod tests {
     #[test]
     fn each_case_and_profile_builds_in_a_folder_of_its_own() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds");
-        let aot = Aot::new(
-            Toolchain::at("lib"),
-            Target::host().unwrap(),
-            dir.to_path_buf(),
-        );
+        let aot = aot_in(&dir);
         let debug = aot.build_dir("tests/run/hello.mr", Profile::Debug);
         let release = aot.build_dir("tests/run/hello.mr", Profile::Release);
         let names = (debug.path().to_owned(), release.path().to_owned());
@@ -155,6 +152,13 @@ mod tests {
     fn a_case_path_that_leaves_the_tree_is_refused() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-up");
         let _build = aot_in(&dir).build_dir("tests/../../x.mr", Profile::Debug);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a case path inside the tree")]
+    fn an_empty_case_path_is_refused() {
+        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-empty");
+        let _build = aot_in(&dir).build_dir(".mr", Profile::Debug);
     }
 
     #[test]
