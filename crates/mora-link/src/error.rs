@@ -139,7 +139,7 @@ impl fmt::Display for LinkError {
             LinkError::PercentInOutput(path) => write!(
                 f,
                 "the linker cannot write to {}, since its path holds `%`; \
-                 move or rename the folder",
+                 use a folder whose path holds no `%`",
                 path.display()
             ),
             LinkError::Unsupported(what) => write!(f, "{what} is not supported yet"),

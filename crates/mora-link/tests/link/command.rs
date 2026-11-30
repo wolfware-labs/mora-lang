@@ -815,7 +815,7 @@ fn an_output_path_with_a_percent_is_refused_for_lld() {
             assert!(
                 message.contains(&output.display().to_string())
                     && message.contains("`%`")
-                    && message.contains("move or rename"),
+                    && message.contains("use a folder whose path holds no `%`"),
                 "{message}"
             );
         }

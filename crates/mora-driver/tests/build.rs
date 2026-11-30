@@ -132,7 +132,10 @@ fn an_output_folder_with_a_percent_is_a_link_error() {
     };
     assert!(path.starts_with(&out_dir), "{}", path.display());
     let message = link.to_string();
-    assert!(message.contains("move or rename"), "{message}");
+    assert!(
+        message.contains("use a folder whose path holds no `%`"),
+        "{message}"
+    );
 }
 
 #[test]
