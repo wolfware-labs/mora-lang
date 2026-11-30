@@ -839,16 +839,9 @@ fn a_relative_output_is_checked_for_a_percent_where_it_lands() {
     let dir = fake::scratch("percent-relative");
     let folder = dir.join("a%41b");
     fs::create_dir_all(&folder).unwrap();
-    let child =
+    mora_test_support::assert_child_passes(
         mora_test_support::child_test("command::relative_percent_output_in_child", PERCENT_CHILD)
-            .current_dir(&folder)
-            .output()
-            .unwrap();
-    assert!(
-        child.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
+            .current_dir(&folder),
     );
 }
 

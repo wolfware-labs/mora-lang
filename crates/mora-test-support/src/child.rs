@@ -23,6 +23,24 @@ pub fn child_test(test: &str, marker: &str) -> Command {
     command
 }
 
+/// Runs `command`, a [`child_test`], and passes when the child does.
+///
+/// # Panics
+///
+/// When the child cannot be started, or fails: the message is what it
+/// wrote to stdout and stderr.
+pub fn assert_child_passes(command: &mut Command) {
+    let child = command
+        .output()
+        .unwrap_or_else(|error| panic!("the child test: {error}"));
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 /// Runs `body` only in the child process [`child_test`] started with
 /// `marker`, so that the ignored test that holds it returns at once when it
 /// runs on its own (`cargo test -- --ignored`).
@@ -67,6 +85,29 @@ mod tests {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(7));
+    }
+
+    #[test]
+    fn a_child_that_passes_passes() {
+        assert_child_passes(&mut child_test("child::tests::child_passes", MARKER));
+    }
+
+    #[test]
+    #[should_panic(expected = "the reason the child failed")]
+    fn a_child_that_fails_panics_with_what_it_wrote() {
+        assert_child_passes(&mut child_test("child::tests::child_fails", MARKER));
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_passes() {
+        only_in_child(MARKER, || {});
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_fails() {
+        only_in_child(MARKER, || panic!("the reason the child failed"));
     }
 
     #[test]

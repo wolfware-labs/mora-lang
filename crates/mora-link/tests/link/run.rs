@@ -364,13 +364,7 @@ const LINKER_VARIABLES: [(&str, &str); 4] = [
 fn the_linker_reads_no_options_from_the_environment() {
     let mut command = mora_test_support::child_test("run::linker_env_in_child", ENV_CHILD);
     command.envs(LINKER_VARIABLES);
-    let child = command.output().unwrap();
-    assert!(
-        child.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
-    );
+    mora_test_support::assert_child_passes(&mut command);
 }
 
 #[cfg(unix)]
@@ -423,15 +417,8 @@ fn the_linker_runs_in_its_own_folder() {
     let dir = fake::scratch("linker-cwd");
     let project = dir.join(PROJECT);
     fs::create_dir_all(&project).unwrap();
-    let child = mora_test_support::child_test("run::linker_cwd_in_child", CWD_CHILD)
-        .current_dir(&project)
-        .output()
-        .unwrap();
-    assert!(
-        child.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
+    mora_test_support::assert_child_passes(
+        mora_test_support::child_test("run::linker_cwd_in_child", CWD_CHILD).current_dir(&project),
     );
 }
 
@@ -499,16 +486,10 @@ fn the_linker_comes_from_the_toolchain() {
     let path =
         std::env::join_paths(std::iter::once(decoys.clone()).chain(std::env::split_paths(&path)))
             .unwrap();
-    let child = mora_test_support::child_test("run::link_in_child", CHILD_ENV)
-        .env("PATH", path)
-        .current_dir(&project)
-        .output()
-        .unwrap();
-    assert!(
-        child.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
+    mora_test_support::assert_child_passes(
+        mora_test_support::child_test("run::link_in_child", CHILD_ENV)
+            .env("PATH", path)
+            .current_dir(&project),
     );
     assert!(!marker.exists(), "a decoy linker ran");
     let run = Command::new(project.join(fake::executable(&target)))

@@ -11,7 +11,7 @@ mod scratch;
 mod script;
 mod toolchain;
 
-pub use child::{child_test, only_in_child};
+pub use child::{assert_child_passes, child_test, only_in_child};
 pub use scratch::Scratch;
 #[cfg(unix)]
 pub use script::write_script;
