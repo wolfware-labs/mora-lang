@@ -491,6 +491,93 @@ fn a_toolchain_without_its_libs_file_lists_it() {
     assert!(!files.contains(&sysroot.join("libc.a")), "{files:?}");
 }
 
+/// A macOS target on a host whose SDK was not looked up reads only the
+/// runtime from the toolchain: `xcrun` and the SDK lie outside it.
+#[test]
+fn a_macos_target_without_an_sdk_needs_only_the_runtime() {
+    let dir = fake::scratch("toolchain-files-macos");
+    for name in ["aarch64-macos", "x86_64-macos"] {
+        let target = builtin(name);
+        let lib = fake::toolchain(&dir, &[&target]);
+        let rt = Path::new("rt").join(name);
+        assert_eq!(
+            files_of(&lib, &target, &Host::default()),
+            [
+                rt.join("libmora_rt.a"),
+                rt.join("libmora_rt_debug.a"),
+                rt.join(LIBS_FILE),
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// A [`LIBS_FILE`] that holds something other than libraries is reported,
+/// not read as no libraries.
+#[test]
+fn the_toolchain_files_report_a_malformed_libs_file() {
+    let dir = fake::scratch("toolchain-files-bad-libs");
+    let target = builtin("x86_64-linux");
+    let lib = dir.join("lib");
+    let path = fake::write_libs(&lib, &target, "-lc\n--whole-archive\n");
+    let err = toolchain_files(&lib, &target, &Host::default()).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::LibsLine { path: at, line } if *at == path && line == "--whole-archive"),
+        "{err:?}"
+    );
+}
+
+/// A toolchain folder `lld-link` would read as an option is refused on a
+/// host other than Windows.
+#[cfg(unix)]
+#[test]
+fn the_toolchain_files_refuse_a_folder_lld_link_reads_as_an_option() {
+    let target = builtin("x86_64-windows");
+    let lib = Path::new("/a:b/lib");
+    let err = toolchain_files(lib, &target, &Host::default()).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::AmbiguousPath(path) if path.starts_with("/a:b")),
+        "{err:?}"
+    );
+}
+
+/// A folder where the [`LIBS_FILE`] belongs is no list: the file is still
+/// listed, so a check names it, and no recorded library is.
+#[test]
+fn a_folder_in_place_of_the_libs_file_is_listed_without_libraries() {
+    let dir = fake::scratch("toolchain-files-libs-folder");
+    let target = builtin("x86_64-linux");
+    let lib = dir.join("lib");
+    let libs = Path::new("rt").join("x86_64-linux").join(LIBS_FILE);
+    std::fs::create_dir_all(lib.join(&libs)).unwrap();
+    let files = files_of(&lib, &target, &Host::default());
+    assert!(files.contains(&libs), "{files:?}");
+    let sysroot = Path::new("sysroot").join("x86_64-linux");
+    for name in ["libc.a", "libunwind.a"] {
+        assert!(!files.contains(&sysroot.join(name)), "{files:?}");
+    }
+}
+
+/// A [`LIBS_FILE`] that cannot be read is an I/O error.
+#[cfg(unix)]
+#[test]
+fn the_toolchain_files_report_an_unreadable_libs_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fake::scratch("toolchain-files-unreadable");
+    let target = builtin("x86_64-linux");
+    let lib = std::path::absolute(dir.join("lib")).unwrap();
+    let path = fake::write_libs(&lib, &target, fake::MUSL_LIBS);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A user who reads every file anyway, as root does, cannot test this.
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    let err = toolchain_files(&lib, &target, &Host::default()).unwrap_err();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_io_error_of(&err, &path);
+}
+
 /// A toolchain that lacks a start file of the target's links is named
 /// incomplete by that file.
 #[test]
