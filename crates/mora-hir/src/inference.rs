@@ -2955,7 +2955,7 @@ mod tests {
     #[test]
     fn a_call_of_a_no_return_function_has_the_never_type() {
         let std = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\n\
-                   public extern Stop(): ();\npublic Go(): int => 1;\n\
+                   public extern Stop();\npublic Go(): int => 1;\n\
                    @NoReturn public Halt(n: int): int => n;\n\
                    @NoReturn public Halt(s: string): int => 0;\n\
                    @NoReturn public Mixed(n: int): int => n;\npublic Mixed(s: string): int => 0;\n";

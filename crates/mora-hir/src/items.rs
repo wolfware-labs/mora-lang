@@ -839,18 +839,18 @@ mod tests {
         let db = TestDb::new();
         let text = "@Import(Lib = \"mora_rt\", Name = \"x\") internal extern F(): int;\n\
                     @Import(Name = \"y\", Lib = \"c\")\nextern G(): ();\n\
-                    @NoReturn @Import(Lib = \"mora_rt\", Name = \"z\") public extern Stop(): ();\n\
+                    @NoReturn @Import(Lib = \"mora_rt\", Name = \"z\") public extern Stop();\n\
                     @Unknown(Lib = \"c\", Name = \"w\") H() {}\n\
-                    @Import(Lib = \"c\") extern NoName(): ();\n\
-                    @Import(\"c\", \"v\") extern Positional(): ();\n\
-                    @Import(Lib = `c`, Name = \"u\") extern Raw(): ();\n\
+                    @Import(Lib = \"c\") extern NoName();\n\
+                    @Import(\"c\", \"v\") extern Positional();\n\
+                    @Import(Lib = `c`, Name = \"u\") extern Raw();\n\
                     @NoReturn @NoReturn Twice() {}\n\
                     @Std.NoReturn Qualified() {}\n\
-                    @Import(Lib = \"c\"u8, Name = \"t\") extern Bytes(): ();\n\
-                    @Import(Lib = \"c\", Name = \"s\", Other = \"o\") extern Extra(): ();\n\
-                    @Import(Lib = c, Name = \"e\") extern NotLiteral(): ();\n\
+                    @Import(Lib = \"c\"u8, Name = \"t\") extern Bytes();\n\
+                    @Import(Lib = \"c\", Name = \"s\", Other = \"o\") extern Extra();\n\
+                    @Import(Lib = c, Name = \"e\") extern NotLiteral();\n\
                     @Import(Lib = \"c\", Name = \"a\") @Import(Lib = \"d\", Name = \"b\")\n\
-                    extern TwoImports(): ();\n";
+                    extern TwoImports();\n";
         let file = db.file("src/A.mr", text);
         let tree = item_tree(&db, file);
         let summary: Vec<_> = tree

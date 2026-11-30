@@ -332,7 +332,7 @@ fn reported_with_std(std: &str, text: &str) -> Vec<String> {
 #[test]
 fn a_call_of_a_no_return_function_ends_the_path() {
     let std = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\n\
-               public extern Stop(): ();\npublic Go() {}\n\
+               public extern Stop();\npublic Go() {}\n\
                @NoReturn public Mixed(n: int): int => n;\npublic Mixed(s: string): int => 0;\n";
     for (text, expected) in [
         ("F(): int {\n    Stop();\n}\n", vec![]),
