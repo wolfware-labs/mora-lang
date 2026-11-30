@@ -44,8 +44,8 @@ impl Aot {
     /// for it, the toolchain lacks one of the files its links read (the
     /// linker, a start file, either build of the runtime of that target, its
     /// list of system libraries or one of those libraries), or `dir` cannot
-    /// be created: the message names the
-    /// missing files and gives the commands that install the toolchain.
+    /// be created: the message names the missing files and gives the
+    /// commands that install the toolchain.
     pub fn dev(dir: PathBuf) -> Result<Aot, String> {
         let target = Target::host().map_err(|error| error.to_string())?;
         let host = Host {
