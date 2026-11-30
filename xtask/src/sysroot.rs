@@ -344,9 +344,13 @@ fn link_lld(_: &Path) -> Result<(), String> {
 
 /// Installs the musl pieces from an unpacked `rust-std`.
 fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<(), String> {
-    let from = root.join(format!(
-        "rust-std-{target}/lib/rustlib/{target}/lib/self-contained"
-    ));
+    let from = root
+        .join(format!("rust-std-{target}"))
+        .join("lib")
+        .join("rustlib")
+        .join(target)
+        .join("lib")
+        .join("self-contained");
     let copied = copy_files(&from, &out.join("sysroot").join(dir), |_| true)?;
     if copied == 0 {
         return Err(format!("{} is empty", from.display()));
@@ -716,9 +720,15 @@ mod tests {
     /// `into` with its release name, and returns the tarball's path.
     fn pack_rust_std(dir: &Path, target: &str, into: &Path) -> PathBuf {
         let top = format!("rust-std-{RUST_VERSION}-{target}");
-        let contained = dir.join("src").join(&top).join(format!(
-            "rust-std-{target}/lib/rustlib/{target}/lib/self-contained"
-        ));
+        let contained = dir
+            .join("src")
+            .join(&top)
+            .join(format!("rust-std-{target}"))
+            .join("lib")
+            .join("rustlib")
+            .join(target)
+            .join("lib")
+            .join("self-contained");
         fs::create_dir_all(&contained).unwrap();
         fs::write(contained.join("crt1.o"), "crt1").unwrap();
         fs::write(contained.join("libc.a"), "libc").unwrap();

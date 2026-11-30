@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// The cargo target folder of the workspace, from `CARGO_TARGET_DIR` as
 /// the tests run ([`target_dir_in`]).
 fn target_dir() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     target_dir_in(&root, std::env::var_os("CARGO_TARGET_DIR"))
 }
 
@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn the_tests_find_the_target_folder_from_the_workspace_root() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         assert!(root.join("Cargo.lock").is_file(), "{}", root.display());
         assert_eq!(
             target_dir(),
@@ -124,6 +124,23 @@ mod tests {
             "no development toolchain for alpha-os in /nonexistent/sysroot, which lacks \
              ld/bin/ld.lld and rt/alpha-os/a.libs; run `rustup target add alpha-unknown-os \
              && cargo xtask sysroot && cargo xtask runtime`"
+        );
+    }
+
+    #[test]
+    fn three_or_more_missing_files_are_listed_with_commas_and_a_last_and() {
+        let problem = dev_toolchain_in(
+            Path::new("/nonexistent/sysroot"),
+            "alpha-os",
+            "alpha-unknown-os",
+            &["a", "b", "c", "d"].map(PathBuf::from),
+        )
+        .unwrap_err();
+        assert_eq!(
+            problem,
+            "no development toolchain for alpha-os in /nonexistent/sysroot, which lacks \
+             a, b, c and d; run `rustup target add alpha-unknown-os && cargo xtask sysroot \
+             && cargo xtask runtime`"
         );
     }
 
