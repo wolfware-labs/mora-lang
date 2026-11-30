@@ -70,6 +70,8 @@ pub struct ItemTree {
     usings: Vec<Using>,
     /// Whether the file has statements at top level (§4.6).
     has_statements: bool,
+    /// The extension blocks, in the order of the text (§6.9).
+    extensions: Vec<ExtensionDecl>,
 }
 
 impl ItemTree {
@@ -95,6 +97,40 @@ impl ItemTree {
     pub fn has_statements(&self) -> bool {
         self.has_statements
     }
+
+    /// The extension blocks, in the order of the text: block `b` is the
+    /// body owner `BodyOwner::Extension(b, 0)`.
+    pub fn extensions(&self) -> &[ExtensionDecl] {
+        &self.extensions
+    }
+}
+
+/// An extension block (§6.9). It names no type and declares no item: its
+/// members are found by name through [`crate::ExtensionMemberId`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionDecl {
+    /// The visibility written on the block; [`Visibility::Folder`] when none is.
+    pub visibility: Visibility,
+    /// Whether the block declares type parameters, so that it applies to
+    /// more than one receiver type (§8.1).
+    pub is_generic: bool,
+    /// Its methods and getters, in the order of the text: member `n` is
+    /// the body owner `BodyOwner::Extension(b, n + 1)`.
+    pub members: Vec<ExtensionMember>,
+}
+
+/// A method or a getter of an extension block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionMember {
+    /// The declared name, in NFC; empty when the parser recovered from a
+    /// missing one.
+    pub name: String,
+    /// Whether it is a method; a getter otherwise.
+    pub is_method: bool,
+    /// Whether it declares type parameters of its own.
+    pub is_generic: bool,
+    /// The visibility as written; [`Visibility::Folder`] when none is.
+    pub visibility: Visibility,
 }
 
 /// A declaration that has a name: a type, a function, a macro, or a
@@ -305,6 +341,9 @@ fn lower(file: &ast::SourceFile) -> Lowered {
     }
     for top in file.top_level_items() {
         match top {
+            ast::TopLevelItem::Item(ast::Item::ExtensionDecl(extension)) => {
+                lower.tree.extensions.push(extension_decl(&extension));
+            }
             ast::TopLevelItem::Item(item) => {
                 if let Some(idx) = lower.item(item.syntax(), None) {
                     lower.tree.top_level.push(idx);
@@ -320,6 +359,37 @@ fn lower(file: &ast::SourceFile) -> Lowered {
         }
     }
     lower
+}
+
+/// An extension block's visibility and members, numbered as its bodies
+/// are: every method and getter counts, whatever else is wrong with it.
+fn extension_decl(extension: &ast::ExtensionDecl) -> ExtensionDecl {
+    let members = extension
+        .member_list()
+        .into_iter()
+        .flat_map(|list| list.members())
+        .filter_map(|member| {
+            let (name, modifiers, is_method, is_generic) = match member {
+                ast::Member::FunctionDecl(it) => {
+                    let generic = it.type_param_list().is_some();
+                    (it.name(), it.modifiers(), true, generic)
+                }
+                ast::Member::GetterDecl(it) => (it.name(), it.modifiers(), false, false),
+                _ => return None,
+            };
+            Some(ExtensionMember {
+                name: name_of(name).unwrap_or_default(),
+                is_method,
+                is_generic,
+                visibility: Written::of(modifiers).visibility_or_folder(),
+            })
+        })
+        .collect();
+    ExtensionDecl {
+        visibility: Written::of(extension.modifiers()).visibility_or_folder(),
+        is_generic: extension.type_param_list().is_some(),
+        members,
+    }
 }
 
 /// The parts of a declaration the item tree keeps.
@@ -830,6 +900,75 @@ mod tests {
                 ("Area", ItemKind::Function),
                 ("Log", ItemKind::Macro),
                 ("Square", ItemKind::Class),
+            ]
+        );
+    }
+
+    #[test]
+    fn item_trees_list_extension_blocks_as_their_bodies_number_them() {
+        // Member `n` of block `b` is the body owner `Extension(b, n)`: a
+        // field, which `MR0115` reports, is not counted.
+        let text = "struct S {\n    X: int;\n}\n\
+                    public extension (s: S) {\n    public Twice(): int => 2;\n    \
+                    Y: int;\n    internal Half: int => 1;\n    \
+                    Last<T>(t: T): int => 3;\n}\n\
+                    extension<T> (t: T[]) {\n    First(): T => t[0];\n}\n";
+        let db = TestDb::new();
+        let file = db.file("src/A.mr", text);
+        let tree = item_tree(&db, file);
+        let blocks: Vec<_> = tree
+            .extensions()
+            .iter()
+            .map(|block| {
+                let members: Vec<_> = block
+                    .members
+                    .iter()
+                    .map(|member| {
+                        (
+                            member.name.as_str(),
+                            member.is_method,
+                            member.is_generic,
+                            member.visibility,
+                        )
+                    })
+                    .collect();
+                (block.visibility, block.is_generic, members)
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                (
+                    Visibility::Public,
+                    false,
+                    vec![
+                        ("Twice", true, false, Visibility::Public),
+                        ("Half", false, false, Visibility::Internal),
+                        ("Last", true, true, Visibility::Folder),
+                    ]
+                ),
+                (
+                    Visibility::Folder,
+                    true,
+                    vec![("First", true, false, Visibility::Folder)]
+                ),
+            ]
+        );
+        // The item tree's items are unchanged: blocks are not items.
+        assert_eq!(tree.items().count(), 1);
+        let owners: Vec<_> = body_owners(&db, file)
+            .into_iter()
+            .filter(|owner| matches!(owner, BodyOwner::Extension(..)))
+            .collect();
+        assert_eq!(
+            owners,
+            [
+                BodyOwner::Extension(0, 0),
+                BodyOwner::Extension(0, 1),
+                BodyOwner::Extension(0, 2),
+                BodyOwner::Extension(0, 3),
+                BodyOwner::Extension(1, 0),
+                BodyOwner::Extension(1, 1),
             ]
         );
     }

@@ -27,6 +27,7 @@ mod bodies;
 mod captures;
 mod defs;
 mod diverging;
+mod extensions;
 mod inference;
 mod items;
 mod name;
@@ -55,13 +56,15 @@ pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
 };
 pub use diverging::{calls_diverging, is_literal_bool};
+pub use extensions::ExtensionMemberId;
 pub use inference::{
     Callee, Constant, Conversion, ConversionKind, Inference, converts_implicitly, infer,
     is_entry_return, is_known, literal_constant, real_text, same, ty_name,
 };
 pub use items::{
-    Import, Item, ItemIdx, ItemKind, ItemSource, ItemSourceMap, ItemTree, Using, UsingSource,
-    ValueKind, ValueMember, ValueSource, Visibility, item_source_map, item_tree, parse,
+    ExtensionDecl, ExtensionMember, Import, Item, ItemIdx, ItemKind, ItemSource, ItemSourceMap,
+    ItemTree, Using, UsingSource, ValueKind, ValueMember, ValueSource, Visibility, item_source_map,
+    item_tree, parse,
 };
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
