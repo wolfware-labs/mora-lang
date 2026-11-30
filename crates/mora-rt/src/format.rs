@@ -7,6 +7,9 @@
 //! next one and returns its handle, its depth in the stack; the writes add
 //! text to it; [`mora_rt_format_end`] or [`mora_rt_format_print`] gives the
 //! text out and frees the buffer for the next `begin` at that depth. A
+//! buffer reserves at most 4 KiB when it begins and keeps at most 4 KiB
+//! once it ends: one that grew past that for a long text is shrunk back,
+//! so a thread never holds a large buffer after one long line. A
 //! second level serves a type's `Format` that formats another value while
 //! the caller's buffer is open. Only the innermost buffer may be used: a
 //! handle that is not the top of the stack, or a stack with none begun, is
@@ -22,9 +25,10 @@ use crate::output::{write_stdout, write_stdout_line};
 use crate::pal::misuse;
 use crate::string::new_string;
 
-/// The most bytes [`mora_rt_format_begin`] reserves up front; a longer
-/// text grows its buffer as it is written.
-const RESERVE_LIMIT: usize = 4096;
+/// The most bytes a buffer reserves when it begins, and keeps once it
+/// ends: a longer text grows its buffer as it is written, and the buffer
+/// is shrunk back to this capacity when it ends.
+const BUFFER_BYTES: usize = 4096;
 
 /// The buffers of one thread: those below `depth` are begun, the others
 /// are kept to be reused.
@@ -64,7 +68,7 @@ fn begin(capacity: isize) -> isize {
         }
         let buffer = &mut stack.buffers[depth];
         buffer.clear();
-        buffer.reserve(usize::try_from(capacity).unwrap_or(0).min(RESERVE_LIMIT));
+        buffer.reserve(usize::try_from(capacity).unwrap_or(0).min(BUFFER_BYTES));
         stack.depth += 1;
         // A stack deeper than `isize::MAX` buffers cannot be allocated.
         depth as isize
@@ -95,13 +99,20 @@ fn add<R>(handle: isize, add: impl FnOnce(&mut Vec<u8>) -> R) -> R {
     })
 }
 
-/// Ends the buffer `handle`, the innermost one, giving its text to `take`;
-/// `what` names the attempt in the internal error of any other handle.
+/// Ends the buffer `handle`, the innermost one, giving its text to `take`,
+/// then shrinks it to [`BUFFER_BYTES`] when it grew past them; `what` names
+/// the attempt in the internal error of any other handle.
 fn end<R>(handle: isize, what: &str, take: impl FnOnce(&[u8]) -> R) -> R {
     STACK.with_borrow_mut(|stack| {
         let top = top(stack, handle, what);
         stack.depth = top;
-        take(&stack.buffers[top])
+        let buffer = &mut stack.buffers[top];
+        let taken = take(buffer);
+        if buffer.capacity() > BUFFER_BYTES {
+            buffer.clear();
+            buffer.shrink_to(BUFFER_BYTES);
+        }
+        taken
     })
 }
 
@@ -300,6 +311,66 @@ mod tests {
             // The last block taken is the stack's, not a buffer's.
             assert_eq!(last_allocation().1, align_of::<Vec<u8>>());
             assert_eq!(text(&finish(handle)), "");
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The capacity of the thread's buffer at `depth`.
+    fn kept_capacity(depth: usize) -> usize {
+        STACK.with_borrow(|stack| stack.buffers[depth].capacity())
+    }
+
+    #[test]
+    fn a_buffer_grown_past_the_limit_is_shrunk_when_it_ends() {
+        std::thread::spawn(|| {
+            let handle = mora_rt_format_begin(0);
+            part(handle, &[b'a'; 3 * 4096]);
+            assert!(kept_capacity(0) >= 3 * 4096);
+            assert_eq!(finish(handle).len(), 3 * 4096);
+            assert!(kept_capacity(0) <= 4096, "{}", kept_capacity(0));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_buffer_grown_past_the_limit_is_shrunk_when_it_is_printed() {
+        let out = child("format::tests::child_prints_a_long_line");
+        assert!(out.status.success(), "{}", out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains(&format!("{}\n", "a".repeat(3 * 4096))));
+        assert!(stdout.contains("kept: small"), "{stdout}");
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_prints_a_long_line() {
+        only_in_child(|| {
+            let handle = mora_rt_format_begin(0);
+            part(handle, &[b'a'; 3 * 4096]);
+            mora_rt_format_print(handle, 1);
+            let kept = if kept_capacity(0) <= 4096 {
+                "small"
+            } else {
+                "large"
+            };
+            println!("kept: {kept}");
+        });
+    }
+
+    #[test]
+    fn a_small_buffer_is_reused_without_reallocating() {
+        std::thread::spawn(|| {
+            let handle = mora_rt_format_begin(64);
+            part(handle, &[b'a'; 40]);
+            let first = STACK.with_borrow(|stack| stack.buffers[0].as_ptr());
+            finish(handle);
+            let again = mora_rt_format_begin(64);
+            part(again, &[b'b'; 60]);
+            let second = STACK.with_borrow(|stack| stack.buffers[0].as_ptr());
+            assert_eq!(first, second);
+            assert_eq!(text(&finish(again)), "b".repeat(60));
         })
         .join()
         .unwrap();
