@@ -115,6 +115,26 @@ fn a_program_with_an_error_is_not_linked() {
     assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
 }
 
+/// lld cannot write to a folder whose path holds `%`, so a build there is
+/// refused with a link error that names the executable.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn an_output_folder_with_a_percent_is_a_link_error() {
+    let dir = scratch("percent");
+    let out_dir = dir.join("a%41b");
+    fs::create_dir(&out_dir).unwrap();
+    let error = build(HELLO, Profile::Debug, &out_dir).unwrap_err();
+    let BuildError::Link(link) = &error else {
+        panic!("{error:?}");
+    };
+    let mora_link::LinkError::PercentInOutput(path) = link else {
+        panic!("{link:?}");
+    };
+    assert!(path.starts_with(&out_dir), "{}", path.display());
+    let message = link.to_string();
+    assert!(message.contains("move or rename"), "{message}");
+}
+
 #[test]
 fn a_missing_toolchain_is_a_link_error() {
     let dir = scratch("no-toolchain");

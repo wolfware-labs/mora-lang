@@ -41,6 +41,10 @@ pub enum LinkError {
     /// `lld-link` on a host other than Windows would read this path as an
     /// option, since its first component holds a `:`.
     AmbiguousPath(PathBuf),
+    /// `ld.lld` and `lld-link` cannot write the executable to this path,
+    /// since it holds `%`: they replace each `%` of the output path when
+    /// they name the file they write first.
+    PercentInOutput(PathBuf),
     /// The target needs something the linker driver does not do yet.
     Unsupported(String),
     /// The linker ran and failed.
@@ -130,6 +134,12 @@ impl fmt::Display for LinkError {
                 f,
                 "lld-link would read {} as an option, since its first component holds `:`; \
                  use a folder whose path does not start with such a name",
+                path.display()
+            ),
+            LinkError::PercentInOutput(path) => write!(
+                f,
+                "the linker cannot write to {}, since its path holds `%`; \
+                 move or rename the folder",
                 path.display()
             ),
             LinkError::Unsupported(what) => write!(f, "{what} is not supported yet"),

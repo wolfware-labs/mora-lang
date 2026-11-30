@@ -51,7 +51,8 @@ pub struct LinkCommand {
 /// [`LinkError::LibsLine`] or [`LinkError::Io`] for the [`LIBS_FILE`];
 /// [`LinkError::ToolMissing`] for a macOS target on a host with no SDK;
 /// [`LinkError::AmbiguousPath`] for a path `lld-link` would read as an
-/// option.
+/// option; [`LinkError::PercentInOutput`] for an output path holding `%`,
+/// which `ld.lld` and `lld-link` cannot write to.
 pub fn command(
     toolchain: &Toolchain,
     job: &LinkJob<'_>,
@@ -98,6 +99,9 @@ pub(crate) fn plan(
         libs: libs::recorded_libs(&libs_path, &libs_text)?,
         output: absolute(job.output)?,
     };
+    if writes_through_lld(linker) && holds_percent(&parts.output) {
+        return Err(LinkError::PercentInOutput(parts.output));
+    }
     let line = line(toolchain, &lib, target, linker, host, &parts)?;
     Ok(line.plan(lib))
 }
@@ -117,6 +121,21 @@ fn line(
         SupportedLinker::Coff { machine } => coff(lib, target, machine, host, parts)?,
         SupportedLinker::Macho { arch } => macho(toolchain, target, arch, host, parts)?,
     })
+}
+
+/// Whether `linker` is one of lld's, which write the output first to a
+/// file named after it with each `%` of the path replaced, so they cannot
+/// write to a path that holds `%`; the macOS linker is another program.
+fn writes_through_lld(linker: SupportedLinker) -> bool {
+    match linker {
+        SupportedLinker::Elf | SupportedLinker::Coff { .. } => true,
+        SupportedLinker::Macho { .. } => false,
+    }
+}
+
+/// Whether `path` holds `%`.
+fn holds_percent(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().contains(&b'%')
 }
 
 /// `lib/rt/<target>/`, the runtime libraries and their [`LIBS_FILE`].

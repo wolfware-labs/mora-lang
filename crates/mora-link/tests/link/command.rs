@@ -785,3 +785,43 @@ fn a_libs_file_that_cannot_be_read_is_an_io_error() {
     // Only an I/O error has a source.
     assert!(LinkError::FileMissing(libs).source().is_none());
 }
+
+/// `ld.lld` and `lld-link` cannot write to an output path that holds `%`,
+/// which they replace when they name the file they write first, so the
+/// line is refused with the path; the macOS linker is another program, and
+/// a `%` in an input path is read as it is.
+#[test]
+fn an_output_path_with_a_percent_is_refused_for_lld() {
+    let dir = fake::scratch("percent");
+    let targets = HOSTED.map(builtin);
+    let lib = fake::toolchain(&dir, &targets.each_ref());
+    let folder = dir.join("a%41b");
+    for target in &targets {
+        let host = native_host(target);
+        let build = RuntimeBuild::Release;
+        let objects = [dir.join("main.o")];
+        let output = folder.join(fake::executable(target));
+        let result = line(&lib, target, &objects, &output, build, &host);
+        if target.object_format == ObjectFormat::Macho {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(&err, LinkError::PercentInOutput(path) if *path == output),
+                "{}: {err:?}",
+                target.name
+            );
+            let message = err.to_string();
+            assert!(
+                message.contains(&output.display().to_string())
+                    && message.contains("`%`")
+                    && message.contains("move or rename"),
+                "{message}"
+            );
+        }
+        // An object in such a folder is no output.
+        let objects = [folder.join("main.o")];
+        let output = dir.join(fake::executable(target));
+        line(&lib, target, &objects, &output, build, &host).unwrap();
+    }
+}
