@@ -466,13 +466,14 @@ fn assert_linker_broken(err: &LinkError, lib: &Path, tool: &str, program: &Path,
         matches!(err, LinkError::ToolMissing { tool: name, path, .. } if name == tool && path == program),
         "{err:?}"
     );
-    let message = err.to_string();
-    assert!(
-        message.contains(&format!("cannot run {tool} at {}:", program.display()))
-            && message.contains(&format!("the toolchain at {} is incomplete", lib.display()))
-            && message.contains(cause)
-            && message.contains("reinstall"),
-        "{message}"
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "cannot run {tool} at {}: the toolchain at {} is incomplete ({cause}); reinstall \
+             the toolchain",
+            program.display(),
+            lib.display()
+        )
     );
 }
 
@@ -491,9 +492,6 @@ fn a_linker_that_cannot_start_asks_for_a_reinstall() {
     // Windows.
     fake::touch(&line.program);
     let err = link(&Toolchain::at(&lib), &job).unwrap_err();
-    let LinkError::ToolMissing { .. } = &err else {
-        panic!("{err:?}");
-    };
     let cause = std::process::Command::new(&line.program)
         .output()
         .unwrap_err()

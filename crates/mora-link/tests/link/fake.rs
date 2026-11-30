@@ -90,11 +90,7 @@ pub fn touch(path: &Path) {
 /// Writes an executable shell script at `path`.
 #[cfg(unix)]
 pub fn script(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    mora_test_support::write_script(path, body);
 }
 
 /// The executable name a test gives the output for `target`.

@@ -1,5 +1,6 @@
 //! Running the linker (§14.14).
 
+use std::fmt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -76,14 +77,10 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if loader_failed(output.status.code(), &stderr) {
-        let cause = match stderr.trim() {
-            "" => output.status.to_string(),
-            stderr => stderr.to_owned(),
-        };
-        if let Some(err) = broken(&cause) {
-            return Err(err);
-        }
+    if loader_failed(output.status.code(), &stderr)
+        && let Some(err) = broken(&loader_cause(&stderr, output.status))
+    {
+        return Err(err);
     }
     Err(LinkError::LinkerFailed {
         program: program.clone(),
@@ -105,6 +102,16 @@ fn loader_failed(code: Option<i32>, stderr: &str) -> bool {
         Some(127) => stderr.contains("error while loading shared libraries"),
         Some(code) => code.cast_unsigned() == STATUS_DLL_NOT_FOUND,
         None => false,
+    }
+}
+
+/// Why the loader stopped a program, for its error: what the loader wrote
+/// to its standard error, `stderr`, or, when it wrote nothing, as Windows'
+/// loader does, how the program ended, `status`.
+fn loader_cause(stderr: &str, status: impl fmt::Display) -> String {
+    match stderr.trim() {
+        "" => status.to_string(),
+        stderr => stderr.to_owned(),
     }
 }
 
@@ -154,5 +161,16 @@ mod tests {
         assert!(loader_failed(Some(0xC000_0135_u32.cast_signed()), ""));
         assert!(!loader_failed(Some(0xC000_0005_u32.cast_signed()), ""));
         assert!(!loader_failed(None, linux));
+    }
+
+    #[test]
+    fn the_loader_s_message_is_the_cause_and_its_silence_the_status() {
+        let status = "exit code: 0xc0000135";
+        assert_eq!(
+            loader_cause("ld.lld: error while loading shared libraries\n", status),
+            "ld.lld: error while loading shared libraries"
+        );
+        // Windows' loader writes nothing.
+        assert_eq!(loader_cause(" \r\n", status), status);
     }
 }

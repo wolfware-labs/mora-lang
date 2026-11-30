@@ -877,30 +877,12 @@ mod tests {
         );
     }
 
-    /// Runs `f` again while running the fake `ld.lld` fails with "Text file
-    /// busy": a process another test thread starts at that moment can still
-    /// hold the just-written script open for writing.
-    #[cfg(unix)]
-    fn retry_busy<T, E: std::fmt::Display>(f: impl Fn() -> Result<T, E>) -> Result<T, E> {
-        for _ in 0..10 {
-            match f() {
-                Err(err) if err.to_string().contains("Text file busy") => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                other => return other,
-            }
-        }
-        f()
-    }
-
     /// Installs a shell script as `ld.lld`.
     #[cfg(unix)]
     fn fake_lld(out: &Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::create_dir_all(out.join("ld/bin")).unwrap();
+        fs::create_dir_all(out).unwrap();
         let lld = out.join(stamp_lld(out));
-        fs::write(&lld, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&lld, fs::Permissions::from_mode(0o755)).unwrap();
+        mora_test_support::write_script(&lld, &format!("{script}\n"));
     }
 
     #[cfg(unix)]
@@ -912,11 +894,11 @@ mod tests {
             "echo 'LLD 21.1.0 (compatible with GNU linkers)'; echo more",
         );
         assert_eq!(
-            retry_busy(|| lld_version(&dir)).unwrap(),
+            lld_version(&dir).unwrap(),
             "LLD 21.1.0 (compatible with GNU linkers)"
         );
         fake_lld(&dir, "echo 'libLLVM missing' >&2; exit 1");
-        let error = retry_busy(|| lld_version(&dir)).unwrap_err();
+        let error = lld_version(&dir).unwrap_err();
         assert!(
             error.contains("--version failed") && error.contains("libLLVM missing"),
             "{error}"
@@ -930,14 +912,7 @@ mod tests {
         let licenses = licenses(&dir);
         let out = dir.join("out");
         fake_lld(&out, "echo LLD");
-        // Wait until the script runs: when `install` finds it busy, it treats
-        // the install as broken and removes `ld/`, so retrying `install`
-        // itself would find nothing to run.
-        retry_busy(|| lld_version(&out)).unwrap();
-        assert_eq!(
-            retry_busy(|| install(&[], &licenses, &out)),
-            Ok(Installed::UpToDate)
-        );
+        assert_eq!(install(&[], &licenses, &out), Ok(Installed::UpToDate));
         assert!(out.join("LICENSES/MIT.txt").is_file());
     }
 
