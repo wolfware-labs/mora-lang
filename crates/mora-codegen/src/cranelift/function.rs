@@ -109,6 +109,28 @@ pub(super) fn signature(abi: &FnAbi, call_conv: CallConv, pointer: Type) -> Sign
     signature
 }
 
+/// The C signature of an import (§13.9) that passes its values as `abi`
+/// says, after `leading`, the values the compiler passes before the declared
+/// ones: as [`signature`], with every 32-bit parameter sign-extended, as
+/// riscv64's convention expects of every 32-bit value, signed or not, and the
+/// others ignore (`RuntimeFn::signature` does the same).
+pub(super) fn import_signature(
+    leading: &[Type],
+    abi: &FnAbi,
+    call_conv: CallConv,
+    pointer: Type,
+) -> Signature {
+    let mut signature = signature(abi, call_conv, pointer);
+    let leading = leading.iter().map(|&ty| AbiParam::new(ty));
+    signature.params.splice(0..0, leading);
+    for param in &mut signature.params {
+        if param.value_type == types::I32 {
+            *param = param.sext();
+        }
+    }
+    signature
+}
+
 /// How a value passed in `mode` crosses a call: nothing, a scalar, one
 /// integer for each word, or a pointer. An integer narrower than 32 bits is
 /// extended by its signedness and a `bool` is zero-extended, as the C
@@ -366,6 +388,7 @@ impl Lowering<'_, '_> {
 
     /// Lowers the terminator of the block at `index`.
     fn terminator(&mut self, index: usize, terminator: &Terminator) {
+        self.span = terminator.span;
         match &terminator.kind {
             TerminatorKind::Goto(target) => {
                 self.builder.ins().jump(self.blocks[target.index()], &[]);
@@ -458,7 +481,8 @@ impl Lowering<'_, '_> {
     /// Calls `target`, the function `callee` names, writes its result to
     /// `dest` once it returns, and continues in `next`; traps when the call
     /// returns although it has no `next`. Each argument is passed as its
-    /// layout says (`PassMode`).
+    /// layout says (`PassMode`), after the place of the call when the
+    /// target takes it first (`Call::site`, §13.7).
     ///
     /// # Panics
     ///
@@ -491,6 +515,9 @@ impl Lowering<'_, '_> {
         // The result of a large value is written to a slot of the caller's.
         let sret = (mode == PassMode::Indirect).then(|| self.temporary(&target.result));
         values.extend(sret);
+        if target.site {
+            values.extend(self.location_args());
+        }
         for arg in args {
             self.argument(arg, &mut values);
         }
@@ -1005,6 +1032,7 @@ pub(in crate::cranelift) mod tests {
                     Call {
                         func: import(&mut func, signature, 0),
                         result: result.clone(),
+                        site: false,
                     }
                 })
             })
@@ -1132,6 +1160,56 @@ pub(in crate::cranelift) mod tests {
             ]
         );
         assert_eq!(signature.returns[0].extension, Ext::Sext);
+    }
+
+    #[test]
+    fn an_import_extends_every_32_bit_parameter_after_the_leading_ones() {
+        let int = |bytes, signed| PassMode::Direct(Scalar::Int { bytes, signed });
+        let abi = FnAbi {
+            params: vec![
+                int(4, true),
+                int(4, false),
+                PassMode::Direct(Scalar::Char),
+                int(8, true),
+                PassMode::Direct(Scalar::Pointer),
+                int(2, false),
+                PassMode::Direct(Scalar::Bool),
+            ],
+            ret: int(4, true),
+        };
+        let p = types::I64;
+        let site = [p, p, types::I32, types::I32];
+        let signature = import_signature(&site, &abi, CallConv::SystemV, p);
+        let params: Vec<(Type, ArgumentExtension)> = signature
+            .params
+            .iter()
+            .map(|param| (param.value_type, param.extension))
+            .collect();
+        use ArgumentExtension as Ext;
+        let n = types::I32;
+        // riscv64's convention sign-extends every 32-bit value, signed or
+        // not; the other conventions ignore the upper bits.
+        assert_eq!(
+            params,
+            [
+                (p, Ext::None),
+                (p, Ext::None),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (types::I64, Ext::None),
+                (p, Ext::None),
+                (types::I16, Ext::Uext),
+                (types::I8, Ext::Uext),
+            ]
+        );
+        assert_eq!(
+            signature.returns,
+            [AbiParam::new(types::I32)],
+            "a result is the caller's to read"
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ use mora_hir::test_support::{TestDb, app};
 pub(crate) use mora_hir::test_support::{doubling, doubling_from};
 use mora_hir::{TupleElem, Ty};
 use mora_rt_core::string::{BYTES_OFFSET, CAPACITY_OFFSET, MoraString};
-use mora_span::Project;
+use mora_span::{Dependency, Project, ProjectKind};
 use mora_target::Target;
 
 use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
@@ -19,6 +19,36 @@ use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, P
 /// When the text has an error.
 pub(crate) fn app_of(db: &TestDb, text: &str) -> Project {
     let project = app(db, &[("src/Program.mr", text)]);
+    assert_no_errors(db, project, text);
+    project
+}
+
+/// `text` as `src/Program.mr` of an app whose standard library is the file
+/// `std`, built by hand. Neither may have an error.
+///
+/// # Panics
+///
+/// When either text has an error.
+pub(crate) fn app_with_std(db: &TestDb, std: &str, text: &str) -> Project {
+    let std_project = db.std_project(&[("src/Lib.mr", std)]);
+    assert_no_errors(db, std_project, std);
+    let dependency = Dependency {
+        name: mora_hir::STD.into(),
+        project: std_project,
+    };
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", text)],
+        vec![dependency],
+    );
+    assert_no_errors(db, project, text);
+    project
+}
+
+/// Asserts that the front end and MIR lowering report no error for
+/// `project`, whose text `text` the message shows.
+fn assert_no_errors(db: &TestDb, project: Project, text: &str) {
     let errors: Vec<String> = mora_hir::diagnostics(db, project)
         .iter()
         .chain(mora_mir::diagnostics(db, project))
@@ -26,7 +56,6 @@ pub(crate) fn app_of(db: &TestDb, text: &str) -> Project {
         .map(|d| format!("{}: {}", d.code, d.message))
         .collect();
     assert_eq!(errors, Vec::<String>::new(), "{text}");
-    project
 }
 
 /// The built-in target `x86_64-linux`.
@@ -71,6 +100,19 @@ pub(crate) fn jit(text: &str, profile: Profile) -> JitProgram {
     let project = app_of(&db, text);
     let program = Program::collect(&db, project).unwrap();
     Cranelift.jit(&program, profile).unwrap()
+}
+
+/// What compiling the app of `text`, whose standard library is `std`
+/// (`app_with_std`), with the JIT gives.
+pub(crate) fn jit_with_std(
+    std: &str,
+    text: &str,
+    profile: Profile,
+) -> Result<JitProgram, CodegenError> {
+    let db = TestDb::default();
+    let project = app_with_std(&db, std, text);
+    let program = Program::collect(&db, project).unwrap();
+    Cranelift.jit(&program, profile)
 }
 
 /// The symbol of the function of the app `jit` compiled whose segment is

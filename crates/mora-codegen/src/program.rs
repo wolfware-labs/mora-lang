@@ -46,16 +46,20 @@ pub struct Function<'db> {
     pub symbol: String,
 }
 
-/// Every body reachable from the entry point.
+/// Every body reachable from the entry point, and every function a library
+/// imports that those bodies call (§13.9).
 pub struct Program<'db> {
     db: &'db dyn Db,
     functions: Vec<Function<'db>>,
     index: HashMap<BodyKey, FunctionId>,
     entry: FunctionId,
+    imports: Vec<(ItemId, String)>,
+    import_index: HashMap<ItemId, usize>,
 }
 
 impl<'db> Program<'db> {
-    /// Collects the bodies reachable from the entry point of `project`.
+    /// Collects the bodies reachable from the entry point of `project`, and
+    /// the imports they call, each once, in the order they are first met.
     ///
     /// # Errors
     ///
@@ -77,6 +81,8 @@ impl<'db> Program<'db> {
             functions: Vec::new(),
             index: HashMap::new(),
             entry: FunctionId(0),
+            imports: Vec::new(),
+            import_index: HashMap::new(),
         };
         let mut pending = vec![entry];
         program.add(entry, root);
@@ -86,12 +92,15 @@ impl<'db> Program<'db> {
                 let TerminatorKind::Call { callee, .. } = &block.terminator.kind else {
                     continue;
                 };
-                let Some(target) = target_key(db, key, callee) else {
-                    continue;
-                };
-                if !program.index.contains_key(&target) {
-                    program.add(target, root);
-                    pending.push(target);
+                match target_key(db, key, callee) {
+                    Some(Target::Body(target)) => {
+                        if !program.index.contains_key(&target) {
+                            program.add(target, root);
+                            pending.push(target);
+                        }
+                    }
+                    Some(Target::Import(item, name)) => program.add_import(item, name),
+                    None => {}
                 }
             }
         }
@@ -123,6 +132,15 @@ impl<'db> Program<'db> {
             }],
             index,
             entry: FunctionId(0),
+            imports: Vec::new(),
+            import_index: HashMap::new(),
+        }
+    }
+
+    fn add_import(&mut self, item: ItemId, name: String) {
+        if !self.import_index.contains_key(&item) {
+            self.import_index.insert(item, self.imports.len());
+            self.imports.push((item, name));
         }
     }
 
@@ -170,12 +188,29 @@ impl<'db> Program<'db> {
         self.entry
     }
 
-    /// The function `caller` reaches through `callee`; `None` for a function
-    /// of the standard library.
+    /// The function `caller` reaches through `callee`; `None` for an import
+    /// and for a function of the standard library while it is not loaded.
     pub fn callee(&self, caller: FunctionId, callee: &Callee) -> Option<FunctionId> {
         let from = self.functions.get(caller.index())?.key;
-        let target = target_key(self.db, from, callee)?;
-        self.index.get(&target).copied()
+        match target_key(self.db, from, callee)? {
+            Target::Body(target) => self.index.get(&target).copied(),
+            Target::Import(..) => None,
+        }
+    }
+
+    /// The functions a library imports that the program calls, each with
+    /// the name it has in the library (§13.9).
+    pub fn imports(&self) -> &[(ItemId, String)] {
+        &self.imports
+    }
+
+    /// The position in [`Program::imports`] of the import `callee` names;
+    /// `None` for any other callee.
+    pub fn import(&self, callee: &Callee) -> Option<usize> {
+        match callee {
+            Callee::Item(item) => self.import_index.get(item).copied(),
+            Callee::Local(_) | Callee::Initializer(..) | Callee::External(_) => None,
+        }
     }
 }
 
@@ -200,25 +235,52 @@ fn item_key(item: ItemId) -> BodyKey {
     }
 }
 
-/// The body `callee` names when called from `from`.
-fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<BodyKey> {
-    match callee {
-        Callee::Item(item) => Some(item_key(*item)),
-        Callee::Local(local) => Some(BodyKey {
+/// What a call reaches.
+enum Target {
+    /// A body of a project.
+    Body(BodyKey),
+    /// An `extern` function, which has no body, and the name its library
+    /// gives it (§13.9).
+    Import(ItemId, String),
+}
+
+/// What `callee` names when called from `from`.
+///
+/// # Panics
+///
+/// With an internal error for an `extern` function without a recognized
+/// `@Import`: only `Std` declares them, and its test checks each one.
+fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
+    let body = match callee {
+        Callee::Item(item) => {
+            let declared = item_tree(db, item.file).item(item.item);
+            if declared.is_extern {
+                let Some(import) = &declared.import else {
+                    panic!(
+                        "codegen: the extern function `{}` imports nothing",
+                        declared.name
+                    );
+                };
+                return Some(Target::Import(*item, import.name.clone()));
+            }
+            item_key(*item)
+        }
+        Callee::Local(local) => BodyKey {
             local: *local,
             ..from
-        }),
+        },
         Callee::Initializer(item, n) => {
             let (index, _) = instance_fields(db, *item).nth(*n as usize)?;
-            Some(BodyKey {
+            BodyKey {
                 project: item.project,
                 file: item.file,
                 owner: BodyOwner::Value(item.item, index),
                 local: 0,
-            })
+            }
         }
-        Callee::External(_) => None,
-    }
+        Callee::External(_) => return None,
+    };
+    Some(Target::Body(body))
 }
 
 /// The symbol of a body named `name`. A body in the top-level statements is
@@ -269,7 +331,7 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
-    use crate::test_util::{app_of, symbol};
+    use crate::test_util::{app_of, app_with_std, symbol};
 
     fn symbols(program: &Program<'_>) -> Vec<String> {
         program
@@ -376,6 +438,51 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let target = program.callee(top, calls[0]).unwrap();
         assert_eq!(program.function(target).symbol, symbol("F()"));
+    }
+
+    /// A standard library whose `Length` calls the runtime's
+    /// `mora_rt_string_length` through an import, twice.
+    const LENGTH_STD: &str = "@Import(Lib = \"mora_rt\", Name = \"mora_rt_string_length\")\n\
+                              internal extern Len(s: string): int;\n\
+                              public Length(s: string): int => Len(s) + Len(s) - Len(s);\n";
+
+    #[test]
+    fn collect_records_an_import_once_instead_of_a_body() {
+        let db = TestDb::default();
+        let project = app_with_std(&db, LENGTH_STD, "Main(): int => Std.Length(\"abc\");\n");
+        let program = Program::collect(&db, project).unwrap();
+        assert_eq!(
+            symbols(&program),
+            [symbol("Main"), mangle(["Std", "Length(string)"])]
+        );
+        let imports: Vec<&str> = program
+            .imports()
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect();
+        assert_eq!(imports, ["mora_rt_string_length"]);
+        // Each call of the import reaches it, and no function.
+        let length = FunctionId(1);
+        let calls: Vec<&Callee> = program
+            .function(length)
+            .body
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.terminator.kind {
+                TerminatorKind::Call { callee, .. } => Some(callee),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 3);
+        for callee in calls {
+            assert_eq!(program.callee(length, callee), None);
+            assert_eq!(program.import(callee), Some(0));
+        }
+        let main = program.function(program.entry()).body;
+        let TerminatorKind::Call { callee, .. } = &main.blocks[0].terminator.kind else {
+            panic!("`Main` calls `Length` first");
+        };
+        assert_eq!(program.import(callee), None);
     }
 
     #[test]

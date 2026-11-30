@@ -98,6 +98,8 @@ impl Lowerer<'_> {
 
     /// A call of the function or method `item` through `callee`. A method
     /// takes its receiver first; each omitted argument is its default value.
+    /// A call of a function marked `@NoReturn` ends the block, and the code
+    /// after it is not reached (§6.11, D-138).
     fn item_call(
         &mut self,
         expr: ExprId,
@@ -145,6 +147,17 @@ impl Lowerer<'_> {
             operands.push(self.pass(receiver, mode, span));
         }
         operands.extend(arguments);
+        if function.no_return {
+            let call = TerminatorKind::Call {
+                callee: Callee::Item(item),
+                args: operands,
+                dest: None,
+                next: None,
+            };
+            let span = self.span(expr);
+            self.builder.terminate_dead_end(call, span);
+            return Err(Diverged);
+        }
         Ok(self.finish_call(
             expr,
             Callee::Item(item),

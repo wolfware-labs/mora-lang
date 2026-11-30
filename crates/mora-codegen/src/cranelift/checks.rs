@@ -221,14 +221,14 @@ impl Lowering<'_, '_> {
         self.builder.switch_to_block(next);
     }
 
-    /// The file, its length, and the line and column of the statement being
-    /// lowered, the leading arguments of every panic.
+    /// The file, its length, and the line and column of the statement or
+    /// terminator being lowered, the leading arguments of every panic.
     ///
     /// # Panics
     ///
     /// With an internal error when the statement's source starts outside its
     /// file, which no MIR lowering gives.
-    fn location_args(&mut self) -> [Value; 4] {
+    pub(super) fn location_args(&mut self) -> [Value; 4] {
         let Some((line, column)) = self.env.location(self.span) else {
             broken(self.body, "a source location outside its file");
         };

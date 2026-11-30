@@ -357,6 +357,10 @@ pub(super) struct Call {
     /// The layout of its result, which says how the result comes back even
     /// when the call drops it.
     pub(super) result: Layout,
+    /// Whether the call passes its place first: the file, its length, the
+    /// line and the column, as a `@NoReturn` import of `mora_rt` takes them
+    /// (§13.7).
+    pub(super) site: bool,
 }
 
 /// What the lowering of one function reaches.

@@ -967,6 +967,46 @@ fn a_diverging_call_does_not_return() {
     );
 }
 
+/// `text` as `src/Program.mr` of an app whose standard library is the file
+/// `std`, built by hand.
+fn lowered_with_std(std: &str, text: &str) -> Lowered {
+    let db = TestDb::new();
+    let std = db.std_project(&[("src/Lib.mr", std)]);
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", text)],
+        vec![Dependency {
+            name: "Std".to_owned(),
+            project: std,
+        }],
+    );
+    in_project(db, project)
+}
+
+#[test]
+fn a_call_of_a_no_return_import_ends_its_block() {
+    let lowered = lowered_with_std(
+        "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\npublic extern Stop(code: int);\n",
+        "F(): int {\n    Stop(3);\n    let x = 1;\n}\n",
+    );
+    // The call has no block to go on in, and the code after it, which
+    // nothing reaches, is gone with its local.
+    assert_eq!(
+        lowered.code("F"),
+        [
+            "storage_live(_1);",
+            "_1 = 3;",
+            "storage_live(_2);",
+            "_2 = &in _1;",
+            "call Std.Stop{fn Std.Stop}(copy _2) -> !;"
+        ],
+        "{}",
+        lowered.dump("F")
+    );
+    assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
 #[test]
 fn unit_body_returns_unit() {
     let lowered = lowered("F() {\n    let x = 1;\n}\n");

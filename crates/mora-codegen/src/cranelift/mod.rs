@@ -19,7 +19,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use mora_hir::{Primitive, Ty};
+use mora_hir::{Primitive, Ty, item_tree, signature};
 use mora_mir::{Body, LocalId, TerminatorKind};
 use mora_target::{CallConv, Endian, ObjectFormat, Target};
 use target_lexicon::{
@@ -31,7 +31,7 @@ use self::runtime::{Call, Runtime};
 use crate::abi::FnAbi;
 use crate::error::CodegenError;
 use crate::jit::JitProgram;
-use crate::layout::Layouts;
+use crate::layout::{Layout, Layouts};
 use crate::program::{FunctionId, Program};
 use crate::{Backend, JitBackend, Profile};
 
@@ -65,6 +65,7 @@ impl Backend for Cranelift {
 impl JitBackend for Cranelift {
     fn jit(&self, program: &Program<'_>, profile: Profile) -> Result<JitProgram, CodegenError> {
         let target = Target::host().map_err(unsupported_host)?;
+        runtime_defines_imports(program)?;
         let isa = isa(&target, profile, false)?;
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(program.db(), &target);
@@ -84,6 +85,26 @@ fn jit_builder(isa: OwnedTargetIsa) -> JITBuilder {
         builder.symbol(name, address);
     }
     builder
+}
+
+/// Checks that the runtime linked into this process defines every import of
+/// `program`: the JIT must reach the runtime's entry points and nothing else
+/// the process holds under the same name.
+///
+/// # Errors
+///
+/// [`CodegenError::Cranelift`] naming the first import the runtime lacks,
+/// which only a mistake in `Std` gives.
+fn runtime_defines_imports(program: &Program<'_>) -> Result<(), CodegenError> {
+    let symbols = mora_rt::jit_symbols();
+    for (_, name) in program.imports() {
+        if !symbols.iter().any(|(known, _)| known == name) {
+            return Err(CodegenError::Cranelift(format!(
+                "the runtime has no function `{name}`"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The Cranelift calling convention of `target`'s C convention (§13.7).
@@ -391,6 +412,7 @@ fn define_functions<M: Module>(
             .map_err(cranelift_error)?;
         declared.push((id, signature, abi));
     }
+    let imports = declare_imports(module, program, layouts)?;
     let mut context = module.make_context();
     let mut function_context = FunctionBuilderContext::new();
     let ids: Vec<FuncId> = declared.iter().map(|(id, ..)| *id).collect();
@@ -404,6 +426,7 @@ fn define_functions<M: Module>(
             program,
             FunctionId(caller),
             &ids,
+            &imports,
             layouts,
             &mut context.func,
         );
@@ -435,33 +458,106 @@ fn define_functions<M: Module>(
     Ok(ids)
 }
 
+/// An import of a program, declared in a module.
+struct Imported {
+    /// Its id in the module.
+    id: FuncId,
+    /// The layout of its result.
+    result: Layout,
+    /// Whether a call of it passes its place first (§13.7).
+    site: bool,
+}
+
+/// The library whose `@NoReturn` imports take the place of their call first.
+const RUNTIME_LIBRARY: &str = "mora_rt";
+
+/// Declares each import of `program` in `module`, in the order of
+/// [`Program::imports`], under the name its library gives it and with its C
+/// signature (§13.9): the pass modes of [`FnAbi::of_signature`], after the
+/// file, its length, the line and the column of the call for a `@NoReturn`
+/// import of `mora_rt` (§13.7).
+///
+/// # Errors
+///
+/// [`CodegenError::Cranelift`] when the module rejects a declaration.
+///
+/// # Panics
+///
+/// With an internal error for an import that is not a function, or whose
+/// values would cross in words or by a copy (`FnAbi::of_signature`).
+fn declare_imports<M: Module>(
+    module: &mut M,
+    program: &Program<'_>,
+    layouts: &Layouts<'_>,
+) -> Result<Vec<Imported>, CodegenError> {
+    let db = program.db();
+    let call_conv = module.isa().default_call_conv();
+    let pointer = module.isa().pointer_type();
+    let place = [pointer, pointer, types::I32, types::I32];
+    let mut imported = Vec::with_capacity(program.imports().len());
+    for (item, name) in program.imports() {
+        let Some(function) = signature(db, *item).as_function() else {
+            panic!("codegen: the import `{name}` is not a function");
+        };
+        let abi = FnAbi::of_signature(function, layouts);
+        let declared = item_tree(db, item.file).item(item.item);
+        let library = declared.import.as_ref().map(|import| import.lib.as_str());
+        let site = function.no_return && library == Some(RUNTIME_LIBRARY);
+        let leading: &[types::Type] = if site { &place } else { &[] };
+        let signature = function::import_signature(leading, &abi, call_conv, pointer);
+        let id = module
+            .declare_function(name, Linkage::Import, &signature)
+            .map_err(cranelift_error)?;
+        imported.push(Imported {
+            id,
+            result: layouts.of(&function.ret),
+            site,
+        });
+    }
+    Ok(imported)
+}
+
 /// The function each block of `caller`, a function of `program`, calls,
 /// declared in `func`, with the layout of its result: `None` for a block that
-/// ends in no call, or calls a function of the standard library or one
-/// outside `program`. `ids` holds the id of each function of `program`.
+/// ends in no call, or calls a function of the standard library while it is
+/// not loaded or one outside `program`. `ids` holds the id of each function
+/// of `program`, and `imports` each of its imports.
 fn call_targets<M: Module>(
     module: &mut M,
     program: &Program<'_>,
     caller: FunctionId,
     ids: &[FuncId],
+    imports: &[Imported],
     layouts: &Layouts<'_>,
     func: &mut Function,
 ) -> Vec<Option<Call>> {
+    let pic = module.isa().flags().is_pic();
     program
         .function(caller)
         .body
         .blocks
         .iter()
-        .map(|block| match &block.terminator.kind {
-            TerminatorKind::Call { callee, .. } => {
-                program.callee(caller, callee).map(|target| Call {
-                    func: module.declare_func_in_func(ids[target.index()], func),
-                    result: layouts.of_local(
-                        &program.function(target).body.locals[LocalId::RETURN.index()].ty,
-                    ),
-                })
+        .map(|block| {
+            let TerminatorKind::Call { callee, .. } = &block.terminator.kind else {
+                return None;
+            };
+            if let Some(index) = program.import(callee) {
+                let import = &imports[index];
+                let reference = module.declare_func_in_func(import.id, func);
+                // As a call of the runtime's own entry points (`Runtime::env`).
+                func.dfg.ext_funcs[reference].colocated = pic;
+                return Some(Call {
+                    func: reference,
+                    result: import.result.clone(),
+                    site: import.site,
+                });
             }
-            _ => None,
+            program.callee(caller, callee).map(|target| Call {
+                func: module.declare_func_in_func(ids[target.index()], func),
+                result: layouts
+                    .of_local(&program.function(target).body.locals[LocalId::RETURN.index()].ty),
+                site: false,
+            })
         })
         .collect()
 }
@@ -544,7 +640,10 @@ mod tests {
     use object::{Object, ObjectSection, ObjectSymbol};
 
     use super::*;
-    use crate::test_util::{app_of, build_object, doubling, func, jit, object_of, symbol, x86_64};
+    use crate::test_util::{
+        app_of, app_with_std, build_object, child, doubling, func, jit, jit_with_std, object_of,
+        only_in_child, symbol, x86_64,
+    };
 
     /// A program with a string literal on the heap, whose data symbol
     /// reaches the relocations that differ by object format (see
@@ -659,6 +758,98 @@ mod tests {
         let program = jit("Main(): int { return 7; }\n", Profile::Debug);
         let main: extern "C" fn() -> i32 = func(&program, "Main");
         assert_eq!(main(), 7);
+    }
+
+    /// A standard library whose `Length` calls the runtime's
+    /// `mora_rt_string_length` through an import.
+    const LENGTH_STD: &str = "@Import(Lib = \"mora_rt\", Name = \"mora_rt_string_length\")\n\
+                              internal extern Len(in s: string): int;\n\
+                              public Length(s: string): int => Len(s);\n";
+
+    #[test]
+    fn a_call_of_an_import_reaches_the_runtime() {
+        // An inline string and one on the heap, both passed by address.
+        let text = "Main(): int => Std.Length(\"abcdef\") * 100 \
+                    + Std.Length(\"more than fifteen bytes\");\n";
+        for profile in [Profile::Debug, Profile::Release] {
+            let program = jit_with_std(LENGTH_STD, text, profile).unwrap();
+            assert_eq!(program.run_main(), 623, "{profile:?}");
+        }
+    }
+
+    #[test]
+    fn an_import_the_runtime_lacks_is_an_error() {
+        // `strlen` is in the process, but not among the runtime's entry
+        // points, so the JIT must not reach it either.
+        for name in ["mora_rt_no_such_function", "strlen"] {
+            let std = format!(
+                "@Import(Lib = \"mora_rt\", Name = \"{name}\")\n\
+                 internal extern Nope(in s: string): int;\npublic Call(): int => Nope(\"a\");\n"
+            );
+            let error = jit_with_std(&std, "Main(): int => Std.Call();\n", Profile::Debug).err();
+            let expected = format!("the runtime has no function `{name}`");
+            assert_eq!(error, Some(CodegenError::Cranelift(expected)));
+        }
+    }
+
+    #[test]
+    fn an_object_imports_the_function_by_its_name() {
+        let db = TestDb::default();
+        let project = app_with_std(&db, LENGTH_STD, "Main(): int => Std.Length(\"ab\");\n");
+        let program = Program::collect(&db, project).unwrap();
+        let bytes = Cranelift
+            .object(&program, &x86_64(), Profile::Debug)
+            .unwrap();
+        let object = object::File::parse(&*bytes).unwrap();
+        let undefined: Vec<&str> = object
+            .symbols()
+            .filter(|symbol| symbol.is_undefined())
+            .filter_map(|symbol| symbol.name().ok())
+            .collect();
+        assert!(
+            undefined.contains(&"mora_rt_string_length"),
+            "{undefined:?}"
+        );
+    }
+
+    /// A standard library with a public `@NoReturn` import of the runtime's
+    /// `mora_rt_panic_message`.
+    const FAIL_STD: &str = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"mora_rt_panic_message\")\n\
+                            public extern Fail(message: string);\n";
+
+    #[test]
+    fn a_no_return_import_of_the_runtime_is_given_the_call_site() {
+        for test in ["child_fail_debug", "child_fail_release"] {
+            let out = child(&format!("cranelift::tests::{test}"));
+            assert_eq!(out.status.code(), Some(101), "{test}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                "panic at src/Program.mr:2:1: boom\n",
+                "{test}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_fail_debug() {
+        only_in_child(|| {
+            let text = "let message = \"boom\";\nFail(message);\n";
+            jit_with_std(FAIL_STD, text, Profile::Debug)
+                .unwrap()
+                .run_main();
+        });
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_fail_release() {
+        only_in_child(|| {
+            let text = "let message = \"boom\";\nFail(message);\n";
+            jit_with_std(FAIL_STD, text, Profile::Release)
+                .unwrap()
+                .run_main();
+        });
     }
 
     #[test]
