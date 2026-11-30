@@ -464,8 +464,9 @@ const MAX_COMPONENT_BYTES: usize = 64;
 
 /// Whether `name` can be one file name on every host, as far as device names
 /// and length go: it is no device name Windows reserves in every folder
-/// (`con`, `prn`, `aux`, `nul`, `com0` to `com9` or `lpt0` to `lpt9`, in any
-/// case, alone or before a `.`) and is at most 64 bytes long (§19.4 rule 1).
+/// (`con`, `prn`, `aux`, `nul`, or `com` or `lpt` and a digit `1` to `9` or
+/// a superscript `¹`, `²` or `³`, in any case, alone or before a `.`) and is
+/// at most 64 bytes long (§19.4 rule 1).
 /// The characters are left to the caller's own rule, as for a target's
 /// `name` and `triple` or a project's name (§17.2).
 pub fn is_portable_file_name(name: &str) -> bool {
@@ -491,8 +492,8 @@ fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Res
         } else {
             format!(
                 "`{key}` must not be a device name Windows reserves (`con`, `prn`, `aux`, \
-                 `nul`, `com0` to `com9` or `lpt0` to `lpt9`, in any case, with or without \
-                 an extension), not {value:?}"
+                 `nul`, or `com` or `lpt` and a digit `1` to `9`, `¹`, `²` or `³`, in any \
+                 case, with or without an extension), not {value:?}"
             )
         });
     }
@@ -509,17 +510,20 @@ fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Res
 }
 
 /// Whether `s`, up to its first `.`, is a device name Windows reserves in
-/// every folder, in any case.
+/// every folder, in any case: `con`, `prn`, `aux`, `nul`, or `com` or `lpt`
+/// and a port number, `1` to `9` or the superscript `¹`, `²` or `³`. `com0`
+/// and `lpt0` are no device.
 fn is_reserved_device(s: &str) -> bool {
-    let stem = s.split_once('.').map_or(s, |(stem, _)| stem).as_bytes();
-    match stem {
-        [_, _, _] => [b"con", b"prn", b"aux", b"nul"]
+    let stem = s.split_once('.').map_or(s, |(stem, _)| stem);
+    let is_port = |c: char| matches!(c, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}');
+    match stem.char_indices().nth(3) {
+        None => ["con", "prn", "aux", "nul"]
             .iter()
-            .any(|name| stem.eq_ignore_ascii_case(*name)),
-        [word @ .., digit] if word.len() == 3 && digit.is_ascii_digit() => [b"com", b"lpt"]
+            .any(|name| stem.eq_ignore_ascii_case(name)),
+        Some((at, port)) if stem.len() == at + port.len_utf8() && is_port(port) => ["com", "lpt"]
             .iter()
-            .any(|name| word.eq_ignore_ascii_case(*name)),
-        _ => false,
+            .any(|name| stem[..at].eq_ignore_ascii_case(name)),
+        Some(_) => false,
     }
 }
 

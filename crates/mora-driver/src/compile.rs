@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn a_project_name_is_no_reserved_device_and_at_most_64_bytes() {
         let at_limit = "a".repeat(64);
-        for name in ["coma", "com10", at_limit.as_str()] {
+        for name in ["coma", "com10", "com0", "lpt0", at_limit.as_str()] {
             assert!(is_project_name(name), "{name}");
         }
         let over = "a".repeat(65);

@@ -261,7 +261,9 @@ fn with_name_and_triple(name: &str, triple: &str) -> String {
 fn a_reserved_device_name_is_refused_in_any_case_and_with_an_extension() {
     let mut reserved: Vec<String> = ["con", "prn", "aux", "nul"].map(str::to_owned).to_vec();
     for prefix in ["com", "lpt"] {
-        reserved.extend((0..=9).map(|n| format!("{prefix}{n}")));
+        reserved.extend((1..=9).map(|n| format!("{prefix}{n}")));
+        // The superscript digits one, two and three of ISO-8859-1 too.
+        reserved.extend(['\u{b9}', '\u{b2}', '\u{b3}'].map(|digit| format!("{prefix}{digit}")));
     }
     for word in &reserved {
         let upper = word.to_ascii_uppercase();
@@ -297,12 +299,23 @@ fn a_name_that_only_starts_like_a_device_is_accepted() {
         "xcon",
         // Three letters of a device and a fourth that is no digit.
         "coma",
+        // Zero is no device number.
+        "com0",
+        "lpt0",
     ] {
         let target =
             Target::parse(&with_name_and_triple(name, "x86_64-unknown-linux-musl")).unwrap();
         assert_eq!(target.name, name);
     }
-    for triple in ["com10.txt", "conx.y", "x.con", "a.nul", "comx.y"] {
+    for triple in [
+        "com10.txt",
+        "conx.y",
+        "x.con",
+        "a.nul",
+        "comx.y",
+        "com0.txt",
+        "lpt0",
+    ] {
         let target = Target::parse(&with_name_and_triple("x86_64-linux", triple)).unwrap();
         assert_eq!(target.triple, triple);
     }
@@ -419,6 +432,8 @@ fn a_portable_file_name_is_no_reserved_device_and_at_most_64_bytes() {
         "com10",
         "lpt",
         "nuls",
+        "com0",
+        "LPT0.txt",
         at_limit.as_str(),
     ] {
         assert!(is_portable_file_name(name), "{name:?}");
@@ -431,6 +446,8 @@ fn a_portable_file_name_is_no_reserved_device_and_at_most_64_bytes() {
         "lpt9",
         "COM1",
         "aux.txt",
+        "com\u{b9}",
+        "LPT\u{b3}.txt",
         over.as_str(),
     ] {
         assert!(!is_portable_file_name(name), "{name:?}");
