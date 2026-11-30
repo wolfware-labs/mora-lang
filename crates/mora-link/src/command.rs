@@ -15,7 +15,7 @@ use mora_target::{
 
 use crate::error::LinkError;
 use crate::libs;
-use crate::toolchain::{Host, Toolchain};
+use crate::toolchain::{Host, MacosSdk, Toolchain};
 
 /// One executable to link.
 #[derive(Debug, Clone, Copy)]
@@ -85,59 +85,132 @@ pub(crate) fn plan(
     let target = job.target;
     let linker = linker(target)?;
     let lib = absolute(&toolchain.lib)?;
-    let rt = lib.join("rt").join(&target.name);
-    let libs_path = rt.join(LIBS_FILE);
+    let libs_path = libs_path(&lib, target);
     let libs_text = read_libs(&lib, &libs_path)?;
     let parts = Parts {
-        sysroot: lib.join("sysroot").join(&target.name),
+        sysroot: sysroot(&lib, target),
         objects: job
             .objects
             .iter()
             .map(|object| absolute(object))
             .collect::<Result<_, _>>()?,
-        runtime: rt.join(target.runtime.library(job.build)),
+        runtime: runtime(&lib, target, job.build),
         libs: libs::recorded_libs(&libs_path, &libs_text)?,
         output: absolute(job.output)?,
     };
-    let line = match linker {
-        SupportedLinker::Elf => elf(&lib, target, host, &parts),
-        SupportedLinker::Coff { machine } => coff(&lib, target, machine, host, &parts)?,
-        SupportedLinker::Macho { arch } => macho(toolchain, target, arch, host, &parts)?,
-    };
+    let line = line(toolchain, &lib, target, linker, host, &parts)?;
     Ok(line.plan(lib))
 }
 
-/// The files under a toolchain's `lib/` folder, relative to it, that a link
-/// for `target` on `host` reads in either runtime build: the bundled linker,
-/// unless `xcrun` finds the macOS one, each build of the runtime library and
-/// its [`LIBS_FILE`] (§19.2). The start files and system libraries in
-/// `sysroot/<target>/` are left out, since the [`LIBS_FILE`] says which ones
-/// a link reads, and so are the libraries the bundled linker loads, which
-/// [`link`](crate::link) reports as an incomplete toolchain when the linker
-/// cannot be executed or its loader stops it. A test can check with it that an
-/// installed toolchain is whole before it links.
+/// The line of `linker` that links `parts` for `target` on `host`, with the
+/// toolchain at `lib`.
+fn line(
+    toolchain: &Toolchain,
+    lib: &Path,
+    target: &Target,
+    linker: SupportedLinker,
+    host: &Host,
+    parts: &Parts<'_>,
+) -> Result<Line, LinkError> {
+    Ok(match linker {
+        SupportedLinker::Elf => elf(lib, target, host, parts),
+        SupportedLinker::Coff { machine } => coff(lib, target, machine, host, parts)?,
+        SupportedLinker::Macho { arch } => macho(toolchain, target, arch, host, parts)?,
+    })
+}
+
+/// `lib/rt/<target>/`, the runtime libraries and their [`LIBS_FILE`].
+fn rt(lib: &Path, target: &Target) -> PathBuf {
+    lib.join("rt").join(&target.name)
+}
+
+/// The runtime's [`LIBS_FILE`] for `target` in the toolchain at `lib`.
+fn libs_path(lib: &Path, target: &Target) -> PathBuf {
+    rt(lib, target).join(LIBS_FILE)
+}
+
+/// The `build` of the runtime library for `target` in the toolchain at
+/// `lib`.
+fn runtime(lib: &Path, target: &Target, build: RuntimeBuild) -> PathBuf {
+    rt(lib, target).join(target.runtime.library(build))
+}
+
+/// `lib/sysroot/<target>/`, the start files and system libraries.
+fn sysroot(lib: &Path, target: &Target) -> PathBuf {
+    lib.join("sysroot").join(&target.name)
+}
+
+/// The files under the toolchain folder `lib`, relative to it, that a link
+/// for `target` on `host` reads in either runtime build, each once: the
+/// bundled linker, unless `xcrun` finds the macOS one, every file the line
+/// of [`command()`] passes from `lib` (the start files, the runtime
+/// library, the recorded system libraries and, for MinGW-w64, its own),
+/// and the runtime's [`LIBS_FILE`] (§19.2). They come from the same lines
+/// [`command()`] builds, so the two cannot differ. The system libraries
+/// are those the [`LIBS_FILE`] records, read when it is a file; without
+/// it they are left out and the file itself is still listed, so a check
+/// names it missing. The libraries the bundled linker loads are left out:
+/// [`link`](crate::link) reports a linker that cannot be executed, or that
+/// its loader stops, as an incomplete toolchain. A test can check with it
+/// that an installed toolchain is whole before it links.
 ///
 /// # Errors
 ///
 /// [`LinkError::Unsupported`] for a target [`command`] refuses before it
-/// reads the disk: the core runtime, `wasm-ld` or an `arch` the flavor has no
-/// name for.
-pub fn toolchain_files(target: &Target, host: &Host) -> Result<Vec<PathBuf>, LinkError> {
-    let tool = match linker(target)? {
-        SupportedLinker::Elf => Some(LD_LLD),
-        SupportedLinker::Coff { .. } => Some(LLD_LINK),
-        SupportedLinker::Macho { .. } => None,
+/// reads the disk (the core runtime, `wasm-ld` or an `arch` the flavor has
+/// no name for); [`LinkError::LibsLine`] or [`LinkError::Io`] for a
+/// [`LIBS_FILE`] that cannot be read or holds something other than
+/// libraries; [`LinkError::AmbiguousPath`] for a `lib` `lld-link` would read
+/// as an option.
+pub fn toolchain_files(
+    lib: &Path,
+    target: &Target,
+    host: &Host,
+) -> Result<Vec<PathBuf>, LinkError> {
+    let linker = linker(target)?;
+    let lib = absolute(lib)?;
+    let libs_path = libs_path(&lib, target);
+    let libs_text = if libs_path.is_file() {
+        read_libs(&lib, &libs_path)?
+    } else {
+        String::new()
     };
-    let rt = Path::new("rt").join(&target.name);
-    let mut files: Vec<PathBuf> = tool
-        .map(|tool| bundled_program(tool, host))
-        .into_iter()
-        .collect();
-    files.extend(
-        [RuntimeBuild::Release, RuntimeBuild::Debug]
-            .map(|build| rt.join(target.runtime.library(build))),
+    let libs = libs::recorded_libs(&libs_path, &libs_text)?;
+    let toolchain = Toolchain::at(&lib);
+    // The macOS line needs an SDK, which lies outside the toolchain.
+    let host = Host {
+        sdk: Some(host.sdk.clone().unwrap_or(MacosSdk {
+            path: PathBuf::new(),
+            version: String::new(),
+        })),
+        windows: host.windows,
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for build in [RuntimeBuild::Release, RuntimeBuild::Debug] {
+        // No object and an output inside `lib`: neither is an input.
+        let parts = Parts {
+            sysroot: sysroot(&lib, target),
+            objects: Vec::new(),
+            runtime: runtime(&lib, target, build),
+            libs: libs.clone(),
+            output: lib.clone(),
+        };
+        let line = line(&toolchain, &lib, target, linker, &host, &parts)?;
+        let program = line.bundled.map(|_| &line.program);
+        for path in program.into_iter().chain(&line.inputs) {
+            if let Ok(file) = path.strip_prefix(&lib)
+                && !files.iter().any(|listed| listed == file)
+            {
+                files.push(file.to_owned());
+            }
+        }
+    }
+    files.push(
+        libs_path
+            .strip_prefix(&lib)
+            .unwrap_or(&libs_path)
+            .to_owned(),
     );
-    files.push(rt.join(LIBS_FILE));
     Ok(files)
 }
 
@@ -149,6 +222,7 @@ const LLD_LINK: &str = "lld-link";
 
 /// A linker flavor the driver links with, and the name it gives the
 /// target's `arch`.
+#[derive(Clone, Copy)]
 enum SupportedLinker {
     /// `ld.lld`.
     Elf,

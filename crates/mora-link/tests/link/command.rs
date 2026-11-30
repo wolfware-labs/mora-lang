@@ -415,61 +415,112 @@ fn the_core_runtime_is_refused() {
     assert!(err.to_string().contains("core runtime"), "{err}");
 }
 
-/// A target needs the files its links read in either build: the bundled
-/// linker, unless `xcrun` finds the macOS one, each build of the runtime
-/// library and the runtime's [`LIBS_FILE`].
+/// The toolchain files of `target` on `host` in the toolchain at `lib`.
+fn files_of(lib: &Path, target: &Target, host: &Host) -> Vec<PathBuf> {
+    toolchain_files(lib, target, host).unwrap()
+}
+
+/// The paths under `lib`, relative to it, that `command` names: its
+/// program and its arguments.
+fn toolchain_paths(command: &LinkCommand, lib: &Path) -> Vec<PathBuf> {
+    std::iter::once(command.program.as_os_str())
+        .chain(command.args.iter().map(|arg| arg.as_os_str()))
+        .filter_map(|arg| Path::new(arg).strip_prefix(lib).ok())
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// A target's toolchain files are exactly the toolchain's paths the line
+/// of each build names, the linker included, and the runtime's
+/// [`LIBS_FILE`], each once.
 #[test]
-fn a_target_needs_the_bundled_linker_and_both_builds_of_the_runtime() {
+fn the_toolchain_files_are_what_the_lines_of_both_builds_read() {
     let dir = fake::scratch("toolchain-files");
+    let targets = HOSTED.map(builtin);
+    let lib = fake::toolchain(&dir, &targets.each_ref());
     let windows_host = Host {
         sdk: None,
         windows: true,
     };
-    let macos = builtin("aarch64-macos");
-    let cases = [
-        ("x86_64-linux", Host::default(), Some("ld.lld")),
-        ("x86_64-linux", windows_host.clone(), Some("ld.lld.exe")),
-        ("x86_64-windows", Host::default(), Some("lld-link")),
-        ("x86_64-windows", windows_host, Some("lld-link.exe")),
-        ("aarch64-macos", native_host(&macos), None),
-    ];
-    for (name, host, linker) in cases {
-        let target = builtin(name);
-        let rt = Path::new("rt").join(name);
-        let mut expected: Vec<PathBuf> = linker
-            .map(|program| Path::new("ld").join("bin").join(program))
-            .into_iter()
-            .collect();
-        expected.extend([
-            rt.join("libmora_rt.a"),
-            rt.join("libmora_rt_debug.a"),
-            rt.join(LIBS_FILE),
-        ]);
-        let files = toolchain_files(&target, &host).unwrap();
-        assert_eq!(files, expected, "{name}");
-        // They are the files the command of each build reads.
-        let lib = fake::toolchain(&dir, &[&target]);
-        let (_, objects, output) = project(&dir, &target);
-        for build in [RuntimeBuild::Release, RuntimeBuild::Debug] {
-            let command = line(&lib, &target, &objects, &output, build, &host).unwrap();
-            if linker.is_some() {
-                assert_eq!(command.program, lib.join(&files[0]), "{name}");
+    for target in &targets {
+        let hosts = match target.object_format {
+            ObjectFormat::Macho => vec![native_host(target)],
+            _ => vec![Host::default(), windows_host.clone()],
+        };
+        for host in hosts {
+            let (_, objects, output) = project(&dir, target);
+            let mut expected = Vec::new();
+            for build in [RuntimeBuild::Release, RuntimeBuild::Debug] {
+                let command = line(&lib, target, &objects, &output, build, &host).unwrap();
+                for path in toolchain_paths(&command, &lib) {
+                    if !expected.contains(&path) {
+                        expected.push(path);
+                    }
+                }
             }
-            let runtime = lib.join(&rt).join(target.runtime.library(build));
-            assert!(files.contains(&runtime.strip_prefix(&lib).unwrap().to_owned()));
-            assert!(
-                command.args.iter().any(|arg| Path::new(arg) == runtime),
-                "{name}: {command:?}"
-            );
+            expected.push(Path::new("rt").join(&target.name).join(LIBS_FILE));
+            let files = files_of(&lib, target, &host);
+            let mut unique = files.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), files.len(), "{}: {files:?}", target.name);
+            expected.sort();
+            assert_eq!(unique, expected, "{} on {host:?}", target.name);
         }
     }
+}
+
+/// A toolchain without the runtime's [`LIBS_FILE`] still lists it, and the
+/// start files and libraries every link reads, so a check names it missing.
+#[test]
+fn a_toolchain_without_its_libs_file_lists_it() {
+    let dir = fake::scratch("toolchain-files-no-libs");
+    let target = builtin("x86_64-linux");
+    let lib = dir.join("lib");
+    let files = files_of(&lib, &target, &Host::default());
+    let sysroot = Path::new("sysroot").join("x86_64-linux");
+    for file in [
+        Path::new("rt").join("x86_64-linux").join(LIBS_FILE),
+        sysroot.join("rcrt1.o"),
+        Path::new("rt")
+            .join("x86_64-linux")
+            .join("libmora_rt_debug.a"),
+    ] {
+        assert!(files.contains(&file), "{}: {files:?}", file.display());
+    }
+    assert!(!files.contains(&sysroot.join("libc.a")), "{files:?}");
+}
+
+/// A toolchain that lacks a start file of the target's links is named
+/// incomplete by that file.
+#[test]
+fn a_toolchain_missing_a_start_file_is_named_by_it() {
+    let dir = fake::scratch("toolchain-files-start");
+    let target = builtin("x86_64-linux");
+    let lib = fake::toolchain(&dir, &[&target]);
+    let host = Host::default();
+    for file in files_of(&lib, &target, &host) {
+        if !lib.join(&file).is_file() {
+            fake::touch(&lib.join(file));
+        }
+    }
+    let start = Path::new("sysroot").join("x86_64-linux").join("rcrt1.o");
+    std::fs::remove_file(lib.join(&start)).unwrap();
+    let problem = mora_test_support::toolchain_at(&lib, &target.name, &target.triple, |lib| {
+        toolchain_files(lib, &target, &host).map_err(|error| error.to_string())
+    })
+    .unwrap_err();
+    assert!(
+        problem.contains(&format!("which lacks {};", start.display())),
+        "{problem}"
+    );
 }
 
 #[test]
 fn the_files_of_a_core_runtime_target_are_refused() {
     let mut target = builtin("x86_64-linux");
     target.runtime = Runtime::Core;
-    let err = toolchain_files(&target, &Host::default()).unwrap_err();
+    let err = toolchain_files(Path::new("lib"), &target, &Host::default()).unwrap_err();
     assert!(matches!(err, LinkError::Unsupported(_)), "{err:?}");
 }
 

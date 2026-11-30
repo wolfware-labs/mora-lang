@@ -20,22 +20,45 @@ fn target_dir_in(root: &Path, variable: Option<OsString>) -> PathBuf {
 }
 
 /// The `lib/` folder of the development toolchain, `sysroot/` in the
-/// cargo target folder of the workspace, when it holds each of `files`, the
-/// paths under `lib/` that the target named `name`, whose triple is
-/// `triple`, links with. The caller takes them from the linker driver
-/// (`mora_link::toolchain_files`), which names the files it reads; this
-/// crate depends on no workspace crate.
+/// cargo target folder of the workspace, when it holds each file `files`
+/// lists for it ([`toolchain_at`]).
 ///
 /// # Errors
 ///
-/// When it lacks one of `files`: the message names each missing file and
-/// gives the commands that install the toolchain.
-pub fn dev_toolchain(name: &str, triple: &str, files: &[PathBuf]) -> Result<PathBuf, String> {
-    dev_toolchain_in(&target_dir().join("sysroot"), name, triple, files)
+/// What `files` returns, or, when the folder lacks one of the files it
+/// lists, a message that names each missing file and gives the commands
+/// that install the toolchain.
+pub fn dev_toolchain(
+    name: &str,
+    triple: &str,
+    files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
+) -> Result<PathBuf, String> {
+    toolchain_at(&target_dir().join("sysroot"), name, triple, files)
+}
+
+/// The toolchain folder `lib` when it holds each of the files `files`
+/// lists for it: the paths under `lib/` that the target named `name`, whose
+/// triple is `triple`, links with. The caller takes them from the linker
+/// driver (`mora_link::toolchain_files`), which reads the folder's list of
+/// system libraries to name them; this crate depends on no workspace crate.
+///
+/// # Errors
+///
+/// What `files` returns, or, when `lib` lacks one of the files it lists, a
+/// message that names each missing file and gives the commands that
+/// install the toolchain.
+pub fn toolchain_at(
+    lib: &Path,
+    name: &str,
+    triple: &str,
+    files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
+) -> Result<PathBuf, String> {
+    let files = files(lib)?;
+    dev_toolchain_in(lib, name, triple, &files)
 }
 
 /// The toolchain folder `lib`, when each of `files`, relative to it, is a
-/// file there ([`dev_toolchain`]).
+/// file there ([`toolchain_at`]).
 ///
 /// # Errors
 ///
@@ -99,11 +122,27 @@ mod tests {
     #[test]
     fn the_development_toolchain_is_the_sysroot_of_the_target_folder() {
         let files = [PathBuf::from("rt/no-such-os/libmora_rt.a")];
-        let problem = dev_toolchain("no-such-os", "no-such-triple", &files).unwrap_err();
+        let problem =
+            dev_toolchain("no-such-os", "no-such-triple", |_| Ok(files.to_vec())).unwrap_err();
         let lib = target_dir().join("sysroot");
         assert_eq!(
             problem,
             dev_toolchain_in(&lib, "no-such-os", "no-such-triple", &files).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn the_files_are_listed_for_the_folder_and_their_problem_is_kept() {
+        let lib = Path::new("/nonexistent/sysroot");
+        let problem = toolchain_at(lib, "alpha-os", "a", |at| {
+            assert_eq!(at, lib);
+            Err("bad list".to_owned())
+        });
+        assert_eq!(problem, Err("bad list".to_owned()));
+        let problem = toolchain_at(lib, "alpha-os", "a", |_| Ok(vec![PathBuf::from("x")]));
+        assert_eq!(
+            problem,
+            dev_toolchain_in(lib, "alpha-os", "a", &[PathBuf::from("x")])
         );
     }
 

@@ -42,8 +42,9 @@ impl Aot {
     ///
     /// When the host has no built-in target, the linker driver cannot link
     /// for it, the toolchain lacks one of the files its links read (the
-    /// linker, either build of the runtime of that target, or its list of
-    /// system libraries), or `dir` cannot be created: the message names the
+    /// linker, a start file, either build of the runtime of that target, its
+    /// list of system libraries or one of those libraries), or `dir` cannot
+    /// be created: the message names the
     /// missing files and gives the commands that install the toolchain.
     pub fn dev(dir: PathBuf) -> Result<Aot, String> {
         let target = Target::host().map_err(|error| error.to_string())?;
@@ -51,9 +52,9 @@ impl Aot {
             sdk: None,
             windows: cfg!(windows),
         };
-        let files =
-            mora_link::toolchain_files(&target, &host).map_err(|error| error.to_string())?;
-        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, &files)?;
+        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
+            mora_link::toolchain_files(lib, &target, &host).map_err(|error| error.to_string())
+        })?;
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Aot::new(Toolchain::at(lib), target, dir))
     }

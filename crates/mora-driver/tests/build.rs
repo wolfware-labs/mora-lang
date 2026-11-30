@@ -29,9 +29,10 @@ fn dev_toolchain(target: &Target) -> Toolchain {
         sdk: None,
         windows: cfg!(windows),
     };
-    let files = mora_link::toolchain_files(target, &host).unwrap();
-    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, &files)
-        .unwrap_or_else(|problem| panic!("{problem}"));
+    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
+        mora_link::toolchain_files(lib, target, &host).map_err(|error| error.to_string())
+    })
+    .unwrap_or_else(|problem| panic!("{problem}"));
     Toolchain::at(lib)
 }
 

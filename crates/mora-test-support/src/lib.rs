@@ -15,4 +15,4 @@ pub use child::{child_test, only_in_child};
 pub use scratch::Scratch;
 #[cfg(unix)]
 pub use script::write_script;
-pub use toolchain::dev_toolchain;
+pub use toolchain::{dev_toolchain, toolchain_at};
