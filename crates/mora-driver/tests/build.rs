@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use mora_codegen::Profile;
 use mora_driver::BuildError;
 use mora_hir::test_support::{TestDb, app};
-use mora_link::Toolchain;
+use mora_link::{Host, Toolchain};
 use mora_target::Target;
 use mora_test_support::Scratch;
 
@@ -20,9 +20,15 @@ use mora_test_support::Scratch;
 /// quotes; Windows allows no `"` in a file name.
 const ODD_NAME: &str = if cfg!(windows) { "-a b'c" } else { "-a b'c\"" };
 
-/// The development toolchain, for the host's target.
+/// The development toolchain, for the host's target, with every file its
+/// links read.
 fn dev_toolchain(target: &Target) -> Toolchain {
-    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple)
+    let host = Host {
+        sdk: None,
+        windows: cfg!(windows),
+    };
+    let files = mora_link::toolchain_files(target, &host).unwrap();
+    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, &files)
         .unwrap_or_else(|problem| panic!("{problem}"));
     Toolchain::at(lib)
 }

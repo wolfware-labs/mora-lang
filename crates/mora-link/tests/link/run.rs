@@ -451,7 +451,8 @@ fn link_in_child() {
         fs::write(&object, fake::object(&target)).unwrap();
         let output = project.join(fake::executable(&target));
         let objects = [object];
-        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple)
+        let files = mora_link::toolchain_files(&target, &this_host()).unwrap();
+        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, &files)
             .unwrap_or_else(|problem| panic!("{problem}"));
         link(&Toolchain::at(lib), &job(&target, &objects, &output)).unwrap();
     });

@@ -80,12 +80,6 @@ pub(crate) fn plan(
     host: &Host,
 ) -> Result<Plan, LinkError> {
     let target = job.target;
-    if target.runtime == Runtime::Core {
-        return Err(LinkError::Unsupported(format!(
-            "linking target `{}` with the core runtime",
-            target.name
-        )));
-    }
     let linker = linker(target)?;
     let lib = absolute(&toolchain.lib)?;
     let rt = lib.join("rt").join(&target.name);
@@ -110,6 +104,44 @@ pub(crate) fn plan(
     Ok(line.plan(lib))
 }
 
+/// The files under a toolchain's `lib/` folder, relative to it, that a link
+/// for `target` on `host` reads in either runtime build: the bundled linker,
+/// unless `xcrun` finds the macOS one, each build of the runtime library and
+/// its [`LIBS_FILE`] (§19.2). The start files and system libraries in
+/// `sysroot/<target>/` are left out, since the [`LIBS_FILE`] says which ones
+/// a link reads. A test can check with it that an installed toolchain is
+/// whole before it links.
+///
+/// # Errors
+///
+/// [`LinkError::Unsupported`] for a target [`command`] refuses before it
+/// reads the disk: the core runtime, `wasm-ld` or an `arch` the flavor has no
+/// name for.
+pub fn toolchain_files(target: &Target, host: &Host) -> Result<Vec<PathBuf>, LinkError> {
+    let tool = match linker(target)? {
+        SupportedLinker::Elf => Some(LD_LLD),
+        SupportedLinker::Coff { .. } => Some(LLD_LINK),
+        SupportedLinker::Macho { .. } => None,
+    };
+    let rt = Path::new("rt").join(&target.name);
+    let mut files: Vec<PathBuf> = tool
+        .map(|tool| bundled_program(tool, host))
+        .into_iter()
+        .collect();
+    files.extend(
+        [RuntimeBuild::Release, RuntimeBuild::Debug]
+            .map(|build| rt.join(target.runtime.library(build))),
+    );
+    files.push(rt.join(LIBS_FILE));
+    Ok(files)
+}
+
+/// The ELF linker the toolchain bundles.
+const LD_LLD: &str = "ld.lld";
+
+/// The COFF linker the toolchain bundles.
+const LLD_LINK: &str = "lld-link";
+
 /// A linker flavor the driver links with, and the name it gives the
 /// target's `arch`.
 enum SupportedLinker {
@@ -122,15 +154,22 @@ enum SupportedLinker {
 }
 
 /// The linker of `target`, checked before anything is read from the disk:
-/// `wasm-ld` and an `arch` the flavor has no name for are refused.
+/// the core runtime, `wasm-ld` and an `arch` the flavor has no name for are
+/// refused.
 fn linker(target: &Target) -> Result<SupportedLinker, LinkError> {
+    if target.runtime == Runtime::Core {
+        return Err(LinkError::Unsupported(format!(
+            "linking target `{}` with the core runtime",
+            target.name
+        )));
+    }
     let arch = target.arch.as_str();
     match target.linker.flavor {
         LinkerFlavor::LdLld => Ok(SupportedLinker::Elf),
         LinkerFlavor::LldLink => match arch {
             "x86_64" => Ok(SupportedLinker::Coff { machine: "x64" }),
             "aarch64" => Ok(SupportedLinker::Coff { machine: "arm64" }),
-            _ => Err(unsupported_arch(arch, "lld-link")),
+            _ => Err(unsupported_arch(arch, LLD_LINK)),
         },
         LinkerFlavor::Ld64 => match arch {
             "aarch64" => Ok(SupportedLinker::Macho { arch: "arm64" }),
@@ -219,12 +258,17 @@ impl Line {
 /// The line that runs the toolchain's linker `tool` on `host` with the
 /// target's own arguments.
 fn bundled(lib: &Path, tool: &str, host: &Host, target: &Target) -> Line {
-    let suffix = if host.windows { ".exe" } else { "" };
-    let program = lib.join("ld").join("bin").join(format!("{tool}{suffix}"));
+    let program = lib.join(bundled_program(tool, host));
     let missing = LinkError::no_linker(lib, tool, program.clone());
     let mut line = Line::new(program, missing);
     line.args(&target.linker.args);
     line
+}
+
+/// The path of the toolchain's linker `tool` on `host`, relative to `lib/`.
+fn bundled_program(tool: &str, host: &Host) -> PathBuf {
+    let suffix = if host.windows { ".exe" } else { "" };
+    Path::new("ld").join("bin").join(format!("{tool}{suffix}"))
 }
 
 /// The `ld.lld` options of a static position-independent executable with a
@@ -249,7 +293,7 @@ const ELF_OPTIONS: [&str; 12] = [
 /// A static position-independent executable against musl (§14.14).
 fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Line {
     let sysroot = &parts.sysroot;
-    let mut line = bundled(lib, "ld.lld", host, target);
+    let mut line = bundled(lib, LD_LLD, host, target);
     line.args(ELF_OPTIONS);
     line.arg("-o");
     line.arg(&parts.output);
@@ -303,7 +347,7 @@ fn coff(
     parts: &Parts<'_>,
 ) -> Result<Line, LinkError> {
     let sysroot = &parts.sysroot;
-    let mut line = bundled(lib, "lld-link", host, target);
+    let mut line = bundled(lib, LLD_LINK, host, target);
     line.arg("-lldmingw");
     let mut out = OsString::from("-out:");
     out.push(&parts.output);

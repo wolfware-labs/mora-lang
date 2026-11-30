@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use mora_link::Toolchain;
+use mora_link::{Host, Toolchain};
 use mora_target::Target;
 use mora_test_support::Scratch;
 
@@ -40,12 +40,20 @@ impl Aot {
     ///
     /// # Errors
     ///
-    /// When the host has no built-in target, the toolchain lacks its linker
-    /// or the runtime of that target, or `dir` cannot be created: the
-    /// message gives the commands that install the toolchain.
+    /// When the host has no built-in target, the linker driver cannot link
+    /// for it, the toolchain lacks one of the files its links read (the
+    /// linker, either build of the runtime of that target, or its list of
+    /// system libraries), or `dir` cannot be created: the message names the
+    /// missing files and gives the commands that install the toolchain.
     pub fn dev(dir: PathBuf) -> Result<Aot, String> {
         let target = Target::host().map_err(|error| error.to_string())?;
-        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple)?;
+        let host = Host {
+            sdk: None,
+            windows: cfg!(windows),
+        };
+        let files =
+            mora_link::toolchain_files(&target, &host).map_err(|error| error.to_string())?;
+        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, &files)?;
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Aot::new(Toolchain::at(lib), target, dir))
     }

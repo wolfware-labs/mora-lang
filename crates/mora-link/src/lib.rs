@@ -15,7 +15,7 @@ mod libs;
 mod run;
 mod toolchain;
 
-pub use command::{LinkCommand, LinkJob, command};
+pub use command::{LinkCommand, LinkJob, command, toolchain_files};
 pub use error::LinkError;
 pub use libs::recorded_libs;
 pub use run::link;

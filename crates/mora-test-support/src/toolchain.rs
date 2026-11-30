@@ -20,30 +20,49 @@ fn target_dir_in(root: &Path, variable: Option<OsString>) -> PathBuf {
 }
 
 /// The `lib/` folder of the development toolchain, `sysroot/` in the
-/// cargo target folder of the workspace, when it holds the linker and the runtime of the target
-/// named `name`, whose triple is `triple`.
+/// cargo target folder of the workspace, when it holds each of `files`, the
+/// paths under `lib/` that the target named `name`, whose triple is
+/// `triple`, links with. The caller takes them from the linker driver
+/// (`mora_link::toolchain_files`), which names the files it reads; this
+/// crate depends on no workspace crate.
 ///
 /// # Errors
 ///
-/// When it lacks either: the message gives the commands that install it.
-pub fn dev_toolchain(name: &str, triple: &str) -> Result<PathBuf, String> {
-    dev_toolchain_in(&target_dir().join("sysroot"), name, triple)
+/// When it lacks one of `files`: the message names each missing file and
+/// gives the commands that install the toolchain.
+pub fn dev_toolchain(name: &str, triple: &str, files: &[PathBuf]) -> Result<PathBuf, String> {
+    dev_toolchain_in(&target_dir().join("sysroot"), name, triple, files)
 }
 
-/// The toolchain folder `lib`, when it holds the linker (`ld/`) and the
-/// runtime of the target named `name` (`rt/<name>/`), whose triple is
-/// `triple`.
+/// The toolchain folder `lib`, when each of `files`, relative to it, is a
+/// file there ([`dev_toolchain`]).
 ///
 /// # Errors
 ///
-/// When it lacks either: the message gives the commands that install it.
-fn dev_toolchain_in(lib: &Path, name: &str, triple: &str) -> Result<PathBuf, String> {
-    if lib.join("ld").is_dir() && lib.join("rt").join(name).is_dir() {
+/// When it lacks one of `files`: the message names each missing file and
+/// gives the commands that install the toolchain.
+fn dev_toolchain_in(
+    lib: &Path,
+    name: &str,
+    triple: &str,
+    files: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let missing: Vec<String> = files
+        .iter()
+        .filter(|file| !lib.join(file).is_file())
+        .map(|file| file.display().to_string())
+        .collect();
+    let Some((last, rest)) = missing.split_last() else {
         return Ok(lib.to_owned());
-    }
+    };
+    let lacks = if rest.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
     Err(format!(
-        "no development toolchain for {name} in {}; run `rustup target add {triple} \
-         && cargo xtask sysroot && cargo xtask runtime`",
+        "no development toolchain for {name} in {}, which lacks {lacks}; run `rustup target add \
+         {triple} && cargo xtask sysroot && cargo xtask runtime`",
         lib.display()
     ))
 }
@@ -79,11 +98,12 @@ mod tests {
 
     #[test]
     fn the_development_toolchain_is_the_sysroot_of_the_target_folder() {
-        let problem = dev_toolchain("no-such-os", "no-such-triple").unwrap_err();
+        let files = [PathBuf::from("rt/no-such-os/libmora_rt.a")];
+        let problem = dev_toolchain("no-such-os", "no-such-triple", &files).unwrap_err();
         let lib = target_dir().join("sysroot");
         assert_eq!(
             problem,
-            dev_toolchain_in(&lib, "no-such-os", "no-such-triple").unwrap_err()
+            dev_toolchain_in(&lib, "no-such-os", "no-such-triple", &files).unwrap_err()
         );
     }
 
@@ -93,26 +113,50 @@ mod tests {
             Path::new("/nonexistent/sysroot"),
             "alpha-os",
             "alpha-unknown-os",
+            &[
+                PathBuf::from("ld/bin/ld.lld"),
+                PathBuf::from("rt/alpha-os/a.libs"),
+            ],
         )
         .unwrap_err();
         assert_eq!(
             problem,
-            "no development toolchain for alpha-os in /nonexistent/sysroot; run `rustup target add \
-             alpha-unknown-os && cargo xtask sysroot && cargo xtask runtime`"
+            "no development toolchain for alpha-os in /nonexistent/sysroot, which lacks \
+             ld/bin/ld.lld and rt/alpha-os/a.libs; run `rustup target add alpha-unknown-os \
+             && cargo xtask sysroot && cargo xtask runtime`"
         );
     }
 
     #[test]
-    fn a_toolchain_needs_its_linker_and_the_target_s_runtime() {
+    fn a_toolchain_needs_every_file_the_caller_names() {
         let lib = Scratch::new(std::env::temp_dir(), "mora-test-support-toolchain");
-        fs::create_dir(lib.join("ld")).unwrap();
-        fs::create_dir_all(lib.join("rt/alpha-os")).unwrap();
+        let files = [
+            PathBuf::from("ld/bin/ld.lld"),
+            PathBuf::from("rt/alpha-os/libmora_rt.a"),
+            PathBuf::from("rt/alpha-os/libmora_rt_debug.a"),
+            PathBuf::from("rt/alpha-os/libmora_rt.libs"),
+        ];
+        for file in &files {
+            fs::create_dir_all(lib.join(file).parent().unwrap()).unwrap();
+            fs::write(lib.join(file), "").unwrap();
+        }
         assert_eq!(
-            dev_toolchain_in(&lib, "alpha-os", "a"),
+            dev_toolchain_in(&lib, "alpha-os", "a", &files),
             Ok(lib.to_path_buf())
         );
-        assert!(dev_toolchain_in(&lib, "beta-os", "b").is_err());
-        fs::remove_dir(lib.join("ld")).unwrap();
-        assert!(dev_toolchain_in(&lib, "alpha-os", "a").is_err());
+        // A partial install: each file missing in turn is named.
+        for file in &files {
+            fs::remove_file(lib.join(file)).unwrap();
+            let problem = dev_toolchain_in(&lib, "alpha-os", "a", &files).unwrap_err();
+            assert!(
+                problem.contains(&format!("which lacks {};", file.display())),
+                "{problem}"
+            );
+            fs::write(lib.join(file), "").unwrap();
+        }
+        // A folder where a file belongs is no file.
+        fs::remove_file(lib.join(&files[0])).unwrap();
+        fs::create_dir(lib.join(&files[0])).unwrap();
+        assert!(dev_toolchain_in(&lib, "alpha-os", "a", &files).is_err());
     }
 }

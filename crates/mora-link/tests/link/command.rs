@@ -4,8 +4,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use mora_link::{Host, LinkCommand, LinkError, LinkJob, MacosSdk, Toolchain, command};
-use mora_target::{LinkerFlavor, ObjectFormat, Runtime, RuntimeBuild, Target};
+use mora_link::{
+    Host, LinkCommand, LinkError, LinkJob, MacosSdk, Toolchain, command, toolchain_files,
+};
+use mora_target::{LIBS_FILE, LinkerFlavor, ObjectFormat, Runtime, RuntimeBuild, Target};
 
 use crate::fake::{self, HOSTED, PROJECT};
 
@@ -411,6 +413,64 @@ fn the_core_runtime_is_refused() {
     .unwrap_err();
     assert!(matches!(err, LinkError::Unsupported(_)), "{err:?}");
     assert!(err.to_string().contains("core runtime"), "{err}");
+}
+
+/// A target needs the files its links read in either build: the bundled
+/// linker, unless `xcrun` finds the macOS one, each build of the runtime
+/// library and the runtime's [`LIBS_FILE`].
+#[test]
+fn a_target_needs_the_bundled_linker_and_both_builds_of_the_runtime() {
+    let dir = fake::scratch("toolchain-files");
+    let windows_host = Host {
+        sdk: None,
+        windows: true,
+    };
+    let macos = builtin("aarch64-macos");
+    let cases = [
+        ("x86_64-linux", Host::default(), Some("ld.lld")),
+        ("x86_64-linux", windows_host.clone(), Some("ld.lld.exe")),
+        ("x86_64-windows", Host::default(), Some("lld-link")),
+        ("x86_64-windows", windows_host, Some("lld-link.exe")),
+        ("aarch64-macos", native_host(&macos), None),
+    ];
+    for (name, host, linker) in cases {
+        let target = builtin(name);
+        let rt = Path::new("rt").join(name);
+        let mut expected: Vec<PathBuf> = linker
+            .map(|program| Path::new("ld").join("bin").join(program))
+            .into_iter()
+            .collect();
+        expected.extend([
+            rt.join("libmora_rt.a"),
+            rt.join("libmora_rt_debug.a"),
+            rt.join(LIBS_FILE),
+        ]);
+        let files = toolchain_files(&target, &host).unwrap();
+        assert_eq!(files, expected, "{name}");
+        // They are the files the command of each build reads.
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (_, objects, output) = project(&dir, &target);
+        for build in [RuntimeBuild::Release, RuntimeBuild::Debug] {
+            let command = line(&lib, &target, &objects, &output, build, &host).unwrap();
+            if linker.is_some() {
+                assert_eq!(command.program, lib.join(&files[0]), "{name}");
+            }
+            let runtime = lib.join(&rt).join(target.runtime.library(build));
+            assert!(files.contains(&runtime.strip_prefix(&lib).unwrap().to_owned()));
+            assert!(
+                command.args.iter().any(|arg| Path::new(arg) == runtime),
+                "{name}: {command:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_files_of_a_core_runtime_target_are_refused() {
+    let mut target = builtin("x86_64-linux");
+    target.runtime = Runtime::Core;
+    let err = toolchain_files(&target, &Host::default()).unwrap_err();
+    assert!(matches!(err, LinkError::Unsupported(_)), "{err:?}");
 }
 
 #[test]
