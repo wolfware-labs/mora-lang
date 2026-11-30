@@ -349,7 +349,7 @@ fn an_aot_build_that_runs_too_long_fails_its_case() {
 #[test]
 fn a_build_folder_left_by_another_run_is_not_in_the_way() {
     let dir = run_dir("aot-left");
-    // The name of this run's first build folder, under no process or another.
+    // This run's first build folder, without a process id and with another's.
     let left = [dir.join("build-0-debug"), dir.join("build-0-debug-1")];
     for folder in &left {
         std::fs::create_dir(folder).unwrap();
