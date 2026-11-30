@@ -69,10 +69,10 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
     {
         Ok(output) => output,
         Err(source) => {
-            let broken = cannot_execute(&source)
+            let incomplete = cannot_execute(&source)
                 .then(|| broken(&source.to_string()))
                 .flatten();
-            return Err(broken.unwrap_or(LinkError::Io {
+            return Err(incomplete.unwrap_or(LinkError::Io {
                 path: program.clone(),
                 source,
             }));
