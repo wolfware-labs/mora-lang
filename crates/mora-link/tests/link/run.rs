@@ -381,6 +381,54 @@ fn linker_env_in_child() {
     });
 }
 
+/// Set in the child process of `the_linker_runs_in_its_own_folder`, which
+/// runs in the project folder.
+#[cfg(unix)]
+const CWD_CHILD: &str = "MORA_LINK_CWD_CHILD";
+
+/// The linker runs in its own folder, not the caller's, so that Windows
+/// never loads a library of the linker from the project folder.
+#[cfg(unix)]
+#[test]
+fn the_linker_runs_in_its_own_folder() {
+    let dir = fake::scratch("linker-cwd");
+    let project = dir.join(PROJECT);
+    fs::create_dir_all(&project).unwrap();
+    let child = mora_test_support::child_test("run::linker_cwd_in_child", CWD_CHILD)
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs in a child process"]
+fn linker_cwd_in_child() {
+    mora_test_support::only_in_child(CWD_CHILD, || {
+        let project = std::env::current_dir().unwrap();
+        let dir = project.parent().unwrap();
+        let target = Target::builtin("x86_64-linux").unwrap();
+        let lib = fake::toolchain(dir, &[&target]);
+        let objects = vec![project.join("main.o")];
+        fake::touch(&objects[0]);
+        let output = project.join(fake::executable(&target));
+        let job = job(&target, &objects, &output);
+        let line = command(&Toolchain::at(&lib), &job, &this_host()).unwrap();
+        fake::touch_inputs(&line, &lib);
+        let seen = dir.join("cwd");
+        fake::script(&line.program, &format!("pwd -P > '{}'\n", seen.display()));
+        link(&Toolchain::at(&lib), &job).unwrap();
+        let folder = fs::canonicalize(line.program.parent().unwrap()).unwrap();
+        assert_eq!(recorded(&seen), [folder.to_str().unwrap()]);
+    });
+}
+
 /// Set in the child process of `the_linker_comes_from_the_toolchain`, which
 /// runs in the project folder.
 #[cfg(any(target_os = "linux", windows))]

@@ -440,7 +440,7 @@ fn unsupported_arch(arch: &str, linker: &str) -> LinkError {
 }
 
 /// `path` made absolute against the working folder.
-fn absolute(path: &Path) -> Result<PathBuf, LinkError> {
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf, LinkError> {
     std::path::absolute(path).map_err(|source| LinkError::Io {
         path: path.to_owned(),
         source,

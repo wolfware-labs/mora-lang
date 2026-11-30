@@ -20,10 +20,11 @@ const LINKER_VARIABLES: [&str; 4] = ["LINK", "_LINK_", "LIB", "LLD_REPRODUCE"];
 
 /// Links `job` with `toolchain`: reads the facts of this machine (the macOS
 /// SDK, from `xcrun`, for a macOS target), checks that the linker and every
-/// file its line names exist, and runs it with each argument passed whole,
-/// through no shell and no response file, and without the environment
-/// variables it would read options, library folders or an archive path
-/// from (`LINK`, `_LINK_`, `LIB`, `LLD_REPRODUCE`).
+/// file its line names exist, and runs it in the linker's own folder with
+/// each argument passed whole, through no shell and no response file, and
+/// without the environment variables it would read options, library
+/// folders or an archive path from (`LINK`, `_LINK_`, `LIB`,
+/// `LLD_REPRODUCE`).
 ///
 /// # Errors
 ///
@@ -51,7 +52,14 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
             LinkError::FileMissing(missing.clone())
         });
     }
-    let mut command = Command::new(program);
+    // The linker runs in its own folder, so that Windows, which looks for
+    // a program's DLLs in the working folder too, never loads one from the
+    // project folder; every path on the line is absolute.
+    let path = command::absolute(program)?;
+    let mut command = Command::new(&path);
+    if let Some(folder) = path.parent() {
+        command.current_dir(folder);
+    }
     for name in LINKER_VARIABLES {
         command.env_remove(name);
     }
