@@ -198,7 +198,7 @@ registry! {
     MR0410 = 410: "a `shared` class with a field that is not read-only and sendable",
     MR0411 = 411: "a value that is not sendable passed to another thread",
     MR0450 = 450: "an `extern` function with a parameter or return type that is not plain",
-    MR0451 = 451: "an `extern` function without `[Import]`",
+    MR0451 = 451: "an `extern` function without `@Import`",
     MR0452 = 452: "an `extern` function outside the standard library (until M5.19)",
     MR0460 = 460: "a constant expression that cannot be evaluated at compile time",
     MR0461 = 461: "a constant evaluation that fails",
