@@ -276,6 +276,23 @@ fn the_aot_build_runs_a_program_and_leaves_no_files() {
     assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
 }
 
+/// A case whose name holds `%`, which lld cannot write to, builds and
+/// runs: the build folder's name does not come from the case.
+#[test]
+fn a_case_named_with_a_percent_builds_ahead_of_time() {
+    let dir = run_dir("aot-percent");
+    let output = with_aot(&dir)
+        .run(
+            "tests/run/foo%bar.mr",
+            "return 4;\n",
+            Backend::Aot,
+            Profile::Debug,
+        )
+        .unwrap();
+    assert_eq!(output.exit, 4);
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
+}
+
 #[test]
 fn a_panic_of_an_aot_build_reaches_stderr_with_exit_101() {
     let dir = run_dir("aot-panic");
@@ -332,7 +349,8 @@ fn an_aot_build_that_runs_too_long_fails_its_case() {
 #[test]
 fn a_build_folder_left_by_another_run_is_not_in_the_way() {
     let dir = run_dir("aot-left");
-    let left = [dir.join("a-debug"), dir.join("a-debug-1")];
+    // The name of this run's first build folder, under no process or another.
+    let left = [dir.join("build-0-debug"), dir.join("build-0-debug-1")];
     for folder in &left {
         std::fs::create_dir(folder).unwrap();
         std::fs::write(folder.join("kept"), "x").unwrap();
@@ -348,10 +366,11 @@ fn a_build_folder_left_by_another_run_is_not_in_the_way() {
 }
 
 #[test]
-#[should_panic(expected = "a-debug-")]
+#[should_panic(expected = "build-0-debug-")]
 fn a_build_folder_of_this_run_that_exists_is_not_reused() {
     let dir = run_dir("aot-taken");
-    std::fs::create_dir(dir.join(format!("a-debug-{}", std::process::id()))).unwrap();
+    // The folder of the first build of this run's front end.
+    std::fs::create_dir(dir.join(format!("build-0-debug-{}", std::process::id()))).unwrap();
     let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
 }
 

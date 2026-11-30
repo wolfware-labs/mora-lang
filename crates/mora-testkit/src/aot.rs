@@ -3,7 +3,8 @@
 //! and its executable runs as a process of its own.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_link::{Host, Toolchain};
 use mora_target::Target;
@@ -20,6 +21,8 @@ pub struct Aot {
     pub(crate) target: Target,
     /// The folder each build gets a folder of its own in.
     pub(crate) dir: PathBuf,
+    /// The number of the next build's folder.
+    builds: AtomicU64,
 }
 
 impl Aot {
@@ -30,6 +33,7 @@ impl Aot {
             toolchain,
             target,
             dir,
+            builds: AtomicU64::new(0),
         }
     }
 
@@ -59,60 +63,30 @@ impl Aot {
         Ok(Aot::new(Toolchain::at(lib), target, dir))
     }
 
-    /// A new folder for the build of the case at `path`, relative to the
-    /// tree, in `profile`: `<dir>/<case>-<profile>-<pid>`, removed with what
-    /// the build left in it when the guard drops. `<case>` is `path` without
-    /// `.mr`, each `+` written `++` and each separator `+_`, so two cases
-    /// never share a folder and none is left behind. Not `%`: `ld.lld`
-    /// replaces each `%` of its output path with a random character when it
-    /// names the file it writes first. The process id keeps it apart from
-    /// the folders of a suite running beside this one and of a run killed
-    /// before it cleaned up.
+    /// A new folder for one build in `profile`:
+    /// `<dir>/build-<n>-<profile>-<pid>`, `<n>` counting this backend's
+    /// builds from 0, removed with what the build left in it when the guard
+    /// drops. The name is never shown, and one made from the case's path
+    /// could not be kept unique and writable everywhere: lld cannot write to
+    /// a path that holds `%`, a file system that ignores case reads `Foo`
+    /// and `foo` as one name, and Windows reserves names such as `con`. The
+    /// process id keeps it apart from the folders of a suite running beside
+    /// this one and of a run killed before it cleaned up.
     ///
     /// # Panics
     ///
-    /// When `path` is not a path inside the tree (it is empty or absolute,
-    /// starts with `.`, or holds `..`), when the folder cannot be created,
-    /// or when something has its name: a build never runs in a folder it did
-    /// not make.
-    pub(crate) fn build_dir(&self, path: &str, profile: Profile) -> Scratch {
-        let case = Path::new(path.strip_suffix(".mr").unwrap_or(path));
-        let parts: Vec<String> = case
-            .components()
-            .map(|component| match component {
-                Component::Normal(part) => part.to_string_lossy().replace('+', "++"),
-                _ => panic!("not a case path inside the tree: {path:?}"),
-            })
-            .collect();
-        assert!(
-            !parts.is_empty(),
-            "not a case path inside the tree: {path:?}"
-        );
-        let case = parts.join("+_");
-        Scratch::new(&self.dir, &format!("{case}-{}", profile_name(profile)))
+    /// When the folder cannot be created, or something has its name: a
+    /// build never runs in a folder it did not make.
+    pub(crate) fn build_dir(&self, profile: Profile) -> Scratch {
+        // Only distinct numbers matter, not their order with other memory.
+        let n = self.builds.fetch_add(1, Ordering::Relaxed);
+        Scratch::new(&self.dir, &format!("build-{n}-{}", profile_name(profile)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn each_case_and_profile_builds_in_a_folder_of_its_own() {
-        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds");
-        let aot = aot_in(&dir);
-        let debug = aot.build_dir("tests/run/hello.mr", Profile::Debug);
-        let release = aot.build_dir("tests/run/hello.mr", Profile::Release);
-        let names = (debug.path().to_owned(), release.path().to_owned());
-        drop((debug, release));
-        let pid = std::process::id();
-        assert_eq!(names.0, dir.join(format!("tests+_run+_hello-debug-{pid}")));
-        assert_eq!(
-            names.1,
-            dir.join(format!("tests+_run+_hello-release-{pid}"))
-        );
-        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
-    }
 
     /// An AOT backend whose builds go under `dir`.
     fn aot_in(dir: &Scratch) -> Aot {
@@ -123,56 +97,51 @@ mod tests {
         )
     }
 
-    /// Case paths that only a separator tells apart build in different
-    /// folders, which exist at once.
+    /// The name of `build`'s folder.
+    fn name(build: &Scratch) -> String {
+        build.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// Builds in one profile at once get numbered folders of their own,
+    /// `build-<n>-<profile>-<pid>`, and none is left when their guards drop.
     #[test]
-    fn case_paths_that_differ_by_a_separator_build_apart() {
-        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-apart");
+    fn builds_at_once_get_numbered_folders_of_their_own() {
+        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds");
         let aot = aot_in(&dir);
-        let flat = aot.build_dir("tests/run/a-b.mr", Profile::Debug);
-        let nested = aot.build_dir("tests/run/a/b.mr", Profile::Debug);
-        // Names that spell the escape of a separator, and of the escape.
-        let spelled = aot.build_dir("tests/run/a+_b.mr", Profile::Debug);
-        let plus = aot.build_dir("tests/run/a+/b.mr", Profile::Debug);
-        let after = aot.build_dir("tests/run/a/+b.mr", Profile::Debug);
-        let builds = [&flat, &nested, &spelled, &plus, &after];
-        for (at, build) in builds.iter().enumerate() {
-            assert!(build.is_dir(), "{build:?}");
-            assert!(
-                builds[at + 1..]
-                    .iter()
-                    .all(|other| other.path() != build.path()),
-                "{builds:?}"
-            );
-        }
+        let first = aot.build_dir(Profile::Debug);
+        let second = aot.build_dir(Profile::Debug);
+        let release = aot.build_dir(Profile::Release);
+        let pid = std::process::id();
+        assert_eq!(
+            [name(&first), name(&second), name(&release)],
+            [
+                format!("build-0-debug-{pid}"),
+                format!("build-1-debug-{pid}"),
+                format!("build-2-release-{pid}"),
+            ]
+        );
+        drop((first, second, release));
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
     }
 
+    /// Builds started from several threads at once, as a suite runs its
+    /// cases, never share a number.
     #[test]
-    #[should_panic(expected = "not a case path inside the tree")]
-    fn a_case_path_that_leaves_the_tree_is_refused() {
-        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-up");
-        let _build = aot_in(&dir).build_dir("tests/../../x.mr", Profile::Debug);
-    }
-
-    #[test]
-    #[should_panic(expected = "not a case path inside the tree")]
-    fn an_empty_case_path_is_refused() {
-        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-empty");
-        let _build = aot_in(&dir).build_dir(".mr", Profile::Debug);
-    }
-
-    #[test]
-    #[should_panic(expected = "not a case path inside the tree")]
-    fn a_case_path_that_starts_with_this_folder_is_refused() {
-        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-here");
-        let _build = aot_in(&dir).build_dir("./x.mr", Profile::Debug);
-    }
-
-    #[test]
-    #[should_panic(expected = "not a case path inside the tree")]
-    fn an_absolute_case_path_is_refused() {
-        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-root");
-        let absolute = std::env::temp_dir().join("x.mr");
-        let _build = aot_in(&dir).build_dir(absolute.to_str().unwrap(), Profile::Debug);
+    fn builds_from_several_threads_get_different_folders() {
+        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-threads");
+        let aot = aot_in(&dir);
+        let mut names: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| name(&aot.build_dir(Profile::Debug))))
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 8, "{names:?}");
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
     }
 }

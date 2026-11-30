@@ -290,7 +290,7 @@ impl FrontEnd {
         let Some(aot) = &self.aot else {
             unimplemented!("this front end has no toolchain");
         };
-        let dir = aot.build_dir(path, profile);
+        let dir = aot.build_dir(profile);
         match crate::runner::build_executable(path, text, profile, aot, dir.path()) {
             Ok(executable) => {
                 let command = crate::runner::program_command(&executable);
