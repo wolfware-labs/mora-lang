@@ -2354,6 +2354,8 @@ Numeric parsing returns results: `int.Parse(s)` is `Result<int, ParseError>`, so
 
 **Format specifiers** for interpolation holes and `ToString(spec)` on numbers: `D[n]`, `X[n]` / `x[n]`, `F[n]`, `N[n]` (thousands separators), `E[n]`, `G`, `P[n]`, and `R` for round-trip doubles. There is no culture support in the MVP: everything formats and parses with one culture-independent convention (OQ-14). The decimal separator is `.`, the thousands separator is `,` in groups of three digits, the negative sign is a leading `-`, `P` multiplies by 100 and appends ` %`, and the non-finite doubles are written `NaN`, `Infinity` and `-Infinity`.
 
+Without a format specifier, a `float` or `double` prints the shortest decimal digits that read back as the same value, never with an exponent, `-0.0` as `-0`, and the non-finite values as `NaN`, `Infinity` and `-Infinity`; an integer prints in decimal with a leading `-` when negative.
+
 ### 15.3 Collections
 
 | Type | MVP members |

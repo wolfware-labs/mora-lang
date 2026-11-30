@@ -3,10 +3,18 @@
 
 use mora_rt_core::float::{mora_rt_fmod, mora_rt_fmodf};
 
+use crate::format::{
+    mora_rt_format_begin, mora_rt_format_char, mora_rt_format_end, mora_rt_format_f32,
+    mora_rt_format_f64, mora_rt_format_i64, mora_rt_format_print, mora_rt_format_string,
+    mora_rt_format_u64,
+};
 use crate::output::{mora_rt_flush, mora_rt_write_stderr, mora_rt_write_stdout};
-use crate::panic::{mora_rt_panic, mora_rt_panic_overflow};
+use crate::panic::{
+    mora_rt_panic, mora_rt_panic_message, mora_rt_panic_overflow, mora_rt_panic_todo,
+    mora_rt_panic_unreachable,
+};
 use crate::standin::*;
-use crate::string::{mora_rt_string_concat, mora_rt_string_eq};
+use crate::string::{mora_rt_string_concat, mora_rt_string_eq, mora_rt_string_length};
 
 /// Every entry point generated code calls with its address. A JIT resolves
 /// calls through this list; an object file leaves them to the linker.
@@ -24,6 +32,22 @@ pub fn jit_symbols() -> Vec<(&'static str, *const u8)> {
         ("mora_rt_write_stdout", mora_rt_write_stdout as *const u8),
         ("mora_rt_write_stderr", mora_rt_write_stderr as *const u8),
         ("mora_rt_flush", mora_rt_flush as *const u8),
+        ("mora_rt_format_begin", mora_rt_format_begin as *const u8),
+        ("mora_rt_format_i64", mora_rt_format_i64 as *const u8),
+        ("mora_rt_format_u64", mora_rt_format_u64 as *const u8),
+        ("mora_rt_format_f32", mora_rt_format_f32 as *const u8),
+        ("mora_rt_format_f64", mora_rt_format_f64 as *const u8),
+        ("mora_rt_format_char", mora_rt_format_char as *const u8),
+        ("mora_rt_format_string", mora_rt_format_string as *const u8),
+        ("mora_rt_format_end", mora_rt_format_end as *const u8),
+        ("mora_rt_format_print", mora_rt_format_print as *const u8),
+        ("mora_rt_string_length", mora_rt_string_length as *const u8),
+        ("mora_rt_panic_message", mora_rt_panic_message as *const u8),
+        (
+            "mora_rt_panic_unreachable",
+            mora_rt_panic_unreachable as *const u8,
+        ),
+        ("mora_rt_panic_todo", mora_rt_panic_todo as *const u8),
         (
             "__mora_standin_write_line_i64",
             __mora_standin_write_line_i64 as *const u8,
@@ -101,6 +125,19 @@ mod tests {
             "mora_rt_write_stdout",
             "mora_rt_write_stderr",
             "mora_rt_flush",
+            "mora_rt_format_begin",
+            "mora_rt_format_i64",
+            "mora_rt_format_u64",
+            "mora_rt_format_f32",
+            "mora_rt_format_f64",
+            "mora_rt_format_char",
+            "mora_rt_format_string",
+            "mora_rt_format_end",
+            "mora_rt_format_print",
+            "mora_rt_string_length",
+            "mora_rt_panic_message",
+            "mora_rt_panic_unreachable",
+            "mora_rt_panic_todo",
         ] {
             assert!(names.contains(&name), "{name}");
         }

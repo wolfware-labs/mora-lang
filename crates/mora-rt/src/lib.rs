@@ -6,6 +6,7 @@ pub mod args;
 mod backtraces;
 mod coverage;
 mod entry;
+pub mod format;
 pub mod output;
 mod pal;
 pub mod panic;
