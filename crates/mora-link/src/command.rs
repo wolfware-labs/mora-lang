@@ -69,7 +69,7 @@ pub(crate) struct Plan {
     pub lib: PathBuf,
     /// The files its arguments name that the linker reads.
     pub inputs: Vec<PathBuf>,
-    /// What to report when the program does not exist.
+    /// What to report when the program is not a file.
     pub missing_tool: LinkError,
     /// The name of the program when it is the toolchain's bundled linker,
     /// which is executable unless the toolchain is incomplete.

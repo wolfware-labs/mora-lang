@@ -3,7 +3,7 @@
 //! [`command()`] builds the linker's command line for a [`LinkJob`] from the
 //! files of a [`Toolchain`] and the facts of the [`Host`] it runs on, and
 //! [`link`] reads those facts from the machine, checks that the linker and
-//! every file the line names exist, and runs it. The toolchain folder holds
+//! every file the line names is a file, and runs it. The toolchain folder holds
 //! `ld/` (the linker), `sysroot/<target>/` (start files and system
 //! libraries) and `rt/<target>/` (the runtime libraries and
 //! [`LIBS_FILE`](mora_target::LIBS_FILE)),
