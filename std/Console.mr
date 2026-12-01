@@ -1,3 +1,227 @@
 /// Writes text to the standard output stream.
 public struct Console {
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: bool) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: char) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: sbyte) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: byte) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: short) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: ushort) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: int) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: uint) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: long) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: ulong) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: nint) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: nuint) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: float) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: double) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream.
+    public static Write(value: string) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(false);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: bool) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: char) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: sbyte) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: byte) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: short) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: ushort) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: int) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: uint) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: long) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: ulong) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: nint) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: nuint) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: float) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: double) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
+
+    /// Writes the text of `value` to the standard output stream, followed by a
+    /// newline.
+    public static WriteLine(value: string) {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        formatter.Print(true);
+    }
 }

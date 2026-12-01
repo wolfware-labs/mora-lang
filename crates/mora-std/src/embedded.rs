@@ -5,7 +5,17 @@ use mora_span::{Db, Project, ProjectKind, SourceFile};
 /// Every `.mr` file under `std/`, by its path from the repository root, in
 /// sorted order, with its text. A file directly under `std/` is in `Std`,
 /// and one under `std/<Folder>/` in `Std.<Folder>` (§4.2).
-pub const FILES: &[(&str, &str)] = &[("std/Console.mr", include_str!("../../../std/Console.mr"))];
+pub const FILES: &[(&str, &str)] = &[
+    ("std/Console.mr", include_str!("../../../std/Console.mr")),
+    ("std/Display.mr", include_str!("../../../std/Display.mr")),
+    (
+        "std/Formatter.mr",
+        include_str!("../../../std/Formatter.mr"),
+    ),
+    ("std/Panic.mr", include_str!("../../../std/Panic.mr")),
+    ("std/Runtime.mr", include_str!("../../../std/Runtime.mr")),
+    ("std/Text.mr", include_str!("../../../std/Text.mr")),
+];
 
 /// The project of the standard library: a library named `std` whose root
 /// namespace is `Std`, with no dependencies, the only project whose

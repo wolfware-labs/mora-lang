@@ -1,0 +1,148 @@
+/// A type whose values have a text form for people to read, the text
+/// that `Console.WriteLine` and an interpolated string write.
+public interface IDisplay {
+    /// The text of this value.
+    ToString(): string;
+}
+
+/// The text form of every `bool`.
+public extension(value: bool) {
+    /// The value as `true` or `false`.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `char`.
+public extension(value: char) {
+    /// The value as a string of one character.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `sbyte`.
+public extension(value: sbyte) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `byte`.
+public extension(value: byte) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `short`.
+public extension(value: short) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `ushort`.
+public extension(value: ushort) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `int`.
+public extension(value: int) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `uint`.
+public extension(value: uint) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `long`.
+public extension(value: long) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `ulong`.
+public extension(value: ulong) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `nint`.
+public extension(value: nint) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `nuint`.
+public extension(value: nuint) {
+    /// The value in decimal.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `float`.
+public extension(value: float) {
+    /// The shortest decimal text that reads back as the value, never
+    /// with an exponent.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}
+
+/// The text form of every `double`.
+public extension(value: double) {
+    /// The shortest decimal text that reads back as the value, never
+    /// with an exponent.
+    public ToString(): string {
+        var formatter = Formatter.Begin(0, 1);
+        formatter.Write(value);
+        return formatter.Finish();
+    }
+}

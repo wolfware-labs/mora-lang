@@ -293,6 +293,23 @@ mod tests {
     }
 
     #[test]
+    fn every_std_body_lowers() {
+        let db = TestDb::new();
+        let std = std_project(&db);
+        // `mir_dump` lowers every body that has code, which leaves out an
+        // interface member and an import, and panics on one that lowering
+        // cannot handle.
+        for &file in std.files(&db) {
+            let dump = mora_mir::mir_dump(&db, std, file);
+            let later: Vec<&str> = dump
+                .lines()
+                .filter(|line| line.contains("not lowered until"))
+                .collect();
+            assert_eq!(later, Vec::<&str>::new(), "{}", file.path(&db));
+        }
+    }
+
+    #[test]
     fn a_root_namespace_std_is_mr0503() {
         let db = TestDb::new();
         for (name, namespace) in [

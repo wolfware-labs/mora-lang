@@ -1,0 +1,5 @@
+/// The members of every `string`.
+public extension(s: string) {
+    /// The length of the string in bytes, not in characters.
+    public Length: int => StringLength(s);
+}

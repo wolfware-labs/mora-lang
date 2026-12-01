@@ -1,0 +1,113 @@
+/// Builds text from parts: the sink an interpolated string and
+/// `Console` write to. A formatter takes a buffer the runtime keeps for the
+/// thread and reuses, so building a string allocates only the result.
+public struct Formatter {
+    /// The runtime's handle of the buffer this formatter writes to.
+    private Handle: nint;
+
+    /// Begins a formatter for text whose literal parts are `literalBytes`
+    /// bytes long, with `holeCount` values written between them.
+    internal static Begin(literalBytes: int, holeCount: int): Formatter {
+        return new Formatter { Handle = FormatBegin((nint)literalBytes) };
+    }
+
+    /// Writes `true` or `false`.
+    public mut Write(value: bool) {
+        if (value) {
+            FormatString(Handle, "true");
+        } else {
+            FormatString(Handle, "false");
+        }
+    }
+
+    /// Writes the character `value` in UTF-8.
+    public mut Write(value: char) {
+        FormatChar(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: sbyte) {
+        FormatLong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: byte) {
+        FormatULong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: short) {
+        FormatLong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: ushort) {
+        FormatULong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: int) {
+        FormatLong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: uint) {
+        FormatULong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: long) {
+        FormatLong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: ulong) {
+        FormatULong(Handle, value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: nint) {
+        FormatLong(Handle, (long)value);
+    }
+
+    /// Writes `value` in decimal.
+    public mut Write(value: nuint) {
+        FormatULong(Handle, (ulong)value);
+    }
+
+    /// Writes the shortest decimal text that reads back as `value`,
+    /// never with an exponent.
+    public mut Write(value: float) {
+        FormatFloat(Handle, value);
+    }
+
+    /// Writes the shortest decimal text that reads back as `value`,
+    /// never with an exponent.
+    public mut Write(value: double) {
+        FormatDouble(Handle, value);
+    }
+
+    /// Writes the text of `value`.
+    public mut Write(value: string) {
+        FormatString(Handle, value);
+    }
+
+    /// The text written so far, as a new string. The formatter is done
+    /// after this call.
+    internal mut Finish(): string {
+        var text = "";
+        FormatEnd(Handle, ref text);
+        return text;
+    }
+
+    /// Writes the text written so far to the standard output stream,
+    /// followed by a newline when `line` is true. The formatter is done
+    /// after this call.
+    internal mut Print(line: bool) {
+        if (line) {
+            FormatPrint(Handle, 1);
+        } else {
+            FormatPrint(Handle, 0);
+        }
+    }
+}

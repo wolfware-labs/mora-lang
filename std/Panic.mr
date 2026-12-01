@@ -1,0 +1,19 @@
+/// Stops the program because of a bug: writes
+/// `panic at <file>:<line>:<column>: <message>` to the standard error
+/// stream, naming the place of the call, and exits with code 101. A panic
+/// is not an error to handle; return a `Result` for those.
+@NoReturn
+@Import(Lib = "mora_rt", Name = "mora_rt_panic_message")
+public extern panic(message: string);
+
+/// Stops the program with the panic `entered unreachable code`: marks code
+/// that the program's own logic never reaches.
+@NoReturn
+@Import(Lib = "mora_rt", Name = "mora_rt_panic_unreachable")
+public extern Unreachable();
+
+/// Stops the program with the panic `not yet implemented`: marks code that
+/// is still to be written.
+@NoReturn
+@Import(Lib = "mora_rt", Name = "mora_rt_panic_todo")
+public extern Todo();

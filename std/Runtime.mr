@@ -1,0 +1,48 @@
+// The entry points of the runtime library that the standard library calls.
+// They are internal: programs reach them through `Formatter`, `Console`
+// and `string`.
+
+/// Begins formatting into the thread's next buffer, which reserves
+/// `capacity` bytes up to 4 KiB, and returns the buffer's handle.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_begin")
+internal extern FormatBegin(capacity: nint): nint;
+
+/// Adds the decimal text of `value` to the buffer `handle`.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_i64")
+internal extern FormatLong(handle: nint, value: long);
+
+/// Adds the decimal text of `value` to the buffer `handle`.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_u64")
+internal extern FormatULong(handle: nint, value: ulong);
+
+/// Adds the shortest text that reads back as `value` to the buffer
+/// `handle`.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_f32")
+internal extern FormatFloat(handle: nint, value: float);
+
+/// Adds the shortest text that reads back as `value` to the buffer
+/// `handle`.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_f64")
+internal extern FormatDouble(handle: nint, value: double);
+
+/// Adds `value` in UTF-8 to the buffer `handle`.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_char")
+internal extern FormatChar(handle: nint, value: char);
+
+/// Adds the bytes of `value` to the buffer `handle`.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_string")
+internal extern FormatString(handle: nint, value: string);
+
+/// Writes the text of the buffer `handle` to `text` as a new string, and
+/// ends the buffer.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_end")
+internal extern FormatEnd(handle: nint, ref text: string);
+
+/// Writes the text of the buffer `handle` to the standard output stream,
+/// followed by a newline when `line` is not 0, and ends the buffer.
+@Import(Lib = "mora_rt", Name = "mora_rt_format_print")
+internal extern FormatPrint(handle: nint, line: int);
+
+/// The length of `s` in bytes.
+@Import(Lib = "mora_rt", Name = "mora_rt_string_length")
+internal extern StringLength(s: string): int;
