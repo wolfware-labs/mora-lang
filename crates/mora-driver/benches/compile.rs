@@ -59,7 +59,7 @@ const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
 /// The app of [`HELLO`] in a fresh database.
 fn hello() -> (TestDb, Project) {
-    let db = TestDb::default();
+    let db = TestDb::isolated();
     let project = app(&db, &[("src/Program.mr", HELLO)]);
     (db, project)
 }
@@ -186,7 +186,7 @@ fn generate(too_large: bool) -> (TestDb, Project) {
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    let db = TestDb::default();
+    let db = TestDb::isolated();
     let project = app(&db, &files);
     (db, project)
 }

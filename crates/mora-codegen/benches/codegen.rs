@@ -163,7 +163,9 @@ fn project(db: &TestDb) -> Project {
 
 fn cold(c: &mut Criterion) {
     let host = Target::host().unwrap();
-    let db = TestDb::default();
+    // A storage of its own, so the queries of the standard library run in
+    // the benchmark as in a compilation.
+    let db = TestDb::isolated();
     let project = project(&db);
     // Collecting runs every query the build needs.
     let program = Program::collect(&db, project).unwrap();

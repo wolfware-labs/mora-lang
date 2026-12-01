@@ -1584,7 +1584,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_one_body_resolves_only_that_body_again() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let text = |n: u32| {
             format!(
                 "A(): int {{\n    return {n};\n}}\nB(): int {{\n    let y = 2;\n    return y;\n}}\n"

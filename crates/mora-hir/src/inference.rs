@@ -1452,7 +1452,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_one_body_infers_only_that_body_again() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => 2;\n");
         let project = app_without_std(&db, &[("src/Program.mr", &text(1))]);
         let file = file_named(&db, project, "src/Program.mr");
@@ -1664,7 +1664,7 @@ mod tests {
 
     #[test]
     fn diagnostics_check_the_bodies_of_an_edited_file_only() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => \"b\";\n");
         let project = app_without_std(
             &db,

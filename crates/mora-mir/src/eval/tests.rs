@@ -36,7 +36,12 @@ struct Source {
 /// `text` as `src/Program.mr`, alone in an app, which the front end checks
 /// without an error.
 fn checked(text: &str) -> Source {
-    let source = unchecked(text);
+    checked_in(TestDb::new(), text)
+}
+
+/// [`checked`] in `db`.
+fn checked_in(db: TestDb, text: &str) -> Source {
+    let source = unchecked_in(db, text);
     assert_eq!(
         codes(diagnostics(&source.db, source.project)),
         Vec::<String>::new(),
@@ -48,7 +53,11 @@ fn checked(text: &str) -> Source {
 /// `text` as `src/Program.mr`, alone in an app, whatever the front end
 /// reports about it.
 fn unchecked(text: &str) -> Source {
-    let db = TestDb::new();
+    unchecked_in(TestDb::new(), text)
+}
+
+/// [`unchecked`] in `db`.
+fn unchecked_in(db: TestDb, text: &str) -> Source {
     let project = app(&db, &[("src/Program.mr", text)]);
     let file = file_named(&db, project, "src/Program.mr");
     Source { db, project, file }
@@ -56,9 +65,10 @@ fn unchecked(text: &str) -> Source {
 
 /// `program` as `src/Program.mr` of an app that depends on a library
 /// `Util` of `lib` as `src/Lib.mr`, whatever the front end reports about
-/// them; and the library.
+/// them; and the library. Its database is isolated, so a test may edit
+/// either file.
 fn using_util(lib: &str, program: &str) -> (Source, Project) {
-    let db = TestDb::new();
+    let db = TestDb::isolated();
     let util = db.project("util", ProjectKind::Lib, &[("src/Lib.mr", lib)], Vec::new());
     let project = db.project(
         "users-api",
@@ -2199,7 +2209,7 @@ fn every_expression_kind_in_a_constant_evaluates_reports_or_waits() {
 fn editing_a_constant_changes_its_readers() {
     use salsa::Setter;
 
-    let mut source = checked("const A: int = 1;\nF(): int => A;\n");
+    let mut source = checked_in(TestDb::isolated(), "const A: int = 1;\nF(): int => A;\n");
     assert_eq!(source.code("F"), ["_0 = 1;", "return;"]);
     source
         .file
@@ -2719,7 +2729,7 @@ fn editing_a_file_keeps_reverification_shallow() {
     use salsa::Setter;
 
     on_a_small_stack(|| {
-        let db = TestDb::new();
+        let db = TestDb::isolated();
         let chain = reversed_chain("");
         let files = [
             ("src/Chain.mr", chain.as_str()),

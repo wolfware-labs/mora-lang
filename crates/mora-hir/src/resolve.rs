@@ -1644,7 +1644,7 @@ mod tests {
 
     #[test]
     fn with_the_standard_library_the_prelude_is_its_root_namespace() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let std = db.project(
             "std",
             ProjectKind::Lib,

@@ -2,10 +2,11 @@
 //! pipeline, and [`Unbuilt`], which the self-tests use.
 
 use std::fmt::Write;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use mora_diag::{Diagnostic, Files};
-use mora_span::{FileId, Project, SourceFile};
+use mora_span::{Dependency, FileId, Project, SourceFile};
 
 use crate::case;
 use crate::{Aot, Profile, Runners};
@@ -97,10 +98,62 @@ pub struct FrontEnd {
 pub const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The analysis database of one check.
+///
+/// Every case's database is a handle of one storage, where the embedded
+/// standard library is loaded once: it is parsed and checked by the first
+/// case that reads it, and the others read what that one computed, as salsa
+/// computes a query once for every handle of one storage (results cannot be
+/// copied from one storage into another). A case cannot tell: its files and
+/// project are inputs of its own, and the standard library's files have the
+/// same ids in its [`Files`]. No case changes an input, which would wait
+/// until every other handle is gone.
 #[salsa::db]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Database {
     storage: salsa::Storage<Self>,
+}
+
+/// The storage the databases of the cases share, with the standard library
+/// loaded: its dependency and its files, as project path and text, in the
+/// order of their ids.
+struct SharedStd {
+    handle: salsa::StorageHandle<Database>,
+    std: Dependency,
+    files: Vec<(String, String)>,
+}
+
+impl Database {
+    /// A database on the storage every case shares.
+    fn shared() -> (Database, &'static SharedStd) {
+        static SHARED: OnceLock<SharedStd> = OnceLock::new();
+        let shared = SHARED.get_or_init(|| {
+            // Changing an input waits for every other handle of the storage
+            // to go, which on a storage the whole process holds is forever.
+            let storage = salsa::Storage::new(Some(Box::new(|event: salsa::Event| {
+                if let salsa::EventKind::DidSetCancellationFlag = event.kind {
+                    panic!("a case changes an input of the database the cases share");
+                }
+            })));
+            let db = Database { storage };
+            let mut files = Vec::new();
+            let std = mora_driver::std_dependency(&db, |path, text| {
+                let Ok(id) = u32::try_from(files.len()) else {
+                    panic!("too many files in the standard library");
+                };
+                files.push((path.to_owned(), text.to_owned()));
+                SourceFile::new(&db, FileId::new(id), path.to_owned(), text.to_owned())
+            });
+            SharedStd {
+                handle: db.storage.into_zalsa_handle(),
+                std,
+                files,
+            }
+        });
+        let db = Database {
+            storage: shared.handle.clone().into_storage(),
+        };
+        (db, shared)
+    }
 }
 
 #[salsa::db]
@@ -109,7 +162,7 @@ impl salsa::Database for Database {}
 #[salsa::db]
 impl mora_span::Db for Database {}
 
-/// One case, loaded into a fresh database.
+/// One case, loaded into a database of the shared storage ([`Database`]).
 pub(crate) struct Analysis {
     pub(crate) db: Database,
     pub(crate) project: Project,
@@ -182,8 +235,13 @@ impl FrontEnd {
             .namespace
             .or_else(|| mora_hir::pascal_case(&case.name))
             .unwrap_or_else(|| panic!("the project name `{}` gives no namespace", case.name));
-        let db = Database::default();
+        let (db, shared) = Database::shared();
+        // The standard library's files take the ids they have in the shared
+        // database, so they come first.
         let mut files = Files::new();
+        for (path, text) in &shared.files {
+            files.add(std_shown_path(path), text);
+        }
         let mut sources = Vec::new();
         let mut inputs = Vec::new();
         let mut shown = Vec::new();
@@ -194,10 +252,7 @@ impl FrontEnd {
             inputs.push(input);
             shown.push(file.shown);
         }
-        let std = mora_driver::std_dependency(&db, |path, text| {
-            let id = files.add(std_shown_path(path), text);
-            SourceFile::new(&db, id, path.to_owned(), text.to_owned())
-        });
+        let std = shared.std.clone();
         let project = Project::new(
             &db,
             case.name,
@@ -448,6 +503,30 @@ mod tests {
         let shown = crate::ui::rendered(&checked);
         assert!(shown.contains("::: std/Console.mr:"), "{shown}");
         assert!(!shown.contains("src/Console.mr"), "{shown}");
+    }
+
+    #[test]
+    fn cases_read_one_standard_library() {
+        use mora_diag::Sources;
+
+        let front_end = FrontEnd::new();
+        mora_driver::on_compiler_stack(|| {
+            let a = front_end.analyze("a.mr", "let x = 1;\n");
+            let b = front_end.analyze("b.mr", "let y = 2;\n");
+            let std = |analysis: &Analysis| analysis.project.dependencies(&analysis.db)[0].project;
+            assert_eq!(std(&a), std(&b));
+            // The item tree the first case built is the one the second
+            // reads: the standard library is parsed once.
+            let file = std(&a).files(&a.db)[0];
+            assert!(std::ptr::eq(
+                mora_hir::item_tree(&a.db, file),
+                mora_hir::item_tree(&b.db, file)
+            ));
+            // A label into the standard library still names its file.
+            let id = file.id(&a.db);
+            assert_eq!(b.checked.files.path(id), std_shown_path(file.path(&a.db)));
+        })
+        .unwrap();
     }
 
     #[test]

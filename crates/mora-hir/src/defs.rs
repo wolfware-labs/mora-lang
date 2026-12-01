@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_a_body_does_not_rebuild_the_def_map() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let project = app_without_std(
             &db,
             &[

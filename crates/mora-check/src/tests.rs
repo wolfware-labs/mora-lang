@@ -28,7 +28,7 @@ fn messages(text: &str) -> Vec<String> {
 
 #[test]
 fn an_edit_checks_the_edited_file_again_only() {
-    let mut db = TestDb::new();
+    let mut db = TestDb::isolated();
     let text = |n: u32| format!("A(): int {{\n    let x: int;\n    return x + {n};\n}}\n");
     let project = app_without_std(
         &db,

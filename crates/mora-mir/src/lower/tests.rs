@@ -3515,7 +3515,7 @@ mod numbering {
 fn a_call_reads_the_body_of_its_callee_only_for_a_default() {
     use salsa::Setter;
 
-    let mut db = TestDb::new();
+    let mut db = TestDb::isolated();
     let callee = |n: u32| format!("G(x: int, y: int = 2): int => x + {n};\n");
     let project = app_without_std(
         &db,
