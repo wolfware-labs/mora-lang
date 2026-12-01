@@ -310,6 +310,77 @@ mod tests {
     }
 
     #[test]
+    fn finish_hands_the_runtime_an_empty_string_to_write_over() {
+        // `mora_rt_format_end` writes its result over the place without
+        // dropping the old value, so that value must own nothing: the
+        // inline empty string.
+        let db = TestDb::new();
+        let std = std_project(&db);
+        let files = std.files(&db);
+        let formatter = files
+            .iter()
+            .find(|file| file.path(&db) == "src/Formatter.mr");
+        let dump = mora_mir::mir_dump(&db, std, *formatter.expect("std/Formatter.mr"));
+        let finish = dump
+            .split("\n\n")
+            .skip_while(|part| !part.starts_with("fn Std.Formatter.Finish("))
+            .take_while(|part| {
+                !part.starts_with("fn ") || part.starts_with("fn Std.Formatter.Finish(")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let code: Vec<&str> = finish
+            .lines()
+            .map(|line| line.split(" // ").next().unwrap_or(line).trim())
+            .collect();
+        let call = code
+            .iter()
+            .position(|line| line.contains("call Std.FormatEnd{"))
+            .unwrap_or_else(|| panic!("no call of FormatEnd:\n{finish}"));
+        // The place the call writes to is the local `text`, and the only
+        // value stored in it before the call is `""`.
+        let stored: Vec<&str> = code[..call]
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("text#"))
+            .collect();
+        assert_eq!(stored.len(), 1, "{finish}");
+        assert!(stored[0].ends_with(" = \"\";"), "{finish}");
+        assert!(
+            code[..call]
+                .iter()
+                .any(|line| line.contains("= &ref text#")),
+            "{finish}"
+        );
+    }
+
+    #[test]
+    fn std_declares_its_rows() {
+        let db = TestDb::new();
+        let def_map = mora_hir::def_map(&db, std_project(&db));
+        let root = def_map.namespace(def_map.root());
+        let rows: Vec<&str> = mora_hir::LIBRARY
+            .iter()
+            .filter(|row| row.milestone == (1, 15))
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Std.Console",
+                "Std.IDisplay",
+                "Std.Todo",
+                "Std.Unreachable",
+                "Std.panic"
+            ]
+        );
+        for path in rows {
+            let name = path.strip_prefix("Std.").unwrap_or(path);
+            assert!(root.items.contains_key(name), "Std declares no `{path}`");
+        }
+    }
+
+    #[test]
     fn a_root_namespace_std_is_mr0503() {
         let db = TestDb::new();
         for (name, namespace) in [

@@ -94,6 +94,10 @@ public struct Formatter {
 
     /// The text written so far, as a new string. The formatter is done
     /// after this call.
+    ///
+    /// The runtime writes the result over `text` without dropping what it
+    /// held, so `text` starts as the empty string, which is stored inline
+    /// and owns nothing.
     internal mut Finish(): string {
         var text = "";
         FormatEnd(Handle, ref text);

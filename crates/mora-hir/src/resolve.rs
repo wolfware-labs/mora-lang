@@ -818,7 +818,7 @@ fn is_std(db: &dyn Db, project: Project) -> bool {
 
 /// The names of the prelude (§15.1) that are types, functions or values,
 /// which stand in for it while the standard library is not loaded.
-const PRELUDE: &[&str] = &[
+pub(crate) const PRELUDE: &[&str] = &[
     "Action",
     "Clock",
     "Console",

@@ -30,6 +30,7 @@ mod diverging;
 mod extensions;
 mod inference;
 mod items;
+mod library;
 mod name;
 mod report;
 mod resolve;
@@ -66,6 +67,7 @@ pub use items::{
     ItemSourceMap, ItemTree, Using, UsingSource, ValueKind, ValueMember, ValueSource, Visibility,
     item_source_map, item_tree, parse,
 };
+pub use library::{LIBRARY, LibraryRow};
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
 pub use resolve::{
