@@ -265,6 +265,9 @@ pub(crate) fn resolve_static_member(
         let mut hidden = None;
         return match pick(db, scope, static_members(db, ty, name), &mut hidden)? {
             Some(found) => Ok(ExprTarget::Item(found)),
+            None if hidden.is_none() && promised(db, scope, current, name) => {
+                Ok(ExprTarget::Item(Resolved::External))
+            }
             None => Err(not_found(hidden, current)),
         };
     }
@@ -1609,6 +1612,18 @@ mod tests {
         assert_eq!(at("ReadLine"), Err("unresolved at 0".into()));
         let usings = with_embedded_std(&db, "using Std.Collections;\nusing static Std.Math;\n");
         assert_eq!(diagnostics(&db, usings), &[]);
+    }
+
+    #[test]
+    fn a_member_the_library_promises_on_a_std_type_waits_in_code_too() {
+        let db = TestDb::new();
+        let text = "let o = Console.ReadLine();\nConsole.Out.Flush();\n\
+                    Console.Error.WriteLine(1);\nlet n = Console.Nope();\n";
+        let project = with_embedded_std(&db, text);
+        assert_eq!(
+            messages(diagnostics(&db, project)),
+            ["cannot find `Nope` in `Std.Console`"]
+        );
     }
 
     #[test]
