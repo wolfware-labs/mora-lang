@@ -7,8 +7,8 @@ use mora_hir::{
 use mora_span::{Dependency, Project, ProjectKind, SourceFile};
 
 use crate::{
-    Callee, Const, Mir, Operand, Projection, Rvalue, StatementKind, TerminatorKind, mir, mir_dump,
-    validate, write_mir,
+    Callee, Const, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, mir,
+    mir_dump, validate, write_mir,
 };
 
 /// A file of an app that the front end reads and checks without an error.
@@ -1162,6 +1162,41 @@ fn holes_are_evaluated_before_begin() {
                 "{statement:?} in\n{}",
                 lowered.dump("H")
             );
+        }
+    }
+}
+
+#[test]
+fn the_finished_text_goes_where_the_string_goes() {
+    let lowered = lowered(
+        "G(s: string) {}\nF(n: int): string {\n    G($\"{n}\");\n    let s = $\"{n}!\";\n    \
+         G(s);\n    return $\"<{n}>\";\n}\n",
+    );
+    let body = &lowered.mir("F").bodies[0];
+    let finished: Vec<&Place> = body
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.terminator.kind {
+            TerminatorKind::Call {
+                callee: Callee::Item(item),
+                dest: Some(dest),
+                ..
+            } if item_tree(&lowered.db, item.file).item(item.item).name == "Finish" => Some(dest),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 3, "{}", lowered.dump("F"));
+    // `Finish` writes the text into the argument, the local or the return
+    // place itself: nothing copies it on.
+    for block in &body.blocks {
+        for statement in &block.statements {
+            if let StatementKind::Assign(_, Rvalue::Use(Operand::Copy(from))) = &statement.kind {
+                assert!(
+                    !finished.contains(&from),
+                    "{statement:?} copies a finished text in\n{}",
+                    lowered.dump("F")
+                );
+            }
         }
     }
 }

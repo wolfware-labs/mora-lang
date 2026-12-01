@@ -4,7 +4,7 @@
 
 use mora_hir::{
     BinaryOp, Callee, Constant, Conversion, ConversionKind, Expr, ExprId, ExtensionMemberId,
-    Inference, InterpPart, Literal, Primitive, Ty, UnaryOp, literal_constant,
+    Inference, InterpPart, Interpolation, Literal, Primitive, Ty, UnaryOp, literal_constant,
 };
 use mora_span::Span;
 use mora_syntax::lexer::literal::{char_value, string_value};
@@ -82,6 +82,13 @@ impl Lowerer<'_> {
             self.extension_call(expr, getter, expr, &[], Dest::Place(dest))?;
             return Ok(());
         }
+        if let Expr::Interpolated(parts) = &hir.exprs[expr]
+            && let Some(interpolation) = self.owner.inference.interpolation(expr)
+            && self.owner.inference.conversion(expr).is_none()
+        {
+            self.interpolated(expr, parts, interpolation, Dest::Place(dest))?;
+            return Ok(());
+        }
         let value = self.converted_rvalue(expr)?;
         self.builder.assign(dest, value, self.span(expr));
         Ok(())
@@ -147,6 +154,12 @@ impl Lowerer<'_> {
             Expr::Call { callee, args } => {
                 let result = self.call(expr, *callee, args, Dest::Temp)?;
                 Operand::Copy(self.expect(result, expr, "the call has no result"))
+            }
+            Expr::Interpolated(parts)
+                if let Some(interpolation) = self.owner.inference.interpolation(expr) =>
+            {
+                let text = self.interpolated(expr, parts, interpolation, Dest::Temp)?;
+                Operand::Copy(self.expect(text, expr, "`Formatter.Finish` has no result"))
             }
             Expr::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
@@ -522,16 +535,34 @@ impl Lowerer<'_> {
 
     // Interpolated strings.
 
-    /// An interpolated string (§7.13): every hole evaluated first, in
-    /// source order, then `Formatter.Begin`, one `Write` per part and
-    /// `Finish` as straight-line code, with nothing between them. A hole
-    /// that does not return ends the block before `Begin`, so no buffer is
-    /// taken. Without a standard library that declares `Formatter`, it is
-    /// [`Rvalue::Interpolate`], which stands in for it.
+    /// An interpolated string as a computation: the text [`interpolated`]
+    /// writes to a temporary. Without a standard library that declares
+    /// `Formatter`, it is [`Rvalue::Interpolate`], which stands in for it.
+    ///
+    /// [`interpolated`]: Self::interpolated
     fn interpolate(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
         let Some(interpolation) = self.owner.inference.interpolation(expr) else {
             return self.interpolate_stand_in(expr, parts);
         };
+        let text = self.interpolated(expr, parts, interpolation, Dest::Temp)?;
+        let text = self.expect(text, expr, "`Formatter.Finish` has no result");
+        Ok(Rvalue::Use(Operand::Copy(text)))
+    }
+
+    /// The interpolated string `expr` of `parts` (§7.13), through the
+    /// `Formatter` calls of `interpolation`: every hole evaluated first, in
+    /// source order, then `Formatter.Begin`, one `Write` per part and
+    /// `Finish` as straight-line code, with nothing between them. A hole
+    /// that does not return ends the block before `Begin`, so no buffer is
+    /// taken. `Finish` writes the text to `dest` itself, as any call does,
+    /// so the text is not copied on; returns the place it went to.
+    fn interpolated(
+        &mut self,
+        expr: ExprId,
+        parts: &[InterpPart],
+        interpolation: &Interpolation,
+        dest: Dest,
+    ) -> Lowered<Option<Place>> {
         let mut values = Vec::new();
         let mut literal = 0usize;
         for part in parts {
@@ -582,15 +613,13 @@ impl Lowerer<'_> {
             let formatter = Some(formatter.clone());
             self.generated_call(expr, writer, formatter, vec![value], Dest::Discard);
         }
-        let finish = self.generated_call(
+        Ok(self.generated_call(
             expr,
             interpolation.finish,
             Some(formatter),
             Vec::new(),
-            Dest::Temp,
-        );
-        let text = self.expect(finish, expr, "`Formatter.Finish` has no result");
-        Ok(Rvalue::Use(Operand::Copy(text)))
+            dest,
+        ))
     }
 
     /// An interpolated string as [`Rvalue::Interpolate`], which stands in

@@ -15,8 +15,7 @@ fn top-level() -> () {
     let _13: in string;
     let _14: ref Formatter;
     let _15: string;
-    let _16: string;
-    let _17: in string;
+    let _16: in string;
 
     bb0: {
         storage_live(name#0); // 3:5
@@ -69,14 +68,11 @@ fn top-level() -> () {
 
     bb5: {
         storage_live(_16); // 6:19
-        _16 = copy _15; // 6:19
-        storage_live(_17); // 6:19
-        _17 = &in _16; // 6:19
-        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _17) -> bb6; // 6:1
+        _16 = &in _15; // 6:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _16) -> bb6; // 6:1
     }
 
     bb6: {
-        storage_dead(_17); // 6:1
         storage_dead(_16); // 6:1
         storage_dead(_15); // 6:1
         storage_dead(_14); // 6:1
