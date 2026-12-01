@@ -108,17 +108,30 @@ pub(super) fn mode(
     }
 }
 
-/// The candidates of a call, each as a label at its declaration.
+/// How many candidates of a call are listed as labels; the rest are only
+/// counted in the note, so a name with many overloads does not fill the
+/// screen.
+const LISTED_CANDIDATES: usize = 3;
+
+/// The first [`LISTED_CANDIDATES`] candidates of a call to `name`, each as a
+/// label at its declaration, and `note` with the count of the others.
 fn with_candidates(
     source: &Source<'_>,
     mut diagnostic: Diagnostic,
+    name: &str,
+    note: &str,
     candidates: &[(Declared, String)],
 ) -> Diagnostic {
-    for (declared, signature) in candidates {
+    for (declared, signature) in candidates.iter().take(LISTED_CANDIDATES) {
         let span = declared.name_span(source.db);
         diagnostic = diagnostic.with_secondary(Label::new(span, format!("`{signature}`")));
     }
-    diagnostic
+    match candidates.len().checked_sub(LISTED_CANDIDATES) {
+        Some(rest @ 1..) => diagnostic.with_note(format!(
+            "{note}; {rest} more overloads of `{name}` are not listed"
+        )),
+        _ => diagnostic.with_note(note),
+    }
 }
 
 /// `MR0205`: no overload takes the arguments of a call.
@@ -135,12 +148,15 @@ pub(super) fn no_overload(
             source.span(expr),
             format!("none of the {} overloads fits", candidates.len()),
         ),
-    )
-    .with_note(
+    );
+    with_candidates(
+        source,
+        diagnostic,
+        name,
         "an overload fits when every argument goes to a parameter, by position or by name, \
          converts to its type and has the marker its mode needs",
-    );
-    with_candidates(source, diagnostic, candidates)
+        candidates,
+    )
 }
 
 /// `MR0206`: more than one overload fits a call equally well.
@@ -157,9 +173,14 @@ pub(super) fn ambiguous(
             source.span(expr),
             format!("{} overloads fit equally well", candidates.len()),
         ),
+    );
+    with_candidates(
+        source,
+        diagnostic,
+        name,
+        "convert an argument explicitly, as with a cast `(T)x`, to choose one",
+        candidates,
     )
-    .with_note("convert an argument explicitly, as with a cast `(T)x`, to choose one");
-    with_candidates(source, diagnostic, candidates)
 }
 
 /// `MR0207`: a named argument that names no parameter or one already

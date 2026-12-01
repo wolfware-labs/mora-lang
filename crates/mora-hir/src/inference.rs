@@ -3254,6 +3254,36 @@ mod tests {
     }
 
     #[test]
+    fn a_call_lists_three_candidates_and_counts_the_rest() {
+        let overloads = |types: &[&str]| -> String {
+            types
+                .iter()
+                .map(|ty| format!("W(x: {ty}) {{}}\n"))
+                .collect()
+        };
+        let five = overloads(&["int", "long", "char", "bool", "string"]);
+        let reported = diagnostics_of(&format!("{five}W(1, 2);\n"));
+        assert_eq!(codes(&reported), ["MR0205"]);
+        let listed: Vec<_> = reported[0]
+            .secondary
+            .iter()
+            .map(|label| label.message.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(listed, ["`W(x: int)`", "`W(x: long)`", "`W(x: char)`"]);
+        let note = reported[0].note.as_deref().unwrap_or_default();
+        assert!(
+            note.ends_with("; 2 more overloads of `W` are not listed"),
+            "{note}"
+        );
+        // Three candidates are all listed, with no count.
+        let three = overloads(&["int", "long", "char"]);
+        let reported = diagnostics_of(&format!("{three}W(1, 2);\n"));
+        assert_eq!(reported[0].secondary.len(), 3);
+        let note = reported[0].note.as_deref().unwrap_or_default();
+        assert!(!note.contains("not listed"), "{note}");
+    }
+
+    #[test]
     fn an_ambiguous_call_lists_only_the_tied_overloads() {
         // An applicable overload that both tied ones beat is no candidate
         // of the ambiguity.

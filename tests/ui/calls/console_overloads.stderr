@@ -1,0 +1,18 @@
+error[MR0205]: no overload of `WriteLine` takes these arguments
+   --> tests/ui/calls/console_overloads.mr:3:1
+    |
+  3 | Console.WriteLine(1, 2); //~ ERROR MR0205
+    | ^^^^^^^^^^^^^^^^^^^^^^^ none of the 15 overloads fits
+    |
+   ::: std/Console.mr:110:19
+    |
+110 |     public static WriteLine(value: bool) {
+    |                   --------- `WriteLine(value: bool)`
+...
+118 |     public static WriteLine(value: char) {
+    |                   --------- `WriteLine(value: char)`
+...
+126 |     public static WriteLine(value: sbyte) {
+    |                   --------- `WriteLine(value: sbyte)`
+    |
+    = note: an overload fits when every argument goes to a parameter, by position or by name, converts to its type and has the marker its mode needs; 12 more overloads of `WriteLine` are not listed
