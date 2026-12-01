@@ -13,8 +13,9 @@
 //! struct, which may declare it; or for a lambda in it, or a call that
 //! inference leaves unresolved because a generic or `async` function, or
 //! one with a `params` parameter, could take it, because a type is not
-//! known yet, or because it calls an extension member; or for an
-//! expression or a statement that a later milestone brings, as a `match`.
+//! known yet, or because it calls a member of a generic extension block;
+//! or for an expression or a statement that a later milestone brings, as
+//! a `match`.
 //! A struct type comes as late as the types of its instance fields, which
 //! its layout holds, and a struct nested in a generic type comes with
 //! generic code. When several milestones apply, the latest of them lowers
@@ -28,10 +29,11 @@ use std::fmt;
 
 use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
-    Expr, ExprId, FnSignature, Inference, Item, ItemId, ItemKind, Literal, LocalKind, ParamMode,
-    Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp, ValueKind, ValueMember, body,
-    body_resolution, creation, enclosing_types, extension_signature, infer, instance_fields,
-    instance_methods, is_generic_type, item_tree, local_functions, same, signature, struct_field,
+    Expr, ExprId, ExtensionMemberId, FnSignature, Inference, Item, ItemId, ItemKind, Literal,
+    LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp, ValueKind,
+    ValueMember, body, body_resolution, creation, enclosing_types, extension_signature, infer,
+    instance_fields, instance_methods, is_generic_type, item_tree, local_functions, same,
+    signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile};
 
@@ -571,8 +573,9 @@ impl<'a> ExprRules<'a> {
 /// member and unions a union case; classes bring getters; closures bring a
 /// function used as a value; the standard library brings its own values,
 /// the members of built-in types and of their values, and a call of its own
-/// with an argument mode; extension blocks, with the smaller expressions,
-/// bring members a struct does not declare. Options bring `?.`, `??`,
+/// with an argument mode; generic code brings members of a generic
+/// extension block, which a struct does not declare and inference does not
+/// find. Options bring `?.`, `??`,
 /// `none` and a call that converts a value to an option type, operators an
 /// index of a number or a tuple and an element passed by `ref` or as a
 /// `mut` receiver, dynamic interface values `as` and shared objects an
@@ -584,14 +587,15 @@ impl<'a> ExprRules<'a> {
 /// ([`calls_declared_equals`]), enumeration `foreach`, expansion a quote,
 /// a splice or a macro call, and async
 /// lowering `await`. Parameter modes bring a `ref` argument, and the
-/// receiver of a `mut` method, that is not a place, which they report
-/// (§10.3). The smaller expressions bring the rest: an element of a tuple
-/// read by name, a comparison of two tuples of one shape whose element
-/// types differ, which inference leaves to the rules of tuples (§5.5), a
-/// collection expression, a range, an index from the end, `nameof`,
-/// `sizeof`, `default` and a deconstruction, declared or assigned. On a tie
-/// the expressions name it before the statements, each in the order of the
-/// arena; `None` when there is none.
+/// receiver of a `mut` method or of an extension member that takes it by
+/// `ref`, that is not a place, which they report (§10.3). The smaller
+/// expressions bring the rest: an element of a tuple read by name, a
+/// comparison of two tuples of one shape whose element types differ, which
+/// inference leaves to the rules of tuples (§5.5), a collection expression,
+/// a range, an index from the end, `nameof`, `sizeof`, `default` and a
+/// deconstruction, declared or assigned. On a tie the expressions name it
+/// before the statements, each in the order of the arena; `None` when there
+/// is none.
 fn expressions_later(
     db: &dyn Db,
     project: Project,
@@ -662,13 +666,22 @@ fn expression_later(
         _ if uses.library_value(hir, inference, resolution, id) => {
             ("a value of the standard library", STD_BOOTSTRAP)
         }
-        // A member a struct does not declare is an extension member, and so
-        // is one that inference found in an extension block, whatever its
-        // receiver.
-        Expr::Member { .. }
-            if uses.extensions.contains(&id) || undeclared_member(db, hir, inference, id) =>
-        {
-            ("an extension member", SMALLER_EXPRESSIONS)
+        // A member that inference found in an extension block lowers as a
+        // call of it, whatever its receiver, before the rows of tuples and
+        // of built-in types; the read of a getter that takes its receiver
+        // by `ref` needs a place, as a call does (below).
+        Expr::Member { .. } if uses.extensions.contains(&id) => {
+            match extension_ref_receiver(db, hir, inference, id, id) {
+                Some(receiver) if !is_place(db, hir, inference, resolution, receiver) => {
+                    (EXTENSION_NOT_A_PLACE, PARAMETER_MODES)
+                }
+                _ => return None,
+            }
+        }
+        // A member a struct does not declare and inference did not find
+        // is one of a generic block, which is not looked up.
+        Expr::Member { .. } if undeclared_member(db, hir, inference, id) => {
+            ("a generic extension member", MONOMORPHIZATION)
         }
         // The members of a built-in type, and of its values, are
         // declared in the library.
@@ -771,19 +784,26 @@ fn expression_later(
         }
         Expr::Call { args, .. }
             if args.iter().any(|arg| {
-                arg.mode == Some(ArgMode::Ref) && !is_place(db, hir, resolution, arg.expr)
+                arg.mode == Some(ArgMode::Ref)
+                    && !is_place(db, hir, inference, resolution, arg.expr)
             }) =>
         {
             ("a `ref` argument that is not a place", PARAMETER_MODES)
         }
         Expr::Call { callee, .. }
             if mut_receiver(db, hir, inference, id, *callee)
-                .is_some_and(|receiver| !is_place(db, hir, resolution, receiver)) =>
+                .is_some_and(|receiver| !is_place(db, hir, inference, resolution, receiver)) =>
         {
             (
                 "a `mut` method called on a value that is not a place",
                 PARAMETER_MODES,
             )
+        }
+        Expr::Call { callee, .. }
+            if extension_ref_receiver(db, hir, inference, id, *callee)
+                .is_some_and(|receiver| !is_place(db, hir, inference, resolution, receiver)) =>
+        {
+            (EXTENSION_NOT_A_PLACE, PARAMETER_MODES)
         }
         // A stand-in call passes its arguments as values: the modes they
         // are written with come with the library's signatures.
@@ -844,19 +864,27 @@ fn expression_later(
 }
 
 /// Whether `expr` names a place, by its shape: a local, `this`, a path,
-/// an element, or a field of a place (§7.11), but not a constant or a
-/// field of one, which is a value. What a path or a member names that is
-/// not a place otherwise, as a getter, comes later for what it is.
-/// Lowering has no place for an element yet, so a borrow of one comes
-/// later too ([`borrows_element`]).
-fn is_place(db: &dyn Db, hir: &Body, resolution: &BodyResolution, expr: ExprId) -> bool {
-    !member_chain(hir, expr).any(|part| const_read(db, resolution, part).is_some())
-        && matches!(
-            member_root(hir, expr),
-            // `borrows_element` holds every element back until M3.6, so
-            // `Index` decides nothing yet.
-            Expr::Local(_) | Expr::This | Expr::Path(_) | Expr::Index { .. }
-        )
+/// an element, or a field of a place (§7.11), but not a constant, the read
+/// of an extension getter, or a field of either, which is a value. What a
+/// path or a member names that is not a place otherwise, as a struct's
+/// getter, comes later for what it is. Lowering has no place for an
+/// element yet, so a borrow of one comes later too ([`borrows_element`]).
+fn is_place(
+    db: &dyn Db,
+    hir: &Body,
+    inference: &Inference,
+    resolution: &BodyResolution,
+    expr: ExprId,
+) -> bool {
+    !member_chain(hir, expr).any(|part| {
+        const_read(db, resolution, part).is_some()
+            || matches!(inference.callee(part), Some(Callee::Extension(_)))
+    }) && matches!(
+        member_root(hir, expr),
+        // `borrows_element` holds every element back until M3.6, so
+        // `Index` decides nothing yet.
+        Expr::Local(_) | Expr::This | Expr::Path(_) | Expr::Index { .. }
+    )
 }
 
 /// Whether `expr` is an element or a field of one, by its shape.
@@ -902,6 +930,31 @@ fn mut_receiver(
         .then_some(receiver)
 }
 
+/// The receiver, as `p` in `p.Shift()`, when the call `call` of `callee`
+/// calls an extension member, or reads an extension getter, whose block
+/// takes its receiver by `ref` (§6.9). For a getter, `call` and `callee`
+/// are the member access.
+fn extension_ref_receiver(
+    db: &dyn Db,
+    hir: &Body,
+    inference: &Inference,
+    call: ExprId,
+    callee: ExprId,
+) -> Option<ExprId> {
+    let Expr::Member { receiver, .. } = hir.exprs[callee] else {
+        return None;
+    };
+    let Some(Callee::Extension(member)) = inference.callee(call) else {
+        return None;
+    };
+    (extension_signature(db, member).receiver == Some(ParamMode::Ref)).then_some(receiver)
+}
+
+/// What the row of an extension member with a `ref` receiver that is not a
+/// place says.
+const EXTENSION_NOT_A_PLACE: &str =
+    "an extension member with a `ref` receiver called on a value that is not a place";
+
 /// Whether the call `call` passes a value to a parameter whose type holds
 /// an option type, as `string?` or `(int, int?)`: an argument of another
 /// type, or a default the call leaves out, converts to the option type,
@@ -910,10 +963,11 @@ fn mut_receiver(
 /// local function with such a parameter waits for options already, and so
 /// does the body that declares it.
 fn converts_to_option(db: &dyn Db, inference: &Inference, call: ExprId) -> bool {
-    let Some(Callee::Item(item)) = inference.callee(call) else {
-        return false;
+    let function = match inference.callee(call) {
+        Some(Callee::Item(item)) => signature(db, item).as_function(),
+        Some(Callee::Extension(member)) => Some(extension_signature(db, member)),
+        Some(Callee::Local(_)) | None => None,
     };
-    let function = signature(db, item).as_function();
     function.is_some_and(|function| function.params.iter().any(|param| holds_option(&param.ty)))
 }
 
@@ -932,8 +986,9 @@ fn holds_option(ty: &Ty) -> bool {
 
 /// Whether the call `call` of `callee` with `args` borrows an element or
 /// a field of one by `ref`, as an argument or as the receiver of a `mut`
-/// method. An element is a place (§7.11), but MIR has no place for one
-/// until indexers and their elements are lowered, with operators.
+/// method or of an extension member that takes it by `ref`. An element
+/// is a place (§7.11), but MIR has no place for one until indexers and
+/// their elements are lowered, with operators.
 fn borrows_element(
     db: &dyn Db,
     hir: &Body,
@@ -945,6 +1000,7 @@ fn borrows_element(
     args.iter()
         .any(|arg| arg.mode == Some(ArgMode::Ref) && is_element(hir, arg.expr))
         || mut_receiver(db, hir, inference, call, callee)
+            .or_else(|| extension_ref_receiver(db, hir, inference, call, callee))
             .is_some_and(|receiver| is_element(hir, receiver))
 }
 
@@ -1255,9 +1311,9 @@ fn lambdas_later(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> Option<Late
 /// The milestone that lowers the body of `owner` for the calls inference
 /// leaves without a callee because an overload of the called name is
 /// generic, `async` or has a `params` parameter, or because a type not
-/// known yet leaves the overloads unresolved (D-137), or that call an
-/// extension member: the latest of those that apply to each call, the
-/// first call on a tie. A call of a local function comes as late as the
+/// known yet leaves the overloads unresolved (D-137), or that call a
+/// member of a generic extension block: the latest of those that apply to
+/// each call, the first call on a tie. A call of a local function comes as late as the
 /// local function, which [`local_functions_later`] counts. `None` when
 /// every call has its callee; a static method called through a value
 /// comes with statics through its callee ([`expressions_later`]).
@@ -1343,8 +1399,9 @@ pub(super) fn from_library(hir: &Body, resolution: &BodyResolution, expr: ExprId
 }
 
 /// The milestone that lowers a call through a value of a struct type of a
-/// name that the struct does not declare: an extension member, which comes
-/// with extension blocks. `None` for a name the struct declares: a static
+/// name that the struct does not declare and inference did not find: a
+/// member of a generic extension block, which comes with generic code.
+/// `None` for a name the struct declares: a static
 /// method called through a value and a getter, which [`expressions_later`]
 /// defers with statics and with classes, and a field, whose type puts the
 /// body where it belongs ([`body_types_later`]); and for any other callee.
@@ -1355,7 +1412,7 @@ fn extension_call_later(
     callee: ExprId,
 ) -> Option<Later> {
     undeclared_member(db, hir, inference, callee)
-        .then(|| Later::new("a call of an extension member", SMALLER_EXPRESSIONS))
+        .then(|| Later::new("a call of a generic extension member", MONOMORPHIZATION))
 }
 
 /// Whether `==` on two values of `ty` calls an `Equals` that a struct
@@ -1396,7 +1453,7 @@ fn declares_equality(db: &dyn Db, item: ItemId) -> bool {
 }
 
 /// Whether `expr` is a member of a struct value that the struct does not
-/// declare: an extension member.
+/// declare: an extension member, which inference may have found.
 fn undeclared_member(db: &dyn Db, hir: &Body, inference: &Inference, expr: ExprId) -> bool {
     struct_member(hir, inference, expr)
         .is_some_and(|(ty, name)| declarations(db, ty, name).next().is_none())
@@ -1638,6 +1695,13 @@ fn owner_later_by(
         item,
     };
     let declared = || declared_types(db, project, file, owner);
+    // The milestone of the types the body declares, when they decide.
+    let typed = |what: &str, types: &[Ty]| match types_decide {
+        DeclaredTypes::Counted => {
+            types_later(db, types).and_then(|kind| kind.later(|ty| format!("{what} with {ty}")))
+        }
+        DeclaredTypes::Skipped => None,
+    };
     let (what, own, types) = match owner {
         BodyOwner::TopLevel => return None,
         BodyOwner::Item(item) => {
@@ -1710,18 +1774,33 @@ fn owner_later_by(
             Some(SMALLER_EXPRESSIONS),
             declared(),
         ),
-        BodyOwner::Extension(..) => (
-            "an extension member".to_owned(),
-            Some(SMALLER_EXPRESSIONS),
-            declared(),
-        ),
-    };
-    let typed = match types_decide {
-        DeclaredTypes::Counted => {
-            types_later(db, &types).and_then(|kind| kind.later(|ty| format!("{what} with {ty}")))
+        // A member of a generic block waits for generic code; any other
+        // lowers as a function does.
+        BodyOwner::Extension(block, member) => {
+            let what = "an extension member";
+            let generic = tree
+                .extensions()
+                .get(block as usize)
+                .is_some_and(|decl| decl.is_generic);
+            if generic {
+                (
+                    format!("{what} of a generic block"),
+                    Some(MONOMORPHIZATION),
+                    declared(),
+                )
+            } else {
+                let id = ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                };
+                let function = extension_signature(db, id);
+                return latest([function_later(function), typed(what, &declared())]);
+            }
         }
-        DeclaredTypes::Skipped => None,
     };
+    let typed = typed(&what, &types);
     latest([own.map(|own| Later::new(what, own)), typed])
 }
 

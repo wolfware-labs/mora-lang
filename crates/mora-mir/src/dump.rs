@@ -130,14 +130,17 @@
 //!   `Owner.Local#2` and so on in the order of the text. The callee is
 //!   `Item{kind path}.X{init}` for the
 //!   initializer of a field (by its index among the instance fields when
-//!   the item has no such field), or
+//!   the item has no such field), `Name{extension Name}` for a member of an
+//!   extension block, as in `App.extension(int).Twice{extension
+//!   App.extension(int).Twice}`, or
 //!   the path of a standard-library function with `{external}`.
 
 use std::fmt::Write;
 
 use mora_diag::line_column;
 use mora_hir::{
-    Constant, Ty, arena_index, escape_char, instance_fields, item_text, real_text, ty_name,
+    Constant, Ty, arena_index, escape_char, instance_fields, item_text, owner_name, real_text,
+    ty_name,
 };
 use mora_span::{Db, FileId, LineIndex, SourceFile, line_index};
 
@@ -361,6 +364,10 @@ impl Printer<'_> {
                     item_text(self.db, *item),
                     name.unwrap_or_else(|| index.to_string())
                 )
+            }
+            Callee::Extension(member) => {
+                let name = owner_name(self.db, member.project, member.file, member.owner());
+                format!("{name}{{extension {name}}}")
             }
             Callee::External(path) => format!("{}{{external}}", path.join(".")),
         }

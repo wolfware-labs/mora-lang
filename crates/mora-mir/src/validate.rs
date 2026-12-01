@@ -7,8 +7,8 @@
 use std::rc::Rc;
 
 use mora_hir::{
-    Primitive, Signature, Ty, converts_implicitly, instance_fields, is_known, item_tree, same,
-    signature, this_type,
+    Primitive, Signature, Ty, converts_implicitly, extension_receiver, extension_signature,
+    instance_fields, is_known, item_tree, same, signature, this_type,
 };
 use mora_span::Db;
 
@@ -837,6 +837,26 @@ impl Checker<'_> {
                         None
                     }
                 }
+            }
+            Callee::Extension(member) => {
+                let Some(receiver) = extension_receiver(self.db, *member) else {
+                    self.error(at, "extension member of a block without a receiver");
+                    return None;
+                };
+                let function = extension_signature(self.db, *member);
+                let Some(mode) = function.receiver else {
+                    self.error(at, "extension member without a receiver mode");
+                    return None;
+                };
+                let params = std::iter::once(param_ty(mode, receiver))
+                    .chain(
+                        function
+                            .params
+                            .iter()
+                            .map(|param| param_ty(param.mode, param.ty.clone())),
+                    )
+                    .collect();
+                Some((params, function.ret.clone()))
             }
             Callee::External(_) => None,
         }

@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use mora_hir::{ItemId, ParamMode, Primitive, Signature, Ty, instance_fields, signature};
+use mora_hir::{
+    ExtensionMemberId, ItemId, ParamMode, Primitive, Signature, Ty, instance_fields, signature,
+};
 use mora_span::{Db, Project, Span};
 
 use crate::eval::ConstKey;
@@ -480,6 +482,9 @@ pub enum Callee {
     /// The initializer of a field of a struct, by the field's position
     /// among its instance fields.
     Initializer(ItemId, u32),
+    /// A method or a getter of an extension block (§6.9), which takes the
+    /// receiver as its first argument.
+    Extension(ExtensionMemberId),
     /// A function of the standard library, by its path.
     External(Vec<String>),
 }

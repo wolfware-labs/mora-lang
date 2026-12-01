@@ -5,8 +5,8 @@
 use std::ops::ControlFlow;
 
 use mora_hir::{
-    Arg, Body, BodyResolution, BodySourceMap, Creation, Expr, ExprId, Inference, ItemId, UnaryOp,
-    ValueKind, body, body_resolution, body_source_map, creation, infer, instance_fields,
+    Arg, Body, BodyResolution, BodySourceMap, Callee, Creation, Expr, ExprId, Inference, ItemId,
+    UnaryOp, ValueKind, body, body_resolution, body_source_map, creation, infer, instance_fields,
 };
 use mora_span::{Db, Project, TextRange};
 
@@ -146,8 +146,14 @@ impl Scanner<'_> {
     fn unsupported(&self, expr: ExprId) -> Option<&'static str> {
         Some(match &self.hir.exprs[expr] {
             // A call of the library has no callee until the library has
-            // signatures, and waits for them.
+            // signatures, and waits for them. The read of an extension
+            // getter calls it.
             Expr::Call { .. } if self.inference.callee(expr).is_some() => "a call",
+            Expr::Member { .. }
+                if matches!(self.inference.callee(expr), Some(Callee::Extension(_))) =>
+            {
+                "a call"
+            }
             Expr::Interpolated(_) => "an interpolated string",
             Expr::Lambda(_) => "a lambda",
             Expr::Assign { .. } => "an assignment",

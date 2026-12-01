@@ -477,6 +477,15 @@ fn a_scan_stops_at_the_first_unsupported_operation() {
         Some(("$\"{1}\"", "an interpolated string"))
     );
 
+    // The read of an extension getter calls it.
+    let source = checked(
+        "extension (s: string) {\n    public Size: int => 2;\n}\nconst N: int = \"ab\".Size;\n",
+    );
+    assert_eq!(
+        source.unsupported(source.constant("N")),
+        Some(("\"ab\".Size", "a call"))
+    );
+
     let source = unchecked("F() {\n    var n = 1;\n    G(x: int = n++) {}\n    G();\n}\n");
     assert_eq!(
         source.unsupported(source.only_default()),

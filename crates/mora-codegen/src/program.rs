@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use mora_hir::{
-    BodyOwner, EntryPoint, ItemId, TOP_LEVEL, def_map, instance_fields, item_tree, signature,
+    BodyOwner, EntryPoint, ExtensionMemberId, ItemId, TOP_LEVEL, def_map, extension_receiver,
+    extension_signature, instance_fields, item_tree, signature,
 };
 use mora_mir::{Body, Callee, TerminatorKind, mir};
 use mora_span::{Db, Project, SourceFile};
@@ -151,17 +152,23 @@ impl<'db> Program<'db> {
         };
         let id = function_id(self.functions.len());
         self.index.insert(key, id);
-        // A local function's name starts with its owner's, whose last
-        // segment the function's parameter types follow.
-        let function = function_segment(self.db, key).map(|segment| {
-            let owner = owner_mir.bodies[0].name.split('.').count() - 1;
-            (owner, segment)
-        });
-        self.functions.push(Function {
-            key,
-            body,
-            symbol: symbol_of(&body.name, root, function),
-        });
+        let owner = &owner_mir.bodies[0].name;
+        let symbol = match extension_segments(self.db, key) {
+            // A local function's name follows its owner's.
+            Some(mut segments) => {
+                let local = body.name.strip_prefix(owner.as_str()).unwrap_or_default();
+                segments.extend(local.split('.').skip(1).map(str::to_owned));
+                mangle(segments.iter().map(String::as_str))
+            }
+            // A local function's name starts with its owner's, whose last
+            // segment the function's parameter types follow.
+            None => {
+                let function = function_segment(self.db, key)
+                    .map(|segment| (owner.split('.').count() - 1, segment));
+                symbol_of(&body.name, root, function)
+            }
+        };
+        self.functions.push(Function { key, body, symbol });
     }
 
     /// The database the program was collected from.
@@ -209,7 +216,10 @@ impl<'db> Program<'db> {
     pub fn import(&self, callee: &Callee) -> Option<usize> {
         match callee {
             Callee::Item(item) => self.import_index.get(item).copied(),
-            Callee::Local(_) | Callee::Initializer(..) | Callee::External(_) => None,
+            Callee::Local(_)
+            | Callee::Initializer(..)
+            | Callee::Extension(_)
+            | Callee::External(_) => None,
         }
     }
 }
@@ -278,6 +288,12 @@ fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
                 local: 0,
             }
         }
+        Callee::Extension(member) => BodyKey {
+            project: member.project,
+            file: member.file,
+            owner: member.owner(),
+            local: 0,
+        },
         Callee::External(_) => return None,
     };
     Some(Target::Body(body))
@@ -322,6 +338,55 @@ fn function_segment(db: &dyn Db, key: BodyKey) -> Option<String> {
         function.params.iter().map(|param| &param.ty),
         db,
     ))
+}
+
+/// The segments that name the extension member that owns `key` (§13.7):
+/// those of its namespace, the segment of its block, [`extension_segment`],
+/// and its own, which adds its parameter types for a method, as a declared
+/// function's does, and is its name for a getter; `None` for any other body.
+fn extension_segments(db: &dyn Db, key: BodyKey) -> Option<Vec<String>> {
+    let BodyOwner::Extension(block, index @ 1..) = key.owner else {
+        return None;
+    };
+    let member = ExtensionMemberId {
+        project: key.project,
+        file: key.file,
+        block,
+        member: index,
+    };
+    let map = def_map(db, key.project);
+    let mut segments: Vec<String> = match map.file_namespace(key.file) {
+        Some(namespace) => map
+            .namespace_path(namespace)
+            .split('.')
+            .map(str::to_owned)
+            .collect(),
+        None => Vec::new(),
+    };
+    segments.push(extension_segment(db, member));
+    let declared = item_tree(db, key.file)
+        .extensions()
+        .get(block as usize)?
+        .members
+        .get(index as usize - 1)?;
+    segments.push(if declared.is_method {
+        let function = extension_signature(db, member);
+        parameter_segment(
+            &declared.name,
+            function.params.iter().map(|param| &param.ty),
+            db,
+        )
+    } else {
+        declared.name.clone()
+    });
+    Some(segments)
+}
+
+/// The segment of the block of `member`: `extension` and its receiver type
+/// between parentheses, written as a parameter type is, as in
+/// `extension(string)` (§13.7).
+fn extension_segment(db: &dyn Db, member: ExtensionMemberId) -> String {
+    parameter_segment("extension", extension_receiver(db, member).iter(), db)
 }
 
 #[cfg(test)]
@@ -414,6 +479,42 @@ mod tests {
             symbols.contains(&mangle(["UsersApi", "top-level", "Helper"])),
             "{symbols:?}"
         );
+    }
+
+    #[test]
+    fn an_extension_member_is_named_after_its_namespace_and_receiver_type() {
+        let db = TestDb::default();
+        let std = "public extension (s: string) {\n    public Length: int => 3;\n}\n\
+                   public extension (v: int) {\n    public ToString(): string => \"1\";\n}\n";
+        let text = "struct P {\n    public X: int;\n}\n\
+                    extension (p: P) {\n    public Times(k: int): int {\n        \
+                    L(): int => 2;\n        return p.X * k * L();\n    }\n}\n\
+                    extension (t: (A: int, B: int)) {\n    public Sum: int => 3;\n}\n\
+                    let n = \"ab\".Length;\nlet s = 1.ToString();\n\
+                    let m = new P { X = 2 }.Times(3);\nlet u = (1, 2).Sum;\n";
+        let project = app_with_std(&db, std, text);
+        let program = Program::collect(&db, project).unwrap();
+        let symbols = symbols(&program);
+        // The spec's examples (§13.7): a getter is its name, a method its
+        // name and parameter types.
+        for expected in [
+            "_M3Std17extension(string)6LengthE",
+            "_M3Std14extension(int)10ToString()E",
+            "_M8UsersApi20extension((int,int))3SumE",
+        ] {
+            assert!(
+                symbols.iter().any(|s| s == expected),
+                "{expected} in {symbols:?}"
+            );
+        }
+        // A struct is its full name; a local function follows its owner's
+        // segments.
+        for expected in [
+            mangle(["UsersApi", "extension(UsersApi.P)", "Times(int)"]),
+            mangle(["UsersApi", "extension(UsersApi.P)", "Times(int)", "L"]),
+        ] {
+            assert!(symbols.contains(&expected), "{expected} in {symbols:?}");
+        }
     }
 
     #[test]

@@ -36,9 +36,9 @@ use std::fmt::Write;
 
 use mora_diag::line_column;
 use mora_hir::{
-    BodyOwner, BodyResolution, BodySourceMap, ExprId, Inference, ItemId, ItemIdx, STD, Stmt,
-    StmtId, Ty, body, body_owners, body_resolution, body_source_map, infer, is_known, owner_name,
-    signature, this_type,
+    BodyOwner, BodyResolution, BodySourceMap, ExprId, ExtensionMemberId, Inference, ItemId,
+    ItemIdx, STD, Stmt, StmtId, Ty, body, body_owners, body_resolution, body_source_map,
+    extension_receiver, extension_signature, infer, is_known, owner_name, signature, this_type,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange, line_index};
 
@@ -589,9 +589,17 @@ impl<'a> Owner<'a> {
         ) {
             (_, Some(ty)) => (ty, None, Vec::new()),
             (BodyOwner::Item(item), None) => self.function_signature(self.item(item)),
+            (BodyOwner::Extension(block, member @ 1..), None) => {
+                self.extension_signature(ExtensionMemberId {
+                    project: self.project,
+                    file: self.file,
+                    block,
+                    member,
+                })
+            }
             (_, None) => {
-                let what =
-                    "only functions, methods, initializers and top-level statements are lowered";
+                let what = "only functions, methods, extension members, initializers and top-level \
+                            statements are lowered";
                 self.expect((owner == BodyOwner::TopLevel).then_some(()), what);
                 let ret = self.inference.entry_return().cloned();
                 (ret.unwrap_or(Ty::UNIT), None, Vec::new())
@@ -637,6 +645,41 @@ impl<'a> Owner<'a> {
             .map(|param| param_ty(param.mode, param.ty.clone()))
             .collect();
         (function.ret.clone(), this, params)
+    }
+
+    /// The return type and the types of the parameters of the extension
+    /// member `member`: the receiver first, by the mode its block gives
+    /// it, then the member's own (§6.9). It has no `this`.
+    fn extension_signature(
+        &self,
+        member: ExtensionMemberId,
+    ) -> (Ty, Option<LocalTy>, Vec<LocalTy>) {
+        let function = extension_signature(self.db, member);
+        let receiver = extension_receiver(self.db, member);
+        let receiver = self.expect(receiver, "the block has no receiver");
+        let mode = self.expect(function.receiver, "the member has no receiver mode");
+        if function.params.len() + 1 != self.hir.params.len() {
+            self.fail(&format!(
+                "the signature has {} parameters after the receiver but the body {}",
+                function.params.len(),
+                self.hir.params.len()
+            ));
+        }
+        let types = function.params.iter().map(|param| &param.ty);
+        let known = types.chain([&function.ret, &receiver]).all(is_known);
+        self.expect(
+            known.then_some(()),
+            "the signature has a type that is not lowered",
+        );
+        let params = std::iter::once(param_ty(mode, receiver))
+            .chain(
+                function
+                    .params
+                    .iter()
+                    .map(|param| param_ty(param.mode, param.ty.clone())),
+            )
+            .collect();
+        (function.ret.clone(), None, params)
     }
 
     /// The span of `expr`.

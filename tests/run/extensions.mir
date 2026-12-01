@@ -1,0 +1,225 @@
+fn top-level() -> () {
+    let _0: ();
+    let mut p#0: Point;
+    let _2: int;
+    let _3: in int;
+    let _4: int;
+    let _5: in int;
+    let _6: int;
+    let _7: int;
+    let _8: in int;
+    let _9: int;
+    let _10: in int;
+    let _11: int;
+    let _12: int;
+    let _13: in int;
+    let _14: int;
+    let _15: in Point;
+    let _16: int;
+    let _17: in Point;
+    let _18: int;
+    let _19: int;
+    let _20: in int;
+    let _21: ref Point;
+    let _22: string;
+    let _23: in string;
+    let _24: string;
+
+    bb0: {
+        storage_live(_2); // 35:19
+        _2 = 2; // 35:19
+        storage_live(_3); // 35:19
+        _3 = &in _2; // 35:19
+        storage_live(_4); // 35:19
+        _4 = 3; // 35:19
+        storage_live(_5); // 35:19
+        _5 = &in _4; // 35:19
+        storage_live(_6); // 35:19
+        _6 = call App.extension(int).Times{extension App.extension(int).Times}(copy _5, copy _3) -> bb1; // 35:19
+    }
+
+    bb1: {
+        call Console.WriteLine{external}(copy _6) -> bb2; // 35:1
+    }
+
+    bb2: {
+        storage_dead(_6); // 35:1
+        storage_dead(_5); // 35:1
+        storage_dead(_4); // 35:1
+        storage_dead(_3); // 35:1
+        storage_dead(_2); // 35:1
+        storage_live(_7); // 36:27
+        _7 = 2; // 36:27
+        storage_live(_8); // 36:27
+        _8 = &in _7; // 36:27
+        storage_live(_9); // 36:19
+        _9 = 5; // 36:19
+        storage_live(_10); // 36:19
+        _10 = &in _9; // 36:19
+        storage_live(_11); // 36:19
+        _11 = call App.extension(int).Times{extension App.extension(int).Times}(copy _10, copy _8) -> bb3; // 36:19
+    }
+
+    bb3: {
+        call Console.WriteLine{external}(copy _11) -> bb4; // 36:1
+    }
+
+    bb4: {
+        storage_dead(_11); // 36:1
+        storage_dead(_10); // 36:1
+        storage_dead(_9); // 36:1
+        storage_dead(_8); // 36:1
+        storage_dead(_7); // 36:1
+        storage_live(_12); // 37:19
+        _12 = 5; // 37:19
+        storage_live(_13); // 37:19
+        _13 = &in _12; // 37:19
+        storage_live(_14); // 37:19
+        _14 = call App.extension(int).Squared{extension App.extension(int).Squared}(copy _13) -> bb5; // 37:19
+    }
+
+    bb5: {
+        call Console.WriteLine{external}(copy _14) -> bb6; // 37:1
+    }
+
+    bb6: {
+        storage_dead(_14); // 37:1
+        storage_dead(_13); // 37:1
+        storage_dead(_12); // 37:1
+        storage_live(p#0); // 38:5
+        p#0 = App.Point{struct App.Point}(3, 4); // 38:9
+        storage_live(_15); // 39:19
+        _15 = &in p#0; // 39:19
+        storage_live(_16); // 39:19
+        _16 = call App.extension(Point).LengthSquared{extension App.extension(Point).LengthSquared}(copy _15) -> bb7; // 39:19
+    }
+
+    bb7: {
+        call Console.WriteLine{external}(copy _16) -> bb8; // 39:1
+    }
+
+    bb8: {
+        storage_dead(_16); // 39:1
+        storage_dead(_15); // 39:1
+        storage_live(_17); // 40:19
+        _17 = &in p#0; // 40:19
+        storage_live(_18); // 40:19
+        _18 = call App.extension(Point).Sum{extension App.extension(Point).Sum}(copy _17) -> bb9; // 40:19
+    }
+
+    bb9: {
+        call Console.WriteLine{external}(copy _18) -> bb10; // 40:1
+    }
+
+    bb10: {
+        storage_dead(_18); // 40:1
+        storage_dead(_17); // 40:1
+        storage_live(_19); // 41:9
+        _19 = 1; // 41:9
+        storage_live(_20); // 41:9
+        _20 = &in _19; // 41:9
+        storage_live(_21); // 41:1
+        _21 = &ref p#0; // 41:1
+        call App.extension(Point).Shift{extension App.extension(Point).Shift}(copy _21, copy _20) -> bb11; // 41:1
+    }
+
+    bb11: {
+        storage_dead(_21); // 41:1
+        storage_dead(_20); // 41:1
+        storage_dead(_19); // 41:1
+        call Console.WriteLine{external}(copy p#0.X) -> bb12; // 42:1
+    }
+
+    bb12: {
+        storage_live(_22); // 43:19
+        _22 = "ab"; // 43:19
+        storage_live(_23); // 43:19
+        _23 = &in _22; // 43:19
+        storage_live(_24); // 43:19
+        _24 = call App.extension(string).Twice{extension App.extension(string).Twice}(copy _23) -> bb13; // 43:19
+    }
+
+    bb13: {
+        call Console.WriteLine{external}(copy _24) -> bb14; // 43:1
+    }
+
+    bb14: {
+        storage_dead(_24); // 43:1
+        storage_dead(_23); // 43:1
+        storage_dead(_22); // 43:1
+        _0 = (); // 43:33
+        storage_dead(p#0); // 43:33
+        return; // 43:33
+    }
+}
+
+fn App.extension(int).Times(v#0: in int, k#1: in int) -> int {
+    let _0: int;
+    let v#0: in int;
+    let k#1: in int;
+
+    bb0: {
+        _0 = copy (*v#0) * copy (*k#1); // 14:38
+        return; // 14:38
+    }
+}
+
+fn App.extension(int).Squared(v#0: in int) -> int {
+    let _0: int;
+    let v#0: in int;
+
+    bb0: {
+        _0 = copy (*v#0) * copy (*v#0); // 16:28
+        return; // 16:28
+    }
+}
+
+fn App.extension(Point).LengthSquared(p#0: in Point) -> int {
+    let _0: int;
+    let p#0: in Point;
+    let _2: int;
+    let _3: int;
+
+    bb0: {
+        storage_live(_2); // 20:34
+        _2 = copy (*p#0).X * copy (*p#0).X; // 20:34
+        storage_live(_3); // 20:46
+        _3 = copy (*p#0).Y * copy (*p#0).Y; // 20:46
+        _0 = copy _2 + copy _3; // 20:34
+        storage_dead(_3); // 20:34
+        storage_dead(_2); // 20:34
+        return; // 20:34
+    }
+}
+
+fn App.extension(Point).Sum(p#0: in Point) -> int {
+    let _0: int;
+    let p#0: in Point;
+
+    bb0: {
+        _0 = copy (*p#0).X + copy (*p#0).Y; // 22:26
+        return; // 22:26
+    }
+}
+
+fn App.extension(Point).Shift(p#0: ref Point, by#1: in int) -> () {
+    let _0: ();
+    let p#0: ref Point;
+    let by#1: in int;
+
+    bb0: {
+        (*p#0).X = copy (*p#0).X + copy (*by#1); // 27:9
+        _0 = (); // 28:5
+        return; // 28:5
+    }
+}
+
+fn App.extension(string).Twice(s#0: in string) -> string {
+    let _0: string;
+    let s#0: in string;
+
+    bb0: {
+        _0 = concat(copy (*s#0), copy (*s#0)); // 32:31
+        return; // 32:31
+    }
+}

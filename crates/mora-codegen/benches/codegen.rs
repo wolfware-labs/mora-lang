@@ -3,7 +3,8 @@
 //! - `cold/*` time `Cranelift.object` for the host target on a project whose
 //!   front end and MIR queries have already run, so each time is code
 //!   generation alone. The top-level statements call every free function,
-//!   which call the methods, so that every body is in the program.
+//!   which call the methods and, once per file, an extension method, so
+//!   that every body is in the program.
 //!   `object-debug` and `object-release` differ in the optimization level.
 //!
 //! `cargo bench -p mora-codegen --bench codegen`, or `cargo xtask bench-compare`
@@ -25,9 +26,10 @@ use mora_target::Target;
 /// Files of free functions and structs in the generated project.
 const FILES: usize = 10;
 
-/// One file of the generated project: structs with methods and free
-/// functions that use integer loops, `if`, struct creation and string
-/// concatenation.
+/// One file of the generated project: structs with methods, an extension
+/// block with a method, and free functions that use integer loops, `if`,
+/// struct creation, string concatenation and, in one of them, a call of
+/// the extension method.
 fn file_text(file: usize) -> String {
     let mut text = String::new();
     for s in 0..4 {
@@ -79,6 +81,15 @@ fn file_text(file: usize) -> String {
         )
         .unwrap();
     }
+    writeln!(
+        text,
+        "public extension (p: Point{file}_0) {{\n\
+         \x20   public Plus(k: int): int => p.X + p.Y + k;\n\
+         }}\n\
+         \n\
+         public Extended{file}(a: int): int => new Point{file}_0 {{ X = a, Y = a }}.Plus(a);\n"
+    )
+    .unwrap();
     text
 }
 
@@ -90,6 +101,7 @@ const FUNCTIONS: usize = 6;
 fn entry_text() -> String {
     let mut text = String::new();
     for file in 0..FILES {
+        writeln!(text, "Console.WriteLine(Extended{file}({file}));").unwrap();
         for f in 0..FUNCTIONS {
             writeln!(
                 text,
@@ -136,9 +148,10 @@ fn cold(c: &mut Criterion) {
     let project = project(&db);
     // Collecting runs every query the build needs.
     let program = Program::collect(&db, project).unwrap();
-    // The entry, the free functions of each file, and the two methods of
-    // the one struct of each file that its helpers create.
-    assert_eq!(program.functions().len(), 1 + FILES * (FUNCTIONS * 2 + 2));
+    // The entry, the free functions of each file, the two methods of the
+    // one struct of each file that its helpers create, and the function
+    // that calls the file's extension method, with that method.
+    assert_eq!(program.functions().len(), 1 + FILES * (FUNCTIONS * 2 + 4));
     let mut group = c.benchmark_group("cold");
     group.bench_function("object-debug", |b| {
         b.iter(|| {

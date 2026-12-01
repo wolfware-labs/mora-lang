@@ -1,9 +1,10 @@
 //! Expressions: values and places, operators, assignments, interpolated
-//! strings and calls.
+//! strings and calls. A read of an extension getter is a call of it
+//! (§6.9).
 
 use mora_hir::{
-    BinaryOp, Constant, Conversion, ConversionKind, Expr, ExprId, Inference, InterpPart, Literal,
-    Ty, UnaryOp, literal_constant,
+    BinaryOp, Callee, Constant, Conversion, ConversionKind, Expr, ExprId, ExtensionMemberId,
+    Inference, InterpPart, Literal, Ty, UnaryOp, literal_constant,
 };
 use mora_span::Span;
 use mora_syntax::lexer::literal::{char_value, string_value};
@@ -75,6 +76,12 @@ impl Lowerer<'_> {
             self.call(expr, *callee, args, Dest::Place(dest))?;
             return Ok(());
         }
+        if let Some(getter) = self.getter(expr)
+            && self.owner.inference.conversion(expr).is_none()
+        {
+            self.extension_call(expr, getter, expr, &[], Dest::Place(dest))?;
+            return Ok(());
+        }
         let value = self.converted_rvalue(expr)?;
         self.builder.assign(dest, value, self.span(expr));
         Ok(())
@@ -105,6 +112,10 @@ impl Lowerer<'_> {
         let hir = self.owner.hir;
         Ok(match &hir.exprs[expr] {
             Expr::Local(local) => Operand::Copy(self.local_place(*local)),
+            _ if let Some(getter) = self.getter(expr) => {
+                let result = self.extension_call(expr, getter, expr, &[], Dest::Temp)?;
+                Operand::Copy(self.expect(result, expr, "the getter has no result"))
+            }
             Expr::Unary {
                 op: op @ (UnaryOp::PreIncrement | UnaryOp::PreDecrement),
                 expr: target,
@@ -211,6 +222,18 @@ impl Lowerer<'_> {
             } => Rvalue::Use(self.operand_unconverted(expr)?),
             _ => self.ice(expr, "the expression is not lowered"),
         })
+    }
+
+    /// The extension getter that `expr` reads, when it is such a member
+    /// access.
+    fn getter(&self, expr: ExprId) -> Option<ExtensionMemberId> {
+        match (
+            &self.owner.hir.exprs[expr],
+            self.owner.inference.callee(expr),
+        ) {
+            (Expr::Member { .. }, Some(Callee::Extension(member))) => Some(member),
+            _ => None,
+        }
     }
 
     /// The type inference gives `expr`.
@@ -337,6 +360,8 @@ impl Lowerer<'_> {
     fn has_effects(&self, expr: ExprId) -> bool {
         match &self.owner.hir.exprs[expr] {
             Expr::Literal(_) | Expr::Local(_) | Expr::Path(_) | Expr::This => false,
+            // A getter is a call, which may change its receiver.
+            _ if self.getter(expr).is_some() => true,
             Expr::Member { receiver, .. } => self.has_effects(*receiver),
             // The initializers of omitted fields cannot change a place of
             // the body.
