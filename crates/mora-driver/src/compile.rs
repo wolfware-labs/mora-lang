@@ -378,6 +378,32 @@ mod tests {
             let name = path.strip_prefix("Std.").unwrap_or(path);
             assert!(root.items.contains_key(name), "Std declares no `{path}`");
         }
+        // A member row stands for a member Std does not declare yet; once
+        // it does, the row goes.
+        let members = mora_hir::LIBRARY
+            .iter()
+            .filter(|row| row.kind == mora_hir::LibraryKind::Member);
+        for row in members {
+            let Some((ty, member)) = row
+                .path
+                .strip_prefix("Std.")
+                .and_then(|p| p.rsplit_once('.'))
+            else {
+                panic!("not a member path: {}", row.path);
+            };
+            let types = root.items.get(ty).map(Vec::as_slice).unwrap_or_default();
+            assert!(
+                !types.is_empty(),
+                "Std declares no `Std.{ty}` for `{}`",
+                row.path
+            );
+            let declared = types.iter().any(|item| {
+                mora_hir::item_tree(&db, item.file)
+                    .items()
+                    .any(|(_, it)| it.parent == Some(item.item) && it.name == member)
+            });
+            assert!(!declared, "Std declares `{}`: remove its row", row.path);
+        }
     }
 
     #[test]

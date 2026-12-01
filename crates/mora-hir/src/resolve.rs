@@ -7,6 +7,8 @@ use crate::extensions::{
 };
 use crate::inference::same;
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
+use crate::library::library_row;
+use crate::report::full_name;
 use crate::ty::Ty;
 
 /// The name of the standard library's root namespace (§4.4).
@@ -60,8 +62,10 @@ pub enum Resolved {
     Item(ItemId),
     /// One function or a set of overloads.
     Functions(Vec<ItemId>),
-    /// A name under `Std` while the standard library is not loaded, as in
-    /// tests that compile files on their own. Nothing is known about it.
+    /// A name the standard library promises ([`LIBRARY`]) and does not
+    /// declare yet, or any name under `Std` while the standard library is
+    /// not loaded, as in tests that compile files on their own. Nothing is
+    /// known about it.
     External,
 }
 
@@ -100,9 +104,12 @@ pub enum ResolveErrorKind {
 /// parameters come before all of these; they belong to bodies, which have
 /// their own lookup.
 ///
-/// While the standard library is not loaded, a name that no level has is
-/// [`Resolved::External`] when it is a name of the prelude (§15.1) or the
-/// file has a `using` directive that opens a namespace or type of `Std`:
+/// A name that no level has is [`Resolved::External`] when it is a name of
+/// the prelude (§15.1) or the file has a `using` directive that opens a
+/// namespace of `Std` the standard library does not declare yet; so is a
+/// later segment under `Std` that [`LIBRARY`] lists and the standard library
+/// does not declare: it waits for the milestone that declares it. While the
+/// standard library is not loaded, any name under `Std` is external, since
 /// nothing can tell whether `Std` declares it.
 pub fn resolve_path(db: &dyn Db, scope: Scope, path: &[String]) -> Result<Resolved, ResolveError> {
     resolve(db, scope, path, true)
@@ -379,7 +386,11 @@ fn first_segment_in(
             if let Some(found) = pick(db, scope, found, &mut hidden)? {
                 return Ok(ExprTarget::Item(found));
             }
-        } else if hidden.is_none()
+        }
+        // A name of the prelude, which `LIBRARY` lists, or a name in a file
+        // that opens a namespace the library promises, that nothing
+        // declares yet waits for the milestone that declares it.
+        if hidden.is_none()
             && !is_std(db, scope.project)
             && (PRELUDE.contains(&name) || imports.opens_external)
         {
@@ -409,8 +420,25 @@ fn member(
     let mut hidden = None;
     match pick(db, scope, found, &mut hidden)? {
         Some(found) => Ok(found),
+        None if hidden.is_none() && promised(db, scope, current, name) => Ok(Resolved::External),
         None => Err(not_found(hidden, current)),
     }
+}
+
+/// Whether `name` in what `current` names, a namespace or a type of the
+/// standard library, is a row of [`LIBRARY`]: a namespace, a name or a
+/// member that a later milestone declares. Inside the standard library
+/// itself nothing is promised.
+fn promised(db: &dyn Db, scope: Scope, current: &Resolved, name: &str) -> bool {
+    let project = match current {
+        Resolved::Namespace(namespace) => namespace.project,
+        Resolved::Item(item) => item.project,
+        Resolved::Functions(_) | Resolved::External => return false,
+    };
+    is_std(db, project)
+        && !is_std(db, scope.project)
+        && full_name(db, current)
+            .is_some_and(|within| library_row(&format!("{within}.{name}")).is_some())
 }
 
 /// The error for a name that no visible declaration in what `current`
@@ -600,7 +628,7 @@ pub(crate) struct Imports {
     /// `using static Type;`.
     types: Vec<ItemId>,
     /// Whether a `using Namespace;` or `using static Type;` opens a part of
-    /// `Std` while the standard library is not loaded.
+    /// `Std` that the standard library does not declare (yet).
     opens_external: bool,
 }
 
@@ -1016,7 +1044,7 @@ pub(crate) fn visible_names(
 
 #[cfg(test)]
 mod tests {
-    use mora_span::{Dependency, ProjectKind};
+    use mora_span::{Dependency, Project, ProjectKind};
     use salsa::Setter;
 
     use crate::test_db::{
@@ -1170,7 +1198,7 @@ mod tests {
                 ),
                 (
                     "src/Collections/List.mr",
-                    "public class List {}\npublic class Console {}\n",
+                    "public class Queue {}\npublic class Console {}\n",
                 ),
             ],
             Vec::new(),
@@ -1189,13 +1217,14 @@ mod tests {
             }],
         );
         let ok = |text: &str| Ok::<String, String>(text.into());
-        // A `using` opens the namespace's items for its own file.
+        // A `using` opens the namespace's items for its own file. (`Queue`
+        // is not a name of the prelude, which would wait for its milestone.)
         assert_eq!(
-            resolve(&db, project, "src/Program.mr", "List"),
-            ok("Std.Collections.List")
+            resolve(&db, project, "src/Program.mr", "Queue"),
+            ok("Std.Collections.Queue")
         );
         assert_eq!(
-            resolve(&db, project, "src/Other.mr", "List"),
+            resolve(&db, project, "src/Other.mr", "Queue"),
             Err("unresolved at 0".into())
         );
         // The `using` level comes before the prelude: two `Console`s, no ambiguity.
@@ -1533,6 +1562,71 @@ mod tests {
         );
     }
 
+    /// An app of `text` as `src/Program.mr` whose dependency `Std` is the
+    /// embedded standard library.
+    fn with_embedded_std(db: &TestDb, text: &str) -> Project {
+        let std = Dependency {
+            name: STD.into(),
+            project: mora_std::project(db, |path, text| db.file(path, text)),
+        };
+        db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", text)],
+            vec![std],
+        )
+    }
+
+    #[test]
+    fn a_name_the_library_promises_and_std_does_not_declare_waits_for_it() {
+        let db = TestDb::new();
+        let project = with_embedded_std(&db, "");
+        let at = |text| resolve(&db, project, "src/Program.mr", text);
+        for listed in [
+            // A name of the prelude, alone or under `Std`.
+            "Option",
+            "Result",
+            "Std.Result",
+            // A namespace the spec names, and any name under it.
+            "Std.Collections",
+            "Std.Json.JsonValue",
+            "Std.Net.Http",
+            // A member §15.6 promises on a type Std declares.
+            "Console.ReadLine",
+            "Std.Console.Out",
+            "Console.Error.WriteLine",
+        ] {
+            assert_eq!(at(listed), Ok("external".into()), "{listed}");
+        }
+        assert_eq!(at("Console"), Ok("Std.Console".into()));
+        assert_eq!(at("Std.Console.WriteLine"), Ok("15 functions".into()));
+        // A name no row lists is an error, under `Std` as anywhere.
+        assert_eq!(at("Consle"), Err("unresolved at 0".into()));
+        assert_eq!(at("Std.Consle"), Err("unresolved at 1".into()));
+        assert_eq!(at("Std.Collection"), Err("unresolved at 1".into()));
+        assert_eq!(at("Console.Nope"), Err("unresolved at 1".into()));
+        // A member row is a member, not a name of the prelude.
+        assert_eq!(at("ReadLine"), Err("unresolved at 0".into()));
+        let usings = with_embedded_std(&db, "using Std.Collections;\nusing static Std.Math;\n");
+        assert_eq!(diagnostics(&db, usings), &[]);
+    }
+
+    #[test]
+    fn a_using_of_an_unlisted_name_under_std_is_mr0127() {
+        let db = TestDb::new();
+        let project = with_embedded_std(&db, "using Std.Colections;\nusing Std.Json;\n");
+        assert_eq!(
+            messages(diagnostics(&db, project)),
+            ["cannot find `Colections` in `Std`"]
+        );
+        // A file that opens a namespace Std does not declare yet may use any
+        // name of it.
+        assert_eq!(
+            resolve(&db, project, "src/Program.mr", "JsonValue"),
+            Ok("external".into())
+        );
+    }
+
     #[test]
     fn with_the_standard_library_the_prelude_is_its_root_namespace() {
         let mut db = TestDb::new();
@@ -1569,9 +1663,10 @@ mod tests {
         let reported = diagnostics(&db, project);
         assert_eq!(
             messages(reported),
+            // `Option` is a name of the prelude this standard library does
+            // not declare, which waits for its milestone.
             [
                 "cannot find `Consol`",
-                "cannot find `Option`",
                 "cannot find `JsonValu`",
                 "cannot find `Pie`",
             ]
@@ -1584,7 +1679,6 @@ mod tests {
             fixes,
             [
                 Some("did you mean `Console`?".to_owned()),
-                None,
                 Some("did you mean `JsonValue`?".to_owned()),
                 Some("did you mean `Pi`?".to_owned()),
             ]

@@ -67,7 +67,7 @@ pub use items::{
     ItemSourceMap, ItemTree, Using, UsingSource, ValueKind, ValueMember, ValueSource, Visibility,
     item_source_map, item_tree, parse,
 };
-pub use library::{LIBRARY, LibraryRow};
+pub use library::{LIBRARY, LibraryKind, LibraryRow};
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
 pub use resolve::{
