@@ -830,7 +830,8 @@ mod tests {
             &db,
             &[(
                 "src/Program.mr",
-                "F(a: , b: int[, c) {}\nstatic X = 1;\nG(a: Std.): () {}\n",
+                "F(a: , b: int[, c) {}\nstatic X = 1;\nG(a: Std.): () {}\n\
+                 H(a: UsersApi., b: int) {}\n",
             )],
         );
         let f = function(signature_of(&db, project, "src/Program.mr", "F"));
@@ -839,16 +840,21 @@ mod tests {
             signature_of(&db, project, "src/Program.mr", "X"),
             Signature::Value(Ty::Error)
         );
+        // A path that ends in `.` is one type with its last name missing,
+        // and the parameters after it are kept.
+        for name in ["G", "H"] {
+            let g = function(signature_of(&db, project, "src/Program.mr", name));
+            assert_eq!(g.params[0].ty, Ty::Error, "{name}: {g:?}");
+        }
+        let h = function(signature_of(&db, project, "src/Program.mr", "H"));
+        assert_eq!(h.params.len(), 2, "{h:?}");
+        assert_eq!(h.params[1].ty, Ty::Primitive(Primitive::Int), "{h:?}");
         // The parser reports these; the signatures add nothing. The parser
         // recovers `[, c` as a top-level statement, whose `c` does not
         // resolve.
-        // FIXME: the parser ends `G`'s parameters after `Std` and leaves the
-        // `.` out of the path, so the type is the namespace `Std` and is
-        // reported as no type, a second report of the one mistake.
         let reported = diagnostics(&db, project);
-        assert_eq!(codes(reported), ["MR0127", "MR0127"]);
-        assert_eq!(reported[0].message, "`Std` is not a type");
-        assert_eq!(reported[1].message, "cannot find `c`");
+        assert_eq!(codes(reported), ["MR0127"]);
+        assert_eq!(reported[0].message, "cannot find `c`");
     }
 
     #[test]

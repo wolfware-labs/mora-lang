@@ -1,0 +1,64 @@
+SourceFile@0..44
+  FunctionDecl@0..21
+    Name@0..1
+      Ident@0..1 "G"
+    ParamList@1..18
+      LParen@1..2 "("
+      Param@2..9
+        Name@2..3
+          Ident@2..3 "a"
+        Colon@3..4 ":"
+        Whitespace@4..5 " "
+        PathType@5..9
+          Path@5..9
+            PathSegment@5..8
+              NameRef@5..8
+                Ident@5..8 "Std"
+            Dot@8..9 "."
+            PathSegment@9..9
+              NameRef@9..9
+      Comma@9..10 ","
+      Whitespace@10..11 " "
+      Param@11..17
+        Name@11..12
+          Ident@11..12 "b"
+        Colon@12..13 ":"
+        Whitespace@13..14 " "
+        PredefinedType@14..17
+          IntKw@14..17 "int"
+      RParen@17..18 ")"
+    Whitespace@18..19 " "
+    Block@19..21
+      LBrace@19..20 "{"
+      RBrace@20..21 "}"
+  Newline@21..22 "\n"
+  LocalDeclStmt@22..43
+    LocalDecl@22..42
+      LetKw@22..25 "let"
+      Whitespace@25..26 " "
+      VariableDeclarator@26..42
+        Name@26..27
+          Ident@26..27 "x"
+        Colon@27..28 ":"
+        Whitespace@28..29 " "
+        PathType@29..39
+          Path@29..39
+            PathSegment@29..32
+              NameRef@29..32
+                Ident@29..32 "Std"
+            Dot@32..33 "."
+            PathSegment@33..37
+              NameRef@33..37
+                Ident@33..37 "Json"
+            Dot@37..38 "."
+            Whitespace@38..39 " "
+            PathSegment@39..39
+              NameRef@39..39
+        Eq@39..40 "="
+        Whitespace@40..41 " "
+        LiteralExpr@41..42
+          IntNumber@41..42 "1"
+    Semicolon@42..43 ";"
+  Newline@43..44 "\n"
+error MR0110 9..9: expected an identifier
+error MR0110 38..38: expected an identifier

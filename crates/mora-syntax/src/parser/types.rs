@@ -241,7 +241,10 @@ pub(crate) fn path(p: &mut Parser<'_>, in_type: bool) {
     let m = p.start();
     path_segment(p, in_type);
     // In an expression a path is one segment: later dots are member access.
-    while in_type && p.at(K::Dot) && p.nth(1) == K::Ident {
+    // In a type a dot always continues the path, so `Std.` with its last
+    // name missing is one path, reported once, and what follows it is
+    // parsed as if the name were there.
+    while in_type && p.at(K::Dot) {
         p.bump(K::Dot);
         path_segment(p, in_type);
     }
