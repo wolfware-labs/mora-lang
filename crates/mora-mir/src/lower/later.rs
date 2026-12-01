@@ -1071,7 +1071,8 @@ struct Uses {
     /// The receivers of members.
     receivers: HashSet<ExprId>,
     /// The member accesses that name an extension member: a getter they
-    /// read, or a method their call calls.
+    /// read, a method their call calls, or the members their call could
+    /// call, which leave it unchecked ([`Inference::unchecked_extensions`]).
     extensions: HashSet<ExprId>,
     /// The operands of `nameof` and the receivers they are members of,
     /// which are named, never evaluated.
@@ -1102,6 +1103,11 @@ impl Uses {
                     Expr::Call { callee, .. } => *callee,
                     _ => id,
                 });
+            }
+            if let Expr::Call { callee, .. } = expr
+                && !inference.unchecked_extensions(id).is_empty()
+            {
+                extensions.insert(*callee);
             }
             match expr {
                 Expr::Call { callee, args } => {
@@ -1349,10 +1355,24 @@ fn unresolved_call_later(
         _ => methods(db, hir, inference, *callee).collect(),
     };
     if functions.is_empty() {
+        // Extension members that leave the call unchecked come as late as
+        // they do, as functions would.
+        let members = inference.unchecked_extensions(id);
+        if !members.is_empty() {
+            return call_later(
+                members
+                    .iter()
+                    .map(|&member| Some(extension_signature(db, member))),
+            );
+        }
         return extension_call_later(db, hir, inference, *callee);
     }
     latest([
-        call_later(db, functions.iter().copied()),
+        call_later(
+            functions
+                .iter()
+                .map(|&item| signature(db, item).as_function()),
+        ),
         unresolved_later(db, hir, resolution, args, &functions),
     ])
 }
@@ -1486,15 +1506,15 @@ fn struct_member<'a>(
     Some((item, name.as_str()))
 }
 
-/// The milestone that checks and lowers a call that one of `functions`
-/// could take, as late as [`function_later`] lowers that function: a
-/// generic one comes with generic code, an `async` one with async
-/// lowering and one with a `params` parameter with spans. The first of
-/// them names it on a tie; `None` when none of them comes later.
-fn call_later(db: &dyn Db, functions: impl IntoIterator<Item = ItemId>) -> Option<Later> {
-    latest(functions.into_iter().map(|item| {
-        let function = signature(db, item).as_function()?;
-        let later = function_later(function)?;
+/// The milestone that checks and lowers a call that one of `functions`,
+/// the signatures of functions, methods or extension members, could take,
+/// as late as [`function_later`] lowers that function: a generic one comes
+/// with generic code, an `async` one with async lowering and one with a
+/// `params` parameter with spans. The first of them names it on a tie;
+/// `None` when none of them comes later.
+fn call_later<'a>(functions: impl IntoIterator<Item = Option<&'a FnSignature>>) -> Option<Later> {
+    latest(functions.into_iter().map(|function| {
+        let later = function_later(function?)?;
         Some(Later::new(
             format!("a call of {}", later.what),
             later.milestone,

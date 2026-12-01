@@ -3431,11 +3431,12 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
     let text = "struct P {\n    public X: int;\n    public mut M: int;\n    \
                 public Inst(): int => X;\n    public static S(): int => 1;\n}\n\
                 extension (p: P) {\n    EG: int => 2;\n}\n\
+                extension<T> (p: P) {\n    GG: int => 3;\n}\n\
                 One(p: P) {}\nOpt(): int? => none;\n\
                 F1(p: P) {\n    let f = One;\n}\nF2(p: P) {\n    let f = p.Inst;\n}\n\
                 F3() {\n    let f = P.S;\n}\nF4(): int {\n    L(): int => 1;\n    let f = L;\n    return 1;\n}\n\
                 F5() {\n    let f = Console.WriteLine;\n}\n\
-                E1(p: P) {\n    let a = p.Nope;\n}\nE2(p: P) {\n    var q = p;\n    q.Nope = 1;\n}\n\
+                E1(p: P) {\n    let a = p.GG;\n}\nE2(p: P) {\n    var q = p;\n    q.GG = 1;\n}\n\
                 E3(p: P) {\n    let a = p.EG;\n}\n\
                 B1() {\n    let n = \"abc\".Length;\n}\nB2() {\n    let s = 1.ToString();\n}\n\
                 B3(p: P) {\n    let s = p.X.ToString();\n}\n\
@@ -3453,8 +3454,7 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
         ("F3", "a function used as a value", "M2.11"),
         ("F4", "a function used as a value", "M2.11"),
         ("F5", "a value of the standard library", "M1.15"),
-        // A name the struct does not declare, found in no block, can only
-        // be a member of a generic block, which is not looked up.
+        // A member of a generic block is not looked up.
         ("E1", "a generic extension member", "M3.9"),
         ("E2", "a generic extension member", "M3.9"),
         ("B1", "a member of a value of a built-in type", "M1.15"),
@@ -4001,23 +4001,18 @@ fn an_extension_call_waits_as_a_method_call_does() {
 }
 
 #[test]
-fn a_getter_changed_as_a_place_is_an_internal_error() {
-    // FIXME: an extension getter is not a place, so `p.G = 2` and `p.G++`
-    // are `MR0186` (§7.11, D-155), which the front end reports for a
-    // struct's own getters but not yet for an extension getter; lowering
-    // stops instead of writing to a copy.
-    for change in ["p.G = 2;", "p.G++;"] {
+fn a_getter_changed_as_a_place_is_reported_before_lowering() {
+    // An extension getter is not a place (§7.11, D-155): the front end
+    // reports it, so no body that changes one reaches lowering.
+    for change in ["p.G = 2;", "p.G++;", "p.G += 1;"] {
         let text = format!(
             "struct P {{\n    public mut X: int;\n}}\n\
              extension (p: P) {{\n    public G: int => p.X;\n}}\n\
              H() {{\n    var p = new P {{ X = 1 }};\n    {change}\n}}\n"
         );
-        let error = lowered(&text).internal_error("H");
-        assert!(
-            error.starts_with("internal error lowering UsersApi.H: "),
-            "{error}"
-        );
-        assert!(error.contains("`p.G`"), "{error}");
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text.as_str())]);
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0186"], "{change}");
     }
 }
 
@@ -4049,6 +4044,47 @@ fn an_extension_member_lowers_whatever_its_receiver() {
         later_error(text, |l| l.owner("D")),
         "internal error lowering UsersApi.D: a signature with an array type is not lowered until M2.3"
     );
+}
+
+#[test]
+fn a_call_of_an_unchecked_extension_member_waits_for_its_own_milestone() {
+    // As a call of such a method or function does: an `async` member waits
+    // for async lowering, one with `params` for spans and a generic one
+    // for generic code, whatever the receiver.
+    let text = "struct P {\n    public X: int;\n}\n\
+                extension (p: P) {\n    public async A(): int => 1;\n    \
+                public M(params xs: int[]): int => 0;\n    public G<T>(x: T): int => 0;\n}\n\
+                extension (v: int) {\n    public async A(): int => 1;\n    \
+                public M(params xs: int[]): int => 0;\n}\n\
+                C1(p: P) {\n    p.A();\n}\nC2(p: P) {\n    p.M(1, 2);\n}\n\
+                C3(p: P) {\n    p.G(1);\n}\nC4(v: int) {\n    v.A();\n}\nC5(v: int) {\n    v.M(1);\n}\n";
+    for (name, what) in [
+        (
+            "C1",
+            "a call of an async function is not lowered until M6.2",
+        ),
+        (
+            "C2",
+            "a call of a function with `params` is not lowered until M2.9",
+        ),
+        (
+            "C3",
+            "a call of a generic function is not lowered until M3.9",
+        ),
+        (
+            "C4",
+            "a call of an async function is not lowered until M6.2",
+        ),
+        (
+            "C5",
+            "a call of a function with `params` is not lowered until M2.9",
+        ),
+    ] {
+        assert_eq!(
+            later_error(text, |l| l.owner(name)),
+            format!("internal error lowering UsersApi.{name}: {what}")
+        );
+    }
 }
 
 #[test]
