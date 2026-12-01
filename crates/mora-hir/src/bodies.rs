@@ -937,7 +937,9 @@ pub fn body_owners(db: &dyn Db, file: SourceFile) -> Vec<BodyOwner> {
 mod tests {
     use salsa::Setter;
 
-    use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages};
+    use crate::test_db::{
+        TestDb, app, app_without_std, codes, diagnostics_of, file_named, messages,
+    };
     use crate::*;
 
     #[test]
@@ -1073,7 +1075,7 @@ mod tests {
         assert_eq!(
             dump(text),
             "top-level {\n    let p#0: Point = new Point { X = 3 };\n    \
-             Console{external}.WriteLine{external}(p#0.Length());\n}\n\n\
+             Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(p#0.Length());\n}\n\n\
              fn UsersApi.Point.Length() {\n    let d#0: int = X{field UsersApi.Point.X} * X{field UsersApi.Point.X};\n    \
              return d#0 + Twice{fn UsersApi.Twice}(X{field UsersApi.Point.X});\n}\n\n\
              fn UsersApi.Twice(n#0) => n#0 * 2;\n"
@@ -1192,7 +1194,7 @@ mod tests {
     fn the_dump_shows_the_never_type_as_an_exclamation_mark() {
         assert_eq!(
             dump("let x = Todo();\n"),
-            "top-level {\n    let x#0: ! = Todo{external}();\n}\n"
+            "top-level {\n    let x#0: ! = Todo{fn Std.Todo}();\n}\n"
         );
     }
 
@@ -1588,7 +1590,7 @@ mod tests {
                 "A(): int {{\n    return {n};\n}}\nB(): int {{\n    let y = 2;\n    return y;\n}}\n"
             )
         };
-        let project = app(&db, &[("src/Program.mr", &text(1))]);
+        let project = app_without_std(&db, &[("src/Program.mr", &text(1))]);
         let file = file_named(&db, project, "src/Program.mr");
         assert_eq!(diagnostics(&db, project), &[]);
         db.take_executed();

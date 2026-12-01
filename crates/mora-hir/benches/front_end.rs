@@ -10,6 +10,11 @@
 //!   starts from a fresh database and is the whole front end.
 //! - `edit/*` change one file of a checked project and check it again.
 //!
+//! The project depends on the standard library embedded in the toolchain,
+//! as every compilation does, so the calls of `Console`, `Todo()`, the
+//! interpolated strings and `Length` are checked against its declarations;
+//! `cold/diagnostics` includes reading what of it the project uses.
+//!
 //! `cargo bench -p mora-hir --bench front_end`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.
 
@@ -26,7 +31,7 @@ use mora_hir::{
     ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer, item_tree, parse,
     signature,
 };
-use mora_span::{FileId, Project, ProjectKind, SourceFile};
+use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile};
 use salsa::Setter;
 
 /// Folders of the generated project, each a namespace.
@@ -181,7 +186,10 @@ fn generate_with_mistakes() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &mistakes_text(folder, file))
 }
 
-/// The generated project, with `text` giving each file's text.
+/// The generated project, with `text` giving each file's text, and the
+/// standard library embedded in the toolchain as its dependency `Std`, as
+/// every compilation has it. The library's files are not among
+/// [`Generated::files`], which the layer benchmarks walk.
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
     let db = Database::default();
     let mut files = Vec::new();
@@ -202,6 +210,10 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
             files.push(add(&db, path, text(folder, file)));
         }
     }
+    let std = Dependency {
+        name: mora_hir::STD.into(),
+        project: mora_std::project(&db, |path, text| add(&db, path.into(), text.into())),
+    };
     let project = Project::new(
         &db,
         "bench-app".into(),
@@ -209,7 +221,7 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
         "BenchApp".into(),
         ProjectKind::App,
         "src/Program.mr".into(),
-        Vec::new(),
+        vec![std],
         false,
     );
     Generated { db, project, files }

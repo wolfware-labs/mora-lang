@@ -1,13 +1,13 @@
 top-level {
-    Console{external}.WriteLine{external}(3.Times{extension App.extension(int).Times}());
-    Console{external}.WriteLine{external}(5.Times{extension App.extension(int).Times}(2));
-    Console{external}.WriteLine{external}(5.Squared{extension App.extension(int).Squared});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(3.Times{extension App.extension(int).Times}());
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(5.Times{extension App.extension(int).Times}(2));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(5.Squared{extension App.extension(int).Squared});
     var p#0: Point = new Point { X = 3, Y = 4 };
-    Console{external}.WriteLine{external}(p#0.LengthSquared{extension App.extension(Point).LengthSquared});
-    Console{external}.WriteLine{external}(p#0.Sum{extension App.extension(Point).Sum}());
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(p#0.LengthSquared{extension App.extension(Point).LengthSquared});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(p#0.Sum{extension App.extension(Point).Sum}());
     p#0.Shift{extension App.extension(Point).Shift}(1);
-    Console{external}.WriteLine{external}(p#0.X);
-    Console{external}.WriteLine{external}("ab".Twice{extension App.extension(string).Twice}());
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(p#0.X);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("ab".Twice{extension App.extension(string).Twice}());
 }
 
 fn App.extension(int).Times(v#0, k#1 = 2) => v#0 * k#1;

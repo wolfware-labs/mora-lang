@@ -696,7 +696,7 @@ mod tests {
     fn a_walk_reads_the_holes_of_an_interpolation() {
         use mora_hir::test_support::TestDb;
         let db = TestDb::default();
-        let project = crate::test_util::app_of(
+        let project = crate::test_util::app_without_std_of(
             &db,
             "F(a: int): int { let s = $`x{a,5}y{\"a hole of more than 15 bytes\"}`; return 1; }\nF(1);\n",
         );

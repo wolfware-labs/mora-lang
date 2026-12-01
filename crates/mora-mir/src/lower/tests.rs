@@ -1,6 +1,6 @@
 //! Tests of lowering, each from source text through the front end.
 
-use mora_hir::test_support::{TestDb, app, codes, file_named, item_named, std_app};
+use mora_hir::test_support::{TestDb, app, app_without_std, codes, file_named, item_named};
 use mora_hir::{
     BodyOwner, Expr, ItemId, body, body_owners, body_resolution, diagnostics, item_tree, parse,
 };
@@ -22,6 +22,15 @@ struct Lowered {
 fn lowered(text: &str) -> Lowered {
     let db = TestDb::new();
     let project = app(&db, &[("src/Program.mr", text)]);
+    in_project(db, project)
+}
+
+/// `text` as `src/Program.mr`, alone in an app with no standard library,
+/// so that every name under `Std` is external: for the tests of the code
+/// that stands in for the library.
+fn lowered_without_std(text: &str) -> Lowered {
+    let db = TestDb::new();
+    let project = app_without_std(&db, &[("src/Program.mr", text)]);
     in_project(db, project)
 }
 
@@ -202,7 +211,13 @@ fn a_top_level_return_gives_the_generated_main_its_type() {
     assert_eq!(
         lowered.code("top-level"),
         [
-            "call Console.WriteLine{external}(1) -> bb1;",
+            "storage_live(_1);",
+            "_1 = 1;",
+            "storage_live(_2);",
+            "_2 = &in _1;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1;",
+            "storage_dead(_2);",
+            "storage_dead(_1);",
             "_0 = 3;",
             "return;",
         ]
@@ -781,7 +796,8 @@ fn assignment_stores_the_converted_value() {
 
 #[test]
 fn interpolation_is_a_stand_in() {
-    let lowered = lowered("let n = 3;\nlet s = $\"n = {n}, {{n + 1}} = {n + 1}\\n\";\n");
+    let lowered =
+        lowered_without_std("let n = 3;\nlet s = $\"n = {n}, {{n + 1}} = {n + 1}\\n\";\n");
     assert_in_order(
         &lowered.code("top-level"),
         &[
@@ -793,7 +809,7 @@ fn interpolation_is_a_stand_in() {
 
 #[test]
 fn raw_interpolation_is_a_stand_in_too() {
-    let lowered = lowered(
+    let lowered = lowered_without_std(
         "let s = $`n = {1}`;\nlet t = $`\\q {1}`;\nlet u = $`\n    a {2}\n      b\n    `;\n",
     );
     assert_in_order(
@@ -808,8 +824,9 @@ fn raw_interpolation_is_a_stand_in_too() {
 
 #[test]
 fn a_hole_keeps_its_alignment_and_format() {
-    let lowered =
-        lowered("let n = 3;\nlet w: byte = 6;\nlet s = $\"{n:x}|{n,5}|{n,-w:F2}|{n,1 + 2}\";\n");
+    let lowered = lowered_without_std(
+        "let n = 3;\nlet w: byte = 6;\nlet s = $\"{n:x}|{n,5}|{n,-w:F2}|{n,1 + 2}\";\n",
+    );
     assert_in_order(
         &lowered.code("top-level"),
         &[
@@ -822,7 +839,7 @@ fn a_hole_keeps_its_alignment_and_format() {
 
 #[test]
 fn an_alignment_after_a_place_with_effects_copies_the_place() {
-    let lowered = lowered("var n = 3;\nlet s = $\"{n,n++}\";\n");
+    let lowered = lowered_without_std("var n = 3;\nlet s = $\"{n,n++}\";\n");
     assert_in_order(
         &lowered.code("top-level"),
         &[
@@ -836,7 +853,8 @@ fn an_alignment_after_a_place_with_effects_copies_the_place() {
 
 #[test]
 fn external_call_is_a_statement_without_dest() {
-    let lowered = lowered("let x = 1;\nConsole.WriteLine(x);\nConsole.WriteLine(\"done\");\n");
+    let lowered =
+        lowered_without_std("let x = 1;\nConsole.WriteLine(x);\nConsole.WriteLine(\"done\");\n");
     assert_in_order(
         &lowered.code("top-level"),
         &[
@@ -873,7 +891,7 @@ fn a_value_of_the_library_comes_with_the_library() {
         "Console.ReadLine()(1);\n",
     ] {
         assert_eq!(
-            later_error(text, |l| l.owner("top-level")),
+            later_error_without_std(text, |l| l.owner("top-level")),
             "internal error lowering top-level: a value of the standard library is not lowered until M1.15",
             "{text}"
         );
@@ -885,14 +903,14 @@ fn a_library_call_with_an_argument_mode_comes_with_the_library() {
     for mode in ["ref", "in", "move"] {
         let text = format!("var x = 1;\nConsole.WriteLine({mode} x);\n");
         assert_eq!(
-            later_error(&text, |l| l.owner("top-level")),
+            later_error_without_std(&text, |l| l.owner("top-level")),
             "internal error lowering top-level: a call of the standard library with an \
              argument mode is not lowered until M1.15",
             "{text}"
         );
     }
     // Without one, the stand-in call lowers.
-    let lowered = lowered("var x = 1;\nConsole.WriteLine(x);\n");
+    let lowered = lowered_without_std("var x = 1;\nConsole.WriteLine(x);\n");
     assert_in_order(
         &lowered.code("top-level"),
         &["call Console.WriteLine{external}(copy x#0) -> bb1;"],
@@ -961,7 +979,7 @@ fn a_diverging_call_does_not_return() {
     let lowered = lowered("F(): int {\n    Todo();\n}\n");
     assert_eq!(
         lowered.code("F"),
-        ["call Todo{external}() -> !;"],
+        ["call Std.Todo{fn Std.Todo}() -> !;"],
         "{}",
         lowered.dump("F")
     );
@@ -1005,14 +1023,6 @@ fn a_call_of_a_no_return_import_ends_its_block() {
         lowered.dump("F")
     );
     assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
-}
-
-/// `text` as `src/Program.mr` of an app whose standard library is the one
-/// embedded in the toolchain.
-fn lowered_with_embedded_std(text: &str) -> Lowered {
-    let db = TestDb::new();
-    let project = std_app(&db, &[("src/Program.mr", text)]);
-    in_project(db, project)
 }
 
 /// A call of the body `body`, in the order of its blocks: what it calls, as
@@ -1076,9 +1086,8 @@ fn call_sites(db: &TestDb, body: &crate::Body) -> Vec<CallSite> {
 
 #[test]
 fn an_interpolation_writes_each_part_through_the_formatter() {
-    let lowered = lowered_with_embedded_std(
-        "F(n: int, d: double, c: char, s: string): string => $\"ab{n}{d}c{c}{s}\";\n",
-    );
+    let lowered =
+        lowered("F(n: int, d: double, c: char, s: string): string => $\"ab{n}{d}c{c}{s}\";\n");
     let body = &lowered.mir("F").bodies[0];
     let calls = call_sites(&lowered.db, body);
     let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
@@ -1113,7 +1122,7 @@ fn an_interpolation_writes_each_part_through_the_formatter() {
 
 #[test]
 fn holes_are_evaluated_before_begin() {
-    let lowered = lowered_with_embedded_std(
+    let lowered = lowered(
         "F(): int => 1;\nG(): int => 2;\nH(x: int): string {\n    var y = x;\n    \
          return $\"a{F() + y}b{G()}{y}\";\n}\n",
     );
@@ -1159,7 +1168,7 @@ fn holes_are_evaluated_before_begin() {
 
 #[test]
 fn a_nested_interpolation_is_a_hole() {
-    let lowered = lowered_with_embedded_std("F(n: int): string => $\"<{$\"{n}!\"}>\";\n");
+    let lowered = lowered("F(n: int): string => $\"<{$\"{n}!\"}>\";\n");
     let body = &lowered.mir("F").bodies[0];
     let calls = call_sites(&lowered.db, body);
     let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
@@ -1184,7 +1193,7 @@ fn a_nested_interpolation_is_a_hole() {
 
 #[test]
 fn a_diverging_hole_takes_no_buffer() {
-    let lowered = lowered_with_embedded_std("F(): string => $\"a{Todo()}\";\n");
+    let lowered = lowered("F(): string => $\"a{Todo()}\";\n");
     let body = &lowered.mir("F").bodies[0];
     let callees: Vec<String> = call_sites(&lowered.db, body)
         .into_iter()
@@ -1200,7 +1209,7 @@ fn a_hole_with_a_format_waits_for_strings() {
         "let x = 1;\nlet s = $\"{x:F2}\";\n",
         "let x = 1;\nlet s = $\"{x,5}\";\n",
     ] {
-        let lowered = lowered_with_embedded_std(text);
+        let lowered = lowered(text);
         assert_eq!(
             lowered.internal_error("top-level"),
             "internal error lowering top-level: a hole with an alignment or a format is not \
@@ -1212,9 +1221,8 @@ fn a_hole_with_a_format_waits_for_strings() {
 
 #[test]
 fn a_struct_hole_waits_for_interfaces() {
-    let lowered = lowered_with_embedded_std(
-        "struct P {\n    X: int;\n}\nlet p = new P { X = 1 };\nlet s = $\"{p}\";\n",
-    );
+    let lowered =
+        lowered("struct P {\n    X: int;\n}\nlet p = new P { X = 1 };\nlet s = $\"{p}\";\n");
     assert_eq!(
         lowered.internal_error("top-level"),
         "internal error lowering top-level: a hole of a type no `Formatter.Write` takes is not \
@@ -1341,7 +1349,13 @@ fn expression_bodies_return_their_value() {
     assert_eq!(
         lowered.code("Hello"),
         [
-            "call Console.WriteLine{external}(\"hi\") -> bb1;",
+            "storage_live(_1);",
+            "_1 = \"hi\";",
+            "storage_live(_2);",
+            "_2 = &in _1;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1;",
+            "storage_dead(_2);",
+            "storage_dead(_1);",
             "_0 = ();",
             "return;"
         ]
@@ -1852,7 +1866,7 @@ fn UsersApi.F() -> int {
     );
     let body = &lowered.mir("F").bodies[0];
     assert_eq!(body.blocks.len(), 1);
-    assert_eq!(lowered.code("G"), ["call Todo{external}() -> !;"]);
+    assert_eq!(lowered.code("G"), ["call Std.Todo{fn Std.Todo}() -> !;"]);
     assert_eq!(lowered.mir("G").bodies[0].locals.len(), 1);
 }
 
@@ -2141,13 +2155,13 @@ fn diverging_calls_in_value_positions_do_not_return() {
     for name in ["A", "B", "D"] {
         assert_eq!(
             lowered.code(name),
-            ["call Todo{external}() -> !;"],
+            ["call Std.Todo{fn Std.Todo}() -> !;"],
             "{name}"
         );
     }
     assert_eq!(
         lowered.code("C"),
-        ["storage_live(x#0);", "call Todo{external}() -> !;"]
+        ["storage_live(x#0);", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
 }
 
@@ -2237,20 +2251,20 @@ fn a_diverging_call_as_an_operand_ends_its_expression() {
     for name in ["A", "B", "C", "D"] {
         assert_eq!(
             lowered.code(name),
-            ["call Todo{external}() -> !;"],
+            ["call Std.Todo{fn Std.Todo}() -> !;"],
             "{name}"
         );
     }
     assert_eq!(
         lowered.code("E"),
-        ["goto bb1;", "call Todo{external}() -> !;"]
+        ["goto bb1;", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
     assert_eq!(
         lowered.code("F"),
         [
             "storage_live(_2);",
             "switch copy (*a#0) [false -> bb2] otherwise bb1;",
-            "call Todo{external}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
             "_2 = false;",
             "goto bb3;",
             "_0 = copy _2;",
@@ -2260,7 +2274,7 @@ fn a_diverging_call_as_an_operand_ends_its_expression() {
     );
     assert_eq!(
         lowered.code("H"),
-        ["storage_live(_2);", "call Todo{external}() -> !;"]
+        ["storage_live(_2);", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
     assert_eq!(
         lowered.dump("K"),
@@ -2271,7 +2285,7 @@ fn UsersApi.K() -> () {
 
     bb0: {
         storage_live(x#0); // 18:9
-        call Todo{external}() -> !; // 18:13
+        call Std.Todo{fn Std.Todo}() -> !; // 18:13
     }
 }
 "
@@ -2593,13 +2607,13 @@ fn a_member_index_or_method_of_a_diverging_value_diverges() {
     for name in ["A", "B", "C"] {
         assert_eq!(
             lowered.code(name),
-            ["call Todo{external}() -> !;"],
+            ["call Std.Todo{fn Std.Todo}() -> !;"],
             "{name}"
         );
     }
     assert_eq!(
         lowered.code("D"),
-        ["storage_live(x#0);", "call Todo{external}() -> !;"]
+        ["storage_live(x#0);", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
 }
 
@@ -3468,7 +3482,7 @@ fn a_call_reads_the_body_of_its_callee_only_for_a_default() {
 
     let mut db = TestDb::new();
     let callee = |n: u32| format!("G(x: int, y: int = 2): int => x + {n};\n");
-    let project = app(
+    let project = app_without_std(
         &db,
         &[
             (
@@ -3704,7 +3718,7 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
         ("R2", "a value of the standard library", "M1.15"),
     ] {
         assert_eq!(
-            later_error(text, |l| l.owner(name)),
+            later_error_without_std(text, |l| l.owner(name)),
             format!(
                 "internal error lowering UsersApi.{name}: {what} is not lowered until {milestone}"
             )
@@ -3712,7 +3726,7 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
     }
     // A call of the library whose value nothing uses is lowered, and so is
     // the read of a getter found in an extension block.
-    let lowered = lowered(text);
+    let lowered = lowered_without_std(text);
     for name in ["W1", "W2", "E3"] {
         assert!(!lowered.code(name).is_empty(), "{name}");
     }
@@ -4389,7 +4403,7 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
 
 #[test]
 fn a_value_of_the_library_is_a_path_into_it_a_member_or_a_call() {
-    let lowered = lowered(
+    let lowered = lowered_without_std(
         "F(n: int) {\n    Console.WriteLine(Console.ReadLine());\n    \
          Console.WriteLine(Console.Out);\n    Console.WriteLine(n);\n}\n",
     );
@@ -4433,8 +4447,8 @@ fn a_conditional_of_writes_is_a_statement() {
     assert_in_order(
         &lowered.code("F"),
         &[
-            "call Console.WriteLine{external}(\"a\") -> bb3;",
-            "call Console.WriteLine{external}(\"b\") -> bb5;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _3) -> bb3;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _5) -> bb5;",
         ],
     );
 }
@@ -4717,6 +4731,13 @@ fn mir_dump_writes_a_line_for_each_signature_lowered_later() {
 /// `text` panics with.
 fn later_error(text: &str, owner: impl FnOnce(&Lowered) -> BodyOwner) -> String {
     let lowered = lowered(text);
+    let owner = owner(&lowered);
+    lowered.internal_error_of(owner)
+}
+
+/// [`later_error`] in an app with no standard library ([`lowered_without_std`]).
+fn later_error_without_std(text: &str, owner: impl FnOnce(&Lowered) -> BodyOwner) -> String {
+    let lowered = lowered_without_std(text);
     let owner = owner(&lowered);
     lowered.internal_error_of(owner)
 }
@@ -5440,7 +5461,7 @@ fn a_break_gets_past_a_do_condition_that_does_not_return() {
         [
             "goto bb1;",
             "switch copy (*c#0) [false -> bb5] otherwise bb4;",
-            "call Todo{external}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
             "_0 = ();",
             "return;",
             "goto bb3;",
@@ -5475,8 +5496,8 @@ fn a_conditional_whose_branches_do_not_return_has_no_value() {
         [
             "storage_live(_2);",
             "switch copy (*c#0) [false -> bb2] otherwise bb1;",
-            "call Todo{external}() -> !;",
-            "call Todo{external}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
         ]
     );
 }

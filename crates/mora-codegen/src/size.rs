@@ -232,7 +232,7 @@ mod tests {
     use super::*;
     use mora_mir::{BorrowMode, LocalTy};
 
-    use crate::test_util::{app_of, doubling, tuple, x86_64};
+    use crate::test_util::{app_of, app_without_std_of, doubling, tuple, x86_64};
     use crate::{Backend, Cranelift, JitBackend, Profile};
 
     /// The text a span covers in the one file of `project`.
@@ -399,8 +399,24 @@ mod tests {
     /// What building `text` for x86_64 gives, with arrays of strings of at
     /// most `limit` bytes.
     fn build_within(text: &str, limit: u64) -> Result<(), CodegenError> {
+        build_of_within(app_of, text, limit)
+    }
+
+    /// [`build_within`] for an app with no standard library, whose
+    /// interpolated strings join their parts as `+` does.
+    fn build_without_std_within(text: &str, limit: u64) -> Result<(), CodegenError> {
+        build_of_within(app_without_std_of, text, limit)
+    }
+
+    /// What building the app `app` makes of `text` for x86_64 gives, with
+    /// arrays of strings of at most `limit` bytes.
+    fn build_of_within(
+        app: fn(&TestDb, &str) -> Project,
+        text: &str,
+        limit: u64,
+    ) -> Result<(), CodegenError> {
         let db = TestDb::default();
-        let project = app_of(&db, text);
+        let project = app(&db, text);
         let program = Program::collect(&db, project).unwrap();
         with_temporary_limit(limit, || {
             Cranelift
@@ -417,7 +433,7 @@ mod tests {
         // becoming a `+`.
         for (joins, name) in [("a + a + a", "F"), ("$\"{a}{1}{a}\"", "G")] {
             let text = format!("{name}(a: string): string => {joins};\nlet s = {name}(\"s\");\n");
-            let Err(error) = build_within(&text, 47) else {
+            let Err(error) = build_without_std_within(&text, 47) else {
                 panic!("no error for {joins}");
             };
             assert!(
@@ -430,7 +446,7 @@ mod tests {
                 format!("the stack frame of `UsersApi.{name}` would take more than 2^30 bytes")
             );
             assert_eq!(error.diagnostic().unwrap().code.to_string(), "MR0156");
-            assert_eq!(build_within(&text, 48), Ok(()));
+            assert_eq!(build_without_std_within(&text, 48), Ok(()));
         }
     }
 

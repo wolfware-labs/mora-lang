@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mora_diag::Diagnostic;
 use mora_span::{Dependency, FileId, LineIndex, Project, ProjectKind, SourceFile};
@@ -17,6 +17,8 @@ pub struct TestDb {
     storage: salsa::Storage<Self>,
     executed: Arc<Mutex<Vec<String>>>,
     next_file: Arc<Mutex<u32>>,
+    /// The embedded standard library, built the first time [`app`] needs it.
+    std: Arc<OnceLock<Project>>,
 }
 
 impl Default for TestDb {
@@ -41,6 +43,7 @@ impl TestDb {
             storage,
             executed,
             next_file: Arc::default(),
+            std: Arc::default(),
         }
     }
 
@@ -82,6 +85,14 @@ impl TestDb {
         self.new_project("std", ProjectKind::Lib, files, Vec::new(), true)
     }
 
+    /// The standard library embedded in the toolchain, the same project each
+    /// time it is asked for in this database.
+    pub fn embedded_std(&self) -> Project {
+        *self
+            .std
+            .get_or_init(|| mora_std::project(self, |path, text| self.file(path, text)))
+    }
+
     fn new_project(
         &self,
         name: &str,
@@ -116,19 +127,24 @@ impl salsa::Database for TestDb {}
 #[salsa::db]
 impl mora_span::Db for TestDb {}
 
-/// An app of the files `files`, with no dependencies.
-pub fn app(db: &TestDb, files: &[(&str, &str)]) -> Project {
-    db.project("users-api", ProjectKind::App, files, Vec::new())
-}
-
 /// An app of the files `files` whose dependency `Std` is the standard
-/// library embedded in the toolchain, as every compilation has it.
-pub fn std_app(db: &TestDb, files: &[(&str, &str)]) -> Project {
+/// library embedded in the toolchain, as every compilation has it. A test
+/// that counts the queries a change runs builds its project with
+/// [`app_without_std`], so that the standard library's queries are not
+/// among them.
+pub fn app(db: &TestDb, files: &[(&str, &str)]) -> Project {
     let std = Dependency {
         name: crate::STD.to_owned(),
-        project: mora_std::project(db, |path, text| db.file(path, text)),
+        project: db.embedded_std(),
     };
     db.project("users-api", ProjectKind::App, files, vec![std])
+}
+
+/// An app of the files `files` with no dependency, so no standard library:
+/// every name under `Std` is external. For the tests of what the compiler
+/// does without the standard library, and of the queries a change runs.
+pub fn app_without_std(db: &TestDb, files: &[(&str, &str)]) -> Project {
+    db.project("users-api", ProjectKind::App, files, Vec::new())
 }
 
 /// The file of `project` at `path`.

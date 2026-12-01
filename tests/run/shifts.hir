@@ -1,9 +1,9 @@
 top-level {
-    Console{external}.WriteLine{external}(Shl{fn App.Shl}(1, 32));
-    Console{external}.WriteLine{external}(Shl{fn App.Shl}(1, 33));
-    Console{external}.WriteLine{external}(Shr{fn App.Shr}(-8, 34));
-    Console{external}.WriteLine{external}(ShlLong{fn App.ShlLong}(1L, 66));
-    Console{external}.WriteLine{external}(ShrULong{fn App.ShrULong}(2UL, 65));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Shl{fn App.Shl}(1, 32));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Shl{fn App.Shl}(1, 33));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Shr{fn App.Shr}(-8, 34));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(ShlLong{fn App.ShlLong}(1L, 66));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(ShrULong{fn App.ShrULong}(2UL, 65));
 }
 
 fn App.Shl(a#0, n#1) => a#0 << n#1;

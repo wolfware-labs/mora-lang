@@ -364,13 +364,13 @@ mod tests {
     use mora_span::{Project, ProjectKind};
     use salsa::Setter;
 
-    use crate::test_db::{TestDb, app, codes, file_named, resolve};
+    use crate::test_db::{TestDb, app, app_without_std, codes, file_named, resolve};
     use crate::*;
 
     #[test]
     fn an_edit_inside_a_body_does_not_rebuild_the_def_map() {
         let mut db = TestDb::new();
-        let project = app(
+        let project = app_without_std(
             &db,
             &[
                 ("src/Program.mr", "using UsersApi.Store;\nlet x = 1;\n"),

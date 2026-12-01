@@ -140,13 +140,13 @@ mod tests {
     use mora_hir::{Primitive, Ty};
     use mora_mir::LocalTy;
 
-    use super::super::function::tests::jit_one_with;
+    use super::super::function::tests::jit_one_without_std_with;
     use crate::Profile;
-    use crate::test_util::{child, func, jit, only_in_child, string_bytes};
+    use crate::test_util::{child, func, jit_without_std, only_in_child, string_bytes};
 
     /// What `F` writes to its `ref` string when it is `text`.
     fn built(text: &str) -> Vec<u8> {
-        let program = jit(
+        let program = jit_without_std(
             &format!("F(ref s: string) {{ s = {text}; }}\nvar t = \"\";\nF(ref t);\n"),
             Profile::Debug,
         );
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn interpolation_formats_every_primitive() {
-        let program = jit(
+        let program = jit_without_std(
             "Show(move n: int, move f: float, move b: bool, move c: char, s: string): bool => \
              $\"{n} {f} {b} {c} {s}!\" == \"-7 0.1 true é Ada!\";\n\
              Show(0, 0.0, false, 'a', \"\");\n",
@@ -177,7 +177,7 @@ mod tests {
                 "F(move n: {}, ref s: string) {{ s = $\"{{n}}\"; }}\nvar t = \"\";\nF(0, ref t);\n",
                 $ty
             );
-            let program = jit(&text, Profile::Debug);
+            let program = jit_without_std(&text, Profile::Debug);
             let mut out = MoraString::EMPTY;
             func::<extern "C" fn($rust, &mut MoraString)>(&program, "F")($value, &mut out);
             String::from_utf8(string_bytes(&out)).unwrap()
@@ -217,7 +217,7 @@ mod tests {
         );
         let name = "a string of more than fifteen bytes";
         // A string hole is a part as it is.
-        let program = jit(
+        let program = jit_without_std(
             "F(n: string, ref s: string) { s = $\"<{n}>\"; }\nvar t = \"\";\nF(\"\", ref t);\n",
             Profile::Debug,
         );
@@ -244,7 +244,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_write_line() {
         only_in_child(|| {
-            let program = jit(
+            let program = jit_without_std(
                 "Console.WriteLine(1);\nConsole.WriteLine(2.5);\nConsole.WriteLine(\"Hello, world!\");\n",
                 Profile::Debug,
             );
@@ -256,7 +256,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_write_line_every_type() {
         only_in_child(|| {
-            let program = jit(
+            let program = jit_without_std(
                 "A(move v: sbyte) { Console.WriteLine(v); }\n\
                  B(move v: short) { Console.WriteLine(v); }\n\
                  C(move v: ulong) { Console.WriteLine(v); }\n\
@@ -275,19 +275,19 @@ mod tests {
     #[test]
     #[should_panic(expected = "M1.15")]
     fn a_format_specifier_waits_for_the_standard_library() {
-        jit("let n = 1; let s = $\"{n:X2}\";\n", Profile::Debug);
+        jit_without_std("let n = 1; let s = $\"{n:X2}\";\n", Profile::Debug);
     }
 
     #[test]
     #[should_panic(expected = "an alignment or a format in an interpolated string")]
     fn an_alignment_waits_for_the_standard_library() {
-        jit("let n = 1; let s = $\"{n,5}\";\n", Profile::Debug);
+        jit_without_std("let n = 1; let s = $\"{n,5}\";\n", Profile::Debug);
     }
 
     #[test]
     #[should_panic(expected = "M1.15")]
     fn write_line_of_a_struct_waits_for_the_standard_library() {
-        jit(
+        jit_without_std(
             "struct P {\n    public X: int;\n}\nlet p = new P { X = 1 };\nConsole.WriteLine(p);\n",
             Profile::Debug,
         );
@@ -299,7 +299,7 @@ mod tests {
                     until M1.15"
     )]
     fn other_callees_wait_for_the_standard_library() {
-        jit("Console.Write(1);\n", Profile::Debug);
+        jit_without_std("Console.Write(1);\n", Profile::Debug);
     }
 
     #[test]
@@ -308,13 +308,13 @@ mod tests {
                     lowered until M1.15"
     )]
     fn write_line_of_two_arguments_waits_for_the_standard_library() {
-        jit("Console.WriteLine(1, 2);\n", Profile::Debug);
+        jit_without_std("Console.WriteLine(1, 2);\n", Profile::Debug);
     }
 
     #[test]
     #[should_panic(expected = "UsersApi.F: invalid MIR: an interpolation into `")]
     fn an_interpolation_outside_a_string_is_an_internal_error() {
-        jit_one_with("F(): string => $\"a{1}\";\n", "F", |body| {
+        jit_one_without_std_with("F(): string => $\"a{1}\";\n", "F", |body| {
             body.locals[0].ty = LocalTy::Value(Ty::Primitive(Primitive::Int));
         });
     }
@@ -327,7 +327,7 @@ mod tests {
     fn a_hole_of_a_struct_waits_for_the_standard_library() {
         let text = "struct P {\n    public X: int;\n}\n\
                     F(move p: P): string => $\"{p}\";\n";
-        jit_one_with(text, "F", |_| {});
+        jit_one_without_std_with(text, "F", |_| {});
     }
 
     #[test]

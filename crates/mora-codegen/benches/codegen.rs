@@ -4,7 +4,10 @@
 //!   front end and MIR queries have already run, so each time is code
 //!   generation alone. The top-level statements call every free function,
 //!   which call the methods and, once per file, an extension method, so
-//!   that every body is in the program.
+//!   that every body is in the program. The project depends on the
+//!   standard library embedded in the toolchain, so the program holds the
+//!   functions of `Console` and `Formatter` it calls, and imports of the
+//!   runtime.
 //!   `object-debug` and `object-release` differ in the optimization level.
 //!
 //! `cargo bench -p mora-codegen --bench codegen`, or `cargo xtask bench-compare`
@@ -27,9 +30,12 @@ use mora_target::Target;
 const FILES: usize = 10;
 
 /// One file of the generated project: structs with methods, an extension
-/// block with a method, and free functions that use integer loops, `if`,
-/// struct creation, string concatenation or an interpolated string
-/// (`WITH_STD`) and, in one of them, a call of the extension method.
+/// block with a method, and free functions that use integer loops, `if`, a
+/// branch that ends in a call of `Todo()`, which never returns, struct
+/// creation, an interpolated string with holes of `string`, `int`, `long`,
+/// `double`, `char` and `bool`, which formats through the standard
+/// library's `Formatter`, and, in one of them, a call of the extension
+/// method.
 fn file_text(file: usize) -> String {
     let mut text = String::new();
     for s in 0..4 {
@@ -63,6 +69,9 @@ fn file_text(file: usize) -> String {
         writeln!(
             text,
             "public Helper{n}(a: int, flag: bool): int {{\n\
+             \x20   if (a < 0) {{\n\
+             \x20       Todo();\n\
+             \x20   }}\n\
              \x20   var sum = 0;\n\
              \x20   var i = 0;\n\
              \x20   while (i < a) {{\n\
@@ -78,26 +87,18 @@ fn file_text(file: usize) -> String {
              }}\n"
         )
         .unwrap();
-        if WITH_STD {
-            writeln!(
-                text,
-                "public Label{n}(a: string, b: string): string {{\n\
-                 \x20   let i = {f};\n\
-                 \x20   let l = {f}L;\n\
-                 \x20   let d = {f}.5;\n\
-                 \x20   let c = 'x';\n\
-                 \x20   let flag = i > 2;\n\
-                 \x20   return $\"{{a}}: {{i}} {{l}} {{d}} {{c}} {{flag}} {{b}}\";\n\
-                 }}\n"
-            )
-            .unwrap();
-        } else {
-            writeln!(
-                text,
-                "public Label{n}(a: string, b: string): string => a + b;\n"
-            )
-            .unwrap();
-        }
+        writeln!(
+            text,
+            "public Label{n}(a: string, b: string): string {{\n\
+             \x20   let i = {f};\n\
+             \x20   let l = {f}L;\n\
+             \x20   let d = {f}.5;\n\
+             \x20   let c = 'x';\n\
+             \x20   let flag = i > 2;\n\
+             \x20   return $\"{{a}}: {{i}} {{l}} {{d}} {{c}} {{flag}} {{b}}\";\n\
+             }}\n"
+        )
+        .unwrap();
     }
     writeln!(
         text,
@@ -113,12 +114,6 @@ fn file_text(file: usize) -> String {
 
 /// The free functions of each file.
 const FUNCTIONS: usize = 6;
-
-/// Whether the project is built with the standard library, so that each
-/// `Label` function formats an interpolated string with holes of `string`,
-/// `int`, `long`, `double`, `char` and `bool` through `Formatter`; without
-/// it, `Label` concatenates its two strings.
-const WITH_STD: bool = false;
 
 /// The top-level statements: a call of every free function of every file,
 /// so that code generation reaches all of them.
@@ -172,10 +167,20 @@ fn cold(c: &mut Criterion) {
     let project = project(&db);
     // Collecting runs every query the build needs.
     let program = Program::collect(&db, project).unwrap();
+    // The functions of the standard library are named under `Std` (§13.7).
+    let (std, own): (Vec<_>, Vec<_>) = program
+        .functions()
+        .iter()
+        .partition(|function| function.symbol.starts_with("_M3Std"));
     // The entry, the free functions of each file, the two methods of the
     // one struct of each file that its helpers create, and the function
     // that calls the file's extension method, with that method.
-    assert_eq!(program.functions().len(), 1 + FILES * (FUNCTIONS * 2 + 4));
+    assert_eq!(own.len(), 1 + FILES * (FUNCTIONS * 2 + 4));
+    // `Console.WriteLine` of `int` and of `string`, and the members of
+    // `Formatter` they and the interpolated strings call: `Begin`, `Write`
+    // of `string`, `int`, `long`, `double`, `char` and `bool`, `Finish` and
+    // `Print`.
+    assert_eq!(std.len(), 11);
     let mut group = c.benchmark_group("cold");
     group.bench_function("object-debug", |b| {
         b.iter(|| {

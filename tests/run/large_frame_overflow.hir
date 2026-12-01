@@ -1,5 +1,5 @@
 top-level {
-    Console{external}.WriteLine{external}(Deeper{fn App.Deeper}(0));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Deeper{fn App.Deeper}(0));
 }
 
 fn App.Deeper(depth#0) {

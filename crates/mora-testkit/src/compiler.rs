@@ -194,6 +194,10 @@ impl FrontEnd {
             inputs.push(input);
             shown.push(file.shown);
         }
+        let std = mora_driver::std_dependency(&db, |path, text| {
+            let id = files.add(std_shown_path(path), text);
+            SourceFile::new(&db, id, path.to_owned(), text.to_owned())
+        });
         let project = Project::new(
             &db,
             case.name,
@@ -201,7 +205,7 @@ impl FrontEnd {
             namespace,
             case.kind,
             case.entry,
-            Vec::new(),
+            vec![std],
             false,
         );
         let diagnostics = mora_driver::check(&db, project);
@@ -217,6 +221,13 @@ impl FrontEnd {
             },
         }
     }
+}
+
+/// The path a label in the standard library shows for its file at `path`
+/// in the project, `src/<file>`: `std/<file>`, where the repository holds
+/// it.
+fn std_shown_path(path: &str) -> String {
+    format!("std/{}", path.strip_prefix("src/").unwrap_or(path))
 }
 
 impl Compiler for FrontEnd {
@@ -423,6 +434,20 @@ mod tests {
         let both = FrontEnd::with_runners(runners()).with_aot(aot());
         assert_eq!(both.backends(), [Backend::Jit, Backend::Aot]);
         assert_eq!(FrontEnd::new().with_aot(aot()).backends(), [Backend::Aot]);
+    }
+
+    #[test]
+    fn a_file_of_the_standard_library_is_shown_under_std() {
+        assert_eq!(std_shown_path("src/Console.mr"), "std/Console.mr");
+        assert_eq!(std_shown_path("src/Json/Macros.mr"), "std/Json/Macros.mr");
+    }
+
+    #[test]
+    fn a_label_in_the_standard_library_shows_its_file_under_std() {
+        let checked = FrontEnd::new().check("a.mr", "Console.WriteLine(1, 2);\n");
+        let shown = crate::ui::rendered(&checked);
+        assert!(shown.contains("::: std/Console.mr:"), "{shown}");
+        assert!(!shown.contains("src/Console.mr"), "{shown}");
     }
 
     #[test]

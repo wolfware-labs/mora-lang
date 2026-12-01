@@ -86,6 +86,20 @@ fn the_runner_runs_a_program_and_returns_its_output() {
 }
 
 #[test]
+fn an_interpolated_string_is_formatted_by_std() {
+    let text = "Console.WriteLine($\"{1}\");\n";
+    let mir = front_end().mir("a.mr", text).unwrap();
+    assert!(mir.contains("Std.Formatter.Begin"), "{mir}");
+    for profile in [Profile::Debug, Profile::Release] {
+        let output = front_end()
+            .run("a.mr", text, Backend::Jit, profile)
+            .unwrap();
+        assert_eq!(output.stdout, "1\n", "{profile:?}: {}", output.stderr);
+        assert_eq!(output.exit, 0, "{profile:?}");
+    }
+}
+
+#[test]
 fn a_panic_reaches_stderr_with_exit_101() {
     let text = "Console.WriteLine(\"before\");\nlet max = 2147483647;\nlet one = 1;\nlet sum = max + one;\nConsole.WriteLine(sum);\n";
     let output = front_end()

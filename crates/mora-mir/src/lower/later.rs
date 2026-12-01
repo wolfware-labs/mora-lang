@@ -1431,12 +1431,15 @@ fn unresolved_later(
     latest(params.chain(arguments))
 }
 
-/// Whether `expr` is a value of the standard library: a path into it, a
-/// member of one, or a call of one of its functions.
+/// Whether `expr` is a value of the standard library that it does not
+/// declare yet: a path into it, a member of one or such a member of a type
+/// it declares, as `Console.ReadLine`, or a call of one of its functions.
 pub(super) fn from_library(hir: &Body, resolution: &BodyResolution, expr: ExprId) -> bool {
     match &hir.exprs[expr] {
         Expr::Path(_) => resolution.is_external(expr),
-        Expr::Member { receiver, .. } => from_library(hir, resolution, *receiver),
+        Expr::Member { receiver, .. } => {
+            resolution.is_external(expr) || from_library(hir, resolution, *receiver)
+        }
         Expr::Call { callee, .. } => from_library(hir, resolution, *callee),
         _ => false,
     }

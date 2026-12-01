@@ -42,13 +42,13 @@ mod tests {
 
     #[test]
     fn a_call_diverges_by_its_standard_library_name() {
-        use crate::test_db::{TestDb, app, file_named};
+        use crate::test_db::{TestDb, app_without_std, file_named};
         use crate::{BodyOwner, body, body_resolution};
 
         let db = TestDb::new();
         let text = "Todo();\nStd.panic(\"x\");\nConsole.Todo();\nConsole.WriteLine(1);\nF();\n\
                     Unreachable();\nStd.Max(1, 2);\nF() {}\n";
-        let project = app(&db, &[("src/Program.mr", text)]);
+        let project = app_without_std(&db, &[("src/Program.mr", text)]);
         let file = file_named(&db, project, "src/Program.mr");
         let body = body(&db, file, BodyOwner::TopLevel);
         let resolution = body_resolution(&db, project, file, BodyOwner::TopLevel);

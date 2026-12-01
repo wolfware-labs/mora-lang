@@ -1,3 +1,3 @@
 fn App.Main() {
-    Console{external}.WriteLine{external}("done");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("done");
 }

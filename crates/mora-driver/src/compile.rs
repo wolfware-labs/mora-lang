@@ -21,9 +21,11 @@ use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 /// of name resolution, signatures, types, control flow and entry points;
 /// when none of those is an error, the errors of constant evaluation, and
 /// when there is still none, those of the sizes of the types the project
-/// declares (`MR0156`). The standard library is not loaded yet, so names
-/// under `Std`, the names of the prelude and names in a file with a `using`
-/// directive of `Std` are not checked when nothing else declares them.
+/// declares (`MR0156`). The project gets the standard library through its
+/// dependency `Std` ([`std_dependency`]); names under `Std`, the names of
+/// the prelude and names in a file with a `using` directive of `Std` that
+/// the embedded library does not declare yet are not checked when nothing
+/// else declares them.
 ///
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
@@ -263,7 +265,7 @@ mod tests {
     }
 
     /// An app named `name` whose root namespace is `namespace`, with `text`
-    /// as its entry file.
+    /// as its entry file and the standard library as its dependency `Std`.
     fn named(db: &TestDb, name: &str, namespace: &str, text: &str) -> Project {
         let file = db.file("src/Program.mr", text);
         Project::new(
@@ -273,20 +275,29 @@ mod tests {
             namespace.to_owned(),
             ProjectKind::App,
             "src/Program.mr".to_owned(),
-            Vec::new(),
+            vec![std(db)],
             false,
         )
     }
 
-    /// The standard library, its files made in `db`.
-    fn std_project(db: &TestDb) -> Project {
-        mora_std::project(db, |path, text| db.file(path, text))
+    /// The standard library as the dependency `Std`.
+    fn std(db: &TestDb) -> Dependency {
+        std_dependency(db, |path, text| db.file(path, text))
+    }
+
+    #[test]
+    fn a_program_resolves_console_in_std() {
+        let db = TestDb::new();
+        let project = program(&db, "Console.WriteLine(1);\nreturn 0;\n");
+        assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
+        let dump = mora_hir::hir_dump(&db, project, project.files(&db)[0]);
+        assert!(dump.contains("Console{struct Std.Console}"), "{dump}");
     }
 
     #[test]
     fn the_embedded_std_reports_nothing() {
         let db = TestDb::new();
-        let std = std_project(&db);
+        let std = db.embedded_std();
         assert!(std.is_std(&db));
         assert_eq!(std.root_namespace(&db), mora_hir::STD);
         assert_eq!(codes(&check(&db, std)), Vec::<String>::new());
@@ -295,7 +306,7 @@ mod tests {
     #[test]
     fn every_std_body_lowers() {
         let db = TestDb::new();
-        let std = std_project(&db);
+        let std = db.embedded_std();
         // `mir_dump` lowers every body that has code, which leaves out an
         // interface member and an import, and panics on one that lowering
         // cannot handle.
@@ -315,7 +326,7 @@ mod tests {
         // dropping the old value, so that value must own nothing: the
         // inline empty string.
         let db = TestDb::new();
-        let std = std_project(&db);
+        let std = db.embedded_std();
         let files = std.files(&db);
         let formatter = files
             .iter()
@@ -357,7 +368,7 @@ mod tests {
     #[test]
     fn std_declares_its_rows() {
         let db = TestDb::new();
-        let def_map = mora_hir::def_map(&db, std_project(&db));
+        let def_map = mora_hir::def_map(&db, db.embedded_std());
         let root = def_map.namespace(def_map.root());
         let rows: Vec<&str> = mora_hir::LIBRARY
             .iter()
@@ -435,7 +446,12 @@ mod tests {
     #[test]
     fn a_project_named_std_takes_the_namespace_std() {
         let db = TestDb::new();
-        let project = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
+        let project = db.project(
+            "std",
+            ProjectKind::Lib,
+            &[("src/Lib.mr", "")],
+            vec![std(&db)],
+        );
         assert_eq!(codes(&check(&db, project)), ["MR0503"]);
     }
 
@@ -463,7 +479,7 @@ mod tests {
             "Std".to_owned(),
             ProjectKind::App,
             "src/Main.mr".to_owned(),
-            Vec::new(),
+            vec![std(&db)],
             false,
         );
         let found = check(&db, project);
@@ -494,14 +510,14 @@ mod tests {
     #[test]
     fn the_real_std_is_not_mr0503() {
         let db = TestDb::new();
-        let std = std_project(&db);
+        let std = db.embedded_std();
         assert_eq!(codes(&project_diagnostics(&db, std)), Vec::<String>::new());
     }
 
     #[test]
     fn the_std_dependency_is_the_embedded_std_bound_to_std() {
         let db = TestDb::new();
-        let dependency = std_dependency(&db, |path, text| db.file(path, text));
+        let dependency = std(&db);
         assert_eq!(dependency.name, mora_hir::STD);
         assert!(dependency.project.is_std(&db));
         let project = db.project(

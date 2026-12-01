@@ -8,13 +8,14 @@
 //! change it; a `move` receiver is a value taken before them (D-146).
 
 use mora_hir::{
-    Arg, BodyOwner, Captured, Expr, ExprId, ExtensionMemberId, FnSignature, Inference, ItemId,
-    ParamMode, Ty, body, calls_diverging, extension_signature, infer, signature,
+    Arg, Body, BodyOwner, Captured, Expr, ExprId, ExtensionMemberId, FnSignature, Inference,
+    ItemId, ParamMode, Ty, body, calls_diverging, extension_signature, infer, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
 use super::consts::default_ty;
 use super::expr::{Dest, constant};
+use super::later::from_library;
 use super::{Diverged, Lowered, Lowerer};
 use crate::eval::{ConstKey, Evaluated, const_value};
 use crate::{BorrowMode, Callee, LocalTy, Operand, Place, Rvalue, TerminatorKind};
@@ -44,6 +45,19 @@ impl Lowerer<'_> {
                     let what = "a value of the never type was made";
                     return self.operand(*receiver).map(|_| self.ice(expr, what));
                 }
+                // Nor is a call that an argument of the never type left
+                // unresolved, since every overload takes it alike (D-137):
+                // the arguments, in their order, end the block.
+                let inference = self.owner.inference;
+                if args
+                    .iter()
+                    .any(|arg| inference.expr(arg.expr) == Some(&Ty::Never))
+                {
+                    let what = "a value of the never type was made";
+                    return self
+                        .operands(&arg_values(args))
+                        .map(|_| self.ice(expr, what));
+                }
                 let path = self.external_path(callee);
                 let path = self.expect(path, expr, "the call has no callee");
                 // A call that does not return has no value to store.
@@ -57,19 +71,13 @@ impl Lowerer<'_> {
     }
 
     /// The path of `callee` when it names a function of the standard
-    /// library while the library is not loaded, as written.
+    /// library that the library does not declare yet ([`from_library`]),
+    /// as written.
     fn external_path(&self, callee: ExprId) -> Option<Vec<String>> {
-        match &self.owner.hir.exprs[callee] {
-            Expr::Path(path) if self.owner.resolution.is_external(callee) => {
-                Some(path.segments.clone())
-            }
-            Expr::Member { receiver, name, .. } => {
-                let mut path = self.external_path(*receiver)?;
-                path.push(name.clone());
-                Some(path)
-            }
-            _ => None,
+        if !from_library(self.owner.hir, self.owner.resolution, callee) {
+            return None;
         }
+        written_path(self.owner.hir, callee)
     }
 
     /// A call of a function of the standard library, whose arguments are
@@ -541,4 +549,18 @@ pub(super) fn default_of(
 /// The values of `args`, in the order they are written.
 fn arg_values(args: &[Arg]) -> Vec<ExprId> {
     args.iter().map(|arg| arg.expr).collect()
+}
+
+/// The path `expr` is written as: the segments of a path, and those of a
+/// member's receiver and its name; `None` for any other expression.
+fn written_path(hir: &Body, expr: ExprId) -> Option<Vec<String>> {
+    match &hir.exprs[expr] {
+        Expr::Path(path) => Some(path.segments.clone()),
+        Expr::Member { receiver, name, .. } => {
+            let mut path = written_path(hir, *receiver)?;
+            path.push(name.clone());
+            Some(path)
+        }
+        _ => None,
+    }
 }

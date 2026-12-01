@@ -62,10 +62,10 @@ pub enum Resolved {
     Item(ItemId),
     /// One function or a set of overloads.
     Functions(Vec<ItemId>),
-    /// A name the standard library promises ([`LIBRARY`]) and does not
-    /// declare yet, or any name under `Std` while the standard library is
-    /// not loaded, as in tests that compile files on their own. Nothing is
-    /// known about it.
+    /// A name the standard library promises ([`LIBRARY`](crate::LIBRARY))
+    /// and does not declare yet, or any name under `Std` while the standard
+    /// library is not loaded, as in tests that compile files on their own.
+    /// Nothing is known about it.
     External,
 }
 
@@ -107,10 +107,10 @@ pub enum ResolveErrorKind {
 /// A name that no level has is [`Resolved::External`] when it is a name of
 /// the prelude (§15.1) or the file has a `using` directive that opens a
 /// namespace of `Std` the standard library does not declare yet; so is a
-/// later segment under `Std` that [`LIBRARY`] lists and the standard library
-/// does not declare: it waits for the milestone that declares it. While the
-/// standard library is not loaded, any name under `Std` is external, since
-/// nothing can tell whether `Std` declares it.
+/// later segment under `Std` that [`LIBRARY`](crate::LIBRARY) lists and the
+/// standard library does not declare: it waits for the milestone that
+/// declares it. While the standard library is not loaded, any name under
+/// `Std` is external, since nothing can tell whether `Std` declares it.
 pub fn resolve_path(db: &dyn Db, scope: Scope, path: &[String]) -> Result<Resolved, ResolveError> {
     resolve(db, scope, path, true)
 }
@@ -429,9 +429,9 @@ fn member(
 }
 
 /// Whether `name` in what `current` names, a namespace or a type of the
-/// standard library, is a row of [`LIBRARY`]: a namespace, a name or a
-/// member that a later milestone declares. Inside the standard library
-/// itself nothing is promised.
+/// standard library, is a row of [`LIBRARY`](crate::LIBRARY): a namespace,
+/// a name or a member that a later milestone declares. Inside the standard
+/// library itself nothing is promised.
 fn promised(db: &dyn Db, scope: Scope, current: &Resolved, name: &str) -> bool {
     let project = match current {
         Resolved::Namespace(namespace) => namespace.project,
@@ -1051,8 +1051,8 @@ mod tests {
     use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, codes, file_named, function, item_named, messages, resolve, signature_of,
-        unsupported,
+        TestDb, app, app_without_std, codes, file_named, function, item_named, messages, resolve,
+        signature_of, unsupported,
     };
     use crate::*;
 
@@ -1307,7 +1307,7 @@ mod tests {
     #[test]
     fn std_is_unchecked_without_a_standard_library() {
         let db = TestDb::new();
-        let project = app(
+        let project = app_without_std(
             &db,
             &[(
                 "src/Program.mr",
@@ -1519,7 +1519,7 @@ mod tests {
     #[test]
     fn without_the_standard_library_prelude_names_and_usings_of_std_are_external() {
         let db = TestDb::new();
-        let project = app(
+        let project = app_without_std(
             &db,
             &[
                 (

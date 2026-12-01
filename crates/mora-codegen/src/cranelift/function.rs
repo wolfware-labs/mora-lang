@@ -814,7 +814,7 @@ pub(in crate::cranelift) mod tests {
     use crate::cranelift::{define_functions, isa, jit_builder};
     use crate::jit::JitProgram;
     use crate::program::Program;
-    use crate::test_util::{app_of, func, jit, x86_64};
+    use crate::test_util::{app_of, app_without_std_of, func, jit, jit_without_std, x86_64};
 
     /// The body of the function `name` of `project`, or of its top-level
     /// statements when `name` is `None`.
@@ -856,8 +856,30 @@ pub(in crate::cranelift) mod tests {
         profile: Profile,
         edit: impl FnOnce(&mut Body),
     ) -> JitProgram {
+        jit_one_from(app_of, text, name, profile, edit)
+    }
+
+    /// [`jit_one_with`] on an app with no standard library
+    /// ([`app_without_std_of`]).
+    pub(in crate::cranelift) fn jit_one_without_std_with(
+        text: &str,
+        name: &str,
+        edit: impl FnOnce(&mut Body),
+    ) -> JitProgram {
+        jit_one_from(app_without_std_of, text, name, Profile::Debug, edit)
+    }
+
+    /// The function `name` of the app `app` makes of `text`, alone,
+    /// compiled by the JIT for `profile` after `edit` changes its MIR.
+    fn jit_one_from(
+        app: fn(&TestDb, &str) -> Project,
+        text: &str,
+        name: &str,
+        profile: Profile,
+        edit: impl FnOnce(&mut Body),
+    ) -> JitProgram {
         let db = TestDb::default();
-        let project = app_of(&db, text);
+        let project = app(&db, text);
         let file = file_named(&db, project, "src/Program.mr");
         let mut body = body_of(&db, project, Some(name));
         edit(&mut body);
@@ -1526,6 +1548,6 @@ pub(in crate::cranelift) mod tests {
                     a standard library function, is not lowered until M1.15"
     )]
     fn external_callees_wait_for_the_standard_library() {
-        jit("Console.Write(1);\n", Profile::Debug);
+        jit_without_std("Console.Write(1);\n", Profile::Debug);
     }
 }

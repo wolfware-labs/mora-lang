@@ -1,6 +1,6 @@
 top-level {
     let name#0: string = "Ada";
     let greeting#1: string = ("Hello, " + name#0) + "!";
-    Console{external}.WriteLine{external}(greeting#1);
-    Console{external}.WriteLine{external}($"{name#0}!");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(greeting#1);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{name#0}!");
 }

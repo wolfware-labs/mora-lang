@@ -18,9 +18,9 @@ error[MR0154]: `new` without a type needs a target type to create
   --> tests/ui/structs/new_without_target.mr:11:23
    |
 11 |     Console.WriteLine(new { X = 1 }); //~ ERROR MR0154
-   |                       ^^^^^^^^^^^^^ nothing here gives this `new` a type
+   |                       ^^^^^^^^^^^^^ the overloads of `WriteLine` take different types here
    |
-   = note: write the type, as in `new T { ... }`, or give the place a type
+   = note: write the type, as in `new T { ... }`, so that it chooses the overload
 
 error[MR0154]: `new` without a type needs a target type to create
   --> tests/ui/structs/new_without_target.mr:12:16

@@ -1,11 +1,19 @@
 fn top-level() -> int {
     let _0: int;
+    let _1: string;
+    let _2: in string;
 
     bb0: {
-        call Console.WriteLine{external}("before") -> bb1; // 3:1
+        storage_live(_1); // 3:19
+        _1 = "before"; // 3:19
+        storage_live(_2); // 3:19
+        _2 = &in _1; // 3:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1; // 3:1
     }
 
     bb1: {
+        storage_dead(_2); // 3:1
+        storage_dead(_1); // 3:1
         _0 = 3; // 4:8
         return; // 4:1
     }

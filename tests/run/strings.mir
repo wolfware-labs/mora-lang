@@ -2,24 +2,94 @@ fn top-level() -> () {
     let _0: ();
     let name#0: string;
     let greeting#1: string;
-    let _3: string;
+    let _3: in string;
+    let _4: int;
+    let _5: in int;
+    let _6: int;
+    let _7: in int;
+    let _8: Formatter;
+    let _9: ref Formatter;
+    let _10: in string;
+    let _11: ref Formatter;
+    let _12: string;
+    let _13: in string;
+    let _14: ref Formatter;
+    let _15: string;
+    let _16: string;
+    let _17: in string;
 
     bb0: {
         storage_live(name#0); // 3:5
         name#0 = "Ada"; // 3:12
         storage_live(greeting#1); // 4:5
         greeting#1 = concat("Hello, ", copy name#0, "!"); // 4:16
-        call Console.WriteLine{external}(copy greeting#1) -> bb1; // 5:1
+        storage_live(_3); // 5:19
+        _3 = &in greeting#1; // 5:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _3) -> bb1; // 5:1
     }
 
     bb1: {
-        storage_live(_3); // 6:19
-        _3 = $"{copy name#0}!"; // 6:19
-        call Console.WriteLine{external}(copy _3) -> bb2; // 6:1
+        storage_dead(_3); // 5:1
+        storage_live(_4); // 6:19
+        _4 = 1; // 6:19
+        storage_live(_5); // 6:19
+        _5 = &in _4; // 6:19
+        storage_live(_6); // 6:19
+        _6 = 1; // 6:19
+        storage_live(_7); // 6:19
+        _7 = &in _6; // 6:19
+        storage_live(_8); // 6:19
+        _8 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _5, copy _7) -> bb2; // 6:19
     }
 
     bb2: {
-        storage_dead(_3); // 6:1
+        storage_live(_9); // 6:19
+        _9 = &ref _8; // 6:19
+        storage_live(_10); // 6:19
+        _10 = &in name#0; // 6:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _9, copy _10) -> bb3; // 6:19
+    }
+
+    bb3: {
+        storage_live(_11); // 6:19
+        _11 = &ref _8; // 6:19
+        storage_live(_12); // 6:19
+        _12 = "!"; // 6:19
+        storage_live(_13); // 6:19
+        _13 = &in _12; // 6:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _11, copy _13) -> bb4; // 6:19
+    }
+
+    bb4: {
+        storage_live(_14); // 6:19
+        _14 = &ref _8; // 6:19
+        storage_live(_15); // 6:19
+        _15 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _14) -> bb5; // 6:19
+    }
+
+    bb5: {
+        storage_live(_16); // 6:19
+        _16 = copy _15; // 6:19
+        storage_live(_17); // 6:19
+        _17 = &in _16; // 6:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _17) -> bb6; // 6:1
+    }
+
+    bb6: {
+        storage_dead(_17); // 6:1
+        storage_dead(_16); // 6:1
+        storage_dead(_15); // 6:1
+        storage_dead(_14); // 6:1
+        storage_dead(_13); // 6:1
+        storage_dead(_12); // 6:1
+        storage_dead(_11); // 6:1
+        storage_dead(_10); // 6:1
+        storage_dead(_9); // 6:1
+        storage_dead(_8); // 6:1
+        storage_dead(_7); // 6:1
+        storage_dead(_6); // 6:1
+        storage_dead(_5); // 6:1
+        storage_dead(_4); // 6:1
         _0 = (); // 6:31
         storage_dead(greeting#1); // 6:31
         storage_dead(name#0); // 6:31

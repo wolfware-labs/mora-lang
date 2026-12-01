@@ -22,13 +22,13 @@ error[MR0154]: `new` without a type needs a target type to create
    |
    = note: write the type, as in `new T { ... }`, or give the place a type
 
-error[MR0154]: `new` without a type needs a target type to create
+error[MR0154]: `new` cannot create the type expected here
   --> tests/ui/structs/new_inner_target.mr:55:7
    |
 55 | panic(new { X = 1 }); //~ ERROR MR0154
-   |       ^^^^^^^^^^^^^ nothing here gives this `new` a type
+   |       ^^^^^^^^^^^^^ `string` is expected here, which is not a struct or a class
    |
-   = note: write the type, as in `new T { ... }`, or give the place a type
+   = note: `new` creates a struct or a class; write a value of the expected type another way
 
 error[MR0154]: `new` without a type needs a target type to create
   --> tests/ui/structs/new_inner_target.mr:65:17

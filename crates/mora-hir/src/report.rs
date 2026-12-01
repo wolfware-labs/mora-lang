@@ -1253,6 +1253,9 @@ mod tests {
                 ),
                 // `Secret` is private to `Outer`, so it is not suggested.
                 ("cannot find `Secre` in `UsersApi.Outer`".to_owned(), None),
+                // The standard library neither declares nor promises `Lst`,
+                // and no name it declares is close.
+                ("cannot find `Lst` in `Std`".to_owned(), None),
                 ("cannot find `G` in `UsersApi.F`".to_owned(), None),
             ]
         );

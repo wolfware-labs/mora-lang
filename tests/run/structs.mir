@@ -5,11 +5,16 @@ fn top-level() -> () {
     let zero#2: Point;
     let _4: in Point;
     let _5: int;
-    let _6: int;
-    let _7: in int;
-    let _8: in Point;
+    let _6: in int;
+    let _7: int;
+    let _8: in int;
     let _9: in Point;
-    let _10: bool;
+    let _10: in int;
+    let _11: in int;
+    let _12: in Point;
+    let _13: bool;
+    let _14: string;
+    let _15: in string;
 
     bb0: {
         storage_live(p#0); // 18:5
@@ -21,59 +26,74 @@ fn top-level() -> () {
     }
 
     bb1: {
-        call Console.WriteLine{external}(copy _5) -> bb2; // 19:1
+        storage_live(_6); // 19:19
+        _6 = &in _5; // 19:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _6) -> bb2; // 19:1
     }
 
     bb2: {
+        storage_dead(_6); // 19:1
         storage_dead(_5); // 19:1
         storage_dead(_4); // 19:1
         storage_live(q#1); // 20:5
-        storage_live(_6); // 20:18
-        _6 = 2; // 20:18
         storage_live(_7); // 20:18
-        _7 = &in _6; // 20:18
-        storage_live(_8); // 20:9
-        _8 = &in p#0; // 20:9
-        q#1 = call App.Point.Scaled{fn App.Point.Scaled}(copy _8, copy _7) -> bb3; // 20:9
+        _7 = 2; // 20:18
+        storage_live(_8); // 20:18
+        _8 = &in _7; // 20:18
+        storage_live(_9); // 20:9
+        _9 = &in p#0; // 20:9
+        q#1 = call App.Point.Scaled{fn App.Point.Scaled}(copy _9, copy _8) -> bb3; // 20:9
     }
 
     bb3: {
+        storage_dead(_9); // 20:9
         storage_dead(_8); // 20:9
         storage_dead(_7); // 20:9
-        storage_dead(_6); // 20:9
-        call Console.WriteLine{external}(copy q#1.X) -> bb4; // 21:1
+        storage_live(_10); // 21:19
+        _10 = &in q#1.X; // 21:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _10) -> bb4; // 21:1
     }
 
     bb4: {
-        call Console.WriteLine{external}(copy q#1.Y) -> bb5; // 22:1
+        storage_dead(_10); // 21:1
+        storage_live(_11); // 22:19
+        _11 = &in q#1.Y; // 22:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _11) -> bb5; // 22:1
     }
 
     bb5: {
+        storage_dead(_11); // 22:1
         storage_live(zero#2); // 23:5
         zero#2 = App.Point{struct App.Point}(0, 0); // 23:12
-        storage_live(_9); // 24:5
-        _9 = &in zero#2; // 24:5
-        storage_live(_10); // 24:5
-        _10 = call App.Point.IsOrigin{fn App.Point.IsOrigin}(copy _9) -> bb6; // 24:5
+        storage_live(_12); // 24:5
+        _12 = &in zero#2; // 24:5
+        storage_live(_13); // 24:5
+        _13 = call App.Point.IsOrigin{fn App.Point.IsOrigin}(copy _12) -> bb6; // 24:5
     }
 
     bb6: {
-        switch copy _10 [false -> bb8] otherwise bb7; // 24:5
+        switch copy _13 [false -> bb8] otherwise bb7; // 24:5
     }
 
     bb7: {
-        storage_dead(_10); // 24:5
-        storage_dead(_9); // 24:5
-        call Console.WriteLine{external}("origin") -> bb9; // 25:5
+        storage_dead(_13); // 24:5
+        storage_dead(_12); // 24:5
+        storage_live(_14); // 25:23
+        _14 = "origin"; // 25:23
+        storage_live(_15); // 25:23
+        _15 = &in _14; // 25:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _15) -> bb9; // 25:5
     }
 
     bb8: {
-        storage_dead(_10); // 24:5
-        storage_dead(_9); // 24:5
+        storage_dead(_13); // 24:5
+        storage_dead(_12); // 24:5
         goto bb10; // 24:1
     }
 
     bb9: {
+        storage_dead(_15); // 25:5
+        storage_dead(_14); // 25:5
         goto bb10; // 24:1
     }
 

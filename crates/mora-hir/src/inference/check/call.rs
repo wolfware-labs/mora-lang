@@ -426,12 +426,15 @@ impl<'a> Check<'a> {
         None
     }
 
-    /// Whether `callee` names a function of the standard library, by a
-    /// path such as `Console.WriteLine`.
+    /// Whether `callee` names a function of the standard library that it
+    /// does not declare yet, by a path such as `Console.ReadLine` or a
+    /// member of one, as `Console.Out.Flush`.
     fn is_external(&self, callee: ExprId) -> bool {
         match &self.body.exprs[callee] {
             Expr::Path(_) => self.resolution.is_external(callee),
-            Expr::Member { receiver, .. } => self.is_external(*receiver),
+            Expr::Member { receiver, .. } => {
+                self.resolution.is_external(callee) || self.is_external(*receiver)
+            }
             _ => false,
         }
     }
@@ -889,13 +892,19 @@ impl<'a> Check<'a> {
         }
         // An argument or a parameter of a type not known yet may be what
         // decides between the overloads, so they are not ranked; the call
-        // keeps a type only when they all return it (D-137).
+        // keeps a type only when they all return it (D-137). An argument of
+        // the never type fits every overload alike, and the call never
+        // happens, so it is not ranked either.
         let unknown_parameter = applicable.iter().any(|&(index, params)| {
             params
                 .iter()
                 .any(|&param| !is_known(&candidates[index].params[param].ty))
         });
-        if applicable.len() > 1 && (unknown_parameter || arguments.iter().any(Argument::is_unknown))
+        let never = arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Typed(Some(Ty::Never))));
+        if applicable.len() > 1
+            && (unknown_parameter || never || arguments.iter().any(Argument::is_unknown))
         {
             self.infer_literals(args, arguments);
             return common_return(applicable.iter().map(|&(index, _)| &candidates[index]));

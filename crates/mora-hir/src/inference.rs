@@ -786,7 +786,9 @@ mod tests {
     use mora_span::{Project, SourceFile};
     use salsa::Setter;
 
-    use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages, result_of};
+    use crate::test_db::{
+        TestDb, app, app_without_std, codes, diagnostics_of, file_named, messages, result_of,
+    };
     use crate::*;
 
     /// The codes `src/Program.mr` alone in an app reports.
@@ -1452,7 +1454,7 @@ mod tests {
     fn an_edit_inside_one_body_infers_only_that_body_again() {
         let mut db = TestDb::new();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => 2;\n");
-        let project = app(&db, &[("src/Program.mr", &text(1))]);
+        let project = app_without_std(&db, &[("src/Program.mr", &text(1))]);
         let file = file_named(&db, project, "src/Program.mr");
         let infer_all = |db: &TestDb| {
             for owner in body_owners(db, file) {
@@ -1664,7 +1666,7 @@ mod tests {
     fn diagnostics_check_the_bodies_of_an_edited_file_only() {
         let mut db = TestDb::new();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => \"b\";\n");
-        let project = app(
+        let project = app_without_std(
             &db,
             &[
                 ("src/Program.mr", &text(1)),
@@ -2411,7 +2413,7 @@ mod tests {
             "`&&` and `||` combine `bool` values; compare a number explicitly, as in `x != 0`"
         );
         // An operand of unknown type does not hide the other one.
-        let text = "let e: Unknwn = 1;\nlet a = e && 1;\nlet b = Console.A() || \"s\";\n";
+        let text = "let e: Unknwn = 1;\nlet a = e && 1;\nlet b = Console.ReadLine() || \"s\";\n";
         let reported = diagnostics_of(text);
         let shown: Vec<_> = reported
             .iter()
@@ -2708,12 +2710,12 @@ mod tests {
     fn an_operand_of_unknown_type_leaves_the_result_unknown() {
         let text = "let a: int = !Missing;\nlet b: int = Missing && true;\n\
                     let c: int = true || Missing;\nlet d: int = Missing == 1;\n\
-                    let e: int = 1 < Missing;\nlet f: int = !Console.A();\n\
-                    let g: int = Console.A() != 1;\nlet h: int = Console.A() || true;\n";
+                    let e: int = 1 < Missing;\nlet f: int = !Console.ReadLine();\n\
+                    let g: int = Console.ReadLine() != 1;\nlet h: int = Console.ReadLine() || true;\n";
         assert_eq!(reported(text), ["MR0127"; 5]);
         assert_eq!(
             local_types(
-                "let f = !Console.A();\nlet g = Console.A() == 1;\nlet h = true && Console.A();\n"
+                "let f = !Console.ReadLine();\nlet g = Console.ReadLine() == 1;\nlet h = true && Console.ReadLine();\n"
             ),
             ["f: ?", "g: ?", "h: ?"]
         );
@@ -2820,7 +2822,7 @@ mod tests {
     #[test]
     fn operands_of_unknown_type_cause_no_diagnostic() {
         let text = "let e: Unknwn = 1;\nlet a = -e;\nlet b = e << 1;\nvar c = e;\nc++;\n\
-                    let d = true ? e : \"s\";\nlet f = true ? Console.A() : 1;\n";
+                    let d = true ? e : \"s\";\nlet f = true ? Console.ReadLine() : 1;\n";
         assert_eq!(reported(text), ["MR0127"]);
         assert_eq!(
             reported("let a = -\"s\";\nlet b = -true;\nlet c = -'c';\n"),
@@ -2980,14 +2982,15 @@ mod tests {
                     let a = c && Todo();\nlet b = Unreachable() || c;\nlet n = 1 + Todo();\n\
                     let k = c ? 1 : Todo();\nlet j = c ? Todo() : 2L;\nlet m = !Todo();\n\
                     let s = Std.Todo();\nlet t = -Todo();\nlet u = Todo() << 1;\n\
-                    let w = Todo() == 1;\nlet v = Console.Todo();\n\
-                    let p = Todo() == Todo();\nlet q = Todo() + Todo();\n";
+                    let w = Todo() == 1;\nlet v = K.Todo();\n\
+                    let p = Todo() == Todo();\nlet q = Todo() + Todo();\n\
+                    struct K {\n    static Todo(): int => 1;\n}\n";
         assert_eq!(reported(text), Vec::<String>::new());
         assert_eq!(
             local_types(text),
             [
                 "c: bool", "x: !", "y: int", "a: bool", "b: bool", "n: int", "k: int", "j: long",
-                "m: bool", "s: !", "t: !", "u: !", "w: bool", "v: ?", "p: bool", "q: !",
+                "m: bool", "s: !", "t: !", "u: !", "w: bool", "v: int", "p: bool", "q: !",
             ]
         );
         // A value that never exists is never converted.
@@ -3044,7 +3047,7 @@ mod tests {
         let text = "struct P {\n    X: int;\n}\nlet n = 1;\nlet d = 0.5;\nlet c = 'x';\n\
                     let p = new P { X = 1 };\nlet s = $\"a{n}b{d}{c}{\"t\"}{p}\";\n";
         let db = TestDb::new();
-        let project = crate::test_support::std_app(&db, &[("src/Program.mr", text)]);
+        let project = app(&db, &[("src/Program.mr", text)]);
         assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
         let file = file_named(&db, project, "src/Program.mr");
         let hir = body(&db, file, BodyOwner::TopLevel);
@@ -3097,7 +3100,7 @@ mod tests {
     #[test]
     fn an_interpolation_without_a_formatter_names_no_calls() {
         let db = TestDb::new();
-        let project = app(&db, &[("src/Program.mr", "let s = $\"a{1}\";\n")]);
+        let project = app_without_std(&db, &[("src/Program.mr", "let s = $\"a{1}\";\n")]);
         let file = file_named(&db, project, "src/Program.mr");
         let hir = body(&db, file, BodyOwner::TopLevel);
         let inference = infer(&db, project, file, BodyOwner::TopLevel);
@@ -3217,7 +3220,7 @@ mod tests {
                      D(x: int): int => 1;\nD(x: int, y: int = 0): string => \"\";\n";
         let text = format!(
             "{decls}let a = O(1);\nlet b = O(\"s\");\nlet c = P(1);\nlet d = P(1L);\n\
-             let e = D(1);\nlet f = D(1, 2);\nlet u = O(Console.A());\n"
+             let e = D(1);\nlet f = D(1, 2);\nlet u = O(Console.ReadLine());\n"
         );
         assert_eq!(
             local_types(&text),
@@ -3500,7 +3503,7 @@ mod tests {
                      struct S {\n    X: int;\n    Get(): int => X;\n}\n\
                      static Origin: S = new S { X = 1 };\n";
         let text = format!(
-            "{decls}let g: int? = 1;\nlet a = O(g);\nlet b = P(Console.A());\nlet c = R(1.5);\n\
+            "{decls}let g: int? = 1;\nlet a = O(g);\nlet b = P(Console.ReadLine());\nlet c = R(1.5);\n\
              var n = 1;\nlet d = M(ref n);\nlet s = Origin;\nlet e = s?.Get();\n"
         );
         assert_eq!(
@@ -3619,19 +3622,30 @@ mod tests {
     }
 
     #[test]
+    fn an_argument_that_never_exists_leaves_overloads_unresolved() {
+        // Every overload takes a value of the never type and none is better,
+        // but the call never happens: no ambiguity is reported (D-137).
+        let text = "O(x: int): int => 1;\nO(x: string): int => 2;\nlet a = O(Todo());\n";
+        assert_eq!(reported(text), Vec::<String>::new());
+        assert_eq!(called_overload(text), None);
+        let text = "O(x: int, y: int) {}\nO(x: string, y: int) {}\nO(Todo(), \"s\");\n";
+        assert_eq!(reported(text), ["MR0205"]);
+    }
+
+    #[test]
     fn the_one_applicable_overload_is_called_whatever_the_other_arguments() {
         let text = "O(x: int, y: byte): int => 1;\nO(x: string, y: byte): string => \"\";\n\
-                    let a = O(Console.A(), 300);\n";
+                    let a = O(Console.ReadLine(), 300);\n";
         // No overload takes `300` as its `byte`, whatever the argument of
         // unknown type is, so the call is MR0205.
         assert_eq!(reported(text), ["MR0205"]);
         let text = "O(x: int, y: byte): int => 1;\nO(x: string, y: string): string => \"\";\n\
-                    let a = O(Console.A(), 1);\n";
+                    let a = O(Console.ReadLine(), 1);\n";
         assert_eq!(called_overload(text), Some(0));
         assert_eq!(local_types(text), ["a: int"]);
         // Two applicable overloads leave the call unresolved.
         let text = "O(x: int, y: int): int => 1;\nO(x: string, y: int): int => 2;\n\
-                    let a = O(Console.A(), 1);\n";
+                    let a = O(Console.ReadLine(), 1);\n";
         assert_eq!(called_overload(text), None);
     }
 
@@ -4714,7 +4728,7 @@ mod tests {
             ("let ys = [new { X = 1 }];", 1),
             ("let f = () => {\n    return new { X = 1 };\n};", 1),
             ("panic(new { X = 1 });", 1),
-            ("Todo(new());", 1),
+            ("Console.ReadLine(new());", 1),
             ("let t = b ? (new { X = 1 }, 1) : (new { X = 2 }, 2);", 2),
             // A target the value does not fit gives its parts none, or one
             // that `new` cannot create.

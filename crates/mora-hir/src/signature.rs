@@ -411,7 +411,8 @@ mod tests {
     use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, codes, file_named, function, item_named, signature_of, unsupported,
+        TestDb, app, app_without_std, codes, file_named, function, item_named, signature_of,
+        unsupported,
     };
     use crate::*;
 
@@ -841,15 +842,19 @@ mod tests {
         // The parser reports these; the signatures add nothing. The parser
         // recovers `[, c` as a top-level statement, whose `c` does not
         // resolve.
+        // FIXME: the parser ends `G`'s parameters after `Std` and leaves the
+        // `.` out of the path, so the type is the namespace `Std` and is
+        // reported as no type, a second report of the one mistake.
         let reported = diagnostics(&db, project);
-        assert_eq!(codes(reported), ["MR0127"]);
-        assert_eq!(reported[0].message, "cannot find `c`");
+        assert_eq!(codes(reported), ["MR0127", "MR0127"]);
+        assert_eq!(reported[0].message, "`Std` is not a type");
+        assert_eq!(reported[1].message, "cannot find `c`");
     }
 
     #[test]
     fn an_edit_inside_a_body_does_not_recompute_signatures() {
         let mut db = TestDb::new();
-        let project = app(
+        let project = app_without_std(
             &db,
             &[
                 ("src/Program.mr", "let x = 1;\n"),

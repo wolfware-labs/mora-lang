@@ -14,6 +14,11 @@
 //!   passes of `cold/check`, then code generation of the object file that
 //!   `mora_driver::build` links. The link runs an external program and is not
 //!   measured.
+//! - `cold/hello` runs [`mora_driver::jit`] on a fresh database on the
+//!   program of §2.1, one line that calls `Console.WriteLine`: the passes
+//!   of `cold/check` and code generation, nearly all of them spent on the
+//!   part of the standard library the program uses, which every program
+//!   compiles from source until the cache of §14.15 (§20.6).
 //! - `project-name/<case>` runs [`mora_driver::is_project_name`], the check
 //!   `mora_driver::build` makes before it names any file after the project:
 //!   on a short valid name, on a valid name of 64 bytes, the longest a
@@ -27,6 +32,10 @@
 //! top-level statements call every helper, so code generation reaches them;
 //! the functions with a lambda are checked but not called, since closures
 //! come with a later milestone.
+//!
+//! Every project depends on the standard library embedded in the toolchain,
+//! as every compilation does, so each `cold/*` time includes the part of
+//! it the project reaches.
 //!
 //! `cargo bench -p mora-driver --bench compile`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.
@@ -44,6 +53,16 @@ use mora_driver::BuildError;
 use mora_hir::test_support::{TestDb, app, codes, doubling};
 use mora_span::Project;
 use mora_target::Target;
+
+/// The program of §2.1.
+const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
+
+/// The app of [`HELLO`] in a fresh database.
+fn hello() -> (TestDb, Project) {
+    let db = TestDb::default();
+    let project = app(&db, &[("src/Program.mr", HELLO)]);
+    (db, project)
+}
 
 /// Files of structs, constants and functions in the generated project.
 const FILES: usize = 10;
@@ -211,6 +230,16 @@ fn cold(c: &mut Criterion) {
             );
         });
     }
+    group.bench_function("hello", |b| {
+        b.iter_batched(
+            hello,
+            |(db, project)| {
+                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_ok());
+                (db, project)
+            },
+            BatchSize::SmallInput,
+        );
+    });
     group.bench_function("jit-error", |b| {
         b.iter_batched(
             || generate(true),
@@ -255,6 +284,12 @@ fn check_generated(_: &mut Criterion) {
         if let Err(error) = mora_driver::object(&db, project, &target, profile) {
             panic!("the generated project has no {profile:?} object file: {error:?}");
         }
+    }
+    let (db, project) = hello();
+    let found = mora_driver::check(&db, project);
+    assert!(found.is_empty(), "{found:#?}");
+    if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
+        panic!("hello does not build: {error:?}");
     }
     let (db, project) = generate(true);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
