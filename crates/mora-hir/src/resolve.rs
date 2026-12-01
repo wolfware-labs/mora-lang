@@ -4,6 +4,7 @@ use crate::defs::{ItemId, NamespaceRef, def_map};
 use crate::extensions::{
     ExtensionMemberId, extension_members, extension_receiver, extension_visibility,
 };
+use crate::inference::same;
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
 use crate::ty::Ty;
 
@@ -728,7 +729,8 @@ pub(crate) fn extension_visible(db: &dyn Db, member: ExtensionMemberId, from: Sc
 }
 
 /// The extension members named `name` whose block's receiver type is
-/// `receiver`, visible from `scope`, at the first level of the lookup that
+/// `receiver`, the names of tuple elements aside (§5.5), visible from
+/// `scope`, at the first level of the lookup that
 /// has one (§6.9): each enclosing namespace from the innermost out, then
 /// the namespaces the `using` directives open, then `Std`. Members of more
 /// than one block are ambiguous; the members of one block are overloads.
@@ -758,7 +760,7 @@ pub(crate) fn extension_candidates(
             })
             .flatten()
             .copied()
-            .filter(|&member| extension_receiver(db, member).as_ref() == Some(receiver))
+            .filter(|&member| extension_receiver(db, member).is_some_and(|ty| same(&ty, receiver)))
             .partition(|&member| extension_visible(db, member, scope));
         let Some(first) = found.first() else {
             if hidden.is_none() && !unseen.is_empty() {

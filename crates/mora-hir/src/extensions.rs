@@ -51,7 +51,7 @@ pub(crate) fn extension_member(db: &dyn Db, member: ExtensionMemberId) -> &Exten
 
 /// The type of the receiver of the block of `member`, which the block's
 /// own body resolves; `None` when the block declares no receiver.
-pub(crate) fn extension_receiver(db: &dyn Db, member: ExtensionMemberId) -> Option<Ty> {
+pub fn extension_receiver(db: &dyn Db, member: ExtensionMemberId) -> Option<Ty> {
     let owner = member.block_owner();
     let block = body(db, member.file, owner);
     let ty = block.locals[*block.params.first()?].ty?;
@@ -383,6 +383,35 @@ mod tests {
                 "Upper() -> App.extension(string).Upper"
             ]
         );
+    }
+
+    #[test]
+    fn a_tuple_receiver_finds_the_block_whatever_its_element_names() {
+        // The names only label the elements, so both types are one (§5.5).
+        let named = program(
+            "extension (p: (A: int, B: int)) {\n    public Sum(): int => 0;\n}\n\
+             let s = (1, 2).Sum();\n",
+        );
+        assert_eq!(named.codes, Vec::<String>::new());
+        assert_eq!(named.locals, ["s: int"]);
+        assert_eq!(
+            named.callees,
+            ["Sum() -> App.extension((A: int, B: int)).Sum"]
+        );
+        let unnamed = program(
+            "extension (p: (int, int)) {\n    public Max: int => 0;\n}\n\
+             let t: (X: int, Y: int) = (1, 2);\nlet m = t.Max;\n",
+        );
+        assert_eq!(unnamed.codes, Vec::<String>::new());
+        assert_eq!(unnamed.locals, ["t: (X: int, Y: int)", "m: int"]);
+        assert_eq!(unnamed.callees, ["Max -> App.extension((int, int)).Max"]);
+        // So two blocks of one level, one with names, are ambiguous.
+        let both = program(
+            "extension (p: (A: int, B: int)) {\n    public Sum(): int => 0;\n}\n\
+             extension (q: (int, int)) {\n    public Sum(): int => 1;\n}\n\
+             let s = (1, 2).Sum();\n",
+        );
+        assert_eq!(both.codes, ["MR0128"]);
     }
 
     #[test]

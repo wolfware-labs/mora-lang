@@ -56,7 +56,7 @@ pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
 };
 pub use diverging::{calls_diverging, is_literal_bool};
-pub use extensions::{ExtensionMemberId, extension_signature};
+pub use extensions::{ExtensionMemberId, extension_receiver, extension_signature};
 pub use inference::{
     Callee, Constant, Conversion, ConversionKind, Inference, converts_implicitly, infer,
     is_entry_return, is_known, literal_constant, real_text, same, ty_name,
