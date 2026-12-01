@@ -626,9 +626,17 @@ impl Lower {
                 let callee = self.expr(it.callee(), range);
                 let list = it.arg_list();
                 let mut args = self.args(list.iter().flat_map(|list| list.args()));
-                // A list the parser recovered from without its `)` ends with
-                // a missing argument, so that no check counts its arguments.
-                if list.is_none_or(|list| list.r_paren_token().is_none())
+                // A list the parser recovered from without its `)`, or one
+                // that holds rejected text, which the parser left out so that
+                // the list may look shorter than it was written, ends with a
+                // missing argument, so that no check counts its arguments.
+                let unclosed = list.is_none_or(|list| list.r_paren_token().is_none());
+                let rejected = list.is_some_and(|list| {
+                    list.syntax()
+                        .children()
+                        .any(|child| child.kind() == SyntaxKind::Error)
+                });
+                if (unclosed || rejected)
                     && !args
                         .last()
                         .is_some_and(|arg| self.body.is_missing(arg.expr))

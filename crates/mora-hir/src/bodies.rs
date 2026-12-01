@@ -1467,6 +1467,21 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_run_in_an_argument_list_leaves_its_arguments_uncounted() {
+        // The run is left out of what the parser sees, so the list looks
+        // empty or short; what the run stood for is not known.
+        for text in [
+            "F(x: int) {}\nF(\u{201c}Hello\u{201d});\n",
+            "F(x: int, y: int) {}\nF(1, \u{201c}a\u{201d});\n",
+            "O(x: int) {}\nO(x: string) {}\nO(\u{201c}Hello\u{201d});\n",
+        ] {
+            assert_eq!(reported(text), Vec::<String>::new(), "{text:?}");
+        }
+        // Without a run, the count is checked.
+        assert_eq!(reported("F(x: int) {}\nF();\n"), ["MR0205"]);
+    }
+
+    #[test]
     fn a_rejected_run_anywhere_in_an_expression_reports_no_unknown_name() {
         assert_eq!(
             reported("let a = \"x\" + \u{201c}y\u{201d};\n"),
