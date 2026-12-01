@@ -59,6 +59,8 @@ pub struct Inference {
     calls: FxHashMap<ExprId, Callee>,
     /// The extension members each call left unchecked could call.
     unchecked_extensions: FxHashMap<ExprId, Vec<ExtensionMemberId>>,
+    /// The calls of `Formatter` each interpolated string makes.
+    interpolations: FxHashMap<ExprId, Interpolation>,
     /// The parameter each argument of a checked call goes to.
     arguments: FxHashMap<ExprId, Vec<usize>>,
     /// The value of each operation made only of literals that took a target
@@ -190,6 +192,13 @@ impl Inference {
         self.unchecked_extensions
             .get(&call)
             .map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The calls of `Formatter` that the interpolated string `expr` makes
+    /// (§7.13); `None` for any other expression, and when the project sees
+    /// no standard library that declares `Formatter`.
+    pub fn interpolation(&self, expr: ExprId) -> Option<&Interpolation> {
+        self.interpolations.get(&expr)
     }
 
     /// The parameter of [`Inference::callee`] that each argument of the
@@ -598,6 +607,26 @@ pub enum Callee {
     /// method, or a read of the getter by the member access itself. The
     /// receiver is its first argument.
     Extension(ExtensionMemberId),
+}
+
+/// The calls of the standard library's `Formatter` that an interpolated
+/// string makes (§7.13): `Begin`, one `Write` per part in source order,
+/// and `Finish`, which gives the string. Each hole is evaluated before
+/// `Begin`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interpolation {
+    /// `Formatter.Begin`.
+    pub begin: ItemId,
+    /// The `Write` overload that writes a literal part, the one of
+    /// `string`.
+    pub text: ItemId,
+    /// The `Write` overload that writes each hole, in source order, chosen
+    /// by the rules of overloads (§6.9): `None` when no overload takes the
+    /// hole's type, as for a struct, or the type is not known yet or is
+    /// the never type.
+    pub holes: Vec<Option<ItemId>>,
+    /// `Formatter.Finish`.
+    pub finish: ItemId,
 }
 
 impl Callee {
@@ -3008,6 +3037,75 @@ mod tests {
         let (reported, types) = with_std(std, "let c = 1 < 2;\nlet k: int = c ? 1 : Stop(2);\n");
         assert_eq!(reported, ["MR0205"]);
         assert_eq!(types, ["c: bool", "k: int"]);
+    }
+
+    #[test]
+    fn an_interpolation_names_the_formatter_calls() {
+        let text = "struct P {\n    X: int;\n}\nlet n = 1;\nlet d = 0.5;\nlet c = 'x';\n\
+                    let p = new P { X = 1 };\nlet s = $\"a{n}b{d}{c}{\"t\"}{p}\";\n";
+        let db = TestDb::new();
+        let project = crate::test_support::std_app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        let (expr, _) = hir
+            .exprs
+            .iter()
+            .find(|(_, expr)| matches!(expr, Expr::Interpolated(_)))
+            .unwrap();
+        let interpolation = inference.interpolation(expr).unwrap();
+        // A function of Std, by its file, its name and its parameter types.
+        let shown = |item: ItemId| {
+            let function = signature(&db, item).as_function().unwrap();
+            let params: Vec<String> = function
+                .params
+                .iter()
+                .map(|param| super::ty_name(&db, &param.ty))
+                .collect();
+            format!(
+                "{}: {}({})",
+                item.file.path(&db),
+                crate::resolve::item_data(&db, item).name,
+                params.join(", ")
+            )
+        };
+        assert_eq!(
+            shown(interpolation.begin),
+            "src/Formatter.mr: Begin(int, int)"
+        );
+        assert_eq!(shown(interpolation.text), "src/Formatter.mr: Write(string)");
+        // No overload takes a struct, which waits for interfaces.
+        let holes: Vec<Option<String>> = interpolation
+            .holes
+            .iter()
+            .map(|hole| hole.map(shown))
+            .collect();
+        assert_eq!(
+            holes,
+            [
+                Some("src/Formatter.mr: Write(int)".to_owned()),
+                Some("src/Formatter.mr: Write(double)".to_owned()),
+                Some("src/Formatter.mr: Write(char)".to_owned()),
+                Some("src/Formatter.mr: Write(string)".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(shown(interpolation.finish), "src/Formatter.mr: Finish()");
+    }
+
+    #[test]
+    fn an_interpolation_without_a_formatter_names_no_calls() {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", "let s = $\"a{1}\";\n")]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        assert!(
+            hir.exprs
+                .iter()
+                .all(|(expr, _)| inference.interpolation(expr).is_none())
+        );
     }
 
     #[test]

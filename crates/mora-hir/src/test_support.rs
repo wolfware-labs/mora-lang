@@ -121,6 +121,16 @@ pub fn app(db: &TestDb, files: &[(&str, &str)]) -> Project {
     db.project("users-api", ProjectKind::App, files, Vec::new())
 }
 
+/// An app of the files `files` whose dependency `Std` is the standard
+/// library embedded in the toolchain, as every compilation has it.
+pub fn std_app(db: &TestDb, files: &[(&str, &str)]) -> Project {
+    let std = Dependency {
+        name: crate::STD.to_owned(),
+        project: mora_std::project(db, |path, text| db.file(path, text)),
+    };
+    db.project("users-api", ProjectKind::App, files, vec![std])
+}
+
 /// The file of `project` at `path`.
 ///
 /// # Panics

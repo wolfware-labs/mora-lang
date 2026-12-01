@@ -28,8 +28,8 @@ const FILES: usize = 10;
 
 /// One file of the generated project: structs with methods, an extension
 /// block with a method, and free functions that use integer loops, `if`,
-/// struct creation, string concatenation and, in one of them, a call of
-/// the extension method.
+/// struct creation, string concatenation or an interpolated string
+/// (`WITH_STD`) and, in one of them, a call of the extension method.
 fn file_text(file: usize) -> String {
     let mut text = String::new();
     for s in 0..4 {
@@ -75,11 +75,29 @@ fn file_text(file: usize) -> String {
              \x20   }}\n\
              \x20   let p = new Point{file}_0 {{ X = sum, Y = a }};\n\
              \x20   return p.Scaled(2).Length();\n\
-             }}\n\
-             \n\
-             public Label{n}(a: string, b: string): string => a + b;\n"
+             }}\n"
         )
         .unwrap();
+        if WITH_STD {
+            writeln!(
+                text,
+                "public Label{n}(a: string, b: string): string {{\n\
+                 \x20   let i = {f};\n\
+                 \x20   let l = {f}L;\n\
+                 \x20   let d = {f}.5;\n\
+                 \x20   let c = 'x';\n\
+                 \x20   let flag = i > 2;\n\
+                 \x20   return $\"{{a}}: {{i}} {{l}} {{d}} {{c}} {{flag}} {{b}}\";\n\
+                 }}\n"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                text,
+                "public Label{n}(a: string, b: string): string => a + b;\n"
+            )
+            .unwrap();
+        }
     }
     writeln!(
         text,
@@ -95,6 +113,12 @@ fn file_text(file: usize) -> String {
 
 /// The free functions of each file.
 const FUNCTIONS: usize = 6;
+
+/// Whether the project is built with the standard library, so that each
+/// `Label` function formats an interpolated string with holes of `string`,
+/// `int`, `long`, `double`, `char` and `bool` through `Formatter`; without
+/// it, `Label` concatenates its two strings.
+const WITH_STD: bool = false;
 
 /// The top-level statements: a call of every free function of every file,
 /// so that code generation reaches all of them.

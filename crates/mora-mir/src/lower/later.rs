@@ -29,10 +29,10 @@ use std::fmt;
 
 use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
-    Expr, ExprId, ExtensionMemberId, FnSignature, Inference, Item, ItemId, ItemKind, Literal,
-    LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp, ValueKind,
-    ValueMember, body, body_resolution, creation, enclosing_types, extension_signature, infer,
-    instance_fields, instance_methods, is_generic_type, item_tree, local_functions, same,
+    Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
+    Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp,
+    ValueKind, ValueMember, body, body_resolution, creation, enclosing_types, extension_signature,
+    infer, instance_fields, instance_methods, is_generic_type, item_tree, local_functions, same,
     signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile};
@@ -714,6 +714,30 @@ fn expression_later(
             ..
         } => ("`??`", OPTIONS),
         Expr::Literal(Literal::None) => ("`none`", OPTIONS),
+        // An interpolated string lowered to calls of `Formatter` (§7.13)
+        // writes neither a format nor an alignment yet, and only the types
+        // an overload of `Write` takes; a hole that never returns is done
+        // before any of them.
+        Expr::Interpolated(parts) if let Some(interpolation) = inference.interpolation(id) => {
+            let holes = parts.iter().filter_map(|part| match part {
+                InterpPart::Hole {
+                    value,
+                    alignment,
+                    format,
+                } => Some((*value, alignment.is_some() || format.is_some())),
+                InterpPart::Text { .. } => None,
+            });
+            let holes: Vec<_> = holes.zip(&interpolation.holes).collect();
+            if holes.iter().any(|&((_, formatted), _)| formatted) {
+                ("a hole with an alignment or a format", STRINGS)
+            } else if holes.iter().any(|&((value, _), writer)| {
+                writer.is_none() && inference.expr(value) != Some(&Ty::Never)
+            }) {
+                ("a hole of a type no `Formatter.Write` takes", INTERFACES)
+            } else {
+                return None;
+            }
+        }
         Expr::Index { base, .. } if inference.expr(*base) == Some(&Ty::String) => {
             ("an index of a string", STRINGS)
         }

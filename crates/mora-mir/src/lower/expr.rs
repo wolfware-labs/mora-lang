@@ -4,7 +4,7 @@
 
 use mora_hir::{
     BinaryOp, Callee, Constant, Conversion, ConversionKind, Expr, ExprId, ExtensionMemberId,
-    Inference, InterpPart, Literal, Ty, UnaryOp, literal_constant,
+    Inference, InterpPart, Literal, Primitive, Ty, UnaryOp, literal_constant,
 };
 use mora_span::Span;
 use mora_syntax::lexer::literal::{char_value, string_value};
@@ -522,9 +522,80 @@ impl Lowerer<'_> {
 
     // Interpolated strings.
 
+    /// An interpolated string (§7.13): every hole evaluated first, in
+    /// source order, then `Formatter.Begin`, one `Write` per part and
+    /// `Finish` as straight-line code, with nothing between them. A hole
+    /// that does not return ends the block before `Begin`, so no buffer is
+    /// taken. Without a standard library that declares `Formatter`, it is
+    /// [`Rvalue::Interpolate`], which stands in for it.
+    fn interpolate(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
+        let Some(interpolation) = self.owner.inference.interpolation(expr) else {
+            return self.interpolate_stand_in(expr, parts);
+        };
+        let mut values = Vec::new();
+        let mut literal = 0usize;
+        for part in parts {
+            match part {
+                InterpPart::Hole {
+                    value,
+                    alignment,
+                    format,
+                } => {
+                    let what = "a hole with an alignment or a format is lowered";
+                    self.check(alignment.is_none() && format.is_none(), expr, what);
+                    values.push(*value);
+                }
+                InterpPart::Text { value, .. } => {
+                    literal = literal.saturating_add(value.as_ref().map_or(0, String::len));
+                }
+            }
+        }
+        let mut holes = self.operands(&values)?.into_iter();
+        let mut writers = interpolation.holes.iter();
+        let counts = vec![
+            Operand::Const(saturated_int(literal)),
+            Operand::Const(saturated_int(values.len())),
+        ];
+        let begin = self.generated_call(expr, interpolation.begin, None, counts, Dest::Temp);
+        let formatter = self.expect(begin, expr, "`Formatter.Begin` has no result");
+        for part in parts {
+            let (writer, value) = match part {
+                InterpPart::Text { value, .. } => {
+                    let what = "the text of the string has no value";
+                    let text = self.expect(value.clone(), expr, what);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    (
+                        interpolation.text,
+                        Operand::Const(Const::String(text.into())),
+                    )
+                }
+                InterpPart::Hole { .. } => {
+                    let what = "a hole without its value";
+                    let value = self.expect(holes.next(), expr, what);
+                    let what = "a hole that no `Formatter.Write` takes is lowered";
+                    let writer = self.expect(writers.next().copied().flatten(), expr, what);
+                    (writer, value)
+                }
+            };
+            let formatter = Some(formatter.clone());
+            self.generated_call(expr, writer, formatter, vec![value], Dest::Discard);
+        }
+        let finish = self.generated_call(
+            expr,
+            interpolation.finish,
+            Some(formatter),
+            Vec::new(),
+            Dest::Temp,
+        );
+        let text = self.expect(finish, expr, "`Formatter.Finish` has no result");
+        Ok(Rvalue::Use(Operand::Copy(text)))
+    }
+
     /// An interpolated string as [`Rvalue::Interpolate`], which stands in
     /// until the standard library formats values.
-    fn interpolate(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
+    fn interpolate_stand_in(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
         // Each hole's value, then its alignment, from left to right.
         let mut values = Vec::new();
         for part in parts {
@@ -560,6 +631,14 @@ impl Lowerer<'_> {
         }
         Ok(Rvalue::Interpolate(pieces))
     }
+}
+
+/// `count` as an `int` constant, saturated at `int.MaxValue`: the length
+/// of the literal parts of an interpolated string can pass it, and
+/// `Formatter.Begin` takes it only as a hint of the capacity.
+pub(super) fn saturated_int(count: usize) -> Const {
+    let count = i32::try_from(count).unwrap_or(i32::MAX);
+    Const::Int(i128::from(count), Primitive::Int)
 }
 
 /// The internal error for an operator that is not an operation on two

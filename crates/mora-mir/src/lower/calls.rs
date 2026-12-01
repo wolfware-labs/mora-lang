@@ -218,6 +218,40 @@ impl Lowerer<'_> {
         Ok(self.finish_call(expr, target, operands, function.ret.clone(), dest))
     }
 
+    /// A call that the compiler makes for the code `expr` of the function or
+    /// method `item`, as an interpolated string calls `Formatter.Write`:
+    /// its receiver at `receiver`, then `args`, its arguments in the order
+    /// of its parameters, already evaluated, each passed by the mode of its
+    /// parameter. The result goes to `dest`; returns the place it went to.
+    pub(super) fn generated_call(
+        &mut self,
+        expr: ExprId,
+        item: ItemId,
+        receiver: Option<Place>,
+        args: Vec<Operand>,
+        dest: Dest,
+    ) -> Option<Place> {
+        let function = signature(self.owner.db, item).as_function();
+        let function = self.expect(function, expr, "the callee is not a function");
+        let span = self.span(expr);
+        let what = "a generated call does not match its callee";
+        self.check(
+            receiver.is_some() == function.receiver.is_some()
+                && args.len() == function.params.len(),
+            expr,
+            what,
+        );
+        let mut operands = Vec::with_capacity(args.len() + 1);
+        if let (Some(place), Some(mode)) = (receiver, function.receiver) {
+            operands.push(self.pass(Operand::Copy(place), mode, span));
+        }
+        for (operand, param) in args.into_iter().zip(&function.params) {
+            operands.push(self.pass(operand, param.mode, span));
+        }
+        let ret = function.ret.clone();
+        self.finish_call(expr, Callee::Item(item), operands, ret, dest)
+    }
+
     /// A call of the local function `local`: a borrow of `this` when it
     /// takes it, its arguments, then a borrow of each local of the bodies
     /// around it that it takes.

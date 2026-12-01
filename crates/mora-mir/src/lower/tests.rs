@@ -1,6 +1,6 @@
 //! Tests of lowering, each from source text through the front end.
 
-use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
+use mora_hir::test_support::{TestDb, app, codes, file_named, item_named, std_app};
 use mora_hir::{
     BodyOwner, Expr, ItemId, body, body_owners, body_resolution, diagnostics, item_tree, parse,
 };
@@ -1005,6 +1005,239 @@ fn a_call_of_a_no_return_import_ends_its_block() {
         lowered.dump("F")
     );
     assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
+/// `text` as `src/Program.mr` of an app whose standard library is the one
+/// embedded in the toolchain.
+fn lowered_with_embedded_std(text: &str) -> Lowered {
+    let db = TestDb::new();
+    let project = std_app(&db, &[("src/Program.mr", text)]);
+    in_project(db, project)
+}
+
+/// A call of the body `body`, in the order of its blocks: what it calls, as
+/// its name and parameter types (`Write(int)`) for a function, and the
+/// constant each argument passes, when it passes one through a borrow.
+struct CallSite {
+    callee: String,
+    constants: Vec<Option<Const>>,
+    block: usize,
+}
+
+fn call_sites(db: &TestDb, body: &crate::Body) -> Vec<CallSite> {
+    // The constant a borrowed temporary holds: `_t = &in _c` after
+    // `_c = <constant>`.
+    let assigned = |local: crate::LocalId| {
+        body.blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match &statement.kind {
+                StatementKind::Assign(place, rvalue) if place.local == local => Some(rvalue),
+                _ => None,
+            })
+    };
+    let constant = |operand: &Operand| {
+        let Operand::Copy(place) = operand else {
+            return None;
+        };
+        let Some(Rvalue::Borrow(_, borrowed)) = assigned(place.local) else {
+            return None;
+        };
+        match assigned(borrowed.local) {
+            Some(Rvalue::Use(Operand::Const(value))) => Some(value.clone()),
+            _ => None,
+        }
+    };
+    body.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match &block.terminator.kind {
+            TerminatorKind::Call { callee, args, .. } => Some(CallSite {
+                callee: match callee {
+                    Callee::Item(item) => {
+                        let function = mora_hir::signature(db, *item).as_function().unwrap();
+                        let params: Vec<String> = function
+                            .params
+                            .iter()
+                            .map(|param| mora_hir::ty_name(db, &param.ty))
+                            .collect();
+                        let name = &item_tree(db, item.file).item(item.item).name;
+                        format!("{name}({})", params.join(", "))
+                    }
+                    other => format!("{other:?}"),
+                },
+                constants: args.iter().map(constant).collect(),
+                block: index,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_interpolation_writes_each_part_through_the_formatter() {
+    let lowered = lowered_with_embedded_std(
+        "F(n: int, d: double, c: char, s: string): string => $\"ab{n}{d}c{c}{s}\";\n",
+    );
+    let body = &lowered.mir("F").bodies[0];
+    let calls = call_sites(&lowered.db, body);
+    let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
+    assert_eq!(
+        callees,
+        [
+            "Begin(int, int)",
+            "Write(string)",
+            "Write(int)",
+            "Write(double)",
+            "Write(string)",
+            "Write(char)",
+            "Write(string)",
+            "Finish()",
+        ],
+        "{}",
+        lowered.dump("F")
+    );
+    // `Begin` takes the length of the literal parts and the number of
+    // holes; each literal part is a constant `Write` takes after the
+    // formatter.
+    assert_eq!(
+        calls[0].constants,
+        [
+            Some(Const::Int(3, mora_hir::Primitive::Int)),
+            Some(Const::Int(4, mora_hir::Primitive::Int))
+        ]
+    );
+    assert_eq!(calls[1].constants[1], Some(Const::String("ab".into())));
+    assert_eq!(calls[4].constants[1], Some(Const::String("c".into())));
+}
+
+#[test]
+fn holes_are_evaluated_before_begin() {
+    let lowered = lowered_with_embedded_std(
+        "F(): int => 1;\nG(): int => 2;\nH(x: int): string {\n    var y = x;\n    \
+         return $\"a{F() + y}b{G()}{y}\";\n}\n",
+    );
+    let body = &lowered.mir("H").bodies[0];
+    let calls = call_sites(&lowered.db, body);
+    let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
+    assert_eq!(
+        callees,
+        [
+            "F()",
+            "G()",
+            "Begin(int, int)",
+            "Write(string)",
+            "Write(int)",
+            "Write(string)",
+            "Write(int)",
+            "Write(int)",
+            "Finish()",
+        ],
+        "{}",
+        lowered.dump("H")
+    );
+    // From `Begin` to `Finish` the blocks only borrow the formatter and
+    // the values already computed, and pass constants: no part of a hole
+    // is computed there.
+    let begin = calls[2].block;
+    let finish = calls[8].block;
+    for block in &body.blocks[begin + 1..=finish] {
+        for statement in &block.statements {
+            assert!(
+                matches!(
+                    &statement.kind,
+                    StatementKind::Assign(_, Rvalue::Borrow(..) | Rvalue::Use(Operand::Const(_)))
+                        | StatementKind::StorageLive(_)
+                        | StatementKind::StorageDead(_)
+                ),
+                "{statement:?} in\n{}",
+                lowered.dump("H")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_nested_interpolation_is_a_hole() {
+    let lowered = lowered_with_embedded_std("F(n: int): string => $\"<{$\"{n}!\"}>\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let calls = call_sites(&lowered.db, body);
+    let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
+    // The inner string is done before the outer one begins.
+    assert_eq!(
+        callees,
+        [
+            "Begin(int, int)",
+            "Write(int)",
+            "Write(string)",
+            "Finish()",
+            "Begin(int, int)",
+            "Write(string)",
+            "Write(string)",
+            "Write(string)",
+            "Finish()",
+        ],
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
+fn a_diverging_hole_takes_no_buffer() {
+    let lowered = lowered_with_embedded_std("F(): string => $\"a{Todo()}\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let callees: Vec<String> = call_sites(&lowered.db, body)
+        .into_iter()
+        .map(|call| call.callee)
+        .collect();
+    assert_eq!(callees.len(), 1, "{}", lowered.dump("F"));
+    assert!(callees[0].starts_with("Todo("), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_hole_with_a_format_waits_for_strings() {
+    for text in [
+        "let x = 1;\nlet s = $\"{x:F2}\";\n",
+        "let x = 1;\nlet s = $\"{x,5}\";\n",
+    ] {
+        let lowered = lowered_with_embedded_std(text);
+        assert_eq!(
+            lowered.internal_error("top-level"),
+            "internal error lowering top-level: a hole with an alignment or a format is not \
+             lowered until M5.2",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_struct_hole_waits_for_interfaces() {
+    let lowered = lowered_with_embedded_std(
+        "struct P {\n    X: int;\n}\nlet p = new P { X = 1 };\nlet s = $\"{p}\";\n",
+    );
+    assert_eq!(
+        lowered.internal_error("top-level"),
+        "internal error lowering top-level: a hole of a type no `Formatter.Write` takes is not \
+         lowered until M3.10"
+    );
+}
+
+#[test]
+fn literal_bytes_saturate() {
+    use super::expr::saturated_int;
+    assert_eq!(saturated_int(0), Const::Int(0, mora_hir::Primitive::Int));
+    assert_eq!(
+        saturated_int(2_147_483_647),
+        Const::Int(2_147_483_647, mora_hir::Primitive::Int)
+    );
+    assert_eq!(
+        saturated_int(2_147_483_648),
+        Const::Int(2_147_483_647, mora_hir::Primitive::Int)
+    );
+    assert_eq!(
+        saturated_int(usize::MAX),
+        Const::Int(2_147_483_647, mora_hir::Primitive::Int)
+    );
 }
 
 #[test]

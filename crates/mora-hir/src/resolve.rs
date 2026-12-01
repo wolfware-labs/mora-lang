@@ -563,6 +563,33 @@ fn dependency(db: &dyn Db, project: Project, name: &str) -> Option<NamespaceRef>
         })
 }
 
+/// The item at `path` under `Std` as `project` sees it, the segments before
+/// the last naming namespaces: in its dependency `Std`, or in the project
+/// itself when it is the standard library. `None` when there is no such
+/// item, or no standard library. The calls the compiler adds, as those of
+/// an interpolated string, find their callee through it, so it reads
+/// declarations whatever their visibility.
+pub(crate) fn std_item(db: &dyn Db, project: Project, path: &[&str]) -> Option<ItemId> {
+    let mut namespace = if is_std(db, project) {
+        NamespaceRef {
+            project,
+            id: def_map(db, project).root(),
+        }
+    } else {
+        dependency(db, project, STD)?
+    };
+    let (name, namespaces) = path.split_last()?;
+    let map = def_map(db, namespace.project);
+    for segment in namespaces {
+        namespace.id = *map.namespace(namespace.id).children.get(*segment)?;
+    }
+    map.namespace(namespace.id)
+        .items
+        .get(*name)?
+        .first()
+        .copied()
+}
+
 /// What the `using` directives that apply to a file open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Imports {

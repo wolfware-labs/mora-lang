@@ -17,11 +17,14 @@ use crate::diverging::calls_diverging;
 use crate::extensions::{ExtensionMemberId, extension_member, extension_signature};
 use crate::inference::constant::{self, Value};
 use crate::inference::{
-    Callee, Context, NamedProblem, NewTarget, TypeError, converts, is_known, numeric, same, ty_name,
+    Callee, Context, Interpolation, NamedProblem, NewTarget, TypeError, converts, is_known,
+    numeric, same, ty_name,
 };
 use crate::items::{ItemKind, ValueKind};
 use crate::report::Declared;
-use crate::resolve::{ExtensionLookup, Resolved, extension_candidates, is_visible, members_named};
+use crate::resolve::{
+    ExtensionLookup, Resolved, extension_candidates, is_visible, members_named, std_item,
+};
 use crate::signature::instance_methods;
 use crate::ty::{ParamMode, Ty};
 
@@ -939,6 +942,43 @@ impl<'a> Check<'a> {
         Some(candidate.call_type())
     }
 
+    /// Records the calls of the standard library's `Formatter` that the
+    /// interpolated string `expr` makes (§7.13), whose `holes` are each
+    /// value with its type, in source order. Each hole is written by the
+    /// `Write` overload that a call with it as the one argument would call
+    /// (§6.9); a hole no overload takes is left for the milestone that
+    /// lowers it, and reports nothing here. Nothing is recorded when the
+    /// project sees no `Formatter`.
+    pub(super) fn interpolation(&mut self, expr: ExprId, holes: &[(ExprId, Option<Ty>)]) {
+        let Some(formatter) = std_item(self.db, self.scope.project, &["Formatter"]) else {
+            return;
+        };
+        let member = |name| members_named(self.db, formatter, name).map(|(item, _)| item);
+        let (Some(begin), Some(finish)) = (member("Begin").next(), member("Finish").next()) else {
+            return;
+        };
+        let writes: Vec<Candidate<'a>> = member("Write")
+            .filter_map(|item| self.item_candidate(item))
+            .collect();
+        let writer = |value: ExprId, ty: Option<&Ty>| write_overload(&writes, value, ty);
+        let Some(text) = writer(expr, Some(&Ty::String)) else {
+            return;
+        };
+        let holes = holes
+            .iter()
+            .map(|(value, ty)| writer(*value, ty.as_ref()))
+            .collect();
+        self.interpolations.insert(
+            expr,
+            Interpolation {
+                begin,
+                text,
+                holes,
+                finish,
+            },
+        );
+    }
+
     /// Records that the call `expr` calls `callee`, each argument going to
     /// the parameter at its position in `params`.
     fn record_call(&mut self, expr: ExprId, callee: Callee, params: Vec<usize>) {
@@ -1218,6 +1258,37 @@ fn literal_fits(value: Value, ty: &Ty) -> bool {
         // Too large to compute: MR0010 says so once the call is chosen.
         Value::Overflow | Value::Infinity | Value::OverflowReal => true,
     }
+}
+
+/// The overload of `overloads` that a call with the one argument `value`,
+/// of type `ty`, calls (§6.9): the applicable one better than every other.
+/// `None` when none is, and when `ty` is not known yet or is the never
+/// type, which every overload takes alike.
+fn write_overload(overloads: &[Candidate<'_>], value: ExprId, ty: Option<&Ty>) -> Option<ItemId> {
+    let argument = Argument::Typed(ty.cloned());
+    if argument.is_unknown() || ty == Some(&Ty::Never) {
+        return None;
+    }
+    let args = [Arg {
+        name: None,
+        mode: None,
+        expr: value,
+    }];
+    let arguments = std::slice::from_ref(&argument);
+    let applicable: Vec<(&Candidate<'_>, Vec<usize>)> = overloads
+        .iter()
+        .filter_map(|candidate| {
+            let params = bind(candidate, &args).ok()?;
+            takes_arguments(candidate, &args, [Some(&argument)], &params)
+                .then_some((candidate, params))
+        })
+        .collect();
+    let (best, _) = applicable.iter().find(|(a, a_params)| {
+        applicable.iter().all(|(b, b_params)| {
+            std::ptr::eq(*a, *b) || better((a, a_params), (b, b_params), arguments)
+        })
+    })?;
+    best.origin.item()
 }
 
 /// Whether the applicable candidate `a` is better than `b` (§6.9): no

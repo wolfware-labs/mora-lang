@@ -1057,6 +1057,7 @@ dependencies = [
  "la-arena",
  "mora-diag",
  "mora-span",
+ "mora-std",
  "mora-syntax",
  "rustc-hash 2.1.3",
  "salsa",

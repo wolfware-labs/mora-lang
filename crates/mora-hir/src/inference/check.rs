@@ -15,8 +15,8 @@ use rustc_hash::FxHashMap;
 
 use super::constant::Value;
 use super::{
-    Callee, Constant, Context, Conversion, ConversionKind, Inference, NewTarget, NotAField,
-    Propagated, TypeError, constant, converts, is_entry_return, is_known, numeric, same,
+    Callee, Constant, Context, Conversion, ConversionKind, Inference, Interpolation, NewTarget,
+    NotAField, Propagated, TypeError, constant, converts, is_entry_return, is_known, numeric, same,
 };
 use crate::arena::arena_index;
 use crate::bodies::{
@@ -148,6 +148,7 @@ pub(super) fn infer_body(
         locals: Vec::with_capacity(body.locals.len()),
         calls: FxHashMap::default(),
         unchecked_extensions: FxHashMap::default(),
+        interpolations: FxHashMap::default(),
         arguments: FxHashMap::default(),
         local_functions: None,
         constants: FxHashMap::default(),
@@ -267,6 +268,7 @@ pub(super) fn infer_body(
         locals: check.locals,
         calls: check.calls,
         unchecked_extensions: check.unchecked_extensions,
+        interpolations: check.interpolations,
         arguments: check.arguments,
         constants: check.constants,
         literals: check.literals,
@@ -294,6 +296,8 @@ struct Check<'a> {
     calls: FxHashMap<ExprId, Callee>,
     /// The extension members each unchecked call could call, so far.
     unchecked_extensions: FxHashMap<ExprId, Vec<ExtensionMemberId>>,
+    /// The calls of `Formatter` of each interpolated string, so far.
+    interpolations: FxHashMap<ExprId, Interpolation>,
     /// The parameter of each argument of a checked call, so far.
     arguments: FxHashMap<ExprId, Vec<usize>>,
     /// The statement of each local function, found on the first call of
@@ -881,17 +885,19 @@ impl Check<'_> {
             Expr::Missing | Expr::Discard => Some(Ty::Error),
             Expr::Literal(literal) => self.literal(expr, literal, false, expect),
             Expr::Interpolated(parts) => {
+                let mut holes = Vec::new();
                 for part in parts {
                     if let InterpPart::Hole {
                         value, alignment, ..
                     } = part
                     {
-                        self.infer(*value);
+                        holes.push((*value, self.infer(*value)));
                         if let Some(alignment) = alignment {
                             self.check(*alignment, &INT);
                         }
                     }
                 }
+                self.interpolation(expr, &holes);
                 Some(Ty::String)
             }
             Expr::Local(local) => self.locals[arena_index(*local)].clone(),
