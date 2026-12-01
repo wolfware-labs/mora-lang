@@ -662,8 +662,12 @@ fn expression_later(
         _ if uses.library_value(hir, inference, resolution, id) => {
             ("a value of the standard library", STD_BOOTSTRAP)
         }
-        // A member a struct does not declare is an extension member.
-        Expr::Member { .. } if undeclared_member(db, hir, inference, id) => {
+        // A member a struct does not declare is an extension member, and so
+        // is one that inference found in an extension block, whatever its
+        // receiver.
+        Expr::Member { .. }
+            if uses.extensions.contains(&id) || undeclared_member(db, hir, inference, id) =>
+        {
             ("an extension member", SMALLER_EXPRESSIONS)
         }
         // The members of a built-in type, and of its values, are
@@ -1010,6 +1014,9 @@ struct Uses {
     callees: HashMap<ExprId, Option<bool>>,
     /// The receivers of members.
     receivers: HashSet<ExprId>,
+    /// The member accesses that name an extension member: a getter they
+    /// read, or a method their call calls.
+    extensions: HashSet<ExprId>,
     /// The operands of `nameof` and the receivers they are members of,
     /// which are named, never evaluated.
     named: HashSet<ExprId>,
@@ -1032,7 +1039,14 @@ impl Uses {
         let mut callees = HashMap::new();
         let mut receivers = HashSet::new();
         let mut named = HashSet::new();
+        let mut extensions = HashSet::new();
         for (id, expr) in hir.exprs.iter() {
+            if let Some(Callee::Extension(_)) = inference.callee(id) {
+                extensions.insert(match expr {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => id,
+                });
+            }
             match expr {
                 Expr::Call { callee, args } => {
                     // An argument without a type, as one that holds a `new`
@@ -1091,6 +1105,7 @@ impl Uses {
         Self {
             callees,
             receivers,
+            extensions,
             named,
             statements,
         }

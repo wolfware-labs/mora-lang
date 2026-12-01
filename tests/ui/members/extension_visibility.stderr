@@ -1,0 +1,53 @@
+error[MR0129]: `Secret` is private to the extension block that declares it
+ --> src/Program.mr:9:30
+  |
+4 |     private Secret(): int => v;
+  |             ------ declared here
+...
+9 |     public Other(): int => w.Secret(); //~ ERROR MR0129
+  |                              ^^^^^^ not visible here
+  |
+  = note: a `private` member is visible only inside its extension block
+help: mark `Secret` `internal`
+  |
+4 -     private Secret(): int => v;
+4 +     internal Secret(): int => v;
+  |
+
+error[MR0129]: `Twice` is visible only in `UsersApi.Text`, not in `UsersApi`
+  --> src/Program.mr:12:11
+   |
+12 | let t = 1.Twice(); //~ ERROR MR0129
+   |           ^^^^^ not visible here
+   |
+  ::: src/Text/Numbers.mr:2:12
+   |
+ 2 |     public Twice(): int => v * 2;
+   |            ----- declared here
+   |
+   = note: a declaration without a visibility modifier is visible only in its folder; mark it `internal` to use it from `UsersApi`
+help: mark `Twice` `internal`
+  --> src/Text/Numbers.mr:1:1
+   |
+ 1 | internal extension (v: int) {
+   | ++++++++
+
+error[MR0129]: `Half` is visible only in `UsersApi.Text`, not in `UsersApi`
+  --> src/Program.mr:13:11
+   |
+13 | let h = 2.Half; //~ ERROR MR0129
+   |           ^^^^ not visible here
+   |
+  ::: src/Text/Numbers.mr:3:5
+   |
+ 3 |     Half: int => v / 2;
+   |     ---- declared here
+   |
+   = note: a declaration without a visibility modifier is visible only in its folder; mark it `internal` to use it from `UsersApi`
+help: mark `Half` `internal`
+  --> src/Text/Numbers.mr:1:1
+   |
+ 1 ~ internal extension (v: int) {
+ 2 |     public Twice(): int => v * 2;
+ 3 ~     internal Half: int => v / 2;
+   |

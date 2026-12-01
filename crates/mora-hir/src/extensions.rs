@@ -58,14 +58,13 @@ pub(crate) fn extension_receiver(db: &dyn Db, member: ExtensionMemberId) -> Opti
     Some(body_resolution(db, member.project, member.file, owner).written(ty))
 }
 
-/// Who can see `member` (§4.5): its own visibility narrowed by its
+/// Who can see `member` (§4.5, §6.9): its own visibility narrowed by its
 /// block's. A `private` block is its file's, as a `private` item at
-/// namespace level is, and so is a `private` member: no code outside the
-/// block's file reaches it.
+/// namespace level is; a `private` member is visible only inside its
+/// block.
 pub(crate) fn extension_visibility(db: &dyn Db, member: ExtensionMemberId) -> Visibility {
-    let own = extension_member(db, member).visibility;
-    let visibility = own.min(extension_block(db, member).visibility);
-    visibility.max(Visibility::File)
+    let block = extension_block(db, member).visibility.max(Visibility::File);
+    extension_member(db, member).visibility.min(block)
 }
 
 /// The signature of `member` (§6.9): the receiver's mode from the block,
@@ -96,20 +95,18 @@ fn member_signature(
     // The member declares the receiver first when its block does: both
     // read the one parameter of the block.
     let receivers = header.params.len().min(1);
-    let count = body.params.len().saturating_sub(receivers);
     let params = body
         .params
         .iter()
         .zip(&body.modes)
+        .zip(&body.is_params)
         .skip(receivers)
-        .enumerate()
-        .map(|(index, (&local, &mode))| {
+        .map(|((&local, &mode), &is_params)| {
             let data = &body.locals[local];
             Param {
                 name: data.name.clone(),
                 mode,
-                // A `params` parameter is the last one (§6.9).
-                is_params: body.has_params && index + 1 == count,
+                is_params,
                 has_default: body.defaults.iter().any(|&(param, _)| param == local),
                 ty: data.ty.map_or(Ty::Error, |ty| resolution.written(ty)),
             }
@@ -375,8 +372,10 @@ mod tests {
                  let n = \"a\".Length;\nlet u = \"a\".Upper();\nlet h = \"a\".Hidden();\n",
             )],
         );
-        assert_eq!(found.codes, Vec::<String>::new());
-        assert_eq!(found.locals, ["n: int", "u: int", "h: ?"]);
+        // Std's `internal` member is hidden at every level (`MR0129`); the
+        // call keeps its type.
+        assert_eq!(found.codes, ["MR0129"]);
+        assert_eq!(found.locals, ["n: int", "u: int", "h: int"]);
         assert_eq!(
             found.callees,
             [
@@ -458,5 +457,115 @@ mod tests {
         assert_eq!(index.len(), 2);
         let text = map.namespace(map.root()).children["Text"];
         assert_eq!(extension_members(&db, project, text)["Twice"].len(), 1);
+    }
+
+    /// What an app of `files` reports.
+    fn reported(files: &[(&str, &str)]) -> Vec<mora_diag::Diagnostic> {
+        let db = TestDb::new();
+        let project = app(&db, files);
+        diagnostics(&db, project).clone()
+    }
+
+    #[test]
+    fn a_private_member_is_visible_only_inside_its_block() {
+        let text = "public extension (v: int) {\n    private Secret(): int => v;\n    \
+                    public Uses(): int => v.Secret();\n}\n\
+                    extension (w: int) {\n    public Other(): int => w.Secret();\n}\n\
+                    F(): int => 1.Secret();\n";
+        let found = reported(&[("src/Program.mr", text)]);
+        assert_eq!(codes(&found), ["MR0129", "MR0129"], "{found:#?}");
+        assert_eq!(
+            found[0].message,
+            "`Secret` is private to the extension block that declares it"
+        );
+        assert_eq!(
+            found[0].note.as_deref(),
+            Some("a `private` member is visible only inside its extension block")
+        );
+    }
+
+    #[test]
+    fn a_member_hidden_at_every_level_is_not_visible() {
+        let text = "extension (v: int) {\n    public Twice(): int => v * 2;\n    \
+                    Half: int => v / 2;\n}\n";
+        let found = reported(&[
+            (
+                "src/Program.mr",
+                "using UsersApi.Text;\nlet t = 1.Twice();\nlet h = 2.Half;\n",
+            ),
+            ("src/Text/T.mr", text),
+        ]);
+        assert_eq!(codes(&found), ["MR0129", "MR0129"]);
+        assert_eq!(
+            found[0].message,
+            "`Twice` is visible only in `UsersApi.Text`, not in `UsersApi`"
+        );
+        assert_eq!(found[0].secondary.len(), 1);
+        // The fix widens the block, and the member when it is narrower too.
+        let fix = |index: usize| {
+            let fix = &found[index].fixes[0];
+            (fix.message.clone(), fix.edits.len())
+        };
+        assert_eq!(fix(0), ("mark `Twice` `internal`".to_owned(), 1));
+        assert_eq!(fix(1), ("mark `Half` `internal`".to_owned(), 2));
+        // A visible member of another level is not reported.
+        let other = reported(&[
+            (
+                "src/Program.mr",
+                "using UsersApi.Text;\npublic extension (v: int) {\n    \
+                 public Twice(): int => v;\n}\nlet t = 1.Twice();\n",
+            ),
+            ("src/Text/T.mr", text),
+        ]);
+        assert_eq!(codes(&other), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_overloads_of_a_block_are_labelled_where_they_are_declared() {
+        let text = "extension (v: int) {\n    public F(): int => v;\n    \
+                    public F(s: string): string => s;\n}\nlet t = 1.F(true);\n";
+        let found = reported(&[("src/Program.mr", text)]);
+        assert_eq!(codes(&found), ["MR0205"]);
+        let labels: Vec<_> = found[0]
+            .secondary
+            .iter()
+            .map(|label| label.message.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(labels, ["`F(): int`", "`F(s: string): string`"]);
+    }
+
+    #[test]
+    fn a_block_of_a_tuple_is_looked_up_and_one_of_an_unknown_type_waits() {
+        let found = program(
+            "extension (p: (int, int)) {\n    public Sum(): int => 0;\n}\n\
+             let s = (1, 2).Sum();\n",
+        );
+        assert_eq!(found.codes, Vec::<String>::new());
+        assert_eq!(found.locals, ["s: int"]);
+        assert_eq!(found.callees, ["Sum() -> App.extension((int, int)).Sum"]);
+    }
+
+    #[test]
+    fn each_parameter_says_whether_it_is_params() {
+        let db = TestDb::new();
+        let text = "extension (v: int) {\n    public F(params xs: int[], n: int): int => n;\n    \
+                    public G(n: int, params xs: int[]): int => n;\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let flags = |member| {
+            let id = ExtensionMemberId {
+                project,
+                file,
+                block: 0,
+                member,
+            };
+            extension_signature(&db, id)
+                .params
+                .iter()
+                .map(|param| param.is_params)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flags(1), [true, false]);
+        assert_eq!(flags(2), [false, true]);
     }
 }

@@ -20,7 +20,8 @@ use crate::inference::{
     Callee, Context, NamedProblem, NewTarget, TypeError, converts, is_known, numeric, same, ty_name,
 };
 use crate::items::{ItemKind, ValueKind};
-use crate::resolve::{Resolved, extension_candidates, is_visible, members_named};
+use crate::report::Declared;
+use crate::resolve::{ExtensionLookup, Resolved, extension_candidates, is_visible, members_named};
 use crate::signature::instance_methods;
 use crate::ty::{ParamMode, Ty};
 
@@ -88,7 +89,7 @@ enum Callees<'a> {
     /// the first, which the error names, and all of them, whose common
     /// return type the call keeps (D-158).
     Hidden {
-        first: ItemId,
+        first: Declared,
         methods: Vec<Candidate<'a>>,
     },
     /// Functions, one of which the call calls.
@@ -174,7 +175,7 @@ impl<'a> Check<'a> {
             Callees::Hidden { first, methods } => {
                 self.errors.push(TypeError::NotVisible {
                     expr: callee,
-                    item: first,
+                    declared: first,
                     from: self.scope,
                 });
                 self.unchecked_call(args);
@@ -571,7 +572,7 @@ impl<'a> Check<'a> {
         let methods = candidates(visible);
         if methods.is_empty() {
             return Callees::Hidden {
-                first,
+                first: Declared::Item(first),
                 methods: candidates(hidden),
             };
         }
@@ -583,12 +584,29 @@ impl<'a> Check<'a> {
     /// (`MR0208`). Two blocks of one level are ambiguous, which the member
     /// access the callee is reports (`MR0128`).
     fn extension_methods(&self, receiver: &Ty, name: &str) -> Callees<'a> {
-        let Some(found) = self.extensions(receiver, name).ok().flatten() else {
-            return Callees::Unknown;
+        let is_method = |&member: &ExtensionMemberId| extension_member(self.db, member).is_method;
+        let found = match self.extensions(receiver, name) {
+            ExtensionLookup::Found(found) => found,
+            // A hidden method is reported at the call, which keeps the type
+            // its methods return (D-158); a hidden getter at its read.
+            ExtensionLookup::Hidden(hidden) => {
+                let methods: Vec<_> = hidden.into_iter().filter(is_method).collect();
+                let Some(&first) = methods.first() else {
+                    return Callees::Unknown;
+                };
+                return Callees::Hidden {
+                    first: Declared::Extension(first),
+                    methods: methods
+                        .into_iter()
+                        .map(|member| self.extension_candidate(member))
+                        .collect(),
+                };
+            }
+            ExtensionLookup::Ambiguous(_) | ExtensionLookup::Missing => {
+                return Callees::Unknown;
+            }
         };
-        let (methods, getters): (Vec<_>, Vec<_>) = found
-            .into_iter()
-            .partition(|&member| extension_member(self.db, member).is_method);
+        let (methods, getters): (Vec<_>, Vec<_>) = found.into_iter().partition(is_method);
         if methods.is_empty() {
             let getter = getters.first();
             return self.not_callable(getter.map(|&getter| self.extension_type(getter)));
@@ -602,21 +620,14 @@ impl<'a> Check<'a> {
     }
 
     /// The extension members named `name` of a value of type `receiver`, at
-    /// the first level of the lookup that has one (§6.9): `Ok(None)` when
-    /// none does, or when values of the type have no extensions yet, and
-    /// `Err` with the members of more than one block. Only a struct, a
-    /// primitive type and `string` are looked up; a receiver is never
-    /// converted.
-    pub(super) fn extensions(
-        &self,
-        receiver: &Ty,
-        name: &str,
-    ) -> Result<Option<Vec<ExtensionMemberId>>, Vec<ExtensionMemberId>> {
-        if !matches!(receiver, Ty::Struct(_) | Ty::Primitive(_) | Ty::String) {
-            return Ok(None);
+    /// the first level of the lookup that has one (§6.9). A receiver is
+    /// never converted. One of a type not known yet is not looked up: the
+    /// milestone that brings its type checks the body (D-137).
+    pub(super) fn extensions(&self, receiver: &Ty, name: &str) -> ExtensionLookup {
+        if !is_known(receiver) || *receiver == Ty::Never {
+            return ExtensionLookup::Missing;
         }
-        let found = extension_candidates(self.db, self.scope, name, receiver)?;
-        Ok((!found.is_empty()).then_some(found))
+        extension_candidates(self.db, self.scope, name, receiver)
     }
 
     /// The type a read of the extension getter `getter` gives.
@@ -829,7 +840,12 @@ impl<'a> Check<'a> {
             indexes
                 .filter_map(|index| {
                     let candidate = &candidates[index];
-                    Some((candidate.origin.item()?, check.signature_text(candidate)))
+                    let declared = match candidate.origin {
+                        Callee::Item(item) => Declared::Item(item),
+                        Callee::Extension(member) => Declared::Extension(member),
+                        Callee::Local(_) => return None,
+                    };
+                    Some((declared, check.signature_text(candidate)))
                 })
                 .collect::<Vec<_>>()
         };

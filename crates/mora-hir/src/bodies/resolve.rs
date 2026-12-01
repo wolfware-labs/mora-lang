@@ -167,6 +167,13 @@ pub(crate) fn body_scope(project: Project, file: SourceFile, owner: BodyOwner) -
                 Some(item)
             }
         },
+        block: match owner {
+            BodyOwner::Extension(block, _) => Some(block),
+            BodyOwner::TopLevel
+            | BodyOwner::Item(_)
+            | BodyOwner::Value(..)
+            | BodyOwner::Member(..) => None,
+        },
     }
 }
 

@@ -1,0 +1,8 @@
+// The overloads of an extension block are the candidates of a call of
+// them, each labelled where it is declared (§6.9).
+extension (v: int) {
+    public F(): int => v;
+    public F(s: string): string => s;
+}
+
+let t = 1.F(true); //~ ERROR MR0205

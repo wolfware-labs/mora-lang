@@ -284,9 +284,8 @@ pub struct ItemSourceMap {
     usings: Vec<UsingSource>,
     /// The first top-level statement.
     first_statement: Option<TextRange>,
-    /// The name of each member of each extension block, indexed like
-    /// [`ItemTree::extensions`].
-    extensions: Vec<Vec<TextRange>>,
+    /// One entry per extension block, indexed like [`ItemTree::extensions`].
+    extensions: Vec<ExtensionSource>,
 }
 
 impl ItemSourceMap {
@@ -305,10 +304,19 @@ impl ItemSourceMap {
     /// The name of member `member` (counting from 1) of extension block
     /// `block`, or the member itself when it has no name.
     pub fn extension_member(&self, block: u32, member: u32) -> Option<TextRange> {
-        let members = self.extensions.get(usize::try_from(block).ok()?)?;
-        members
-            .get(usize::try_from(member).ok()?.checked_sub(1)?)
-            .copied()
+        Some(self.extension_member_source(block, member)?.name)
+    }
+
+    /// Where extension block `block` is.
+    pub fn extension(&self, block: u32) -> Option<&ExtensionSource> {
+        self.extensions.get(usize::try_from(block).ok()?)
+    }
+
+    /// Where member `member` (counting from 1) of extension block `block`
+    /// is.
+    pub fn extension_member_source(&self, block: u32, member: u32) -> Option<&ValueSource> {
+        let members = &self.extension(block)?.members;
+        members.get(usize::try_from(member).ok()?.checked_sub(1)?)
     }
 }
 
@@ -324,6 +332,18 @@ pub struct ItemSource {
     pub visibility: Option<TextRange>,
     /// Each of [`Item::values`], in the same order.
     pub values: Vec<ValueSource>,
+}
+
+/// Where an extension block is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionSource {
+    /// Where a modifier goes, as for [`ItemSource::modifiers_start`].
+    pub modifiers_start: TextSize,
+    /// The visibility modifier, when there is one.
+    pub visibility: Option<TextRange>,
+    /// Each of [`ExtensionDecl::members`], in the same order: its name, or
+    /// the member itself when it has none.
+    pub members: Vec<ValueSource>,
 }
 
 /// Where a value member is.
@@ -354,9 +374,9 @@ fn lower(file: &ast::SourceFile) -> Lowered {
     for top in file.top_level_items() {
         match top {
             ast::TopLevelItem::Item(ast::Item::ExtensionDecl(extension)) => {
-                let (decl, names) = extension_decl(&extension);
+                let (decl, source) = extension_decl(&extension);
                 lower.tree.extensions.push(decl);
-                lower.map.extensions.push(names);
+                lower.map.extensions.push(source);
             }
             ast::TopLevelItem::Item(item) => {
                 if let Some(idx) = lower.item(item.syntax(), None) {
@@ -378,8 +398,8 @@ fn lower(file: &ast::SourceFile) -> Lowered {
 /// An extension block's visibility and members, numbered as its bodies
 /// are: every method and getter counts, whatever else is wrong with it.
 /// Each member comes with where its name is.
-fn extension_decl(extension: &ast::ExtensionDecl) -> (ExtensionDecl, Vec<TextRange>) {
-    let (members, names) = extension
+fn extension_decl(extension: &ast::ExtensionDecl) -> (ExtensionDecl, ExtensionSource) {
+    let (members, sources) = extension
         .member_list()
         .into_iter()
         .flat_map(|list| list.members())
@@ -392,24 +412,35 @@ fn extension_decl(extension: &ast::ExtensionDecl) -> (ExtensionDecl, Vec<TextRan
                 ast::Member::GetterDecl(it) => (it.name(), it.modifiers(), false, false),
                 _ => return None,
             };
-            let range = name
-                .and_then(|name| name.ident_token())
-                .map_or(member.syntax().text_range(), |token| token.text_range());
+            let written = Written::of(modifiers);
+            let source = ValueSource {
+                name: name
+                    .and_then(|name| name.ident_token())
+                    .map_or(member.syntax().text_range(), |token| token.text_range()),
+                modifiers_start: modifiers_start(member.syntax()),
+                visibility: written.visibility.map(|(_, token)| token.text_range()),
+            };
             let member = ExtensionMember {
                 name: name_of(name).unwrap_or_default(),
                 is_method,
                 is_generic,
-                visibility: Written::of(modifiers).visibility_or_folder(),
+                visibility: written.visibility_or_folder(),
             };
-            Some((member, range))
+            Some((member, source))
         })
         .unzip();
+    let written = Written::of(extension.modifiers());
     let decl = ExtensionDecl {
-        visibility: Written::of(extension.modifiers()).visibility_or_folder(),
+        visibility: written.visibility_or_folder(),
         is_generic: extension.type_param_list().is_some(),
         members,
     };
-    (decl, names)
+    let source = ExtensionSource {
+        modifiers_start: modifiers_start(extension.syntax()),
+        visibility: written.visibility.map(|(_, token)| token.text_range()),
+        members: sources,
+    };
+    (decl, source)
 }
 
 /// The parts of a declaration the item tree keeps.

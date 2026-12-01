@@ -159,6 +159,7 @@ impl Lower {
         {
             self.body.params.push(local);
             self.body.modes.push(param_mode(receiver));
+            self.body.is_params.push(false);
         }
         for (param, default) in params.iter().zip(defaults) {
             let ty = if check_types {
@@ -171,7 +172,7 @@ impl Lower {
             if let Some(local) = self.declare(param.name(), LocalKind::Param, ty) {
                 self.body.params.push(local);
                 self.body.modes.push(param_mode(param));
-                self.body.has_params |= is_params(param);
+                self.body.is_params.push(is_params(param));
                 if let Some(default) = default {
                     self.body.defaults.push((local, default));
                     if let Some(written) = ref_default_of(param) {

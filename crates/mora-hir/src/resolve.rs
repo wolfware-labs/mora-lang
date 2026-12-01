@@ -22,6 +22,10 @@ pub struct Scope {
     /// Only types have members, so inside a function is the same as inside
     /// the type around it.
     pub within: Option<ItemIdx>,
+    /// The extension block of the file the use is inside, by its position
+    /// among the file's blocks: a `private` member of the block is visible
+    /// there (§6.9).
+    pub block: Option<u32>,
 }
 
 impl Scope {
@@ -31,6 +35,7 @@ impl Scope {
             project,
             file,
             within: None,
+            block: None,
         }
     }
 
@@ -695,18 +700,44 @@ fn reaches(
     }
 }
 
+/// What a lookup of an extension member finds ([`extension_candidates`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExtensionLookup {
+    /// The visible members of one block: one member, or overloads.
+    Found(Vec<ExtensionMemberId>),
+    /// Visible members of more than one block of one level (`MR0128`).
+    Ambiguous(Vec<ExtensionMemberId>),
+    /// No level has a visible member, and these, of the first level that
+    /// has one, cannot be seen (`MR0129`).
+    Hidden(Vec<ExtensionMemberId>),
+    /// No level has a member of the name for the receiver.
+    Missing,
+}
+
+/// Whether code in `from` can see the extension member `member` (§4.5,
+/// §6.9): a `private` one only inside its own block.
+pub(crate) fn extension_visible(db: &dyn Db, member: ExtensionMemberId, from: Scope) -> bool {
+    match extension_visibility(db, member) {
+        Visibility::Private => {
+            member.project == from.project
+                && member.file == from.file
+                && from.block == Some(member.block)
+        }
+        visibility => reaches(db, visibility, (member.project, member.file), from, || None),
+    }
+}
+
 /// The extension members named `name` whose block's receiver type is
 /// `receiver`, visible from `scope`, at the first level of the lookup that
 /// has one (§6.9): each enclosing namespace from the innermost out, then
-/// the namespaces the `using` directives open, then `Std`. `Err` with all
-/// of them when they come from more than one block, which is ambiguous;
-/// the members of one block are overloads.
+/// the namespaces the `using` directives open, then `Std`. Members of more
+/// than one block are ambiguous; the members of one block are overloads.
 pub(crate) fn extension_candidates(
     db: &dyn Db,
     scope: Scope,
     name: &str,
     receiver: &Ty,
-) -> Result<Vec<ExtensionMemberId>, Vec<ExtensionMemberId>> {
+) -> ExtensionLookup {
     let map = def_map(db, scope.project);
     let enclosing = map
         .enclosing_namespaces(map.file_namespace(scope.file))
@@ -718,26 +749,21 @@ pub(crate) fn extension_candidates(
         });
     let opened = imports(db, scope.project, scope.file).namespaces.clone();
     let std = dependency(db, scope.project, STD).map(|std| vec![std]);
+    let mut hidden = None;
     for level in enclosing.chain([opened]).chain(std) {
-        let found: Vec<ExtensionMemberId> = level
+        let (found, unseen): (Vec<ExtensionMemberId>, Vec<_>) = level
             .iter()
             .filter_map(|namespace| {
                 extension_members(db, namespace.project, namespace.id).get(name)
             })
             .flatten()
             .copied()
-            .filter(|&member| {
-                extension_receiver(db, member).as_ref() == Some(receiver)
-                    && reaches(
-                        db,
-                        extension_visibility(db, member),
-                        (member.project, member.file),
-                        scope,
-                        || None,
-                    )
-            })
-            .collect();
+            .filter(|&member| extension_receiver(db, member).as_ref() == Some(receiver))
+            .partition(|&member| extension_visible(db, member, scope));
         let Some(first) = found.first() else {
+            if hidden.is_none() && !unseen.is_empty() {
+                hidden = Some(unseen);
+            }
             continue;
         };
         let block = (first.file, first.block);
@@ -745,12 +771,12 @@ pub(crate) fn extension_candidates(
             .iter()
             .all(|member| (member.file, member.block) == block)
         {
-            Ok(found)
+            ExtensionLookup::Found(found)
         } else {
-            Err(found)
+            ExtensionLookup::Ambiguous(found)
         };
     }
-    Ok(Vec::new())
+    hidden.map_or(ExtensionLookup::Missing, ExtensionLookup::Hidden)
 }
 
 /// `start` and the types around it, from the innermost out.
@@ -1379,6 +1405,7 @@ mod tests {
             project,
             file,
             within: Some(item(name).item),
+            block: None,
         };
         let c = item("C");
         assert!(is_visible(&db, c, inside("A")));
@@ -1391,6 +1418,7 @@ mod tests {
             project: other,
             file,
             within: Some(item("A").item),
+            block: None,
         };
         assert!(!is_visible(&db, c, elsewhere));
     }

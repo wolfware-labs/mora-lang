@@ -210,6 +210,7 @@ fn item_signature(
         // A function or a value has no members, so looking up from inside it
         // is looking up from the type around it.
         within: Some(item),
+        block: None,
     };
     let type_params = type_params(tree, refs, Some(item));
     let mut lower = ResolveTypes {

@@ -25,9 +25,10 @@ use crate::bodies::{
     body_resolution, body_scope,
 };
 use crate::defs::ItemId;
-use crate::extensions::extension_member;
+use crate::extensions::{ExtensionMemberId, extension_member, extension_receiver};
 use crate::items::{Item, ItemKind, ItemTree, ValueKind, ValueMember, item_tree};
-use crate::resolve::{Resolved, Scope, is_visible, member_reaches, value_visible};
+use crate::report::Declared;
+use crate::resolve::{ExtensionLookup, Resolved, Scope, is_visible, member_reaches, value_visible};
 use crate::signature::{
     Creation, creation_of, instance_field_named, instance_fields, instance_fields_in, signature,
     struct_field, this_type,
@@ -170,6 +171,24 @@ pub(super) fn infer_body(
         .iter()
         .map(|(_, local)| local.ty.map(|ty| check.resolution.written(ty)))
         .collect();
+    // An extension member's receiver has the type its block declares.
+    if let BodyOwner::Extension(block, member @ 1..) = owner {
+        let id = ExtensionMemberId {
+            project,
+            file,
+            block,
+            member,
+        };
+        let declared = !crate::bodies::body(db, file, id.block_owner())
+            .params
+            .is_empty();
+        if declared
+            && let Some(&receiver) = body.params.first()
+            && let Some(ty) = extension_receiver(db, id)
+        {
+            check.locals[arena_index(receiver)] = Some(ty);
+        }
+    }
     // What the body's root is checked against: an initializer's type, or a
     // function's return type.
     let mut expected = None;
@@ -1066,9 +1085,14 @@ impl Check<'_> {
     /// extension method is a function used as a value, which closures
     /// bring.
     fn extension_getter(&mut self, expr: ExprId, receiver: &Ty, name: &str) -> Option<Ty> {
-        let found = match self.extensions(receiver, name) {
-            Ok(found) => found?,
-            Err(candidates) => {
+        let getter = |found: Vec<ExtensionMemberId>| {
+            found
+                .into_iter()
+                .find(|&member| !extension_member(self.db, member).is_method)
+        };
+        let getter = match self.extensions(receiver, name) {
+            ExtensionLookup::Found(found) => getter(found)?,
+            ExtensionLookup::Ambiguous(candidates) => {
                 self.errors.push(TypeError::AmbiguousExtension {
                     expr,
                     name: name.to_owned(),
@@ -1076,10 +1100,19 @@ impl Check<'_> {
                 });
                 return None;
             }
+            // A hidden getter keeps its type, as a call of hidden methods
+            // keeps theirs (D-158); a hidden method is reported at its call.
+            ExtensionLookup::Hidden(hidden) => {
+                let getter = getter(hidden)?;
+                self.errors.push(TypeError::NotVisible {
+                    expr,
+                    declared: Declared::Extension(getter),
+                    from: self.scope,
+                });
+                return Some(self.extension_type(getter));
+            }
+            ExtensionLookup::Missing => return None,
         };
-        let getter = found
-            .into_iter()
-            .find(|&member| !extension_member(self.db, member).is_method)?;
         self.calls.insert(expr, Callee::Extension(getter));
         self.arguments.insert(expr, Vec::new());
         Some(self.extension_type(getter))

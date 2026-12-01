@@ -279,9 +279,11 @@ pub(crate) fn type_error(source: &Source<'_>, error: &TypeError) -> Diagnostic {
         TypeError::TypeAsValue { expr, named } => type_as_value(source, *expr, named),
         TypeError::TypeKeywordAsValue { expr } => type_keyword_as_value(source, *expr),
         TypeError::NotAPlace { expr, problem } => not_a_place(source, *expr, *problem),
-        TypeError::NotVisible { expr, item, from } => {
-            call::not_visible(source, *expr, *item, *from)
-        }
+        TypeError::NotVisible {
+            expr,
+            declared,
+            from,
+        } => call::not_visible(source, *expr, *declared, *from),
     }
 }
 

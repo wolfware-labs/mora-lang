@@ -127,6 +127,7 @@ fn callable(kind: BodyKind, name: String, it: Callable) -> Lowered {
         let local = lower.declare_named("value".to_owned(), at, LocalKind::Param, None);
         lower.body.params.push(local);
         lower.body.modes.push(ParamMode::In);
+        lower.body.is_params.push(false);
     }
     if it.check_types
         && let Some(ret) = it.ret

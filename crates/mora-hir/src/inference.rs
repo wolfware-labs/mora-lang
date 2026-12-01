@@ -39,6 +39,7 @@ use crate::bodies::{ArgMode, BinaryOp, BodyOwner, ExprId, LocalId, StmtId, TypeI
 use crate::defs::ItemId;
 use crate::extensions::ExtensionMemberId;
 use crate::items::Visibility;
+use crate::report::Declared;
 use crate::resolve::{Resolved, Scope, item_data};
 use crate::ty::{ParamMode, Primitive, TupleElem, Ty};
 
@@ -419,7 +420,7 @@ pub(crate) enum TypeError {
     NoOverload {
         expr: ExprId,
         name: String,
-        candidates: Vec<(ItemId, String)>,
+        candidates: Vec<(Declared, String)>,
     },
     /// Of the overloads named `name` applicable to the call `expr`, none is
     /// better than the others; each tied one, which no other applicable
@@ -428,7 +429,7 @@ pub(crate) enum TypeError {
     Ambiguous {
         expr: ExprId,
         name: String,
-        candidates: Vec<(ItemId, String)>,
+        candidates: Vec<(Declared, String)>,
     },
     /// The named argument `arg`, or the positional one after a named one,
     /// is wrong (`MR0207`).
@@ -542,11 +543,12 @@ pub(crate) enum TypeError {
     /// `expr`, the left side of an assignment or the operand of a step, is
     /// not a place (`MR0186`).
     NotAPlace { expr: ExprId, problem: NotAPlace },
-    /// The callee `expr` names methods of a value, none of which is visible
-    /// from `from`; `item` is the first (`MR0129`).
+    /// The callee `expr` names methods of a value, or the member access
+    /// `expr` an extension member, none of which is visible from `from`;
+    /// `declared` is the first (`MR0129`).
     NotVisible {
         expr: ExprId,
-        item: ItemId,
+        declared: Declared,
         from: Scope,
     },
 }

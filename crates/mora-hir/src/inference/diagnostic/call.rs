@@ -5,9 +5,9 @@ use mora_span::Span;
 
 use super::Source;
 use crate::bodies::{ArgMode, ExprId};
-use crate::defs::ItemId;
+use crate::extensions::extension_member;
 use crate::inference::NamedProblem;
-use crate::report::{Declared, item_name_span, remove_keyword};
+use crate::report::{Declared, remove_keyword};
 use crate::resolve::{Scope, item_data};
 use crate::ty::{ParamMode, Ty};
 
@@ -112,10 +112,10 @@ pub(super) fn mode(
 fn with_candidates(
     source: &Source<'_>,
     mut diagnostic: Diagnostic,
-    candidates: &[(ItemId, String)],
+    candidates: &[(Declared, String)],
 ) -> Diagnostic {
-    for (item, signature) in candidates {
-        let span = item_name_span(source.db, *item);
+    for (declared, signature) in candidates {
+        let span = declared.name_span(source.db);
         diagnostic = diagnostic.with_secondary(Label::new(span, format!("`{signature}`")));
     }
     diagnostic
@@ -126,7 +126,7 @@ pub(super) fn no_overload(
     source: &Source<'_>,
     expr: ExprId,
     name: &str,
-    candidates: &[(ItemId, String)],
+    candidates: &[(Declared, String)],
 ) -> Diagnostic {
     let diagnostic = Diagnostic::error(
         codes::MR0205,
@@ -148,7 +148,7 @@ pub(super) fn ambiguous(
     source: &Source<'_>,
     expr: ExprId,
     name: &str,
-    candidates: &[(ItemId, String)],
+    candidates: &[(Declared, String)],
 ) -> Diagnostic {
     let diagnostic = Diagnostic::error(
         codes::MR0206,
@@ -194,10 +194,14 @@ pub(super) fn named(source: &Source<'_>, arg: ExprId, problem: &NamedProblem) ->
 pub(super) fn not_visible(
     source: &Source<'_>,
     expr: ExprId,
-    item: ItemId,
+    declared: Declared,
     from: Scope,
 ) -> Diagnostic {
-    let name = &item_data(source.db, item).name;
+    let name = match declared {
+        Declared::Item(item) => &item_data(source.db, item).name,
+        Declared::Value(ty, index) => &item_data(source.db, ty).values[index as usize].name,
+        Declared::Extension(member) => &extension_member(source.db, member).name,
+    };
     let span = source
         .map
         .member_names
@@ -209,7 +213,7 @@ pub(super) fn not_visible(
         from,
         name,
         Span::new(source.file.id(source.db), span),
-        Declared::Item(item),
+        declared,
     )
 }
 

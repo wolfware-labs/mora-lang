@@ -9,6 +9,9 @@ use crate::bodies::{
     body_source_map,
 };
 use crate::defs::{DefMap, FolderProblem, ItemId, def_map};
+use crate::extensions::{
+    ExtensionMemberId, extension_block, extension_member, extension_visibility,
+};
 use crate::inference::{Source, is_entry_return, type_error, type_errors};
 use crate::items::{
     ItemKind, Visibility, item_source_map, item_tree, signature_refs, signature_sources,
@@ -470,7 +473,7 @@ fn less_visible(
     if let Some(keyword) = keyword.filter(|_| parents_allow) {
         diagnostic = diagnostic.with_fix(Fix::new(
             format!("mark `{name}` `{keyword}`"),
-            vec![widen(db, Declared::Item(ty), keyword)],
+            Declared::Item(ty).widened(db, keyword),
         ));
     }
     diagnostic
@@ -522,52 +525,97 @@ fn ambiguous(db: &dyn Db, name: &str, span: Span, candidates: &[Resolved]) -> Di
     diagnostic
 }
 
-/// A declaration a use may not see: an item, or the value member at an
-/// index of a type, such as a field.
+/// A declaration a use may not see: an item, the value member at an
+/// index of a type, such as a field, or a member of an extension block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Declared {
     Item(ItemId),
     Value(ItemId, u32),
+    Extension(ExtensionMemberId),
 }
 
 impl Declared {
-    /// The item, or the type that declares the value member.
-    fn item(self) -> ItemId {
+    /// The project and the file that declare it.
+    fn place(self) -> (Project, SourceFile) {
         match self {
-            Self::Item(item) | Self::Value(item, _) => item,
+            Self::Item(item) | Self::Value(item, _) => (item.project, item.file),
+            Self::Extension(member) => (member.project, member.file),
         }
     }
 
-    /// The visibility after the types around the declaration narrow it.
+    /// The visibility after the types, or the block, around the
+    /// declaration narrow it.
     fn visibility(self, db: &dyn Db) -> Visibility {
         match self {
             Self::Item(item) => effective_visibility(db, item),
             Self::Value(ty, index) => item_data(db, ty).values[index as usize]
                 .visibility
                 .min(effective_visibility(db, ty)),
+            Self::Extension(member) => extension_visibility(db, member),
         }
     }
 
     /// Where its name is written.
-    fn name_span(self, db: &dyn Db) -> Span {
+    pub(crate) fn name_span(self, db: &dyn Db) -> Span {
         match self {
             Self::Item(item) => item_name_span(db, item),
             Self::Value(ty, index) => {
                 let source = item_source_map(db, ty.file).item(ty.item);
                 Span::new(ty.file.id(db), source.values[index as usize].name)
             }
+            Self::Extension(member) => {
+                let map = item_source_map(db, member.file);
+                let name = map.extension_member(member.block, member.member);
+                Span::new(member.file.id(db), name.unwrap_or_default())
+            }
         }
     }
 
-    /// Its visibility modifier, when it has one, and where a modifier goes.
-    fn modifiers(self, db: &dyn Db) -> (Option<TextRange>, TextSize) {
-        let item = self.item();
-        let source = item_source_map(db, item.file).item(item.item);
+    /// The edits that give it the visibility `keyword`, `internal` or
+    /// `public`: its own modifier, and for an extension member its block's
+    /// too when the block is narrower. A type around an item that the use
+    /// cannot see fails the lookup first, so an item needs only its own.
+    fn widened(self, db: &dyn Db, keyword: &str) -> Vec<TextEdit> {
+        let file = self.place().1;
+        let map = item_source_map(db, file);
+        let edit = |(modifier, start): (Option<TextRange>, TextSize)| {
+            let id = file.id(db);
+            match modifier {
+                Some(range) => TextEdit::replace(Span::new(id, range), keyword),
+                None => TextEdit::insert(id, start, format!("{keyword} ")),
+            }
+        };
         match self {
-            Self::Item(_) => (source.visibility, source.modifiers_start),
-            Self::Value(_, index) => {
-                let value = &source.values[index as usize];
-                (value.visibility, value.modifiers_start)
+            Self::Item(item) => {
+                let source = map.item(item.item);
+                vec![edit((source.visibility, source.modifiers_start))]
+            }
+            Self::Value(ty, index) => {
+                let value = &map.item(ty.item).values[index as usize];
+                vec![edit((value.visibility, value.modifiers_start))]
+            }
+            Self::Extension(member) => {
+                let wanted = match keyword {
+                    "public" => Visibility::Public,
+                    _ => Visibility::Internal,
+                };
+                let block = map.extension(member.block);
+                let own = map.extension_member_source(member.block, member.member);
+                let narrower = [
+                    (
+                        extension_block(db, member).visibility,
+                        block.map(|it| (it.visibility, it.modifiers_start)),
+                    ),
+                    (
+                        extension_member(db, member).visibility,
+                        own.map(|it| (it.visibility, it.modifiers_start)),
+                    ),
+                ];
+                narrower
+                    .into_iter()
+                    .filter(|&(visibility, _)| visibility < wanted)
+                    .filter_map(|(_, written)| written.map(edit))
+                    .collect()
             }
         }
     }
@@ -583,10 +631,10 @@ pub(crate) fn not_visible(
     span: Span,
     declared: Declared,
 ) -> Diagnostic {
-    let item = declared.item();
-    let declared_in = file_namespace(db, item.project, item.file).unwrap_or_default();
+    let (project, file) = declared.place();
+    let declared_in = file_namespace(db, project, file).unwrap_or_default();
     let used_in = file_namespace(db, scope.project, scope.file).unwrap_or_default();
-    let same_project = item.project == scope.project;
+    let same_project = project == scope.project;
     let (message, note) = match declared.visibility(db) {
         _ if !same_project => (
             format!("`{name}` is not public, so `{used_in}` cannot see it"),
@@ -601,8 +649,12 @@ pub(crate) fn not_visible(
             ),
         ),
         Visibility::File => (
-            format!("`{name}` is visible only in `{}`", item.file.path(db)),
+            format!("`{name}` is visible only in `{}`", file.path(db)),
             "a `file` declaration is visible only in the file that declares it".to_owned(),
+        ),
+        Visibility::Private if matches!(declared, Declared::Extension(_)) => (
+            format!("`{name}` is private to the extension block that declares it"),
+            "a `private` member is visible only inside its extension block".to_owned(),
         ),
         Visibility::Private | Visibility::Internal | Visibility::Public => (
             format!("`{name}` is private to the type that declares it"),
@@ -615,19 +667,8 @@ pub(crate) fn not_visible(
         .with_note(note)
         .with_fix(Fix::new(
             format!("mark `{name}` `{keyword}`"),
-            vec![widen(db, declared, keyword)],
+            declared.widened(db, keyword),
         ))
-}
-
-/// The edit that gives `declared` the visibility modifier `keyword`. Only
-/// the declaration needs it: a type around it that the use cannot see
-/// fails the lookup first.
-fn widen(db: &dyn Db, declared: Declared, keyword: &str) -> TextEdit {
-    let file = declared.item().file.id(db);
-    match declared.modifiers(db) {
-        (Some(range), _) => TextEdit::replace(Span::new(file, range), keyword),
-        (None, start) => TextEdit::insert(file, start, format!("{keyword} ")),
-    }
 }
 
 /// Where the name of the declaration `item` is, as a diagnostic points at
@@ -791,6 +832,7 @@ fn names_result(db: &dyn Db, main: ItemId) -> bool {
         project: main.project,
         file: main.file,
         within: Some(main.item),
+        block: None,
     };
     unaliased_external_path(db, scope, &path.segments)
         .is_some_and(|path| path.last().is_some_and(|name| name == "Result"))

@@ -3829,6 +3829,30 @@ fn smaller_expressions_come_with_their_milestone() {
 }
 
 #[test]
+fn a_use_of_an_extension_member_waits_whatever_its_receiver() {
+    // The member of a block of a tuple is found and waits for extension
+    // members; one of an array waits for the array type.
+    let text = "extension (p: (int, int)) {\n    public Sum(): int => 0;\n    \
+                public Max: int => 0;\n}\n\
+                extension (xs: int[]) {\n    public First(): int => 0;\n}\n\
+                C(): int => (1, 2).Sum();\nG(): int => (1, 2).Max;\n\
+                D(xs: int[]): int => xs.First();\n";
+    for (name, what) in [
+        ("C", "an extension member is not lowered until M3.12"),
+        ("G", "an extension member is not lowered until M3.12"),
+        (
+            "D",
+            "a signature with an array type is not lowered until M2.3",
+        ),
+    ] {
+        assert_eq!(
+            later_error(text, |l| l.owner(name)),
+            format!("internal error lowering UsersApi.{name}: {what}")
+        );
+    }
+}
+
+#[test]
 fn calls_left_unresolved_come_with_what_resolves_them() {
     let text = "struct P {\n    public X: int;\n}\n\
                 extension (q: P) {\n    E(): int => 1;\n}\n\

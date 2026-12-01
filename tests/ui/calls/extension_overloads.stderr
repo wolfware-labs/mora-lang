@@ -1,0 +1,12 @@
+error[MR0205]: no overload of `F` takes these arguments
+ --> tests/ui/calls/extension_overloads.mr:8:9
+  |
+4 |     public F(): int => v;
+  |            - `F(): int`
+5 |     public F(s: string): string => s;
+  |            - `F(s: string): string`
+...
+8 | let t = 1.F(true); //~ ERROR MR0205
+  |         ^^^^^^^^^ none of the 2 overloads fits
+  |
+  = note: an overload fits when every argument goes to a parameter, by position or by name, converts to its type and has the marker its mode needs

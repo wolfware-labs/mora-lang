@@ -130,9 +130,9 @@ pub struct Body {
     /// The mode of each parameter, in the order of [`Body::params`]
     /// (§10.3).
     pub modes: Vec<ParamMode>,
-    /// Whether one of its parameters is `params`, which takes the rest of
-    /// the arguments.
-    pub has_params: bool,
+    /// Whether each parameter is `params`, taking the rest of the
+    /// arguments, in the order of [`Body::params`] (§6.9).
+    pub is_params: Vec<bool>,
     /// The default value of each parameter that has one.
     pub defaults: Vec<(LocalId, ExprId)>,
     /// The parameter and return types of a declaration whose signature the
