@@ -28,7 +28,10 @@ use crate::defs::ItemId;
 use crate::extensions::{ExtensionMemberId, extension_member, extension_receiver};
 use crate::items::{Item, ItemKind, ItemTree, ValueKind, ValueMember, item_tree};
 use crate::report::Declared;
-use crate::resolve::{ExtensionLookup, Resolved, Scope, is_visible, member_reaches, value_visible};
+use crate::resolve::{
+    ExtensionLookup, Resolved, Scope, generic_extension_declares, is_visible, member_reaches,
+    value_visible,
+};
 use crate::signature::{
     Creation, creation_of, instance_field_named, instance_fields, instance_fields_in, signature,
     struct_field, this_type,
@@ -144,6 +147,7 @@ pub(super) fn infer_body(
         exprs: vec![None; body.exprs.len()],
         locals: Vec::with_capacity(body.locals.len()),
         calls: FxHashMap::default(),
+        unchecked_extensions: FxHashMap::default(),
         arguments: FxHashMap::default(),
         local_functions: None,
         constants: FxHashMap::default(),
@@ -262,6 +266,7 @@ pub(super) fn infer_body(
         exprs: check.exprs,
         locals: check.locals,
         calls: check.calls,
+        unchecked_extensions: check.unchecked_extensions,
         arguments: check.arguments,
         constants: check.constants,
         literals: check.literals,
@@ -287,6 +292,8 @@ struct Check<'a> {
     locals: Vec<Option<Ty>>,
     /// The function each checked call calls, so far.
     calls: FxHashMap<ExprId, Callee>,
+    /// The extension members each unchecked call could call, so far.
+    unchecked_extensions: FxHashMap<ExprId, Vec<ExtensionMemberId>>,
     /// The parameter of each argument of a checked call, so far.
     arguments: FxHashMap<ExprId, Vec<usize>>,
     /// The statement of each local function, found on the first call of
@@ -1111,11 +1118,58 @@ impl Check<'_> {
                 });
                 return Some(self.extension_type(getter));
             }
-            ExtensionLookup::Missing => return None,
+            // A name that a struct does not declare and no block gives is
+            // not found, unless a generic block, which the lookup does not
+            // look in until generics, declares it (§6.9).
+            ExtensionLookup::Missing => {
+                let item = receiver.as_struct()?;
+                if generic_extension_declares(self.db, self.scope, name) {
+                    return None;
+                }
+                self.errors.push(TypeError::UnknownMember {
+                    expr,
+                    ty: item,
+                    name: name.to_owned(),
+                    suggestion: self.closest_member(item, name),
+                });
+                return Some(Ty::Error);
+            }
         };
         self.calls.insert(expr, Callee::Extension(getter));
         self.arguments.insert(expr, Vec::new());
         Some(self.extension_type(getter))
+    }
+
+    /// The visible instance member of the struct `item`, a field, a getter
+    /// or a method, whose name is closest to `name`, for a name that is not
+    /// found.
+    fn closest_member(&self, item: ItemId, name: &str) -> Option<String> {
+        let data = self.item_data(item);
+        let values = data
+            .values
+            .iter()
+            .filter(|value| {
+                !value.is_static && member_reaches(self.db, item, value.visibility, self.scope)
+            })
+            .map(|value| value.name.clone());
+        let methods = data
+            .members
+            .iter()
+            .map(|&member| ItemId {
+                item: member,
+                ..item
+            })
+            .filter(|&member| {
+                let member_data = self.item_data(member);
+                member_data.kind == ItemKind::Function
+                    && !member_data.is_static
+                    && is_visible(self.db, member, self.scope)
+            })
+            .map(|member| self.item_data(member).name.clone());
+        let mut candidates: Vec<String> = values.chain(methods).collect();
+        candidates.sort();
+        candidates.dedup();
+        closest(name, &candidates).map(str::to_owned)
     }
 
     /// The type of the field `name` of a value of type `receiver`, when it

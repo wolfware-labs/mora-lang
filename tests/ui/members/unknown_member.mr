@@ -1,0 +1,20 @@
+// A member that neither the struct nor an extension block declares is not
+// found, with the closest visible member as a suggestion.
+public struct Point {
+    public mut X: int;
+    public mut Y: int;
+
+    public Length(): int => X + Y;
+}
+
+public extension (p: Point) {
+    public Doubled: int => p.X * 2;
+}
+
+F(p: Point) {
+    var q = p;
+    let a = q.Z; //~ ERROR MR0127
+    let b = q.Lenght(); //~ ERROR MR0127
+    q.Nope = 1; //~ ERROR MR0127
+    let c = q.Doubled;
+}

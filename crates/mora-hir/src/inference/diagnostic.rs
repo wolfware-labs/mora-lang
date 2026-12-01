@@ -23,7 +23,7 @@ use crate::bodies::{
 };
 use crate::extensions::ExtensionMemberId;
 use crate::items::{ItemKind, item_source_map};
-use crate::report::{Declared, entry_return_error, full_name, kind_name};
+use crate::report::{Declared, entry_return_error, full_name, kind_name, unresolved};
 use crate::resolve::{Resolved, item_data};
 use crate::ty::{Construct, Primitive, Ty, Unsupported};
 
@@ -284,6 +284,20 @@ pub(crate) fn type_error(source: &Source<'_>, error: &TypeError) -> Diagnostic {
             declared,
             from,
         } => call::not_visible(source, *expr, *declared, *from),
+        TypeError::UnknownMember {
+            expr,
+            ty,
+            name,
+            suggestion,
+        } => {
+            let at = source.map.member_names.get(expr).copied();
+            let span = at.map_or_else(
+                || source.span(*expr),
+                |at| Span::new(source.file.id(source.db), at),
+            );
+            let within = Some(Resolved::Item(*ty));
+            unresolved(source.db, name, span, within, suggestion.as_deref())
+        }
     }
 }
 

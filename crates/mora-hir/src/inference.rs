@@ -57,6 +57,8 @@ pub struct Inference {
     locals: Vec<Option<Ty>>,
     /// The function each call that is checked calls.
     calls: FxHashMap<ExprId, Callee>,
+    /// The extension members each call left unchecked could call.
+    unchecked_extensions: FxHashMap<ExprId, Vec<ExtensionMemberId>>,
     /// The parameter each argument of a checked call goes to.
     arguments: FxHashMap<ExprId, Vec<usize>>,
     /// The value of each operation made only of literals that took a target
@@ -178,6 +180,16 @@ impl Inference {
     /// that overload resolution chose, or the one function of its name.
     pub fn callee(&self, call: ExprId) -> Option<Callee> {
         self.calls.get(&call).copied()
+    }
+
+    /// The extension members that the call `call` could call, when one of
+    /// them is generic, `async` or has a `params` parameter, which leaves
+    /// the call unchecked and without a callee (D-137); empty for any other
+    /// call.
+    pub fn unchecked_extensions(&self, call: ExprId) -> &[ExtensionMemberId] {
+        self.unchecked_extensions
+            .get(&call)
+            .map_or(&[][..], Vec::as_slice)
     }
 
     /// The parameter of [`Inference::callee`] that each argument of the
@@ -543,6 +555,15 @@ pub(crate) enum TypeError {
     /// `expr`, the left side of an assignment or the operand of a step, is
     /// not a place (`MR0186`).
     NotAPlace { expr: ExprId, problem: NotAPlace },
+    /// The member access `expr` of `name` on a value of the struct `ty`,
+    /// which neither the struct nor an extension block declares, with the
+    /// closest visible member's name as `suggestion` (`MR0127`, §6.9).
+    UnknownMember {
+        expr: ExprId,
+        ty: ItemId,
+        name: String,
+        suggestion: Option<String>,
+    },
     /// The callee `expr` names methods of a value, or the member access
     /// `expr` an extension member, none of which is visible from `from`;
     /// `declared` is the first (`MR0129`).
@@ -3299,9 +3320,9 @@ mod tests {
             ("s.K();", vec![]),
             ("s.F();", vec![]),
             ("s.N();", vec![]),
-            // A name the struct does not declare may be an extension
-            // member, which comes later.
-            ("s.Nope();", vec![]),
+            // A name neither the struct nor an extension block declares is
+            // not found (§6.9).
+            ("s.Nope();", vec!["MR0127"]),
         ] {
             let text = format!("{getters}H(s: S) {{\n    {call}\n}}\n");
             assert_eq!(reported(&text), expected, "{call}");
@@ -4721,7 +4742,7 @@ mod tests {
             ("", "var a = 1;\n    (a, _) = (1, 2);", vec![]),
             ("", "q.SF = 1;", vec![]),
             ("", "q.K = 1;", vec![]),
-            ("", "q.Nope = 1;", vec![]),
+            ("", "q.Nope = 1;", vec!["MR0127"]),
             // A field of a struct is a place only when the value that
             // holds it is one: not what a getter or a call gives.
             ("", "P.SQ.Y = 1;", vec!["MR0186"]),
@@ -4730,13 +4751,18 @@ mod tests {
             ("", "One2().Y += 1;", vec!["MR0186"]),
             ("", "new Q { Y = 1 }.Y++;", vec!["MR0186"]),
             // Only a declared instance field is part of the value: any
-            // other name keeps the rule of its own milestone.
+            // other name keeps the rule of its own milestone, and a name
+            // nothing declares is not found.
             ("", "One2().QS = 1;", vec![]),
-            ("", "One2().Nope = 1;", vec![]),
-            ("", "One2().Nope++;", vec![]),
-            ("", "One2().Item1 = 1;", vec![]),
-            ("", "P.SQ.Item1 = 1;", vec![]),
-            ("", "var b = true;\n    (b ? q : q).Item1 = 1;", vec![]),
+            ("", "One2().Nope = 1;", vec!["MR0127"]),
+            ("", "One2().Nope++;", vec!["MR0127"]),
+            ("", "One2().Item1 = 1;", vec!["MR0127"]),
+            ("", "P.SQ.Item1 = 1;", vec!["MR0127"]),
+            (
+                "",
+                "var b = true;\n    (b ? q : q).Item1 = 1;",
+                vec!["MR0127"],
+            ),
             ("", "var b = true;\n    (b ? q : q).M = 1;", vec!["MR0186"]),
             ("", "var r = new Q { Y = 1 };\n    r.Y = 2;", vec![]),
             ("", "P.SR.Y = 1;", vec![]),

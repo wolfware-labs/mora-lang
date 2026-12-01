@@ -1592,6 +1592,7 @@ mod tests {
         let text = r#"public struct P {
     public X: int;
     public Y: int;
+    public Get<A, B>(name: A): int => 0;
 }
 union Shape { Circle(r: float), Rect(w: float, h: float) }
 Use(a: int): int => a;
@@ -1655,7 +1656,9 @@ G(o: Shape, p: P, xs: int[], n: int, s: string?, flag: bool) {
         assert_eq!(reported(text), Vec::<String>::new());
         assert_eq!(
             dump(text),
-            r#"fn UsersApi.Use(a#0) => a#0;
+            r#"fn UsersApi.P.Get(name#0) => 0;
+
+fn UsersApi.Use(a#0) => a#0;
 
 fn UsersApi.Use(a#0) => 0;
 

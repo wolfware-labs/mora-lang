@@ -190,6 +190,16 @@ impl<'a> Check<'a> {
             return Some(self.uncalled_return(callee, &candidates));
         }
         if candidates.is_empty() || candidates.iter().any(|candidate| candidate.unchecked) {
+            let members: Vec<ExtensionMemberId> = candidates
+                .iter()
+                .filter_map(|candidate| match candidate.origin {
+                    Callee::Extension(member) => Some(member),
+                    Callee::Item(_) | Callee::Local(_) => None,
+                })
+                .collect();
+            if !members.is_empty() {
+                self.unchecked_extensions.insert(expr, members);
+            }
             return self.unchecked_call(args);
         }
         // The parser reported an argument list it recovered from: its

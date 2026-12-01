@@ -408,7 +408,9 @@ fn resolve_error(
     }
 }
 
-fn unresolved(
+/// `MR0127`: `name`, at `span`, is not found, in `within` when it is a
+/// member, with `suggestion`, the closest name, as a fix.
+pub(crate) fn unresolved(
     db: &dyn Db,
     name: &str,
     span: Span,

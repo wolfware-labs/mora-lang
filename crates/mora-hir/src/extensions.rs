@@ -6,7 +6,7 @@
 //! does not declare the name looks in.
 
 use mora_span::{Db, Project, SourceFile};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bodies::{BodyOwner, body, body_resolution};
 use crate::defs::{NamespaceId, def_map};
@@ -159,6 +159,24 @@ pub(crate) fn extension_members(
         }
     }
     index
+}
+
+/// The names of the members of the generic extension blocks that the
+/// files of `namespace` declare, which the lookup does not find until
+/// generics (§8.1): a member access of one of them is no mistake yet.
+#[salsa::tracked(returns(ref))]
+pub(crate) fn generic_extension_names(
+    db: &dyn Db,
+    project: Project,
+    namespace: NamespaceId,
+) -> FxHashSet<String> {
+    let map = def_map(db, project);
+    map.files()
+        .filter(|&file| map.file_namespace(file) == Some(namespace))
+        .flat_map(|file| item_tree(db, file).extensions())
+        .filter(|decl| decl.is_generic)
+        .flat_map(|decl| decl.members.iter().map(|member| member.name.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -412,6 +430,34 @@ mod tests {
              let s = (1, 2).Sum();\n",
         );
         assert_eq!(both.codes, ["MR0128"]);
+    }
+
+    #[test]
+    fn an_extension_getter_is_no_place() {
+        // A getter has no setter, so what it gives is not changed (§7.11).
+        let found = program(
+            "struct P {\n    public mut X: int;\n}\n\
+             extension (p: P) {\n    public G: int => p.X;\n}\n\
+             var p = new P { X = 1 };\np.G = 2;\np.G++;\np.G += 1;\n--p.G;\nlet x = p.G;\n",
+        );
+        assert_eq!(found.codes, ["MR0186", "MR0186", "MR0186", "MR0186"]);
+    }
+
+    #[test]
+    fn a_member_no_struct_and_no_block_declares_is_not_found() {
+        let found = program(
+            "struct P {\n    public mut X: int;\n}\n\
+             var p = new P { X = 1 };\nlet a = p.Nope;\nlet b = p.Nope();\np.Nope = 2;\n",
+        );
+        assert_eq!(found.codes, ["MR0127", "MR0127", "MR0127"]);
+        assert_eq!(found.locals, ["p: P", "a: _", "b: _"]);
+        // A member of a generic block waits for generic code, unreported.
+        let generic = program(
+            "struct P {\n    public X: int;\n}\n\
+             extension<T> (p: P) {\n    public Size: int => 1;\n    public Twice(): int => 2;\n}\n\
+             let p = new P { X = 1 };\nlet a = p.Size;\nlet b = p.Twice();\n",
+        );
+        assert_eq!(generic.codes, Vec::<String>::new());
     }
 
     #[test]

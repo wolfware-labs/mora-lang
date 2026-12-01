@@ -3,6 +3,7 @@ use mora_span::{Db, Project, SourceFile};
 use crate::defs::{ItemId, NamespaceRef, def_map};
 use crate::extensions::{
     ExtensionMemberId, extension_members, extension_receiver, extension_visibility,
+    generic_extension_names,
 };
 use crate::inference::same;
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
@@ -740,19 +741,8 @@ pub(crate) fn extension_candidates(
     name: &str,
     receiver: &Ty,
 ) -> ExtensionLookup {
-    let map = def_map(db, scope.project);
-    let enclosing = map
-        .enclosing_namespaces(map.file_namespace(scope.file))
-        .map(|id| {
-            vec![NamespaceRef {
-                project: scope.project,
-                id,
-            }]
-        });
-    let opened = imports(db, scope.project, scope.file).namespaces.clone();
-    let std = dependency(db, scope.project, STD).map(|std| vec![std]);
     let mut hidden = None;
-    for level in enclosing.chain([opened]).chain(std) {
+    for level in extension_levels(db, scope) {
         let (found, unseen): (Vec<ExtensionMemberId>, Vec<_>) = level
             .iter()
             .filter_map(|namespace| {
@@ -779,6 +769,37 @@ pub(crate) fn extension_candidates(
         };
     }
     hidden.map_or(ExtensionLookup::Missing, ExtensionLookup::Hidden)
+}
+
+/// Whether a generic extension block at a level of the lookup from `scope`
+/// declares a member named `name` (§6.9): the lookup does not find those
+/// members until generics (§8.1), so a member access of the name waits for
+/// them rather than being a name that is not found.
+pub(crate) fn generic_extension_declares(db: &dyn Db, scope: Scope, name: &str) -> bool {
+    extension_levels(db, scope)
+        .into_iter()
+        .flatten()
+        .any(|namespace| {
+            generic_extension_names(db, namespace.project, namespace.id).contains(name)
+        })
+}
+
+/// The namespaces of each level of the lookup of extension members from
+/// `scope`, in order (§6.9): each enclosing namespace from the innermost
+/// out, then the namespaces the `using` directives open, then `Std`.
+fn extension_levels(db: &dyn Db, scope: Scope) -> Vec<Vec<NamespaceRef>> {
+    let map = def_map(db, scope.project);
+    let enclosing = map
+        .enclosing_namespaces(map.file_namespace(scope.file))
+        .map(|id| {
+            vec![NamespaceRef {
+                project: scope.project,
+                id,
+            }]
+        });
+    let opened = imports(db, scope.project, scope.file).namespaces.clone();
+    let std = dependency(db, scope.project, STD).map(|std| vec![std]);
+    enclosing.chain([opened]).chain(std).collect()
 }
 
 /// `start` and the types around it, from the innermost out.

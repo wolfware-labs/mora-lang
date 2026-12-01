@@ -5,7 +5,7 @@
 use super::Check;
 use crate::arena::arena_index;
 use crate::bodies::{Body, Expr, ExprId, LocalKind, Pat, Target};
-use crate::inference::{NotAPlace, TypeError};
+use crate::inference::{Callee, NotAPlace, TypeError};
 use crate::items::ValueKind;
 use crate::resolve::{Resolved, members_named};
 use crate::signature::{instance_field_named, instance_methods};
@@ -97,7 +97,8 @@ impl Check<'_> {
 
     /// Why `expr` is not a place, `None` when it is one or is not known
     /// yet. A place is a local, a parameter, `this`, an element, a field of
-    /// a place, a static field, or `_` where `discard` allows it. A field of
+    /// a place, a static field, or `_` where `discard` allows it; a getter,
+    /// a struct's or an extension block's, is not. A field of
     /// a struct is part of the value that holds it, so it is a place only
     /// when that value is one; a member of a value whose type is not known
     /// yet, as a class's, and any member of a struct value that is not a
@@ -115,6 +116,10 @@ impl Check<'_> {
             Expr::Member { receiver, .. } => {
                 if let Some(problem) = self.named_member(expr) {
                     return Some(problem);
+                }
+                // An extension getter has no setter (§6.9).
+                if let Some(Callee::Extension(_)) = self.calls.get(&expr) {
+                    return Some(NotAPlace::Getter);
                 }
                 // A member of a type, as a static field through it, has no
                 // value around it.
