@@ -1097,7 +1097,7 @@ impl Check<'_> {
 
     /// A member access `expr` of `name`, which the type of `receiver` does
     /// not declare: the type of an extension getter, whose read is a call
-    /// of it. Two blocks of one level with the name are `MR0128`; an
+    /// of it. Blocks of two namespaces of one level with the name are `MR0128`; an
     /// extension method is a function used as a value, which closures
     /// bring.
     fn extension_getter(&mut self, expr: ExprId, receiver: &Ty, name: &str) -> Option<Ty> {

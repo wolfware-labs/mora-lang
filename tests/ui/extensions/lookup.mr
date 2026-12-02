@@ -1,12 +1,14 @@
-// Two extension blocks of one level that both have the member are
-// ambiguous (§6.9), for a method and for a getter alike.
-extension (v: int) {
+// Blocks of two namespaces, both opened by `using` directives, are one
+// level of the lookup: a member both declare is ambiguous (§6.9).
+//@ file src/A/Twice.mr
+public extension (v: int) {
     public Twice(): int => v * 2;
-    public Half: int => v / 2;
 }
-extension (w: int) {
+//@ file src/B/Twice.mr
+public extension (w: int) {
     public Twice(): int => w + w;
-    public Half: int => w / 2;
 }
+//@ file src/Program.mr
+using App.A;
+using App.B;
 let t = 1.Twice(); //~ ERROR MR0128
-let h = 1.Half; //~ ERROR MR0128

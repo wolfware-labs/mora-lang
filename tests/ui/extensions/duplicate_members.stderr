@@ -1,0 +1,23 @@
+error[MR0146]: `Twice` is already declared for `int` in `App`
+ --> src/Program.mr:7:12
+  |
+2 |     public Twice(): int => v * 2;
+  |            ----- first declared here
+...
+7 |     public Twice(): int => w + w; //~ ERROR MR0146
+  |            ^^^^^ declared again here
+  |
+  = note: the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads
+
+error[MR0146]: `Half` is already declared for `int` in `App`
+ --> src/Text.mr:2:12
+  |
+2 |     public Half(): int => n / 2; //~ ERROR MR0146
+  |            ^^^^ declared again here
+  |
+ ::: src/Program.mr:3:12
+  |
+3 |     public Half: int => v / 2;
+  |            ---- first declared here
+  |
+  = note: the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads

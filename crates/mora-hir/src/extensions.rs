@@ -10,6 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bodies::{BodyOwner, body, body_resolution};
 use crate::defs::{NamespaceId, def_map};
+use crate::inference::same;
 use crate::items::{ExtensionDecl, ExtensionMember, Visibility, item_tree};
 use crate::ty::{FnSignature, Param, ParamMode, Ty};
 
@@ -159,6 +160,40 @@ pub(crate) fn extension_members(
         }
     }
     index
+}
+
+/// Whether `later`, an extension member of the same name declared after
+/// `earlier` in the same namespace, declares that name again (§6.9): the
+/// non-generic blocks of one receiver type in one namespace share one set
+/// of names, as the members of one type do, so only two methods whose
+/// parameter types differ, or one of them generic, may share it, as
+/// overloads. Two such bodies would otherwise share a symbol (§13.7).
+pub(crate) fn declares_again(
+    db: &dyn Db,
+    earlier: ExtensionMemberId,
+    later: ExtensionMemberId,
+) -> bool {
+    let (Some(first), Some(second)) = (
+        extension_receiver(db, earlier),
+        extension_receiver(db, later),
+    ) else {
+        return false;
+    };
+    if !same(&first, &second) {
+        return false;
+    }
+    let (first_data, second_data) = (extension_member(db, earlier), extension_member(db, later));
+    if !(first_data.is_method && second_data.is_method) {
+        return true;
+    }
+    if first_data.is_generic || second_data.is_generic {
+        return false;
+    }
+    let (first, second) = (
+        &extension_signature(db, earlier).params,
+        &extension_signature(db, later).params,
+    );
+    first.len() == second.len() && first.iter().zip(second).all(|(a, b)| same(&a.ty, &b.ty))
 }
 
 /// The names of the members of the generic extension blocks that the
@@ -326,21 +361,98 @@ mod tests {
     }
 
     #[test]
-    fn two_blocks_of_one_level_with_the_member_are_ambiguous() {
-        let found = program(
+    fn the_blocks_of_one_type_in_one_namespace_share_one_set_of_names() {
+        // A second declaration is the error, at the declaration; the call
+        // finds the first one and reports nothing more.
+        let twice = program(
             "extension (v: int) {\n    public Twice(): int => v * 2;\n}\n\
              extension (w: int) {\n    public Twice(): int => w + w;\n}\n\
              let t = 1.Twice();\n",
         );
-        assert_eq!(found.codes, ["MR0128"]);
-        assert_eq!(found.callees, Vec::<String>::new());
-        // The overloads of one block are not ambiguous.
+        assert_eq!(twice.codes, ["MR0146"]);
+        assert_eq!(twice.callees, ["Twice() -> App.extension(int).Twice"]);
+        for (text, expected) in [
+            // A getter in two blocks, or twice in one.
+            (
+                "extension (v: int) {\n    public X: int => 1;\n}\n\
+                 extension (w: int) {\n    public X: int => 2;\n}\n",
+                vec!["MR0146"],
+            ),
+            (
+                "extension (v: int) {\n    public X: int => 1;\n    public X: int => 2;\n}\n",
+                vec!["MR0146"],
+            ),
+            // A getter and a method.
+            (
+                "extension (v: int) {\n    public X: int => 1;\n    public X(): int => 2;\n}\n",
+                vec!["MR0146"],
+            ),
+            // Two methods with the same parameter types, in one block.
+            (
+                "extension (v: int) {\n    public F(a: int): int => a;\n    \
+                 public F(b: int): int => b;\n}\n",
+                vec!["MR0146"],
+            ),
+            // The names of tuple elements aside, the receiver types are one.
+            (
+                "extension (p: (A: int, B: int)) {\n    public Sum(): int => 0;\n}\n\
+                 extension (q: (int, int)) {\n    public Sum(): int => 1;\n}\n",
+                vec!["MR0146"],
+            ),
+            // Blocks of different receiver types never share a name.
+            (
+                "extension (v: int) {\n    public X: int => 1;\n}\n\
+                 extension (w: long) {\n    public X: int => 2;\n}\n",
+                vec![],
+            ),
+        ] {
+            assert_eq!(program(text).codes, expected, "{text}");
+        }
+        // Methods with different parameter types are overloads, in one
+        // block or in two.
         let overloads = program(
-            "extension (v: int) {\n    public F(): int => v;\n    \
-             public F(s: string): string => s;\n}\nlet t = 1.F(\"a\");\n",
+            "extension (v: int) {\n    public F(): int => v;\n}\n\
+             extension (w: int) {\n    public F(s: string): string => s;\n}\n\
+             let a = 1.F(\"a\");\nlet b = 1.F();\n",
         );
         assert_eq!(overloads.codes, Vec::<String>::new());
-        assert_eq!(overloads.locals, ["t: string"]);
+        assert_eq!(overloads.locals, ["a: string", "b: int"]);
+    }
+
+    #[test]
+    fn a_name_declared_again_in_another_file_of_the_namespace_is_reported() {
+        let found = checked(
+            None,
+            &[
+                (
+                    "src/Program.mr",
+                    "extension (v: int) {\n    public Twice(): int => v * 2;\n}\n",
+                ),
+                (
+                    "src/Other.mr",
+                    "extension (w: int) {\n    public Twice(): int => w + w;\n}\n",
+                ),
+            ],
+        );
+        assert_eq!(found.codes, ["MR0146"]);
+    }
+
+    #[test]
+    fn blocks_of_two_namespaces_opened_at_one_level_are_ambiguous() {
+        let block = "public extension (v: int) {\n    public Twice(): int => v * 2;\n}\n";
+        let found = checked(
+            None,
+            &[
+                (
+                    "src/Program.mr",
+                    "using App.A;\nusing App.B;\nlet t = 1.Twice();\n",
+                ),
+                ("src/A/A.mr", block),
+                ("src/B/B.mr", block),
+            ],
+        );
+        assert_eq!(found.codes, ["MR0128"]);
+        assert_eq!(found.callees, Vec::<String>::new());
     }
 
     #[test]
@@ -423,13 +535,14 @@ mod tests {
         assert_eq!(unnamed.codes, Vec::<String>::new());
         assert_eq!(unnamed.locals, ["t: (X: int, Y: int)", "m: int"]);
         assert_eq!(unnamed.callees, ["Max -> App.extension((int, int)).Max"]);
-        // So two blocks of one level, one with names, are ambiguous.
+        // So two blocks of one namespace, one with names, declare one
+        // name twice.
         let both = program(
             "extension (p: (A: int, B: int)) {\n    public Sum(): int => 0;\n}\n\
              extension (q: (int, int)) {\n    public Sum(): int => 1;\n}\n\
              let s = (1, 2).Sum();\n",
         );
-        assert_eq!(both.codes, ["MR0128"]);
+        assert_eq!(both.codes, ["MR0146"]);
     }
 
     #[test]

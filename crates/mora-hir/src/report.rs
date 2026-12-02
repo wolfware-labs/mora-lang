@@ -10,9 +10,10 @@ use crate::bodies::{
 };
 use crate::defs::{DefMap, FolderProblem, ItemId, def_map};
 use crate::extensions::{
-    ExtensionMemberId, extension_block, extension_member, extension_visibility,
+    ExtensionMemberId, declares_again, extension_block, extension_member, extension_members,
+    extension_receiver, extension_visibility,
 };
-use crate::inference::{Source, is_entry_return, type_error, type_errors};
+use crate::inference::{Source, is_entry_return, ty_name, type_error, type_errors};
 use crate::items::{ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
     ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, item_data,
@@ -28,7 +29,8 @@ pub(crate) use modifiers::remove_keyword;
 
 /// The diagnostics of a project's folders (`MR0121`), the paths in its
 /// `using` directives, signatures and bodies (`MR0127`, `MR0128`, `MR0129`,
-/// `MR0123`), the member names of its types (`MR0146`), the modifiers
+/// `MR0123`), the member names of its types and of its extension blocks
+/// (`MR0146`), the modifiers
 /// written twice, that conflict or that do not apply (`MR0111`, `MR0112`,
 /// `MR0113`), its constants without a value (`MR0114`), the members its
 /// declarations cannot have (`MR0115`), outside the standard library its
@@ -54,6 +56,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         }
         out.extend(body_diagnostics(db, project, file).iter().cloned());
     }
+    extension_member_names(db, project, map, &mut out);
     entry_point(db, project, map, &mut out);
     out
 }
@@ -369,6 +372,65 @@ fn member_names(db: &dyn Db, file: SourceFile, out: &mut Vec<Diagnostic>) {
                     "the members of a type share one set of names; only methods may share a name, as overloads",
                 ),
             );
+        }
+    }
+}
+
+/// `MR0146`: an extension member that declares a name again, after a
+/// member of a block of the same receiver type in the same namespace,
+/// possibly in another file ([`declares_again`], §6.9), at the second
+/// declaration with the first as a secondary label.
+fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagnostic>) {
+    for file in map.files() {
+        let Some(namespace) = map.file_namespace(file) else {
+            continue;
+        };
+        let index = extension_members(db, project, namespace);
+        for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
+            for (member, data) in (1u32..).zip(&decl.members) {
+                let id = ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                };
+                let Some(same_name) = index.get(&data.name) else {
+                    continue;
+                };
+                let Some(&first) = same_name
+                    .iter()
+                    .take_while(|&&other| other != id)
+                    .find(|&&other| declares_again(db, other, id))
+                else {
+                    continue;
+                };
+                let (Some(range), Some(first_range)) = (
+                    item_source_map(db, file).extension_member(block, member),
+                    item_source_map(db, first.file).extension_member(first.block, first.member),
+                ) else {
+                    continue;
+                };
+                let receiver =
+                    extension_receiver(db, id).map_or_else(String::new, |ty| ty_name(db, &ty));
+                out.push(
+                    Diagnostic::error(
+                        codes::MR0146,
+                        format!(
+                            "`{}` is already declared for `{receiver}` in `{}`",
+                            data.name,
+                            map.namespace_path(namespace)
+                        ),
+                        Label::new(Span::new(file.id(db), range), "declared again here"),
+                    )
+                    .with_secondary(Label::new(
+                        Span::new(first.file.id(db), first_range),
+                        "first declared here",
+                    ))
+                    .with_note(
+                        "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
+                    ),
+                );
+            }
         }
     }
 }

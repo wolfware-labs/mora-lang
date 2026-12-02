@@ -1,6 +1,6 @@
 //! The diagnostics for type errors: `MR0010`, `MR0127` for a type, a type
 //! keyword or a namespace used as a value, `MR0128` for extension members of
-//! two blocks, `MR0185`, `MR0186`, `MR0203` and
+//! two namespaces, `MR0185`, `MR0186`, `MR0203` and
 //! `MR0204`, those of calls, `MR0205` to `MR0208`, in [`call`], and those of
 //! memberwise creation, `MR0143`, `MR0144`, `MR0147` and `MR0148`, with
 //! `MR0129` for a field it cannot see, in [`struct_new`]. A static member
@@ -403,7 +403,7 @@ fn type_as_value(source: &Source<'_>, expr: ExprId, named: &Resolved) -> Diagnos
 }
 
 /// `MR0128`: the member access `expr` of `name` finds the extension
-/// members `candidates`, of more than one block of one level (§6.9).
+/// members `candidates`, of blocks of more than one namespace of one level (§6.9).
 fn ambiguous_extension(
     source: &Source<'_>,
     expr: ExprId,

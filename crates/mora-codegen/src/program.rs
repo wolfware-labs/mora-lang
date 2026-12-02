@@ -513,6 +513,34 @@ mod tests {
     }
 
     #[test]
+    fn the_members_of_two_blocks_of_one_type_get_symbols_of_their_own() {
+        // Two blocks of `int` in one namespace: different members, and
+        // overloads of one name across the blocks (§6.9, §13.7).
+        let db = TestDb::default();
+        let text = "extension (v: int) {\n    public Twice(): int => v * 2;\n    \
+                    public F(): int => v;\n}\n\
+                    extension (w: int) {\n    public Half: int => w / 2;\n    \
+                    public F(s: string): int => w;\n}\n\
+                    let a = 1.Twice();\nlet b = 1.Half;\nlet c = 1.F();\nlet d = 1.F(\"x\");\n";
+        let project = app_of(&db, text);
+        let program = Program::collect(&db, project).unwrap();
+        let symbols = symbols(&program);
+        let members: Vec<&String> = symbols
+            .iter()
+            .filter(|symbol| symbol.contains("extension(int)"))
+            .collect();
+        for expected in [
+            mangle(["UsersApi", "extension(int)", "Twice()"]),
+            mangle(["UsersApi", "extension(int)", "Half"]),
+            mangle(["UsersApi", "extension(int)", "F()"]),
+            mangle(["UsersApi", "extension(int)", "F(string)"]),
+        ] {
+            assert!(members.contains(&&expected), "{expected} in {members:?}");
+        }
+        assert_eq!(members.len(), 4, "{members:?}");
+    }
+
+    #[test]
     fn callee_maps_calls_to_collected_functions() {
         let db = TestDb::default();
         let project = app_of(&db, "F(): int => 1;\nF();\n");

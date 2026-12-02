@@ -2,7 +2,7 @@ use mora_span::{Db, Project, SourceFile};
 
 use crate::defs::{ItemId, NamespaceRef, def_map};
 use crate::extensions::{
-    ExtensionMemberId, extension_members, extension_receiver, extension_visibility,
+    ExtensionMemberId, declares_again, extension_members, extension_receiver, extension_visibility,
     generic_extension_names,
 };
 use crate::inference::same;
@@ -769,7 +769,7 @@ fn reaches(
 pub(crate) enum ExtensionLookup {
     /// The visible members of one block: one member, or overloads.
     Found(Vec<ExtensionMemberId>),
-    /// Visible members of more than one block of one level (`MR0128`).
+    /// Visible members of blocks of more than one namespace of one level (`MR0128`).
     Ambiguous(Vec<ExtensionMemberId>),
     /// No level has a visible member, and these, of the first level that
     /// has one, cannot be seen (`MR0129`).
@@ -795,8 +795,10 @@ pub(crate) fn extension_visible(db: &dyn Db, member: ExtensionMemberId, from: Sc
 /// `receiver`, the names of tuple elements aside (§5.5), visible from
 /// `scope`, at the first level of the lookup that
 /// has one (§6.9): each enclosing namespace from the innermost out, then
-/// the namespaces the `using` directives open, then `Std`. Members of more
-/// than one block are ambiguous; the members of one block are overloads.
+/// the namespaces the `using` directives open, then `Std`. The members of
+/// one namespace are overloads, without those that declare a name again
+/// ([`declares_again`], reported at the declaration); members of more
+/// than one namespace are ambiguous.
 pub(crate) fn extension_candidates(
     db: &dyn Db,
     scope: Scope,
@@ -814,21 +816,34 @@ pub(crate) fn extension_candidates(
             .copied()
             .filter(|&member| extension_receiver(db, member).is_some_and(|ty| same(&ty, receiver)))
             .partition(|&member| extension_visible(db, member, scope));
-        let Some(first) = found.first() else {
+        let Some(&first) = found.first() else {
             if hidden.is_none() && !unseen.is_empty() {
                 hidden = Some(unseen);
             }
             continue;
         };
-        let block = (first.file, first.block);
-        return if found
-            .iter()
-            .all(|member| (member.file, member.block) == block)
-        {
-            ExtensionLookup::Found(found)
-        } else {
-            ExtensionLookup::Ambiguous(found)
+        let namespace = |member: ExtensionMemberId| {
+            (
+                member.project,
+                def_map(db, member.project).file_namespace(member.file),
+            )
         };
+        if found
+            .iter()
+            .any(|&member| namespace(member) != namespace(first))
+        {
+            return ExtensionLookup::Ambiguous(found);
+        }
+        let mut overloads: Vec<ExtensionMemberId> = Vec::with_capacity(found.len());
+        for member in found {
+            if !overloads
+                .iter()
+                .any(|&earlier| declares_again(db, earlier, member))
+            {
+                overloads.push(member);
+            }
+        }
+        return ExtensionLookup::Found(overloads);
     }
     hidden.map_or(ExtensionLookup::Missing, ExtensionLookup::Hidden)
 }

@@ -589,7 +589,7 @@ impl<'a> Check<'a> {
 
     /// The extension methods named `name` that a call through a value of
     /// type `receiver` may call; a getter of the name is not callable
-    /// (`MR0208`). Two blocks of one level are ambiguous, which the member
+    /// (`MR0208`). Blocks of two namespaces of one level are ambiguous, which the member
     /// access the callee is reports (`MR0128`).
     fn extension_methods(&self, receiver: &Ty, name: &str) -> Callees<'a> {
         let is_method = |&member: &ExtensionMemberId| extension_member(self.db, member).is_method;

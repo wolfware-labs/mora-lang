@@ -1,0 +1,19 @@
+// The extension blocks of one receiver type in one namespace share one set
+// of names, in one file or several, taken in the order of their paths
+// (§6.9): only methods with different parameter types may share a name, as
+// overloads.
+//@ file src/Program.mr
+extension (v: int) {
+    public Twice(): int => v * 2;
+    public Half: int => v / 2;
+    public F(): int => v;
+}
+extension (w: int) {
+    public Twice(): int => w + w; //~ ERROR MR0146
+    public F(s: string): int => w;
+}
+let t = 1.Twice();
+//@ file src/Text.mr
+extension (n: int) {
+    public Half(): int => n / 2; //~ ERROR MR0146
+}
