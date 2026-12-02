@@ -786,9 +786,7 @@ mod tests {
     use mora_span::{Project, SourceFile};
     use salsa::Setter;
 
-    use crate::test_db::{
-        TestDb, app, app_without_std, codes, diagnostics_of, file_named, messages, result_of,
-    };
+    use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages, result_of};
     use crate::*;
 
     /// The codes `src/Program.mr` alone in an app reports.
@@ -1454,7 +1452,7 @@ mod tests {
     fn an_edit_inside_one_body_infers_only_that_body_again() {
         let mut db = TestDb::isolated();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => 2;\n");
-        let project = app_without_std(&db, &[("src/Program.mr", &text(1))]);
+        let project = app(&db, &[("src/Program.mr", &text(1))]);
         let file = file_named(&db, project, "src/Program.mr");
         let infer_all = |db: &TestDb| {
             for owner in body_owners(db, file) {
@@ -1666,7 +1664,7 @@ mod tests {
     fn diagnostics_check_the_bodies_of_an_edited_file_only() {
         let mut db = TestDb::isolated();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => \"b\";\n");
-        let project = app_without_std(
+        let project = app(
             &db,
             &[
                 ("src/Program.mr", &text(1)),
@@ -3124,8 +3122,15 @@ mod tests {
 
     #[test]
     fn an_interpolation_without_a_formatter_names_no_calls() {
+        // A project with no dependency `Std`, which only a test builds.
         let db = TestDb::new();
-        let project = app_without_std(&db, &[("src/Program.mr", "let s = $\"a{1}\";\n")]);
+        let text = "let s = $\"a{1}\";\n";
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            Vec::new(),
+        );
         let file = file_named(&db, project, "src/Program.mr");
         let hir = body(&db, file, BodyOwner::TopLevel);
         let inference = infer(&db, project, file, BodyOwner::TopLevel);

@@ -209,22 +209,14 @@ impl mora_span::Db for TestDb {}
 
 /// An app of the files `files` whose dependency `Std` is the standard
 /// library embedded in the toolchain, as every compilation has it. A test
-/// that counts the queries a change runs builds its project in
-/// [`TestDb::isolated`] with [`app_without_std`], so that the standard
-/// library's queries are not among them.
+/// that changes an input or counts the queries a change runs builds it in
+/// [`TestDb::isolated`].
 pub fn app(db: &TestDb, files: &[(&str, &str)]) -> Project {
     let std = Dependency {
         name: crate::STD.to_owned(),
         project: db.embedded_std(),
     };
     db.project("users-api", ProjectKind::App, files, vec![std])
-}
-
-/// An app of the files `files` with no dependency, so no standard library:
-/// every name under `Std` is external. For the tests of what the compiler
-/// does without the standard library, and of the queries a change runs.
-pub fn app_without_std(db: &TestDb, files: &[(&str, &str)]) -> Project {
-    db.project("users-api", ProjectKind::App, files, Vec::new())
 }
 
 /// The file of `project` at `path`.

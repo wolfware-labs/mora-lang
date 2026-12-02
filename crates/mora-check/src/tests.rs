@@ -1,7 +1,7 @@
 //! Tests of the control-flow checks.
 
 use mora_diag::Diagnostic;
-use mora_hir::test_support::{TestDb, app, app_without_std, apply_fixes, codes, file_named};
+use mora_hir::test_support::{TestDb, app, apply_fixes, codes, file_named};
 use salsa::Setter;
 
 /// The control-flow errors of `src/Program.mr` alone in an app.
@@ -30,7 +30,7 @@ fn messages(text: &str) -> Vec<String> {
 fn an_edit_checks_the_edited_file_again_only() {
     let mut db = TestDb::isolated();
     let text = |n: u32| format!("A(): int {{\n    let x: int;\n    return x + {n};\n}}\n");
-    let project = app_without_std(
+    let project = app(
         &db,
         &[
             ("src/Program.mr", &text(1)),

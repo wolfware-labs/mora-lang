@@ -939,9 +939,7 @@ pub fn body_owners(db: &dyn Db, file: SourceFile) -> Vec<BodyOwner> {
 mod tests {
     use salsa::Setter;
 
-    use crate::test_db::{
-        TestDb, app, app_without_std, codes, diagnostics_of, file_named, messages,
-    };
+    use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages};
     use crate::*;
 
     #[test]
@@ -1592,7 +1590,7 @@ mod tests {
                 "A(): int {{\n    return {n};\n}}\nB(): int {{\n    let y = 2;\n    return y;\n}}\n"
             )
         };
-        let project = app_without_std(&db, &[("src/Program.mr", &text(1))]);
+        let project = app(&db, &[("src/Program.mr", &text(1))]);
         let file = file_named(&db, project, "src/Program.mr");
         assert_eq!(diagnostics(&db, project), &[]);
         db.take_executed();

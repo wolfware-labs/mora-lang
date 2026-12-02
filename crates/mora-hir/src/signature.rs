@@ -413,8 +413,8 @@ mod tests {
     use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, app_without_std, codes, file_named, function, item_named, library_row_id,
-        signature_of, unsupported,
+        TestDb, app, codes, file_named, function, item_named, library_row_id, signature_of,
+        unsupported,
     };
     use crate::*;
 
@@ -878,7 +878,7 @@ mod tests {
     #[test]
     fn an_edit_inside_a_body_does_not_recompute_signatures() {
         let mut db = TestDb::isolated();
-        let project = app_without_std(
+        let project = app(
             &db,
             &[
                 ("src/Program.mr", "let x = 1;\n"),

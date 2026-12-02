@@ -1,6 +1,6 @@
 //! Tests of lowering, each from source text through the front end.
 
-use mora_hir::test_support::{TestDb, app, app_without_std, codes, file_named, item_named};
+use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
 use mora_hir::{BodyOwner, ItemId, body, body_owners, diagnostics, item_tree, parse};
 use mora_span::{Dependency, Project, ProjectKind, SourceFile};
 
@@ -3397,7 +3397,7 @@ fn a_call_reads_the_body_of_its_callee_only_for_a_default() {
 
     let mut db = TestDb::isolated();
     let callee = |n: u32| format!("G(x: int, y: int = 2): int => x + {n};\n");
-    let project = app_without_std(
+    let project = app(
         &db,
         &[
             (
@@ -4709,9 +4709,16 @@ fn every_row_the_library_promises_later_names_its_milestone() {
 #[test]
 fn an_interpolation_with_no_standard_library_is_an_internal_error() {
     // Without `Formatter` inference records no calls for the string, and
-    // nothing else lowers it.
-    let db = TestDb::isolated();
-    let project = app_without_std(&db, &[("src/Program.mr", "let s = $\"{1}\";\n")]);
+    // nothing else lowers it. Only a test builds a project with no
+    // dependency `Std`.
+    let db = TestDb::new();
+    let text = "let s = $\"{1}\";\n";
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", text)],
+        Vec::new(),
+    );
     let lowered = in_project(db, project);
     assert_eq!(
         lowered.internal_error("top-level"),
