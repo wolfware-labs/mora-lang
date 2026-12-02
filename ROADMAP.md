@@ -899,7 +899,7 @@ Done when:
 
 Spec: [§5.5](docs/design/mora.md#55-tuples), [§7.9](docs/design/mora.md#79-collection-expressions), [§7.13](docs/design/mora.md#713-other-expressions), [§6.9](docs/design/mora.md#69-members), [§7.6](docs/design/mora.md#76-lambdas). Crates: `mora-hir`, `mora-mir`. Blocked by: M3.9.
 
-Tuples and deconstruction, collection expressions with spreads and target types (D-20, `MR0171`) and `[]` as an empty dictionary (D-99), extension blocks with their parsing (D-98), `nameof`, `sizeof`, `default` with `MR0190`, ranges and `^` indexes, and tuple designations as lambda parameters, `((word, count)) => ...` (new in `LambdaParam`; the double parentheses are needed because `(a, b) =>` is two parameters, §7.6).
+Tuples and deconstruction, collection expressions with spreads and target types (D-20, `MR0171`) and `[]` as an empty dictionary (D-99), generic extension blocks, as `extension<T>(list: List<T>)` (D-98; M1.15 brings the blocks without type parameters), `nameof`, `sizeof`, `default` with `MR0190`, ranges and `^` indexes, and tuple designations as lambda parameters, `((word, count)) => ...` (new in `LambdaParam`; the double parentheses are needed because `(a, b) =>` is two parameters, §7.6).
 
 Done when:
 
