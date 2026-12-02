@@ -354,6 +354,22 @@ fn a_call_of_a_no_return_function_ends_the_path() {
 }
 
 #[test]
+fn only_a_panic_of_std_ends_the_path() {
+    for (text, expected) in [
+        ("F(): int {\n    Todo();\n}\n", vec![]),
+        ("F(): int {\n    Std.panic(\"a\");\n}\n", vec![]),
+        // The project's own function of the name comes first, and returns.
+        ("Todo() {}\nF(): int {\n    Todo();\n}\n", vec!["MR0184"]),
+        (
+            "panic(s: string) {}\nF(): int {\n    panic(\"a\");\n}\n",
+            vec!["MR0184"],
+        ),
+    ] {
+        assert_eq!(reported(text), expected, "{text}");
+    }
+}
+
+#[test]
 fn every_kind_of_expression_is_walked_for_reads() {
     let text = "let x: int;\nlet a = (x, [x], $\"{x,x}\", x.Y, x[x], -x, x + x, x ?? x, \
                 x is 1, x as int, (int)x, x..x, x with { Y = x }, new P(x) { Y = x }, \

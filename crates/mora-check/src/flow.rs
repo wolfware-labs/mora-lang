@@ -12,8 +12,7 @@ use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_hir::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Callee, CaptureTarget,
     Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Stmt, StmtId, Ty,
-    UnaryOp, arena_index, body_resolution, calls_diverging, infer, is_literal_bool, item_tree,
-    signature,
+    UnaryOp, arena_index, body_resolution, infer, is_literal_bool, item_tree, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange};
 
@@ -737,7 +736,7 @@ impl Flow<'_> {
             Expr::Call { callee, args } => {
                 self.expr(*callee);
                 self.args(args);
-                if self.diverges(expr, *callee) {
+                if self.diverges(expr) {
                     self.state = self.unreachable();
                 }
             }
@@ -824,12 +823,9 @@ impl Flow<'_> {
         }
     }
 
-    /// Whether the call `call` of `callee` never returns (D-138): it calls
-    /// a function marked `@NoReturn` (§11.4).
-    fn diverges(&self, call: ExprId, callee: ExprId) -> bool {
-        if calls_diverging(self.body, self.resolution, callee) {
-            return true;
-        }
+    /// Whether the call `call` never returns (D-138): it calls a function
+    /// marked `@NoReturn` (§11.4).
+    fn diverges(&self, call: ExprId) -> bool {
         let inference = self
             .inference
             .get_or_init(|| infer(self.db, self.project, self.file, self.owner));

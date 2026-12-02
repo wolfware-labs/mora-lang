@@ -111,17 +111,17 @@ pub enum ResolveErrorKind {
 /// namespace of `Std` the standard library does not declare yet; so is a
 /// later segment under `Std` that [`LIBRARY`](crate::LIBRARY) lists and the
 /// standard library does not declare: it waits for the milestone that
-/// declares it. While the standard library is not loaded, any name under
-/// `Std` is external, since nothing can tell whether `Std` declares it.
+/// declares it. A project without the dependency `Std` has none of these:
+/// a name under `Std` is not found there, as any other name.
 pub fn resolve_path(db: &dyn Db, scope: Scope, path: &[String]) -> Result<Resolved, ResolveError> {
     resolve(db, scope, path, true)
 }
 
 /// The path `path` stands for from `scope` when it names something of
-/// `Std` while the standard library is not loaded, so that only the path
-/// tells its names apart: the written path, with a first segment that is a
-/// `using` alias replaced by the path the alias stands for. `None` when
-/// `path` names something else.
+/// `Std` that the standard library does not declare yet, so that only the
+/// path tells its names apart: the written path, with a first segment that
+/// is a `using` alias replaced by the path the alias stands for. `None`
+/// when `path` names something else.
 pub(crate) fn unaliased_external_path(
     db: &dyn Db,
     scope: Scope,
@@ -395,16 +395,17 @@ fn first_segment_in(
             }
         }
         // A name of the prelude, which `LIBRARY` lists, or a name in a file
-        // that opens a namespace the library promises, that nothing
-        // declares yet waits for the milestone that declares it.
-        if hidden.is_none() && !is_std(db, scope.project) {
-            if PRELUDE.contains(&name) {
-                let row = dependency(db, scope.project, STD)
-                    .and_then(|_| library_row(&format!("{STD}.{name}")));
-                return Ok(ExprTarget::Item(Resolved::External(row)));
-            }
-            if let Some(row) = imports.opened_row() {
-                return Ok(ExprTarget::Item(Resolved::External(row)));
+        // that opens a namespace the library promises, that the standard
+        // library does not declare yet waits for the milestone that
+        // declares it.
+        if hidden.is_none() && dependency(db, scope.project, STD).is_some() {
+            let prelude = if PRELUDE.contains(&name) {
+                library_row(&format!("{STD}.{name}"))
+            } else {
+                None
+            };
+            if let Some(row) = prelude.or_else(|| imports.opened_row()) {
+                return Ok(ExprTarget::Item(Resolved::External(Some(row))));
             }
         }
     }
@@ -584,8 +585,7 @@ pub(crate) fn members_named<'a>(
 }
 
 /// The global names that match: the first segment of the project's root
-/// namespace, a dependency, or `Std` while the standard library is not
-/// loaded and the project is not the standard library itself.
+/// namespace, or a dependency, `Std` among them.
 fn global_names(db: &dyn Db, project: Project, name: &str) -> Vec<Resolved> {
     let map = def_map(db, project);
     let mut found = Vec::new();
@@ -597,9 +597,6 @@ fn global_names(db: &dyn Db, project: Project, name: &str) -> Vec<Resolved> {
     }
     if let Some(namespace) = dependency(db, project, name) {
         found.push(Resolved::Namespace(namespace));
-    } else if name == STD && found.is_empty() {
-        // The standard library's own root namespace is `Std` too.
-        found.push(Resolved::External(None));
     }
     found
 }
@@ -652,35 +649,24 @@ pub(crate) struct Imports {
     namespaces: Vec<NamespaceRef>,
     /// `using static Type;`.
     types: Vec<ItemId>,
-    /// What each `using Namespace;` or `using static Type;` that opens a
-    /// part of `Std` the standard library does not declare (yet) waits
-    /// for: its row, or none while the standard library is not loaded.
-    opened: Vec<Option<&'static LibraryRow>>,
+    /// The row each `using Namespace;` or `using static Type;` that opens
+    /// a part of `Std` the standard library does not declare yet waits for.
+    opened: Vec<&'static LibraryRow>,
 }
 
 impl Imports {
     /// What a name these directives may open from a part of `Std` the
     /// standard library does not declare waits for: the row of the latest
     /// milestone among the parts they open, since any of them may hold the
-    /// name. `None` when they open no such part; `Some(None)` while the
-    /// standard library is not loaded.
-    fn opened_row(&self) -> Option<Option<&'static LibraryRow>> {
-        if self.opened.is_empty() {
-            return None;
-        }
-        Some(
-            self.opened
-                .iter()
-                .flatten()
-                .copied()
-                .reduce(|latest, next| {
-                    if next.milestone > latest.milestone {
-                        next
-                    } else {
-                        latest
-                    }
-                }),
-        )
+    /// name. `None` when they open no such part.
+    fn opened_row(&self) -> Option<&'static LibraryRow> {
+        self.opened.iter().copied().reduce(|latest, next| {
+            if next.milestone > latest.milestone {
+                next
+            } else {
+                latest
+            }
+        })
     }
 }
 
@@ -721,7 +707,7 @@ pub(crate) fn imports(db: &dyn Db, project: Project, file: SourceFile) -> Import
                 }
                 // An item that is not a type has no members, so it opens nothing.
                 (None, true, Resolved::Item(ty)) => imports.types.push(ty),
-                (None, _, Resolved::External(row)) => imports.opened.push(row),
+                (None, _, Resolved::External(Some(row))) => imports.opened.push(row),
                 _ => {}
             }
         }
@@ -923,8 +909,9 @@ fn is_std(db: &dyn Db, project: Project) -> bool {
     project.is_std(db)
 }
 
-/// The names of the prelude (§15.1) that are types, functions or values,
-/// which stand in for it while the standard library is not loaded.
+/// The names of the prelude (§15.1) that are types, functions or values:
+/// one the standard library does not declare yet waits for its row of
+/// [`LIBRARY`](crate::LIBRARY).
 pub(crate) const PRELUDE: &[&str] = &[
     "Action",
     "Clock",
@@ -1053,7 +1040,6 @@ pub(crate) fn visible_names(
                 }
             }
             names.push(map.namespace(map.outermost()).name.clone());
-            names.push(STD.to_owned());
             names.extend(
                 scope
                     .project
@@ -1078,13 +1064,10 @@ pub(crate) fn visible_names(
                         add(static_members(db, ty, &name), &name, &mut names);
                     }
                 }
-                match dependency(db, scope.project, STD) {
-                    Some(std) => {
-                        for name in namespace_names(std, false) {
-                            add(namespace_members(db, std, &name, false), &name, &mut names);
-                        }
+                if let Some(std) = dependency(db, scope.project, STD) {
+                    for name in namespace_names(std, false) {
+                        add(namespace_members(db, std, &name, false), &name, &mut names);
                     }
-                    None => names.extend(PRELUDE.iter().map(|&name| name.to_owned())),
                 }
             }
         }
@@ -1100,8 +1083,8 @@ mod tests {
     use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, app_without_std, codes, file_named, function, item_named, messages, resolve,
-        signature_of, unsupported,
+        TestDb, app, codes, file_named, function, item_named, messages, resolve, signature_of,
+        unsupported,
     };
     use crate::*;
 
@@ -1354,20 +1337,25 @@ mod tests {
     }
 
     #[test]
-    fn std_is_unchecked_without_a_standard_library() {
+    fn std_is_unknown_without_a_standard_library() {
+        // A project with no dependency `Std` has nothing under `Std`, as
+        // it has nothing under any name it does not declare.
         let db = TestDb::new();
-        let project = app_without_std(
-            &db,
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
             &[(
                 "src/Program.mr",
                 "using Std.Collections;\nusing static Std.Math;\n",
             )],
+            Vec::new(),
         );
-        assert_eq!(
-            resolve(&db, project, "src/Program.mr", "Std.Anything.At.All"),
-            Ok("external".into())
-        );
-        assert_eq!(diagnostics(&db, project), &[]);
+        let at = |text| resolve(&db, project, "src/Program.mr", text);
+        assert_eq!(at("Std.Anything.At.All"), Err("unresolved at 0".into()));
+        assert_eq!(at("Console"), Err("unresolved at 0".into()));
+        assert_eq!(at("Result"), Err("unresolved at 0".into()));
+        assert_eq!(at("Todo"), Err("unresolved at 0".into()));
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0127", "MR0127"]);
     }
 
     #[test]
@@ -1566,9 +1554,9 @@ mod tests {
     }
 
     #[test]
-    fn without_the_standard_library_prelude_names_and_usings_of_std_are_external() {
+    fn prelude_names_and_usings_of_std_wait_for_their_rows() {
         let db = TestDb::new();
-        let project = app_without_std(
+        let project = app(
             &db,
             &[
                 (
@@ -1585,14 +1573,17 @@ mod tests {
                 ),
             ],
         );
+        let row = |path| Construct::External(LibraryRowId::named(path));
+        let console = Ty::Struct(super::std_item(&db, project, &["Console"]).unwrap());
         let f = function(signature_of(&db, project, "src/Program.mr", "F"));
-        assert_eq!(unsupported(&f.params[0].ty), (Construct::External(None), 0));
-        assert_eq!(unsupported(&f.params[1].ty), (Construct::External(None), 0));
-        assert_eq!(unsupported(&f.params[2].ty), (Construct::External(None), 0));
+        assert_eq!(unsupported(&f.params[0].ty), (row("Std.Json"), 0));
+        assert_eq!(f.params[1].ty, console);
+        // Any name in a file that opens a promised namespace may be in it.
+        assert_eq!(unsupported(&f.params[2].ty), (row("Std.Json"), 0));
         let g = function(signature_of(&db, project, "src/Other.mr", "G"));
         assert_eq!(g.params[0].ty, Ty::Error);
-        assert_eq!(unsupported(&g.params[1].ty), (Construct::External(None), 0));
-        assert_eq!(unsupported(&g.params[2].ty), (Construct::External(None), 1));
+        assert_eq!(g.params[1].ty, console);
+        assert_eq!(unsupported(&g.params[2].ty), (row("Std.Option"), 1));
         assert_eq!(g.params[3].ty, Ty::Error);
         assert_eq!(
             messages(diagnostics(&db, project)),
@@ -1601,16 +1592,19 @@ mod tests {
     }
 
     #[test]
-    fn a_project_named_like_the_standard_library_still_stands_in_for_it() {
+    fn a_project_named_like_the_standard_library_reads_the_prelude_of_std() {
         // Only the embedded source is the standard library; a project that
         // takes its name is reported elsewhere (`MR0503`) and resolves the
-        // prelude as any other project does.
+        // prelude through its dependency `Std` as any other project does.
         let db = TestDb::new();
-        let project = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
-        let own = project.files(&db)[0];
+        let std = Dependency {
+            name: STD.into(),
+            project: db.embedded_std(),
+        };
+        let project = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], vec![std]);
         assert_eq!(
-            resolve_path(&db, Scope::file(project, own), &["Option".to_owned()]),
-            Ok(Resolved::External(None))
+            resolve(&db, project, "src/Lib.mr", "Option"),
+            Ok("external Std.Option".into())
         );
     }
 
@@ -1706,12 +1700,6 @@ mod tests {
         assert_eq!(at("JsonValue"), Ok("external Std.Json".into()));
         // A name of the prelude comes before the opened namespaces.
         assert_eq!(at("Result"), Ok("external Std.Result".into()));
-        // Without the standard library no row tells what a name is.
-        let without = app_without_std(&db, &[("src/Program.mr", "using Std.Json;\n")]);
-        let at = |text| resolve(&db, without, "src/Program.mr", text);
-        assert_eq!(at("Std.Json.JsonValue"), Ok("external".into()));
-        assert_eq!(at("Result"), Ok("external".into()));
-        assert_eq!(at("JsonValue"), Ok("external".into()));
     }
 
     #[test]
@@ -1731,7 +1719,7 @@ mod tests {
             Vec::new(),
         );
         std.set_is_std(&mut db).to(true);
-        // The standard library itself has no `Std` to stand in for.
+        // The standard library itself has no prelude to wait for.
         let own = std.files(&db)[0];
         assert!(resolve_path(&db, Scope::file(std, own), &["Option".to_owned()]).is_err());
         let project = db.project(

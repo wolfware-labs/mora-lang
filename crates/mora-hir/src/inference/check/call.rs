@@ -13,7 +13,6 @@ use crate::bodies::{
     Arg, ArgMode, BodyOwner, Expr, ExprId, LocalId, LocalKind, Target, body, body_resolution,
 };
 use crate::defs::ItemId;
-use crate::diverging::calls_diverging;
 use crate::extensions::{ExtensionMemberId, extension_member, extension_signature};
 use crate::inference::constant::{self, Value};
 use crate::inference::{
@@ -147,12 +146,6 @@ impl<'a> Check<'a> {
         // calling only what can be called.
         let ordered = self.named_arguments_in_order(args);
         let candidates = match self.callees(callee) {
-            // A function of the standard library that never returns has the
-            // never type (§11.4); nothing else is known of the library.
-            Callees::Unknown if calls_diverging(self.body, self.resolution, callee) => {
-                self.external_call(args);
-                return Some(Ty::Never);
-            }
             // A method of a value that never exists, as `Todo().M()`, is
             // never called either.
             Callees::Unknown if self.exprs[arena_index(callee)] == Some(Ty::Never) => {
@@ -165,8 +158,8 @@ impl<'a> Check<'a> {
                 self.unchecked_call(args);
                 return Some(Ty::Error);
             }
-            // Nothing gives an argument of a function of the standard
-            // library a target type while the library is not loaded.
+            // Nothing gives an argument of a function the standard library
+            // does not declare yet a target type.
             Callees::Unknown if self.is_external(callee) => return self.external_call(args),
             Callees::Unknown => return self.unchecked_call(args),
             Callees::NotCallable(ty) => {
@@ -415,10 +408,9 @@ impl<'a> Check<'a> {
         None
     }
 
-    /// The arguments of a call of a function of the standard library,
-    /// which has no parameter types while the library is not loaded: each
-    /// one is inferred without a target, so a `new` without a type among
-    /// them is `MR0154`.
+    /// The arguments of a call of a function the standard library does not
+    /// declare yet, which has no parameter types: each one is inferred
+    /// without a target, so a `new` without a type among them is `MR0154`.
     fn external_call(&mut self, args: &[Arg]) -> Option<Ty> {
         for arg in args {
             self.infer(arg.expr);

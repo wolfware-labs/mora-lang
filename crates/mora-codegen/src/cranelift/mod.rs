@@ -518,9 +518,8 @@ fn declare_imports<M: Module>(
 
 /// The function each block of `caller`, a function of `program`, calls,
 /// declared in `func`, with the layout of its result: `None` for a block that
-/// ends in no call, or calls a function of the standard library while it is
-/// not loaded or one outside `program`. `ids` holds the id of each function
-/// of `program`, and `imports` each of its imports.
+/// ends in no call, or calls a function outside `program`. `ids` holds the
+/// id of each function of `program`, and `imports` each of its imports.
 fn call_targets<M: Module>(
     module: &mut M,
     program: &Program<'_>,
@@ -587,8 +586,8 @@ impl Exit {
         }
         match result.ty() {
             Ty::Primitive(Primitive::Int) => Exit::Int,
-            // While the standard library is not loaded, a `Result` is one
-            // of its types: those the front end takes for a `Result` here.
+            // Until the standard library declares it, a `Result` is one of
+            // its external types: those the front end takes for a `Result`.
             ty if ty.as_external().is_some() && mora_hir::is_entry_return(ty) => {
                 function::fail(entry, "an entry point that returns a `Result`", "M3.7")
             }

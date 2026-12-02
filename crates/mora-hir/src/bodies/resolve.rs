@@ -73,7 +73,7 @@ impl BodyResolution {
     }
 
     /// Whether the path `path` names something of the standard library
-    /// while the library is not loaded ([`Resolved::External`]).
+    /// that it does not declare yet ([`Resolved::External`]).
     pub fn is_external(&self, path: ExprId) -> bool {
         self.paths.get(&path).is_some_and(|resolution| {
             matches!(resolution.target, Target::Item(Resolved::External(_)))

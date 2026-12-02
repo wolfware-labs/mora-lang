@@ -699,7 +699,7 @@ pub fn is_known(ty: &Ty) -> bool {
 /// `Result<(), E>` or `Result<int, E>`. A call that does not return gives
 /// no value to check, and a type with an error has been reported already.
 ///
-/// While the standard library is not loaded, a `Result` is an external
+/// Until the standard library declares it (M3.7), a `Result` is an external
 /// type, whose name the checker does not see: one with two arguments the
 /// first of which is `()` or `int`, or one whose arguments it does not see,
 /// may be a `Result`. Every other type is not one.
@@ -2995,6 +2995,31 @@ mod tests {
         );
         // A value that never exists is never converted.
         assert_eq!(conversions(text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_the_panics_of_std_diverge() {
+        // A function of the project named as one of Std's comes first and
+        // returns; the one of Std still diverges by its declaration.
+        let text = "let x = Todo();\nlet y = Std.Todo();\nlet z = panic(\"a\");\n\
+                    let u = Unreachable();\nTodo(): int => 1;\npanic(s: string): long => 2L;\n";
+        assert_eq!(reported(text), Vec::<String>::new());
+        assert_eq!(local_types(text), ["x: int", "y: !", "z: long", "u: !"]);
+        // Without the standard library the name is not found.
+        let db = TestDb::new();
+        let text = "let x = Todo();\n";
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            Vec::new(),
+        );
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0127"]);
+        let file = file_named(&db, project, "src/Program.mr");
+        assert_eq!(
+            types_of_locals(&db, project, file, BodyOwner::TopLevel),
+            ["x: {error}"]
+        );
     }
 
     /// The codes `text` reports and the types of its locals, in an app whose

@@ -57,7 +57,7 @@ pub use captures::{Captured, LocalFunctionCaptures, local_functions};
 pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
 };
-pub use diverging::{calls_diverging, is_literal_bool};
+pub use diverging::is_literal_bool;
 pub use extensions::{ExtensionMemberId, extension_receiver, extension_signature};
 pub use inference::{
     Callee, Constant, Conversion, ConversionKind, Inference, Interpolation, converts_implicitly,
