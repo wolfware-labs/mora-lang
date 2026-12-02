@@ -1,21 +1,19 @@
-//! Calls: of functions and methods, of extension members, of local
-//! functions, and of the standard library while it is not loaded. An
-//! extension member takes its receiver first, as a method does (§6.9).
-//! Arguments are evaluated in the
-//! order they are written, after the receiver, and passed in the order of
-//! the parameters (§7, §10.3). A receiver taken by `in`, `ref` or `mut` is
-//! borrowed once the arguments are evaluated, so an argument may still
-//! change it; a `move` receiver is a value taken before them (D-146).
+//! Calls: of functions and methods, of extension members and of local
+//! functions. An extension member takes its receiver first, as a method
+//! does (§6.9). Arguments are evaluated in the order they are written,
+//! after the receiver, and passed in the order of the parameters (§7,
+//! §10.3). A receiver taken by `in`, `ref` or `mut` is borrowed once the
+//! arguments are evaluated, so an argument may still change it; a `move`
+//! receiver is a value taken before them (D-146).
 
 use mora_hir::{
-    Arg, Body, BodyOwner, Captured, Expr, ExprId, ExtensionMemberId, FnSignature, Inference,
-    ItemId, ParamMode, Ty, body, calls_diverging, extension_signature, infer, signature,
+    Arg, BodyOwner, Captured, Expr, ExprId, ExtensionMemberId, FnSignature, Inference, ItemId,
+    ParamMode, Ty, body, extension_signature, infer, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
 use super::consts::default_ty;
 use super::expr::{Dest, constant};
-use super::later::from_library;
 use super::{Diverged, Lowered, Lowerer};
 use crate::eval::{ConstKey, Evaluated, const_value};
 use crate::{BorrowMode, Callee, LocalTy, Operand, Place, Rvalue, TerminatorKind};
@@ -58,55 +56,9 @@ impl Lowerer<'_> {
                         .operands(&arg_values(args))
                         .map(|_| self.ice(expr, what));
                 }
-                let path = self.external_path(callee);
-                let path = self.expect(path, expr, "the call has no callee");
-                // A call that does not return has no value to store.
-                let diverges = calls_diverging(self.owner.hir, self.owner.resolution, callee);
-                let what = "the value of an external call is used";
-                self.check(matches!(dest, Dest::Discard) || diverges, expr, what);
-                self.external_call(expr, path, args, diverges)?;
-                Ok(None)
+                self.ice(expr, "the call has no callee")
             }
         }
-    }
-
-    /// The path of `callee` when it names a function of the standard
-    /// library that the library does not declare yet ([`from_library`]),
-    /// as written.
-    fn external_path(&self, callee: ExprId) -> Option<Vec<String>> {
-        if !from_library(self.owner.hir, self.owner.resolution, callee) {
-            return None;
-        }
-        written_path(self.owner.hir, callee)
-    }
-
-    /// A call of a function of the standard library, whose arguments are
-    /// passed as values and whose result is dropped. A function that never
-    /// returns, as `diverges` says, ends the block (D-138).
-    fn external_call(
-        &mut self,
-        expr: ExprId,
-        path: Vec<String>,
-        args: &[Arg],
-        diverges: bool,
-    ) -> Lowered<()> {
-        let values = arg_values(args);
-        let args = self.operands(&values)?;
-        let span = self.span(expr);
-        let call = |next| TerminatorKind::Call {
-            callee: Callee::External(path),
-            args,
-            dest: None,
-            next,
-        };
-        if diverges {
-            self.builder.terminate_dead_end(call(None), span);
-            return Err(Diverged);
-        }
-        let next = self.builder.new_block();
-        self.builder.terminate(call(Some(next)), span);
-        self.builder.switch_to(next);
-        Ok(())
     }
 
     /// A call of the function or method `item` through `callee`.
@@ -549,18 +501,4 @@ pub(super) fn default_of(
 /// The values of `args`, in the order they are written.
 fn arg_values(args: &[Arg]) -> Vec<ExprId> {
     args.iter().map(|arg| arg.expr).collect()
-}
-
-/// The path `expr` is written as: the segments of a path, and those of a
-/// member's receiver and its name; `None` for any other expression.
-fn written_path(hir: &Body, expr: ExprId) -> Option<Vec<String>> {
-    match &hir.exprs[expr] {
-        Expr::Path(path) => Some(path.segments.clone()),
-        Expr::Member { receiver, name, .. } => {
-            let mut path = written_path(hir, *receiver)?;
-            path.push(name.clone());
-            Some(path)
-        }
-        _ => None,
-    }
 }

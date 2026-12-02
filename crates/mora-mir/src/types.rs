@@ -270,8 +270,6 @@ pub enum Rvalue {
     /// on strings, parentheses included, is one of these, so that the
     /// result is built once. It always has at least two operands.
     Concat(Vec<Operand>),
-    /// A string built from text and operands.
-    Interpolate(Vec<InterpPiece>),
 }
 
 /// The kind of a conversion.
@@ -290,23 +288,6 @@ pub enum AggregateKind {
     Struct(ItemId),
     /// A tuple.
     Tuple,
-}
-
-/// A piece of an interpolated string.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InterpPiece {
-    /// Literal text.
-    Text(String),
-    /// A value to format, from a hole `{value,alignment:format}`.
-    Operand {
-        /// The value.
-        value: Operand,
-        /// The width it is padded to, an integer: right-aligned when
-        /// positive, left-aligned when negative.
-        alignment: Option<Operand>,
-        /// The format, as written after the colon.
-        format: Option<String>,
-    },
 }
 
 /// A binary operator.
@@ -485,8 +466,6 @@ pub enum Callee {
     /// A method or a getter of an extension block (§6.9), which takes the
     /// receiver as its first argument.
     Extension(ExtensionMemberId),
-    /// A function of the standard library, by its path.
-    External(Vec<String>),
 }
 
 impl Body {

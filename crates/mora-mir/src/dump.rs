@@ -2,8 +2,8 @@
 //!
 //! It sits next to the HIR dump (`mora_hir::hir_dump`) and follows its
 //! conventions: a resolved item is `Name{kind path}`, as in
-//! `App.Fib{fn App.Fib}`, a standard-library function is
-//! `Console.WriteLine{external}`, and a type is written as code writes it.
+//! `App.Fib{fn App.Fib}` or `Std.Console.WriteLine{fn Std.Console.WriteLine}`,
+//! and a type is written as code writes it.
 //! A local with a source name is `name#n`, where `n` is the index of the
 //! HIR local it comes from, so it reads the same in both dumps; the
 //! receiver, which no HIR local stands for, is `this`. Any other local is
@@ -115,8 +115,6 @@
 //! * `App.P{struct App.P}(a, b)`: a struct built from the values of its
 //!   instance fields, in the order of the declaration, and
 //!   `(a, b)`, or `(a,)` for one part, a tuple.
-//! * `$"text{a}text"`: an interpolated string, with `{` and `}` in the
-//!   text doubled.
 //!
 //! # Terminators
 //!
@@ -132,8 +130,7 @@
 //!   initializer of a field (by its index among the instance fields when
 //!   the item has no such field), `Name{extension Name}` for a member of an
 //!   extension block, as in `App.extension(int).Twice{extension
-//!   App.extension(int).Twice}`, or
-//!   the path of a standard-library function with `{external}`.
+//!   App.extension(int).Twice}`.
 
 use std::fmt::Write;
 
@@ -146,9 +143,8 @@ use mora_span::{Db, FileId, LineIndex, SourceFile, line_index};
 
 use crate::eval::ConstValue;
 use crate::{
-    AggregateKind, BlockId, Body, Callee, CastKind, Const, InterpPiece, LocalId, LocalSource,
-    LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
-    TerminatorKind,
+    AggregateKind, BlockId, Body, Callee, CastKind, Const, LocalId, LocalSource, LocalTy, Mir,
+    Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 
 /// Appends the text of `body` to `out`. No file is known, so every span
@@ -369,7 +365,6 @@ impl Printer<'_> {
                 let name = owner_name(self.db, member.project, member.file, member.owner());
                 format!("{name}{{extension {name}}}")
             }
-            Callee::External(path) => format!("{}{{external}}", path.join(".")),
         }
     }
 
@@ -404,38 +399,6 @@ impl Printer<'_> {
             Rvalue::Concat(parts) => {
                 let parts: Vec<String> = parts.iter().map(|part| self.operand(part)).collect();
                 format!("concat({})", parts.join(", "))
-            }
-            Rvalue::Interpolate(pieces) => {
-                let mut text = String::from("$\"");
-                for piece in pieces {
-                    match piece {
-                        InterpPiece::Text(literal) => {
-                            for ch in literal.chars() {
-                                match ch {
-                                    '{' => text.push_str("{{"),
-                                    '}' => text.push_str("}}"),
-                                    _ => escape_char(ch, '"', &mut text),
-                                }
-                            }
-                        }
-                        InterpPiece::Operand {
-                            value,
-                            alignment,
-                            format,
-                        } => {
-                            let _ = write!(text, "{{{}", self.operand(value));
-                            if let Some(alignment) = alignment {
-                                let _ = write!(text, ",{}", self.operand(alignment));
-                            }
-                            if let Some(format) = format {
-                                let _ = write!(text, ":{format}");
-                            }
-                            text.push('}');
-                        }
-                    }
-                }
-                text.push('"');
-                text
             }
         }
     }
@@ -557,9 +520,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        AggregateKind, BinOp, Block, BlockId, BorrowMode, Callee, CastKind, Const, InterpPiece,
-        LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue,
-        Statement, StatementKind, Terminator, TerminatorKind, UnOp,
+        AggregateKind, BinOp, Block, BlockId, BorrowMode, Callee, CastKind, Const, LocalDecl,
+        LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement,
+        StatementKind, Terminator, TerminatorKind, UnOp,
     };
 
     const SOURCE: &str = "struct P {\n    public X: int;\n    public Y: bool;\n}\n\nFib(n: int): int {\n    let a = n;\n    let b = a;\n    let c = b;\n    return c;\n}\n";
@@ -786,7 +749,7 @@ mod tests {
                     vec![],
                     end(
                         TerminatorKind::Call {
-                            callee: Callee::External(vec!["Console".into(), "WriteLine".into()]),
+                            callee,
                             args: vec![copy(1)],
                             dest: None,
                             next: Some(BlockId(1)),
@@ -834,7 +797,7 @@ fn Fib(n#0: int, this: in P) -> int {
     }
 
     bb5: {
-        call Console.WriteLine{external}(copy n#0) -> bb1; // 6:1
+        call UsersApi.Fib{fn UsersApi.Fib}(copy n#0) -> bb1; // 6:1
     }
 }
 ";
@@ -1005,13 +968,6 @@ fn Fib(n#0: int, this: in P) -> int {
             rvalue_text(&fx, Rvalue::Use(Operand::Const(Const::Char('\u{200b}')))),
             "'\\u{200b}'"
         );
-        assert_eq!(
-            rvalue_text(
-                &fx,
-                Rvalue::Interpolate(vec![InterpPiece::Text("\u{200b}".into())])
-            ),
-            "$\"\\u{200b}\""
-        );
     }
 
     #[test]
@@ -1129,7 +1085,6 @@ fn Fib(n#0: int, this: in P) -> int {
             rvalue_text(&fx, Rvalue::Aggregate(AggregateKind::Tuple, vec![])),
             "()"
         );
-        assert_eq!(rvalue_text(&fx, Rvalue::Interpolate(vec![])), "$\"\"");
         assert_eq!(
             rvalue_text(
                 &fx,
@@ -1140,44 +1095,6 @@ fn Fib(n#0: int, this: in P) -> int {
                 ])
             ),
             "concat(copy _2, \"x\", copy _3)"
-        );
-        assert_eq!(
-            rvalue_text(
-                &fx,
-                Rvalue::Interpolate(vec![
-                    InterpPiece::Text("x = {\"".into()),
-                    InterpPiece::Operand {
-                        value: copy(2),
-                        alignment: None,
-                        format: None,
-                    },
-                    InterpPiece::Text("}\n".into()),
-                ])
-            ),
-            "$\"x = {{\\\"{copy _2}}}\\n\""
-        );
-        assert_eq!(
-            rvalue_text(
-                &fx,
-                Rvalue::Interpolate(vec![
-                    InterpPiece::Operand {
-                        value: copy(2),
-                        alignment: Some(int_const(-5)),
-                        format: Some("x4".into()),
-                    },
-                    InterpPiece::Operand {
-                        value: copy(2),
-                        alignment: Some(copy(1)),
-                        format: None,
-                    },
-                    InterpPiece::Operand {
-                        value: copy(2),
-                        alignment: None,
-                        format: Some("F2".into()),
-                    },
-                ])
-            ),
-            "$\"{copy _2,-5:x4}{copy _2,copy _1}{copy _2:F2}\""
         );
     }
 

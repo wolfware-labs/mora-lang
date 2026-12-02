@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use mora_hir::test_support::{TestDb, app, app_without_std};
+use mora_hir::test_support::{TestDb, app};
 pub(crate) use mora_hir::test_support::{doubling, doubling_from};
 use mora_hir::{TupleElem, Ty};
 use mora_rt_core::string::{BYTES_OFFSET, CAPACITY_OFFSET, MoraString};
@@ -19,18 +19,6 @@ use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, P
 /// When the text has an error.
 pub(crate) fn app_of(db: &TestDb, text: &str) -> Project {
     let project = app(db, &[("src/Program.mr", text)]);
-    assert_no_errors(db, project, text);
-    project
-}
-
-/// [`app_of`] with no standard library, so that every name under `Std` is
-/// external: for the tests of the code that stands in for the library.
-///
-/// # Panics
-///
-/// When the text has an error.
-pub(crate) fn app_without_std_of(db: &TestDb, text: &str) -> Project {
-    let project = app_without_std(db, &[("src/Program.mr", text)]);
     assert_no_errors(db, project, text);
     project
 }
@@ -108,19 +96,8 @@ pub(crate) fn symbol(name: &str) -> String {
 
 /// The app of `text` compiled by the JIT.
 pub(crate) fn jit(text: &str, profile: Profile) -> JitProgram {
-    jit_of(app_of, text, profile)
-}
-
-/// The app of `text` with no standard library ([`app_without_std_of`])
-/// compiled by the JIT.
-pub(crate) fn jit_without_std(text: &str, profile: Profile) -> JitProgram {
-    jit_of(app_without_std_of, text, profile)
-}
-
-/// The app `app` makes of `text`, compiled by the JIT.
-fn jit_of(app: fn(&TestDb, &str) -> Project, text: &str, profile: Profile) -> JitProgram {
     let db = TestDb::default();
-    let project = app(&db, text);
+    let project = app_of(&db, text);
     let program = Program::collect(&db, project).unwrap();
     Cranelift.jit(&program, profile).unwrap()
 }

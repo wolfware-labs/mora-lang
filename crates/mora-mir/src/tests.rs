@@ -337,7 +337,7 @@ fn block_ids_lists_every_block_in_order() {
 #[test]
 fn a_terminator_lists_the_blocks_control_may_go_to() {
     let call = |next| TerminatorKind::Call {
-        callee: crate::Callee::External(vec!["Todo".to_owned()]),
+        callee: crate::Callee::Local(0),
         args: vec![],
         dest: None,
         next,

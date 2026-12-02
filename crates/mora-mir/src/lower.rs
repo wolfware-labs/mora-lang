@@ -37,7 +37,7 @@ use std::fmt::Write;
 use mora_diag::line_column;
 use mora_hir::{
     BodyOwner, BodyResolution, BodySourceMap, ExprId, ExtensionMemberId, Inference, ItemId,
-    ItemIdx, STD, Stmt, StmtId, Ty, body, body_owners, body_resolution, body_source_map,
+    ItemIdx, Stmt, StmtId, Ty, body, body_owners, body_resolution, body_source_map,
     extension_receiver, extension_signature, infer, is_known, owner_name, signature, this_type,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange, line_index};
@@ -86,7 +86,7 @@ pub fn mir(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) ->
         bodies.push(Lowerer::lower(&shared, &shared.function_shape(function)));
     }
     let mir = Mir { bodies };
-    debug_validate(db, &mir, std_loaded(db, project));
+    debug_validate(db, &mir);
     mir
 }
 
@@ -138,15 +138,6 @@ pub fn mir_dump(db: &dyn Db, project: Project, file: SourceFile) -> String {
         }
     }
     out
-}
-
-/// Whether the standard library is part of the program: `project` depends
-/// on the project whose root namespace is `Std`.
-fn std_loaded(db: &dyn Db, project: Project) -> bool {
-    project
-        .dependencies(db)
-        .iter()
-        .any(|dependency| dependency.project.root_namespace(db) == STD)
 }
 
 /// A body under construction: its locals and blocks, the block statements

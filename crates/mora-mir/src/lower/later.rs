@@ -1521,12 +1521,6 @@ fn unresolved_later(
     latest(params.chain(arguments))
 }
 
-/// Whether `expr` is a value of the standard library that it does not
-/// declare yet ([`library_row_of`]).
-pub(super) fn from_library(hir: &Body, resolution: &BodyResolution, expr: ExprId) -> bool {
-    library_row_of(hir, resolution, expr).is_some()
-}
-
 /// The row `expr` waits for when it is a value of the standard library
 /// that it does not declare yet: a path into it, a member of one or such a
 /// member of a type it declares, as `Console.ReadLine`, or a call of one of

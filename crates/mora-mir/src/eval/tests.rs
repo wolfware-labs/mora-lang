@@ -21,9 +21,9 @@ use super::{
 };
 use crate::lower::consts::eval_mir;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, InterpPiece,
-    LocalDecl, LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement, StatementKind,
-    Terminator, TerminatorKind, UnOp,
+    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
+    LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
+    TerminatorKind, UnOp,
 };
 
 /// A file of an app, read by the front end.
@@ -1285,10 +1285,6 @@ fn unsupported_forms() -> Vec<(StatementKind, TerminatorKind, &'static str)> {
         (StatementKind::StorageDead(LocalId(5)), "no local _5"),
         (assign(projected(0, &[Field(0)]), one()), "_0 has no value"),
         (
-            to_return(Rvalue::Interpolate(vec![InterpPiece::Text("a".to_owned())])),
-            "an interpolated string",
-        ),
-        (
             to_return(Rvalue::Concat(vec![int_operand(1), int_operand(2)])),
             "a concatenation",
         ),
@@ -1325,7 +1321,7 @@ fn unsupported_forms() -> Vec<(StatementKind, TerminatorKind, &'static str)> {
     forms.push((
         StatementKind::Nop,
         TerminatorKind::Call {
-            callee: Callee::External(vec!["F".to_owned()]),
+            callee: Callee::Local(0),
             args: Vec::new(),
             dest: None,
             next: Some(BlockId(0)),

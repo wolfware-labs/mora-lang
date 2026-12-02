@@ -9,7 +9,7 @@ use mora_hir::{
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
-use super::{BodyShape, Lowerer, Owner, std_loaded};
+use super::{BodyShape, Lowerer, Owner};
 use crate::eval::{ConstKey, ConstValue, Evaluated, const_value};
 use crate::validate::debug_validate_evaluation;
 use crate::{LocalTy, Mir, Operand, Place, Rvalue};
@@ -96,7 +96,7 @@ pub(crate) fn eval_mir(db: &dyn Db, project: Project, key: ConstKey) -> Mir {
     let mir = Mir {
         bodies: vec![Lowerer::lower(&shared, &shape)],
     };
-    debug_validate_evaluation(db, &mir, std_loaded(db, project));
+    debug_validate_evaluation(db, &mir);
     mir
 }
 

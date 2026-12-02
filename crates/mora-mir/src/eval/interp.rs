@@ -40,9 +40,9 @@ pub(crate) struct Failure {
 /// # Panics
 ///
 /// On a form that a body constant evaluation runs never holds: a borrow, a
-/// dereference, an interpolated string, a call of anything but a field
-/// initializer, an unreachable block, a read of a local without a value,
-/// or a read of a constant or a call of an initializer without one.
+/// dereference, a call of anything but a field initializer, an
+/// unreachable block, a read of a local without a value, or a read of a
+/// constant or a call of an initializer without one.
 pub(crate) fn run(
     db: &dyn Db,
     body: &Body,
@@ -159,7 +159,6 @@ impl Machine<'_> {
             }
             Rvalue::Borrow(..) => self.internal("a borrow"),
             Rvalue::Concat(_) => self.internal("a concatenation"),
-            Rvalue::Interpolate(_) => self.internal("an interpolated string"),
         };
         Ok(ConstValue::Scalar(value))
     }

@@ -195,8 +195,7 @@ impl<'db> Program<'db> {
         self.entry
     }
 
-    /// The function `caller` reaches through `callee`; `None` for an import
-    /// and for a function of the standard library while it is not loaded.
+    /// The function `caller` reaches through `callee`; `None` for an import.
     pub fn callee(&self, caller: FunctionId, callee: &Callee) -> Option<FunctionId> {
         let from = self.functions.get(caller.index())?.key;
         match target_key(self.db, from, callee)? {
@@ -216,10 +215,7 @@ impl<'db> Program<'db> {
     pub fn import(&self, callee: &Callee) -> Option<usize> {
         match callee {
             Callee::Item(item) => self.import_index.get(item).copied(),
-            Callee::Local(_)
-            | Callee::Initializer(..)
-            | Callee::Extension(_)
-            | Callee::External(_) => None,
+            Callee::Local(_) | Callee::Initializer(..) | Callee::Extension(_) => None,
         }
     }
 }
@@ -294,7 +290,6 @@ fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
             owner: member.owner(),
             local: 0,
         },
-        Callee::External(_) => return None,
     };
     Some(Target::Body(body))
 }
@@ -523,10 +518,6 @@ mod tests {
         let project = app_of(&db, "F(): int => 1;\nF();\n");
         let program = Program::collect(&db, project).unwrap();
         let top = program.entry();
-        assert_eq!(
-            program.callee(top, &Callee::External(vec!["Std".into()])),
-            None
-        );
         let calls: Vec<&Callee> = program.functions()[0]
             .body
             .blocks

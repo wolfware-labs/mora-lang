@@ -12,8 +12,8 @@ use mora_syntax::lexer::literal::{char_value, string_value};
 use super::{Lowered, Lowerer};
 use crate::eval::const_read;
 use crate::{
-    AggregateKind, BinOp, CastKind, Const, ConstRead, InterpPiece, LocalId, LocalTy, Operand,
-    Place, Projection, Rvalue, UnOp,
+    AggregateKind, BinOp, CastKind, Const, ConstRead, LocalId, LocalTy, Operand, Place, Projection,
+    Rvalue, UnOp,
 };
 
 /// Where the value of a call goes.
@@ -536,14 +536,13 @@ impl Lowerer<'_> {
     // Interpolated strings.
 
     /// An interpolated string as a computation: the text [`interpolated`]
-    /// writes to a temporary. Without a standard library that declares
-    /// `Formatter`, it is [`Rvalue::Interpolate`], which stands in for it.
+    /// writes to a temporary.
     ///
     /// [`interpolated`]: Self::interpolated
     fn interpolate(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
-        let Some(interpolation) = self.owner.inference.interpolation(expr) else {
-            return self.interpolate_stand_in(expr, parts);
-        };
+        let interpolation = self.owner.inference.interpolation(expr);
+        let what = "the interpolated string has no `Formatter` calls";
+        let interpolation = self.expect(interpolation, expr, what);
         let text = self.interpolated(expr, parts, interpolation, Dest::Temp)?;
         let text = self.expect(text, expr, "`Formatter.Finish` has no result");
         Ok(Rvalue::Use(Operand::Copy(text)))
@@ -620,45 +619,6 @@ impl Lowerer<'_> {
             Vec::new(),
             dest,
         ))
-    }
-
-    /// An interpolated string as [`Rvalue::Interpolate`], which stands in
-    /// until the standard library formats values.
-    fn interpolate_stand_in(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
-        // Each hole's value, then its alignment, from left to right.
-        let mut values = Vec::new();
-        for part in parts {
-            if let InterpPart::Hole {
-                value, alignment, ..
-            } = part
-            {
-                values.push(*value);
-                values.extend(alignment);
-            }
-        }
-        let mut operands = self.operands(&values)?.into_iter();
-        let mut pieces = Vec::with_capacity(parts.len());
-        for part in parts {
-            pieces.push(match part {
-                InterpPart::Text { value, .. } => {
-                    let what = "the text of the string has no value";
-                    InterpPiece::Text(self.expect(value.clone(), expr, what))
-                }
-                InterpPart::Hole {
-                    alignment, format, ..
-                } => {
-                    let what = "a hole without its value";
-                    let value = self.expect(operands.next(), expr, what);
-                    let alignment = alignment.map(|_| self.expect(operands.next(), expr, what));
-                    InterpPiece::Operand {
-                        value,
-                        alignment,
-                        format: format.clone(),
-                    }
-                }
-            });
-        }
-        Ok(Rvalue::Interpolate(pieces))
     }
 }
 

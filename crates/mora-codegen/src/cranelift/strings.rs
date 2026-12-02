@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
-use mora_mir::{Body, Const, InterpPiece, Operand, Place, Rvalue, StatementKind, TerminatorKind};
+use mora_mir::{Body, Const, Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use mora_rt_core::string::{IMMORTAL, INLINE_MAX, MoraString, heap_template, object_header};
 
 use super::cranelift_error;
@@ -50,25 +50,6 @@ impl Walker<'_> {
             Rvalue::Aggregate(_, values) => self.operands(values),
             Rvalue::Borrow(..) => {}
             Rvalue::Concat(values) => self.operands(values),
-            Rvalue::Interpolate(pieces) => {
-                for piece in pieces {
-                    match piece {
-                        // A text is a literal part, which needs its object
-                        // when it is long.
-                        InterpPiece::Text(text) => {
-                            self.operand(&Operand::Const(Const::String(text.as_str().into())));
-                        }
-                        InterpPiece::Operand {
-                            value, alignment, ..
-                        } => {
-                            self.operand(value);
-                            alignment
-                                .iter()
-                                .for_each(|alignment| self.operand(alignment));
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -696,14 +677,18 @@ mod tests {
     fn a_walk_reads_the_holes_of_an_interpolation() {
         use mora_hir::test_support::TestDb;
         let db = TestDb::default();
-        let project = crate::test_util::app_without_std_of(
+        let project = crate::test_util::app_of(
             &db,
-            "F(a: int): int { let s = $`x{a,5}y{\"a hole of more than 15 bytes\"}`; return 1; }\nF(1);\n",
+            "F(a: int): int { let s = $`x{a}y{\"a hole of more than 15 bytes\"}`; return 1; }\nF(1);\n",
         );
         let program = Program::collect(&db, project).unwrap();
         let found = long_literals(&program);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(&*found[0], "a hole of more than 15 bytes");
+        assert!(
+            found
+                .iter()
+                .any(|text| &**text == "a hole of more than 15 bytes"),
+            "{found:?}"
+        );
     }
 
     /// The function the lowering of `F` makes, as text.

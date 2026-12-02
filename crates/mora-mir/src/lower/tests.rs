@@ -1,9 +1,7 @@
 //! Tests of lowering, each from source text through the front end.
 
 use mora_hir::test_support::{TestDb, app, app_without_std, codes, file_named, item_named};
-use mora_hir::{
-    BodyOwner, Expr, ItemId, body, body_owners, body_resolution, diagnostics, item_tree, parse,
-};
+use mora_hir::{BodyOwner, ItemId, body, body_owners, diagnostics, item_tree, parse};
 use mora_span::{Dependency, Project, ProjectKind, SourceFile};
 
 use crate::{
@@ -22,15 +20,6 @@ struct Lowered {
 fn lowered(text: &str) -> Lowered {
     let db = TestDb::new();
     let project = app(&db, &[("src/Program.mr", text)]);
-    in_project(db, project)
-}
-
-/// `text` as `src/Program.mr`, alone in an app with no standard library,
-/// so that every name under `Std` is external: for the tests of the code
-/// that stands in for the library.
-fn lowered_without_std(text: &str) -> Lowered {
-    let db = TestDb::new();
-    let project = app_without_std(&db, &[("src/Program.mr", text)]);
     in_project(db, project)
 }
 
@@ -73,7 +62,7 @@ impl Lowered {
     /// The MIR of `owner`, validated.
     fn mir_of(&self, owner: BodyOwner) -> &Mir {
         let mir = mir(&self.db, self.project, self.file, owner);
-        assert_eq!(validate(&self.db, mir, false), Ok(()));
+        assert_eq!(validate(&self.db, mir), Ok(()));
         mir
     }
 
@@ -795,59 +784,26 @@ fn assignment_stores_the_converted_value() {
 }
 
 #[test]
-fn interpolation_is_a_stand_in() {
-    let lowered =
-        lowered_without_std("let n = 3;\nlet s = $\"n = {n}, {{n + 1}} = {n + 1}\\n\";\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "_3 = copy n#0 + 1;",
-            "s#1 = $\"n = {copy n#0}, {{n + 1}} = {copy _3}\\n\";",
-        ],
-    );
-}
-
-#[test]
-fn raw_interpolation_is_a_stand_in_too() {
-    let lowered = lowered_without_std(
+fn a_raw_interpolation_writes_its_text_as_written() {
+    let lowered = lowered(
         "let s = $`n = {1}`;\nlet t = $`\\q {1}`;\nlet u = $`\n    a {2}\n      b\n    `;\n",
     );
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "s#0 = $\"n = {1}\";",
-            "t#1 = $\"\\\\q {1}\";",
-            "u#2 = $\"a {2}\\n  b\";",
+    let body = &lowered.mir("top-level").bodies[0];
+    let texts: Vec<Const> = call_sites(&lowered.db, body)
+        .into_iter()
+        .filter(|call| call.callee == "Write(string)")
+        .filter_map(|call| call.constants.get(1).cloned().flatten())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            Const::String("n = ".into()),
+            Const::String("\\q ".into()),
+            Const::String("a ".into()),
+            Const::String("\n  b".into()),
         ],
-    );
-}
-
-#[test]
-fn a_hole_keeps_its_alignment_and_format() {
-    let lowered = lowered_without_std(
-        "let n = 3;\nlet w: byte = 6;\nlet s = $\"{n:x}|{n,5}|{n,-w:F2}|{n,1 + 2}\";\n",
-    );
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "_4 = (implicit int)copy w#1;",
-            "_5 = -copy _4;",
-            "s#2 = $\"{copy n#0:x}|{copy n#0,5}|{copy n#0,copy _5:F2}|{copy n#0,3}\";",
-        ],
-    );
-}
-
-#[test]
-fn an_alignment_after_a_place_with_effects_copies_the_place() {
-    let lowered = lowered_without_std("var n = 3;\nlet s = $\"{n,n++}\";\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "_3 = copy n#0;",
-            "_4 = copy n#0;",
-            "n#0 = copy n#0 + 1;",
-            "s#1 = $\"{copy _3,copy _4}\";",
-        ],
+        "{}",
+        lowered.dump("top-level")
     );
 }
 
@@ -1609,44 +1565,6 @@ fn an_expression_statement_evaluates_its_value() {
             "_3 = copy _2 + copy x#0;",
         ],
     );
-}
-
-#[test]
-fn a_dependency_on_std_rejects_the_stand_ins() {
-    let db = TestDb::new();
-    let std = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
-    let project = db.project(
-        "users-api",
-        ProjectKind::App,
-        &[("src/Program.mr", "let n = 1;\nlet s = $\"{n}\";\n")],
-        vec![Dependency {
-            name: "Std".to_owned(),
-            project: std,
-        }],
-    );
-    let lowered = in_project(db, project);
-    let message = lowered.internal_error("top-level");
-    assert!(
-        message.contains("interpolation is not lowered once std is loaded"),
-        "{message}"
-    );
-}
-
-#[test]
-fn another_dependency_keeps_the_stand_ins() {
-    let db = TestDb::new();
-    let util = db.project("util", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
-    let project = db.project(
-        "users-api",
-        ProjectKind::App,
-        &[("src/Program.mr", "let n = 1;\nlet s = $\"{n}\";\n")],
-        vec![Dependency {
-            name: "Util".to_owned(),
-            project: util,
-        }],
-    );
-    let lowered = in_project(db, project);
-    assert_in_order(&lowered.code("top-level"), &["s#1 = $\"{copy n#0}\";"]);
 }
 
 #[test]
@@ -4178,7 +4096,7 @@ fn the_validator_checks_an_extension_call_against_its_member() {
     // The receiver comes first: without it the argument is the receiver's
     // borrow of `int`, and one is missing.
     call.remove(0);
-    let problems = validate(&lowered.db, &mir, false).expect_err("a missing argument");
+    let problems = validate(&lowered.db, &mir).expect_err("a missing argument");
     assert!(
         problems
             .iter()
@@ -4401,34 +4319,6 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
 }
 
 #[test]
-fn a_value_of_the_library_is_a_path_into_it_a_member_or_a_call() {
-    let lowered = lowered_without_std(
-        "F(n: int) {\n    Console.WriteLine(Console.ReadLine());\n    \
-         Console.WriteLine(Console.Out);\n    Console.WriteLine(n);\n}\n",
-    );
-    let owner = lowered.owner("F");
-    let hir = body(&lowered.db, lowered.file, owner);
-    let resolution = body_resolution(&lowered.db, lowered.project, lowered.file, owner);
-    // Every path, member and call in the body names the library but the
-    // parameter `n`; the block is no value of it either.
-    let found: Vec<_> = hir
-        .exprs
-        .iter()
-        .filter(|(_, expr)| !matches!(expr, Expr::Block(_)))
-        .map(|(id, expr)| {
-            (
-                matches!(expr, Expr::Local(_)),
-                super::later::from_library(hir, resolution, id),
-            )
-        })
-        .collect();
-    assert_eq!(found.len(), 15, "{found:?}");
-    for (local, from) in found {
-        assert_eq!(from, !local);
-    }
-}
-
-#[test]
 fn a_conditional_of_assignments_in_a_local_function_is_a_statement() {
     let lowered = lowered(
         "F(c: bool) {\n    var x = 0;\n    var y = 0;\n    G() => c ? x = 1 : y = 2;\n    G();\n}\n",
@@ -4556,7 +4446,7 @@ fn a_default_value_lowers_to_a_body() {
         default,
     };
     let mir = super::consts::eval_mir(&lowered.db, lowered.project, key);
-    assert_eq!(validate(&lowered.db, mir, false), Ok(()));
+    assert_eq!(validate(&lowered.db, mir), Ok(()));
     let mut out = String::new();
     write_mir(&mut out, &lowered.db, Some(lowered.file), mir);
     assert!(
@@ -4820,6 +4710,20 @@ fn every_row_the_library_promises_later_names_its_milestone() {
 #[should_panic(expected = "an external name with no standard library")]
 fn an_external_name_with_no_standard_library_is_an_internal_error() {
     super::later::library_milestone(None);
+}
+
+#[test]
+fn an_interpolation_with_no_standard_library_is_an_internal_error() {
+    // Without `Formatter` inference records no calls for the string, and
+    // nothing else lowers it.
+    let db = TestDb::isolated();
+    let project = app_without_std(&db, &[("src/Program.mr", "let s = $\"{1}\";\n")]);
+    let lowered = in_project(db, project);
+    assert_eq!(
+        lowered.internal_error("top-level"),
+        "internal error lowering top-level: the interpolated string has no `Formatter` calls: \
+         `$\"{1}\"` at 1:9"
+    );
 }
 
 #[test]
