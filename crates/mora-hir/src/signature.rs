@@ -372,7 +372,9 @@ impl ResolveTypes<'_> {
         let last = path.segments.len() - 1;
         let item = match resolved {
             Resolved::Item(item) => item,
-            Resolved::External => return self.unsupported(Construct::External, None, &path.args),
+            Resolved::External(row) => {
+                return self.unsupported(Construct::external(row), None, &path.args);
+            }
             other => {
                 return self.fail(error(last, SignatureErrorKind::NotAType(other)), &path.args);
             }
@@ -410,6 +412,7 @@ impl ResolveTypes<'_> {
 mod tests {
     use salsa::Setter;
 
+    use crate::library::library_row;
     use crate::test_db::{
         TestDb, app, app_without_std, codes, file_named, function, item_named, signature_of,
         unsupported,
@@ -767,7 +770,7 @@ mod tests {
                 (Construct::Generic, 0),
                 (Construct::Generic, 1),
                 (Construct::Generic, 1),
-                (Construct::External, 0),
+                (Construct::external(library_row("Std.Json")), 0),
                 (Construct::Splice, 0),
             ]
         );
@@ -793,6 +796,22 @@ mod tests {
     }
 
     #[test]
+    fn types_of_the_standard_library_differ_by_the_name_they_wait_for() {
+        let types = param_types("F(a: Option<int>, b: List<int>, c: Option<int>) {}\n");
+        let construct = |ty: &Ty| unsupported(ty).0;
+        assert_eq!(
+            construct(&types[0]),
+            Construct::external(library_row("Std.Option"))
+        );
+        assert_eq!(
+            construct(&types[1]),
+            Construct::external(library_row("Std.List"))
+        );
+        assert_ne!(types[0], types[1]);
+        assert_eq!(types[0], types[2]);
+    }
+
+    #[test]
     fn type_parameters_of_the_item_and_its_types_are_in_scope() {
         let db = TestDb::new();
         let project = app(
@@ -811,7 +830,7 @@ mod tests {
                 (Construct::TypeParam, 0),
                 (Construct::TypeParam, 0),
                 (Construct::TypeParam, 0),
-                (Construct::External, 1),
+                (Construct::external(library_row("Std.List")), 1),
             ]
         );
         // `V` is no type parameter.

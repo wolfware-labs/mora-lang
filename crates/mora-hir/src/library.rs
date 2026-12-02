@@ -4,8 +4,10 @@
 //! name `Std` does not declare yet can wait for its milestone while a name
 //! no row lists is an error.
 
+use std::num::NonZeroU16;
+
 /// A name, namespace or member under `Std` that the spec promises.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LibraryRow {
     /// The full path, `Std.Console`, `Std.Net.Http` or
     /// `Std.Console.ReadLine`.
@@ -17,7 +19,7 @@ pub struct LibraryRow {
 }
 
 /// What a [`LibraryRow`] names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LibraryKind {
     /// A name of the prelude (§15.1), visible in every file.
     Prelude,
@@ -35,12 +37,31 @@ const fn row(path: &'static str, milestone: (u8, u8), kind: LibraryKind) -> Libr
     }
 }
 
+/// A row of [`LIBRARY`] by its position: two bytes, so that a type that
+/// waits for a row ([`Construct::External`](crate::Construct::External))
+/// stays as small as the other types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LibraryRowId(NonZeroU16);
+
+impl LibraryRowId {
+    /// The id of the row of `path`, when [`LIBRARY`] lists it.
+    pub(crate) fn named(path: &str) -> Option<Self> {
+        let index = LIBRARY.binary_search_by(|row| row.path.cmp(path)).ok()?;
+        u16::try_from(index + 1)
+            .ok()
+            .and_then(NonZeroU16::new)
+            .map(Self)
+    }
+
+    /// The row.
+    pub fn row(self) -> &'static LibraryRow {
+        &LIBRARY[usize::from(self.0.get() - 1)]
+    }
+}
+
 /// The row of `path`, when [`LIBRARY`] lists it.
 pub(crate) fn library_row(path: &str) -> Option<&'static LibraryRow> {
-    LIBRARY
-        .binary_search_by(|row| row.path.cmp(path))
-        .ok()
-        .map(|index| &LIBRARY[index])
+    LibraryRowId::named(path).map(LibraryRowId::row)
 }
 
 /// Every name of the prelude (§15.1), every namespace under `Std` the spec

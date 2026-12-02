@@ -517,7 +517,7 @@ fn ambiguous(db: &dyn Db, name: &str, span: Span, candidates: &[Resolved]) -> Di
         let items = match candidate {
             Resolved::Item(item) => std::slice::from_ref(item),
             Resolved::Functions(items) => items.as_slice(),
-            Resolved::Namespace(_) | Resolved::External => &[],
+            Resolved::Namespace(_) | Resolved::External(_) => &[],
         };
         for &item in items {
             diagnostic =
@@ -685,7 +685,7 @@ pub fn item_name_span(db: &dyn Db, item: ItemId) -> Span {
 /// What kind of declaration a path resolved to, for messages.
 pub(crate) fn kind_name(db: &dyn Db, resolved: &Resolved) -> &'static str {
     let kind = match resolved {
-        Resolved::Namespace(_) | Resolved::External => return "the namespace",
+        Resolved::Namespace(_) | Resolved::External(_) => return "the namespace",
         Resolved::Functions(_) => ItemKind::Function,
         Resolved::Item(item) => item_data(db, *item).kind,
     };
@@ -709,7 +709,7 @@ pub(crate) fn full_name(db: &dyn Db, resolved: &Resolved) -> Option<String> {
         }
         Resolved::Item(item) => Some(item_full_name(db, *item)),
         Resolved::Functions(items) => items.first().map(|&item| item_full_name(db, item)),
-        Resolved::External => Some(STD.to_owned()),
+        Resolved::External(_) => Some(STD.to_owned()),
     }
 }
 

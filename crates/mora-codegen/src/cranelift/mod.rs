@@ -1555,7 +1555,7 @@ mod tests {
         for ty in [
             mora_hir::test_support::result_of(Ty::UNIT, Ty::String),
             mora_hir::test_support::result_of(int, Ty::String),
-            unsupported_of(Construct::External, Vec::new()),
+            unsupported_of(Construct::External(None), Vec::new()),
         ] {
             assert_eq!(
                 panic_of_an_entry_returning(ty),
@@ -1576,8 +1576,8 @@ mod tests {
             result_of(Ty::String, Ty::String),
             result_of(Ty::Primitive(Primitive::Bool), int()),
             result_of(result_of(int(), Ty::String), Ty::String),
-            unsupported_of(Construct::External, vec![int()]),
-            unsupported_of(Construct::External, vec![int(), int(), int()]),
+            unsupported_of(Construct::External(None), vec![int()]),
+            unsupported_of(Construct::External(None), vec![int(), int(), int()]),
             unsupported_of(Construct::Optional, vec![int()]),
             unsupported_of(Construct::Function, vec![int()]),
             unsupported_of(Construct::Class, Vec::new()),

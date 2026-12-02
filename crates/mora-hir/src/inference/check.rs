@@ -27,6 +27,7 @@ use crate::bodies::{
 use crate::defs::ItemId;
 use crate::extensions::{ExtensionMemberId, extension_member, extension_receiver};
 use crate::items::{Item, ItemKind, ItemTree, ValueKind, ValueMember, item_tree};
+use crate::library::library_row;
 use crate::report::Declared;
 use crate::resolve::{
     ExtensionLookup, Resolved, Scope, generic_extension_declares, is_visible, member_reaches,
@@ -119,7 +120,7 @@ fn collection_element(expect: Expect<'_>) -> Expect<'_> {
     match expect {
         Expect::Target(Ty::Unsupported(ty)) => match (ty.construct, ty.parts.as_slice()) {
             (Construct::Array, [element]) => Expect::Target(element),
-            (Construct::External | Construct::Generic | Construct::Splice, _) => Expect::Later,
+            (Construct::External(_) | Construct::Generic | Construct::Splice, _) => Expect::Later,
             _ => Expect::None,
         },
         other => other.within(),
@@ -692,7 +693,7 @@ impl Check<'_> {
             value
         } else {
             let error = propagate.error.clone().unwrap_or(Ty::Error);
-            Ty::external(vec![value, error])
+            Ty::external(library_row("Std.Result"), vec![value, error])
         });
     }
 
@@ -1861,7 +1862,7 @@ impl Check<'_> {
         match ty {
             Ty::Struct(_) | Ty::Error => true,
             Ty::Unsupported(ty) => match ty.construct {
-                Construct::Class | Construct::External | Construct::Splice => true,
+                Construct::Class | Construct::External(_) | Construct::Splice => true,
                 Construct::Generic => ty.item.is_some_and(|item| {
                     matches!(
                         self.item_data(item).kind,

@@ -7,7 +7,7 @@ use crate::extensions::{
 };
 use crate::inference::same;
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
-use crate::library::library_row;
+use crate::library::{LibraryRow, library_row};
 use crate::report::full_name;
 use crate::ty::Ty;
 
@@ -63,10 +63,12 @@ pub enum Resolved {
     /// One function or a set of overloads.
     Functions(Vec<ItemId>),
     /// A name the standard library promises ([`LIBRARY`](crate::LIBRARY))
-    /// and does not declare yet, or any name under `Std` while the standard
-    /// library is not loaded, as in tests that compile files on their own.
-    /// Nothing is known about it.
-    External,
+    /// and does not declare yet, with the row it waits for: its own, or the
+    /// row of the name or namespace it was reached through. Or any name
+    /// under `Std` while the standard library is not loaded, as in tests
+    /// that compile files on their own, with no row. Nothing else is known
+    /// about it.
+    External(Option<&'static LibraryRow>),
 }
 
 /// Why a path does not resolve.
@@ -125,14 +127,14 @@ pub(crate) fn unaliased_external_path(
     scope: Scope,
     path: &[String],
 ) -> Option<Vec<String>> {
-    if resolve_path(db, scope, path) != Ok(Resolved::External) {
+    if !matches!(resolve_path(db, scope, path), Ok(Resolved::External(_))) {
         return None;
     }
     let (first, rest) = path.split_first()?;
     let aliased = imports(db, scope.project, scope.file)
         .aliases
         .iter()
-        .find(|alias| alias.name == *first && alias.target == Resolved::External);
+        .find(|alias| alias.name == *first && matches!(alias.target, Resolved::External(_)));
     Some(match aliased {
         Some(alias) => alias.path.iter().chain(rest).cloned().collect(),
         None => path.to_vec(),
@@ -265,8 +267,10 @@ pub(crate) fn resolve_static_member(
         let mut hidden = None;
         return match pick(db, scope, static_members(db, ty, name), &mut hidden)? {
             Some(found) => Ok(ExprTarget::Item(found)),
-            None if hidden.is_none() && promised(db, scope, current, name) => {
-                Ok(ExprTarget::Item(Resolved::External))
+            None if hidden.is_none()
+                && let Some(row) = promised(db, scope, current, name) =>
+            {
+                Ok(ExprTarget::Item(Resolved::External(Some(row))))
             }
             None => Err(not_found(hidden, current)),
         };
@@ -393,11 +397,15 @@ fn first_segment_in(
         // A name of the prelude, which `LIBRARY` lists, or a name in a file
         // that opens a namespace the library promises, that nothing
         // declares yet waits for the milestone that declares it.
-        if hidden.is_none()
-            && !is_std(db, scope.project)
-            && (PRELUDE.contains(&name) || imports.opens_external)
-        {
-            return Ok(ExprTarget::Item(Resolved::External));
+        if hidden.is_none() && !is_std(db, scope.project) {
+            if PRELUDE.contains(&name) {
+                let row = dependency(db, scope.project, STD)
+                    .and_then(|_| library_row(&format!("{STD}.{name}")));
+                return Ok(ExprTarget::Item(Resolved::External(row)));
+            }
+            if let Some(row) = imports.opened_row() {
+                return Ok(ExprTarget::Item(Resolved::External(row)));
+            }
         }
     }
     Err(hidden.map_or(
@@ -417,31 +425,45 @@ fn member(
         Resolved::Namespace(namespace) => namespace_members(db, *namespace, name, true),
         // Only types have members, so this is empty for any other item.
         Resolved::Item(item) => type_members(db, *item, name),
-        Resolved::External => return Ok(Resolved::External),
+        // A name under a promised one waits for its own row when it has
+        // one, as `Std.Net.Http`, and for the row it is under otherwise.
+        Resolved::External(row) => {
+            let own = row.and_then(|row| library_row(&format!("{}.{name}", row.path)));
+            return Ok(Resolved::External(own.or(*row)));
+        }
         Resolved::Functions(_) => Vec::new(),
     };
     let mut hidden = None;
     match pick(db, scope, found, &mut hidden)? {
         Some(found) => Ok(found),
-        None if hidden.is_none() && promised(db, scope, current, name) => Ok(Resolved::External),
+        None if hidden.is_none()
+            && let Some(row) = promised(db, scope, current, name) =>
+        {
+            Ok(Resolved::External(Some(row)))
+        }
         None => Err(not_found(hidden, current)),
     }
 }
 
-/// Whether `name` in what `current` names, a namespace or a type of the
-/// standard library, is a row of [`LIBRARY`](crate::LIBRARY): a namespace,
-/// a name or a member that a later milestone declares. Inside the standard
+/// The row of [`LIBRARY`](crate::LIBRARY) of `name` in what `current`
+/// names, a namespace or a type of the standard library: a namespace, a
+/// name or a member that a later milestone declares. Inside the standard
 /// library itself nothing is promised.
-fn promised(db: &dyn Db, scope: Scope, current: &Resolved, name: &str) -> bool {
+fn promised(
+    db: &dyn Db,
+    scope: Scope,
+    current: &Resolved,
+    name: &str,
+) -> Option<&'static LibraryRow> {
     let project = match current {
         Resolved::Namespace(namespace) => namespace.project,
         Resolved::Item(item) => item.project,
-        Resolved::Functions(_) | Resolved::External => return false,
+        Resolved::Functions(_) | Resolved::External(_) => return None,
     };
-    is_std(db, project)
-        && !is_std(db, scope.project)
-        && full_name(db, current)
-            .is_some_and(|within| library_row(&format!("{within}.{name}")).is_some())
+    if !is_std(db, project) || is_std(db, scope.project) {
+        return None;
+    }
+    library_row(&format!("{}.{name}", full_name(db, current)?))
 }
 
 /// The error for a name that no visible declaration in what `current`
@@ -577,7 +599,7 @@ fn global_names(db: &dyn Db, project: Project, name: &str) -> Vec<Resolved> {
         found.push(Resolved::Namespace(namespace));
     } else if name == STD && found.is_empty() {
         // The standard library's own root namespace is `Std` too.
-        found.push(Resolved::External);
+        found.push(Resolved::External(None));
     }
     found
 }
@@ -630,9 +652,36 @@ pub(crate) struct Imports {
     namespaces: Vec<NamespaceRef>,
     /// `using static Type;`.
     types: Vec<ItemId>,
-    /// Whether a `using Namespace;` or `using static Type;` opens a part of
-    /// `Std` that the standard library does not declare (yet).
-    opens_external: bool,
+    /// What each `using Namespace;` or `using static Type;` that opens a
+    /// part of `Std` the standard library does not declare (yet) waits
+    /// for: its row, or none while the standard library is not loaded.
+    opened: Vec<Option<&'static LibraryRow>>,
+}
+
+impl Imports {
+    /// What a name these directives may open from a part of `Std` the
+    /// standard library does not declare waits for: the row of the latest
+    /// milestone among the parts they open, since any of them may hold the
+    /// name. `None` when they open no such part; `Some(None)` while the
+    /// standard library is not loaded.
+    fn opened_row(&self) -> Option<Option<&'static LibraryRow>> {
+        if self.opened.is_empty() {
+            return None;
+        }
+        Some(
+            self.opened
+                .iter()
+                .flatten()
+                .copied()
+                .reduce(|latest, next| {
+                    if next.milestone > latest.milestone {
+                        next
+                    } else {
+                        latest
+                    }
+                }),
+        )
+    }
 }
 
 /// A `using Name = Target;` directive.
@@ -672,7 +721,7 @@ pub(crate) fn imports(db: &dyn Db, project: Project, file: SourceFile) -> Import
                 }
                 // An item that is not a type has no members, so it opens nothing.
                 (None, true, Resolved::Item(ty)) => imports.types.push(ty),
-                (None, _, Resolved::External) => imports.opens_external = true,
+                (None, _, Resolved::External(row)) => imports.opened.push(row),
                 _ => {}
             }
         }
@@ -980,7 +1029,7 @@ pub(crate) fn visible_names(
                 add(type_members(db, *item, &name), &name, &mut names);
             }
         }
-        Some(Resolved::Functions(_) | Resolved::External) => {}
+        Some(Resolved::Functions(_) | Resolved::External(_)) => {}
         None => {
             let tree = item_tree(db, scope.file);
             for ty in enclosing_types(tree, scope.within) {
@@ -1537,13 +1586,13 @@ mod tests {
             ],
         );
         let f = function(signature_of(&db, project, "src/Program.mr", "F"));
-        assert_eq!(unsupported(&f.params[0].ty), (Construct::External, 0));
-        assert_eq!(unsupported(&f.params[1].ty), (Construct::External, 0));
-        assert_eq!(unsupported(&f.params[2].ty), (Construct::External, 0));
+        assert_eq!(unsupported(&f.params[0].ty), (Construct::External(None), 0));
+        assert_eq!(unsupported(&f.params[1].ty), (Construct::External(None), 0));
+        assert_eq!(unsupported(&f.params[2].ty), (Construct::External(None), 0));
         let g = function(signature_of(&db, project, "src/Other.mr", "G"));
         assert_eq!(g.params[0].ty, Ty::Error);
-        assert_eq!(unsupported(&g.params[1].ty), (Construct::External, 0));
-        assert_eq!(unsupported(&g.params[2].ty), (Construct::External, 1));
+        assert_eq!(unsupported(&g.params[1].ty), (Construct::External(None), 0));
+        assert_eq!(unsupported(&g.params[2].ty), (Construct::External(None), 1));
         assert_eq!(g.params[3].ty, Ty::Error);
         assert_eq!(
             messages(diagnostics(&db, project)),
@@ -1561,7 +1610,7 @@ mod tests {
         let own = project.files(&db)[0];
         assert_eq!(
             resolve_path(&db, Scope::file(project, own), &["Option".to_owned()]),
-            Ok(Resolved::External)
+            Ok(Resolved::External(None))
         );
     }
 
@@ -1585,21 +1634,22 @@ mod tests {
         let db = TestDb::new();
         let project = with_embedded_std(&db, "");
         let at = |text| resolve(&db, project, "src/Program.mr", text);
-        for listed in [
+        // Each waits for the row it names, or for the row of what it is in.
+        for (listed, row) in [
             // A name of the prelude, alone or under `Std`.
-            "Option",
-            "Result",
-            "Std.Result",
+            ("Option", "Std.Option"),
+            ("Result", "Std.Result"),
+            ("Std.Result", "Std.Result"),
             // A namespace the spec names, and any name under it.
-            "Std.Collections",
-            "Std.Json.JsonValue",
-            "Std.Net.Http",
+            ("Std.Collections", "Std.Collections"),
+            ("Std.Json.JsonValue", "Std.Json"),
+            ("Std.Net.Http", "Std.Net.Http"),
             // A member §15.6 promises on a type Std declares.
-            "Console.ReadLine",
-            "Std.Console.Out",
-            "Console.Error.WriteLine",
+            ("Console.ReadLine", "Std.Console.ReadLine"),
+            ("Std.Console.Out", "Std.Console.Out"),
+            ("Console.Error.WriteLine", "Std.Console.Error"),
         ] {
-            assert_eq!(at(listed), Ok("external".into()), "{listed}");
+            assert_eq!(at(listed), Ok(format!("external {row}")), "{listed}");
         }
         assert_eq!(at("Console"), Ok("Std.Console".into()));
         assert_eq!(at("Std.Console.WriteLine"), Ok("15 functions".into()));
@@ -1638,8 +1688,30 @@ mod tests {
         // name of it.
         assert_eq!(
             resolve(&db, project, "src/Program.mr", "JsonValue"),
-            Ok("external".into())
+            Ok("external Std.Json".into())
         );
+    }
+
+    #[test]
+    fn an_external_name_waits_for_the_row_it_was_reached_through() {
+        let db = TestDb::new();
+        let project = with_embedded_std(
+            &db,
+            "using M = Std.Math;\nusing Std.Json;\nusing Std.Collections;\n",
+        );
+        let at = |text| resolve(&db, project, "src/Program.mr", text);
+        assert_eq!(at("Math.Max"), Ok("external Std.Math".into()));
+        assert_eq!(at("M.Max"), Ok("external Std.Math".into()));
+        // A name two opened namespaces may hold waits for the later of them.
+        assert_eq!(at("JsonValue"), Ok("external Std.Json".into()));
+        // A name of the prelude comes before the opened namespaces.
+        assert_eq!(at("Result"), Ok("external Std.Result".into()));
+        // Without the standard library no row tells what a name is.
+        let without = app_without_std(&db, &[("src/Program.mr", "using Std.Json;\n")]);
+        let at = |text| resolve(&db, without, "src/Program.mr", text);
+        assert_eq!(at("Std.Json.JsonValue"), Ok("external".into()));
+        assert_eq!(at("Result"), Ok("external".into()));
+        assert_eq!(at("JsonValue"), Ok("external".into()));
     }
 
     #[test]

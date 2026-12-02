@@ -75,9 +75,9 @@ impl BodyResolution {
     /// Whether the path `path` names something of the standard library
     /// while the library is not loaded ([`Resolved::External`]).
     pub fn is_external(&self, path: ExprId) -> bool {
-        self.paths
-            .get(&path)
-            .is_some_and(|resolution| matches!(resolution.target, Target::Item(Resolved::External)))
+        self.paths.get(&path).is_some_and(|resolution| {
+            matches!(resolution.target, Target::Item(Resolved::External(_)))
+        })
     }
 
     /// The value member the path `path` names, when it names one.
@@ -241,7 +241,7 @@ pub fn body_resolution(
                 // A member of a value or of a function is looked up by type
                 // checking.
                 let is_static = match within {
-                    Resolved::Namespace(_) | Resolved::External => true,
+                    Resolved::Namespace(_) | Resolved::External(_) => true,
                     Resolved::Item(item) => !matches!(
                         item_data(db, *item).kind,
                         ItemKind::Function | ItemKind::Field | ItemKind::Macro

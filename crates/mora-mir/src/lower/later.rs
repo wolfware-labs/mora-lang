@@ -2064,7 +2064,7 @@ impl<'a> TypeWalk<'a> {
 fn type_construct_later(construct: Construct) -> Kind {
     let milestone = match construct {
         Construct::Array => SHARED_OBJECTS,
-        Construct::External => STD_BOOTSTRAP,
+        Construct::External(_) => STD_BOOTSTRAP,
         Construct::Class => CLASSES,
         Construct::Weak => WEAK_REFERENCES,
         Construct::Function => CLOSURES,

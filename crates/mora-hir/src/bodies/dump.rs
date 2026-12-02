@@ -863,14 +863,14 @@ impl Printer<'_> {
     fn target(&self, target: &Target) -> String {
         match target {
             Target::Error => "error".to_owned(),
-            Target::Item(Resolved::External) => "external".to_owned(),
+            Target::Item(Resolved::External(_)) => "external".to_owned(),
             Target::Item(resolved) => {
                 let kind = match resolved {
                     Resolved::Namespace(_) => "namespace",
                     Resolved::Functions(items) if items.len() > 1 => "overloads",
                     Resolved::Functions(_) => "fn",
                     Resolved::Item(item) => item_kind_word(item_data(self.db, *item).kind),
-                    Resolved::External => "external",
+                    Resolved::External(_) => "external",
                 };
                 let name = full_name(self.db, resolved).unwrap_or_default();
                 format!("{kind} {name}")
