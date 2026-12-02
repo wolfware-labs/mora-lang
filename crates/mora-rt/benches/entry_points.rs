@@ -45,8 +45,7 @@
 //!   from UTF-16, as Windows gives them.
 //! - `output/*` times `mora_rt_write_stdout` of a line and of text with no
 //!   newline, which stays in the buffer, `mora_rt_write_stderr`,
-//!   `mora_rt_flush` of an empty buffer, and the `Console.WriteLine`
-//!   stand-in, which writes through the stdout entry point. On Unix only:
+//!   `mora_rt_flush` of an empty buffer. On Unix only:
 //!   stdout and stderr are pointed at the null device while each runs, so
 //!   the writes reach a real stream without filling the report.
 //! - `format/*` times the formatting `Std`'s `Formatter` does for an
@@ -411,7 +410,6 @@ mod silenced {
 #[cfg(unix)]
 fn output(c: &mut Criterion) {
     use mora_rt::output::{mora_rt_flush, mora_rt_write_stderr, mora_rt_write_stdout};
-    use mora_rt::standin::__mora_standin_write_line_i64;
     use silenced::Silenced;
 
     /// A line of 32 bytes, newline included, and 32 bytes with none.
@@ -434,10 +432,6 @@ fn output(c: &mut Criterion) {
     group.bench_function("flush-empty", |b| {
         let _silenced = Silenced::new();
         b.iter(|| mora_rt_flush());
-    });
-    group.bench_function("standin-write-line-i64", |b| {
-        let _silenced = Silenced::new();
-        b.iter(|| __mora_standin_write_line_i64(black_box(-1234567)));
     });
     group.finish();
 }
