@@ -30,8 +30,8 @@ use std::fmt;
 use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
     Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
-    LibraryRow, LibraryRowId, Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt,
-    Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
+    LibraryRow, Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty,
+    UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
     extension_signature, generic_extension_member, infer, instance_fields, instance_methods,
     is_generic_type, item_tree, local_functions, same, signature, struct_field,
 };
@@ -271,14 +271,9 @@ const DEPENDENCY_INJECTION: Milestone = Milestone {
 ///
 /// # Panics
 ///
-/// With an internal error for no row, which only a name under `Std` has
-/// while the standard library is not loaded, and for a row of a milestone
-/// that names no constant here: one this milestone declares, which is
-/// never external with the library loaded.
-pub(super) fn library_milestone(row: Option<&LibraryRow>) -> Milestone {
-    let Some(row) = row else {
-        panic!("internal error: an external name with no standard library");
-    };
+/// With an internal error for a row of a milestone that names no constant
+/// here: one this milestone declares, which is never external.
+pub(super) fn library_milestone(row: &LibraryRow) -> Milestone {
     match row.milestone {
         (2, 5) => MOVE_CHECKING,
         (2, 6) => DESTRUCTORS,
@@ -1524,15 +1519,14 @@ fn unresolved_later(
 /// The row `expr` waits for when it is a value of the standard library
 /// that it does not declare yet: a path into it, a member of one or such a
 /// member of a type it declares, as `Console.ReadLine`, or a call of one of
-/// its functions. The row is `None` while the standard library is not
-/// loaded; the result is `None` for any other expression.
+/// its functions; `None` for any other expression.
 fn library_row_of(
     hir: &Body,
     resolution: &BodyResolution,
     expr: ExprId,
-) -> Option<Option<&'static LibraryRow>> {
+) -> Option<&'static LibraryRow> {
     let own = || match resolution.paths.get(&expr)?.target {
-        Target::Item(Resolved::External(row)) => Some(row),
+        Target::Item(Resolved::External(row)) => Some(row.row()),
         _ => None,
     };
     match &hir.exprs[expr] {
@@ -2243,7 +2237,7 @@ impl<'a> TypeWalk<'a> {
 fn type_construct_later(construct: Construct) -> Kind {
     let milestone = match construct {
         Construct::Array => SHARED_OBJECTS,
-        Construct::External(row) => library_milestone(row.map(LibraryRowId::row)),
+        Construct::External(row) => library_milestone(row.row()),
         Construct::Class => CLASSES,
         Construct::Weak => WEAK_REFERENCES,
         Construct::Function => CLOSURES,

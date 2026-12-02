@@ -632,7 +632,7 @@ mod tests {
 
     use cranelift_codegen::settings::{OptLevel, ProbestackStrategy};
     use mora_hir::Construct;
-    use mora_hir::test_support::{TestDb, unsupported_of};
+    use mora_hir::test_support::{TestDb, library_row_id, unsupported_of};
     use mora_mir::LocalTy;
     use mora_target::{LinkerFlavor, builtin_names};
     use object::{Object, ObjectSection, ObjectSymbol};
@@ -1553,7 +1553,10 @@ mod tests {
         for ty in [
             mora_hir::test_support::result_of(Ty::UNIT, Ty::String),
             mora_hir::test_support::result_of(int, Ty::String),
-            unsupported_of(Construct::External(None), Vec::new()),
+            unsupported_of(
+                Construct::External(library_row_id("Std.Result")),
+                Vec::new(),
+            ),
         ] {
             assert_eq!(
                 panic_of_an_entry_returning(ty),
@@ -1574,8 +1577,11 @@ mod tests {
             result_of(Ty::String, Ty::String),
             result_of(Ty::Primitive(Primitive::Bool), int()),
             result_of(result_of(int(), Ty::String), Ty::String),
-            unsupported_of(Construct::External(None), vec![int()]),
-            unsupported_of(Construct::External(None), vec![int(), int(), int()]),
+            unsupported_of(Construct::External(library_row_id("Std.List")), vec![int()]),
+            unsupported_of(
+                Construct::External(library_row_id("Std.Func")),
+                vec![int(), int(), int()],
+            ),
             unsupported_of(Construct::Optional, vec![int()]),
             unsupported_of(Construct::Function, vec![int()]),
             unsupported_of(Construct::Class, Vec::new()),

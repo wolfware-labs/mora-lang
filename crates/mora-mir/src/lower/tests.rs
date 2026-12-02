@@ -4698,18 +4698,12 @@ fn every_row_the_library_promises_later_names_its_milestone() {
         }
         let (phase, number) = row.milestone;
         assert_eq!(
-            super::later::library_milestone(Some(row)).to_string(),
+            super::later::library_milestone(row).to_string(),
             format!("M{phase}.{number}"),
             "{}",
             row.path
         );
     }
-}
-
-#[test]
-#[should_panic(expected = "an external name with no standard library")]
-fn an_external_name_with_no_standard_library_is_an_internal_error() {
-    super::later::library_milestone(None);
 }
 
 #[test]

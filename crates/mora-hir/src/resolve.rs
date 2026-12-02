@@ -7,7 +7,7 @@ use crate::extensions::{
 };
 use crate::inference::same;
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
-use crate::library::{LibraryRow, library_row};
+use crate::library::LibraryRowId;
 use crate::report::full_name;
 use crate::ty::Ty;
 
@@ -64,11 +64,9 @@ pub enum Resolved {
     Functions(Vec<ItemId>),
     /// A name the standard library promises ([`LIBRARY`](crate::LIBRARY))
     /// and does not declare yet, with the row it waits for: its own, or the
-    /// row of the name or namespace it was reached through. Or any name
-    /// under `Std` while the standard library is not loaded, as in tests
-    /// that compile files on their own, with no row. Nothing else is known
-    /// about it.
-    External(Option<&'static LibraryRow>),
+    /// row of the name or namespace it was reached through. Nothing else is
+    /// known about it.
+    External(LibraryRowId),
 }
 
 /// Why a path does not resolve.
@@ -270,7 +268,7 @@ pub(crate) fn resolve_static_member(
             None if hidden.is_none()
                 && let Some(row) = promised(db, scope, current, name) =>
             {
-                Ok(ExprTarget::Item(Resolved::External(Some(row))))
+                Ok(ExprTarget::Item(Resolved::External(row)))
             }
             None => Err(not_found(hidden, current)),
         };
@@ -400,12 +398,12 @@ fn first_segment_in(
         // declares it.
         if hidden.is_none() && dependency(db, scope.project, STD).is_some() {
             let prelude = if PRELUDE.contains(&name) {
-                library_row(&format!("{STD}.{name}"))
+                LibraryRowId::named(&format!("{STD}.{name}"))
             } else {
                 None
             };
             if let Some(row) = prelude.or_else(|| imports.opened_row()) {
-                return Ok(ExprTarget::Item(Resolved::External(Some(row))));
+                return Ok(ExprTarget::Item(Resolved::External(row)));
             }
         }
     }
@@ -429,8 +427,8 @@ fn member(
         // A name under a promised one waits for its own row when it has
         // one, as `Std.Net.Http`, and for the row it is under otherwise.
         Resolved::External(row) => {
-            let own = row.and_then(|row| library_row(&format!("{}.{name}", row.path)));
-            return Ok(Resolved::External(own.or(*row)));
+            let own = LibraryRowId::named(&format!("{}.{name}", row.row().path));
+            return Ok(Resolved::External(own.unwrap_or(*row)));
         }
         Resolved::Functions(_) => Vec::new(),
     };
@@ -440,7 +438,7 @@ fn member(
         None if hidden.is_none()
             && let Some(row) = promised(db, scope, current, name) =>
         {
-            Ok(Resolved::External(Some(row)))
+            Ok(Resolved::External(row))
         }
         None => Err(not_found(hidden, current)),
     }
@@ -450,12 +448,7 @@ fn member(
 /// names, a namespace or a type of the standard library: a namespace, a
 /// name or a member that a later milestone declares. Inside the standard
 /// library itself nothing is promised.
-fn promised(
-    db: &dyn Db,
-    scope: Scope,
-    current: &Resolved,
-    name: &str,
-) -> Option<&'static LibraryRow> {
+fn promised(db: &dyn Db, scope: Scope, current: &Resolved, name: &str) -> Option<LibraryRowId> {
     let project = match current {
         Resolved::Namespace(namespace) => namespace.project,
         Resolved::Item(item) => item.project,
@@ -464,7 +457,7 @@ fn promised(
     if !is_std(db, project) || is_std(db, scope.project) {
         return None;
     }
-    library_row(&format!("{}.{name}", full_name(db, current)?))
+    LibraryRowId::named(&format!("{}.{name}", full_name(db, current)?))
 }
 
 /// The error for a name that no visible declaration in what `current`
@@ -651,7 +644,7 @@ pub(crate) struct Imports {
     types: Vec<ItemId>,
     /// The row each `using Namespace;` or `using static Type;` that opens
     /// a part of `Std` the standard library does not declare yet waits for.
-    opened: Vec<&'static LibraryRow>,
+    opened: Vec<LibraryRowId>,
 }
 
 impl Imports {
@@ -659,9 +652,9 @@ impl Imports {
     /// standard library does not declare waits for: the row of the latest
     /// milestone among the parts they open, since any of them may hold the
     /// name. `None` when they open no such part.
-    fn opened_row(&self) -> Option<&'static LibraryRow> {
+    fn opened_row(&self) -> Option<LibraryRowId> {
         self.opened.iter().copied().reduce(|latest, next| {
-            if next.milestone > latest.milestone {
+            if next.row().milestone > latest.row().milestone {
                 next
             } else {
                 latest
@@ -707,7 +700,7 @@ pub(crate) fn imports(db: &dyn Db, project: Project, file: SourceFile) -> Import
                 }
                 // An item that is not a type has no members, so it opens nothing.
                 (None, true, Resolved::Item(ty)) => imports.types.push(ty),
-                (None, _, Resolved::External(Some(row))) => imports.opened.push(row),
+                (None, _, Resolved::External(row)) => imports.opened.push(row),
                 _ => {}
             }
         }
@@ -1573,7 +1566,7 @@ mod tests {
                 ),
             ],
         );
-        let row = |path| Construct::External(LibraryRowId::named(path));
+        let row = |path| Construct::External(LibraryRowId::named(path).unwrap());
         let console = Ty::Struct(super::std_item(&db, project, &["Console"]).unwrap());
         let f = function(signature_of(&db, project, "src/Program.mr", "F"));
         assert_eq!(unsupported(&f.params[0].ty), (row("Std.Json"), 0));

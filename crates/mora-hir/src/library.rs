@@ -59,11 +59,6 @@ impl LibraryRowId {
     }
 }
 
-/// The row of `path`, when [`LIBRARY`] lists it.
-pub(crate) fn library_row(path: &str) -> Option<&'static LibraryRow> {
-    LibraryRowId::named(path).map(LibraryRowId::row)
-}
-
 /// Every name of the prelude (§15.1), every namespace under `Std` the spec
 /// names and every member §15 promises on a type `Std` declares, sorted by
 /// path. A milestone is the roadmap item that names the declaration;
@@ -147,6 +142,11 @@ mod tests {
 
     use super::*;
     use crate::resolve::PRELUDE;
+
+    /// The row of `path`, when [`LIBRARY`] lists it.
+    fn library_row(path: &str) -> Option<&'static LibraryRow> {
+        LibraryRowId::named(path).map(LibraryRowId::row)
+    }
 
     #[test]
     fn prelude_matches_the_table() {

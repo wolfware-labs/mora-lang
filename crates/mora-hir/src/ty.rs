@@ -1,6 +1,6 @@
 use crate::defs::ItemId;
 use crate::items::Visibility;
-use crate::library::{LibraryRow, LibraryRowId};
+use crate::library::LibraryRowId;
 
 /// A type (§5.1).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -37,9 +37,9 @@ impl Ty {
     /// A type of the standard library it does not declare yet
     /// ([`Construct::External`]), waiting for `row`, with the generic
     /// arguments `parts`, as [`Ty::as_external`] gives them back.
-    pub(crate) fn external(row: Option<&'static LibraryRow>, parts: Vec<Ty>) -> Ty {
+    pub(crate) fn external(row: LibraryRowId, parts: Vec<Ty>) -> Ty {
         Ty::Unsupported(Unsupported {
-            construct: Construct::external(row),
+            construct: Construct::External(row),
             item: None,
             parts,
         })
@@ -188,19 +188,12 @@ pub enum Construct {
     /// `$t` inside a macro (§9.3).
     Splice,
     /// A type the standard library promises and does not declare yet,
-    /// with the row of [`LIBRARY`](crate::LIBRARY) it waits for, or any
-    /// type under `Std` while the standard library is not loaded, as in
-    /// tests that compile files on their own, with no row. Nothing else is
-    /// known about it.
-    External(Option<LibraryRowId>),
+    /// with the row of [`LIBRARY`](crate::LIBRARY) it waits for. Nothing
+    /// else is known about it.
+    External(LibraryRowId),
 }
 
 impl Construct {
-    /// [`Construct::External`] waiting for `row`.
-    pub(crate) fn external(row: Option<&LibraryRow>) -> Self {
-        Self::External(row.and_then(|row| LibraryRowId::named(row.path)))
-    }
-
     /// How a message names a type made with it, as `a class type`.
     pub fn description(self) -> &'static str {
         match self {

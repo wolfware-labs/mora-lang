@@ -27,7 +27,7 @@ use crate::bodies::{
 use crate::defs::ItemId;
 use crate::extensions::{ExtensionMemberId, extension_member, extension_receiver};
 use crate::items::{Item, ItemKind, ItemTree, ValueKind, ValueMember, item_tree};
-use crate::library::library_row;
+use crate::library::LibraryRowId;
 use crate::report::Declared;
 use crate::resolve::{
     ExtensionLookup, Resolved, Scope, generic_extension_declares, is_visible, member_reaches,
@@ -693,7 +693,9 @@ impl Check<'_> {
             value
         } else {
             let error = propagate.error.clone().unwrap_or(Ty::Error);
-            Ty::external(library_row("Std.Result"), vec![value, error])
+            // `LIBRARY` lists `Std.Result`, as its tests check.
+            LibraryRowId::named("Std.Result")
+                .map_or(Ty::Error, |row| Ty::external(row, vec![value, error]))
         });
     }
 

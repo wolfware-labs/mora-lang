@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use mora_diag::Diagnostic;
 use mora_span::{Dependency, FileId, LineIndex, Project, ProjectKind, SourceFile};
 
-use crate::library::library_row;
+use crate::library::LibraryRowId;
 use crate::{Construct, ItemId, Scope, Ty, Unsupported, item_tree, pascal_case};
 
 /// A database for a test.
@@ -252,10 +252,19 @@ pub fn item_named(db: &TestDb, project: Project, file: SourceFile, name: &str) -
     Scope::file(project, file).item(idx)
 }
 
-/// `Result<ok, error>` as the checker sees it while the standard library is
-/// not loaded.
+/// `Result<ok, error>` as the checker sees it until the standard library
+/// declares it.
 pub fn result_of(ok: Ty, error: Ty) -> Ty {
-    Ty::external(library_row("Std.Result"), vec![ok, error])
+    Ty::external(library_row_id("Std.Result"), vec![ok, error])
+}
+
+/// The id of the row of [`LIBRARY`](crate::LIBRARY) of `path`.
+///
+/// # Panics
+///
+/// When the table lists no such path.
+pub fn library_row_id(path: &str) -> LibraryRowId {
+    LibraryRowId::named(path).unwrap_or_else(|| panic!("no row of LIBRARY at {path}"))
 }
 
 /// A type a later milestone gives meaning to, made with `construct` of
