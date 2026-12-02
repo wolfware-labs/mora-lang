@@ -1,0 +1,6 @@
+// expect: start
+// exit: 101
+// stderr: panic at src/Program.mr:4:19: not yet implemented
+Pending(): int => Todo();
+Console.WriteLine("start");
+Console.WriteLine(Pending());

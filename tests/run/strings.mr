@@ -1,6 +1,14 @@
 // expect: Hello, Ada!
 // expect: Ada!
+// expect: 3
+// expect: 16
+// expect: 2
 let name = "Ada";
 let greeting = "Hello, " + name + "!";
 Console.WriteLine(greeting);
 Console.WriteLine($"{name}!");
+Console.WriteLine(name.Length);
+// A string of more than 15 bytes is on the heap (§13.4); `é` is two bytes.
+let heap = "sixteen bytes!!!";
+Console.WriteLine(heap.Length);
+Console.WriteLine("é".Length);

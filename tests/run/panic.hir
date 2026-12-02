@@ -1,0 +1,12 @@
+top-level {
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("before");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Check{fn App.Check}(-2));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("after");
+}
+
+fn App.Check(n#0) {
+    if (n#0 > 0) {
+        return n#0;
+    }
+    panic{fn Std.panic}($"bad value {n#0}");
+}

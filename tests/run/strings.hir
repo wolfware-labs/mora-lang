@@ -3,4 +3,8 @@ top-level {
     let greeting#1: string = ("Hello, " + name#0) + "!";
     Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(greeting#1);
     Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{name#0}!");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(name#0.Length{extension Std.extension(string).Length});
+    let heap#2: string = "sixteen bytes!!!";
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(heap#2.Length{extension Std.extension(string).Length});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("é".Length{extension Std.extension(string).Length});
 }

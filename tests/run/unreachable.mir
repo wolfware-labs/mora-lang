@@ -1,0 +1,75 @@
+fn top-level() -> () {
+    let _0: ();
+    let _1: int;
+    let _2: in int;
+    let _3: string;
+    let _4: in string;
+
+    bb0: {
+        storage_live(_1); // 13:24
+        _1 = -1; // 13:24
+        storage_live(_2); // 13:24
+        _2 = &in _1; // 13:24
+        storage_live(_3); // 13:19
+        _3 = call App.Sign{fn App.Sign}(copy _2) -> bb1; // 13:19
+    }
+
+    bb1: {
+        storage_live(_4); // 13:19
+        _4 = &in _3; // 13:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _4) -> bb2; // 13:1
+    }
+
+    bb2: {
+        storage_dead(_4); // 13:1
+        storage_dead(_3); // 13:1
+        storage_dead(_2); // 13:1
+        storage_dead(_1); // 13:1
+        call Std.Unreachable{fn Std.Unreachable}() -> !; // 14:1
+    }
+}
+
+fn App.Sign(n#0: in int) -> string {
+    let _0: string;
+    let n#0: in int;
+    let _2: bool;
+    let _3: bool;
+
+    bb0: {
+        storage_live(_2); // 5:9
+        _2 = copy (*n#0) < 0; // 5:9
+        switch copy _2 [false -> bb2] otherwise bb1; // 5:9
+    }
+
+    bb1: {
+        storage_dead(_2); // 5:9
+        _0 = "negative"; // 6:16
+        return; // 6:9
+    }
+
+    bb2: {
+        storage_dead(_2); // 5:9
+        goto bb3; // 5:5
+    }
+
+    bb3: {
+        storage_live(_3); // 8:9
+        _3 = copy (*n#0) >= 0; // 8:9
+        switch copy _3 [false -> bb5] otherwise bb4; // 8:9
+    }
+
+    bb4: {
+        storage_dead(_3); // 8:9
+        _0 = "not negative"; // 9:16
+        return; // 9:9
+    }
+
+    bb5: {
+        storage_dead(_3); // 8:9
+        goto bb6; // 8:5
+    }
+
+    bb6: {
+        call Std.Unreachable{fn Std.Unreachable}() -> !; // 11:5
+    }
+}

@@ -1,0 +1,6 @@
+top-level {
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("start");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Pending{fn App.Pending}());
+}
+
+fn App.Pending() => Todo{fn Std.Todo}();

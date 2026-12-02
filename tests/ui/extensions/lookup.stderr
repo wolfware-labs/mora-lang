@@ -1,0 +1,27 @@
+error[MR0128]: `Twice` is ambiguous
+  --> tests/ui/extensions/lookup.mr:11:11
+   |
+ 4 |     public Twice(): int => v * 2;
+   |            ----- declared here
+...
+ 8 |     public Twice(): int => w + w;
+   |            ----- declared here
+...
+11 | let t = 1.Twice(); //~ ERROR MR0128
+   |           ^^^^^ `Twice` names 2 declarations
+   |
+   = note: it could be the extension member `App.extension(int).Twice` or the extension member `App.extension(int).Twice`; rename one of them
+
+error[MR0128]: `Half` is ambiguous
+  --> tests/ui/extensions/lookup.mr:12:11
+   |
+ 5 |     public Half: int => v / 2;
+   |            ---- declared here
+...
+ 9 |     public Half: int => w / 2;
+   |            ---- declared here
+...
+12 | let h = 1.Half; //~ ERROR MR0128
+   |           ^^^^ `Half` names 2 declarations
+   |
+   = note: it could be the extension member `App.extension(int).Half` or the extension member `App.extension(int).Half`; rename one of them

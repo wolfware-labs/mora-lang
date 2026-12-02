@@ -1,0 +1,1240 @@
+fn top-level() -> () {
+    let _0: ();
+    let b#0: byte;
+    let sb#1: sbyte;
+    let s#2: short;
+    let us#3: ushort;
+    let i#4: int;
+    let ui#5: uint;
+    let l#6: long;
+    let ul#7: ulong;
+    let n#8: nint;
+    let nu#9: nuint;
+    let f#10: float;
+    let a#11: double;
+    let d#12: double;
+    let zero#13: double;
+    let negativeZero#14: double;
+    let big#15: double;
+    let tiny#16: double;
+    let t#17: bool;
+    let c#18: char;
+    let name#19: string;
+    let _21: int;
+    let _22: in int;
+    let _23: int;
+    let _24: in int;
+    let _25: Formatter;
+    let _26: ref Formatter;
+    let _27: in byte;
+    let _28: ref Formatter;
+    let _29: string;
+    let _30: in string;
+    let _31: ref Formatter;
+    let _32: in sbyte;
+    let _33: ref Formatter;
+    let _34: string;
+    let _35: in string;
+    let _36: ref Formatter;
+    let _37: in short;
+    let _38: ref Formatter;
+    let _39: string;
+    let _40: in string;
+    let _41: ref Formatter;
+    let _42: in ushort;
+    let _43: ref Formatter;
+    let _44: string;
+    let _45: in string;
+    let _46: int;
+    let _47: in int;
+    let _48: int;
+    let _49: in int;
+    let _50: Formatter;
+    let _51: ref Formatter;
+    let _52: in int;
+    let _53: ref Formatter;
+    let _54: string;
+    let _55: in string;
+    let _56: ref Formatter;
+    let _57: in uint;
+    let _58: ref Formatter;
+    let _59: string;
+    let _60: in string;
+    let _61: int;
+    let _62: in int;
+    let _63: int;
+    let _64: in int;
+    let _65: Formatter;
+    let _66: ref Formatter;
+    let _67: in long;
+    let _68: ref Formatter;
+    let _69: string;
+    let _70: in string;
+    let _71: ref Formatter;
+    let _72: in ulong;
+    let _73: ref Formatter;
+    let _74: string;
+    let _75: in string;
+    let _76: int;
+    let _77: in int;
+    let _78: int;
+    let _79: in int;
+    let _80: Formatter;
+    let _81: ref Formatter;
+    let _82: in nint;
+    let _83: ref Formatter;
+    let _84: string;
+    let _85: in string;
+    let _86: ref Formatter;
+    let _87: in nuint;
+    let _88: ref Formatter;
+    let _89: string;
+    let _90: in string;
+    let _91: int;
+    let _92: in int;
+    let _93: int;
+    let _94: in int;
+    let _95: Formatter;
+    let _96: ref Formatter;
+    let _97: in float;
+    let _98: ref Formatter;
+    let _99: string;
+    let _100: in string;
+    let _101: ref Formatter;
+    let _102: in double;
+    let _103: ref Formatter;
+    let _104: string;
+    let _105: in string;
+    let _106: ref Formatter;
+    let _107: in double;
+    let _108: ref Formatter;
+    let _109: string;
+    let _110: in string;
+    let _111: int;
+    let _112: in int;
+    let _113: int;
+    let _114: in int;
+    let _115: Formatter;
+    let _116: ref Formatter;
+    let _117: in double;
+    let _118: ref Formatter;
+    let _119: string;
+    let _120: in string;
+    let _121: int;
+    let _122: in int;
+    let _123: int;
+    let _124: in int;
+    let _125: Formatter;
+    let _126: ref Formatter;
+    let _127: in double;
+    let _128: ref Formatter;
+    let _129: string;
+    let _130: in string;
+    let _131: int;
+    let _132: in int;
+    let _133: int;
+    let _134: in int;
+    let _135: Formatter;
+    let _136: ref Formatter;
+    let _137: in bool;
+    let _138: ref Formatter;
+    let _139: string;
+    let _140: in string;
+    let _141: ref Formatter;
+    let _142: in char;
+    let _143: ref Formatter;
+    let _144: string;
+    let _145: in string;
+    let _146: ref Formatter;
+    let _147: in string;
+    let _148: ref Formatter;
+    let _149: string;
+    let _150: in string;
+    let _151: int;
+    let _152: in int;
+    let _153: int;
+    let _154: in int;
+    let _155: Formatter;
+    let _156: ref Formatter;
+    let _157: string;
+    let _158: in string;
+    let _159: ref Formatter;
+    let _160: in string;
+    let _161: ref Formatter;
+    let _162: string;
+    let _163: in string;
+    let _164: ref Formatter;
+    let _165: in byte;
+    let _166: ref Formatter;
+    let _167: string;
+    let _168: in string;
+    let _169: ref Formatter;
+    let _170: string;
+    let _171: int;
+    let _172: in int;
+    let _173: int;
+    let _174: in int;
+    let _175: Formatter;
+    let _176: ref Formatter;
+    let _177: string;
+    let _178: in string;
+    let _179: ref Formatter;
+    let _180: in string;
+    let _181: ref Formatter;
+    let _182: string;
+    let _183: in string;
+    let _184: ref Formatter;
+    let _185: string;
+    let _186: in string;
+    let _187: int;
+    let _188: in int;
+    let _189: int;
+    let _190: in int;
+    let _191: Formatter;
+    let _192: ref Formatter;
+    let _193: string;
+    let _194: in string;
+    let _195: ref Formatter;
+    let _196: string;
+    let _197: in string;
+    let _198: in byte;
+    let _199: string;
+    let _200: in sbyte;
+    let _201: string;
+    let _202: in short;
+    let _203: string;
+    let _204: in ushort;
+    let _205: string;
+    let _206: in int;
+    let _207: string;
+    let _208: in uint;
+    let _209: string;
+    let _210: string;
+    let _211: in string;
+    let _212: in long;
+    let _213: string;
+    let _214: in ulong;
+    let _215: string;
+    let _216: in nint;
+    let _217: string;
+    let _218: in nuint;
+    let _219: string;
+    let _220: string;
+    let _221: in string;
+    let _222: in float;
+    let _223: string;
+    let _224: in double;
+    let _225: string;
+    let _226: in bool;
+    let _227: string;
+    let _228: in char;
+    let _229: string;
+    let _230: string;
+    let _231: in string;
+
+    bb0: {
+        storage_live(b#0); // 17:5
+        b#0 = 255; // 17:15
+        storage_live(sb#1); // 18:5
+        sb#1 = -128; // 18:17
+        storage_live(s#2); // 19:5
+        s#2 = -32768; // 19:16
+        storage_live(us#3); // 20:5
+        us#3 = 65535; // 20:18
+        storage_live(i#4); // 21:5
+        i#4 = -2147483648; // 21:14
+        storage_live(ui#5); // 22:5
+        ui#5 = 4294967295; // 22:16
+        storage_live(l#6); // 23:5
+        l#6 = -9223372036854775808; // 23:15
+        storage_live(ul#7); // 24:5
+        ul#7 = 18446744073709551615; // 24:17
+        storage_live(n#8); // 25:5
+        n#8 = -7; // 25:15
+        storage_live(nu#9); // 26:5
+        nu#9 = 7; // 26:17
+        storage_live(f#10); // 27:5
+        f#10 = 0.1; // 27:16
+        storage_live(a#11); // 28:5
+        a#11 = 0.1; // 28:9
+        storage_live(d#12); // 29:5
+        d#12 = copy a#11 + 0.2; // 29:9
+        storage_live(zero#13); // 30:5
+        zero#13 = 0.0; // 30:12
+        storage_live(negativeZero#14); // 31:5
+        negativeZero#14 = -copy zero#13; // 31:20
+        storage_live(big#15); // 32:5
+        big#15 = 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0; // 32:11
+        storage_live(tiny#16); // 33:5
+        tiny#16 = 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001; // 33:12
+        storage_live(t#17); // 34:5
+        t#17 = true; // 34:9
+        storage_live(c#18); // 35:5
+        c#18 = 'é'; // 35:9
+        storage_live(name#19); // 36:5
+        name#19 = "Ada"; // 36:12
+        storage_live(_21); // 37:19
+        _21 = 3; // 37:19
+        storage_live(_22); // 37:19
+        _22 = &in _21; // 37:19
+        storage_live(_23); // 37:19
+        _23 = 4; // 37:19
+        storage_live(_24); // 37:19
+        _24 = &in _23; // 37:19
+        storage_live(_25); // 37:19
+        _25 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _22, copy _24) -> bb1; // 37:19
+    }
+
+    bb1: {
+        storage_live(_26); // 37:19
+        _26 = &ref _25; // 37:19
+        storage_live(_27); // 37:19
+        _27 = &in b#0; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _26, copy _27) -> bb2; // 37:19
+    }
+
+    bb2: {
+        storage_live(_28); // 37:19
+        _28 = &ref _25; // 37:19
+        storage_live(_29); // 37:19
+        _29 = " "; // 37:19
+        storage_live(_30); // 37:19
+        _30 = &in _29; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _28, copy _30) -> bb3; // 37:19
+    }
+
+    bb3: {
+        storage_live(_31); // 37:19
+        _31 = &ref _25; // 37:19
+        storage_live(_32); // 37:19
+        _32 = &in sb#1; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _31, copy _32) -> bb4; // 37:19
+    }
+
+    bb4: {
+        storage_live(_33); // 37:19
+        _33 = &ref _25; // 37:19
+        storage_live(_34); // 37:19
+        _34 = " "; // 37:19
+        storage_live(_35); // 37:19
+        _35 = &in _34; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _33, copy _35) -> bb5; // 37:19
+    }
+
+    bb5: {
+        storage_live(_36); // 37:19
+        _36 = &ref _25; // 37:19
+        storage_live(_37); // 37:19
+        _37 = &in s#2; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _36, copy _37) -> bb6; // 37:19
+    }
+
+    bb6: {
+        storage_live(_38); // 37:19
+        _38 = &ref _25; // 37:19
+        storage_live(_39); // 37:19
+        _39 = " "; // 37:19
+        storage_live(_40); // 37:19
+        _40 = &in _39; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _38, copy _40) -> bb7; // 37:19
+    }
+
+    bb7: {
+        storage_live(_41); // 37:19
+        _41 = &ref _25; // 37:19
+        storage_live(_42); // 37:19
+        _42 = &in us#3; // 37:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _41, copy _42) -> bb8; // 37:19
+    }
+
+    bb8: {
+        storage_live(_43); // 37:19
+        _43 = &ref _25; // 37:19
+        storage_live(_44); // 37:19
+        _44 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _43) -> bb9; // 37:19
+    }
+
+    bb9: {
+        storage_live(_45); // 37:19
+        _45 = &in _44; // 37:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _45) -> bb10; // 37:1
+    }
+
+    bb10: {
+        storage_dead(_45); // 37:1
+        storage_dead(_44); // 37:1
+        storage_dead(_43); // 37:1
+        storage_dead(_42); // 37:1
+        storage_dead(_41); // 37:1
+        storage_dead(_40); // 37:1
+        storage_dead(_39); // 37:1
+        storage_dead(_38); // 37:1
+        storage_dead(_37); // 37:1
+        storage_dead(_36); // 37:1
+        storage_dead(_35); // 37:1
+        storage_dead(_34); // 37:1
+        storage_dead(_33); // 37:1
+        storage_dead(_32); // 37:1
+        storage_dead(_31); // 37:1
+        storage_dead(_30); // 37:1
+        storage_dead(_29); // 37:1
+        storage_dead(_28); // 37:1
+        storage_dead(_27); // 37:1
+        storage_dead(_26); // 37:1
+        storage_dead(_25); // 37:1
+        storage_dead(_24); // 37:1
+        storage_dead(_23); // 37:1
+        storage_dead(_22); // 37:1
+        storage_dead(_21); // 37:1
+        storage_live(_46); // 38:19
+        _46 = 1; // 38:19
+        storage_live(_47); // 38:19
+        _47 = &in _46; // 38:19
+        storage_live(_48); // 38:19
+        _48 = 2; // 38:19
+        storage_live(_49); // 38:19
+        _49 = &in _48; // 38:19
+        storage_live(_50); // 38:19
+        _50 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _47, copy _49) -> bb11; // 38:19
+    }
+
+    bb11: {
+        storage_live(_51); // 38:19
+        _51 = &ref _50; // 38:19
+        storage_live(_52); // 38:19
+        _52 = &in i#4; // 38:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _51, copy _52) -> bb12; // 38:19
+    }
+
+    bb12: {
+        storage_live(_53); // 38:19
+        _53 = &ref _50; // 38:19
+        storage_live(_54); // 38:19
+        _54 = " "; // 38:19
+        storage_live(_55); // 38:19
+        _55 = &in _54; // 38:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _53, copy _55) -> bb13; // 38:19
+    }
+
+    bb13: {
+        storage_live(_56); // 38:19
+        _56 = &ref _50; // 38:19
+        storage_live(_57); // 38:19
+        _57 = &in ui#5; // 38:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _56, copy _57) -> bb14; // 38:19
+    }
+
+    bb14: {
+        storage_live(_58); // 38:19
+        _58 = &ref _50; // 38:19
+        storage_live(_59); // 38:19
+        _59 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _58) -> bb15; // 38:19
+    }
+
+    bb15: {
+        storage_live(_60); // 38:19
+        _60 = &in _59; // 38:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _60) -> bb16; // 38:1
+    }
+
+    bb16: {
+        storage_dead(_60); // 38:1
+        storage_dead(_59); // 38:1
+        storage_dead(_58); // 38:1
+        storage_dead(_57); // 38:1
+        storage_dead(_56); // 38:1
+        storage_dead(_55); // 38:1
+        storage_dead(_54); // 38:1
+        storage_dead(_53); // 38:1
+        storage_dead(_52); // 38:1
+        storage_dead(_51); // 38:1
+        storage_dead(_50); // 38:1
+        storage_dead(_49); // 38:1
+        storage_dead(_48); // 38:1
+        storage_dead(_47); // 38:1
+        storage_dead(_46); // 38:1
+        storage_live(_61); // 39:19
+        _61 = 1; // 39:19
+        storage_live(_62); // 39:19
+        _62 = &in _61; // 39:19
+        storage_live(_63); // 39:19
+        _63 = 2; // 39:19
+        storage_live(_64); // 39:19
+        _64 = &in _63; // 39:19
+        storage_live(_65); // 39:19
+        _65 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _62, copy _64) -> bb17; // 39:19
+    }
+
+    bb17: {
+        storage_live(_66); // 39:19
+        _66 = &ref _65; // 39:19
+        storage_live(_67); // 39:19
+        _67 = &in l#6; // 39:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _66, copy _67) -> bb18; // 39:19
+    }
+
+    bb18: {
+        storage_live(_68); // 39:19
+        _68 = &ref _65; // 39:19
+        storage_live(_69); // 39:19
+        _69 = " "; // 39:19
+        storage_live(_70); // 39:19
+        _70 = &in _69; // 39:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _68, copy _70) -> bb19; // 39:19
+    }
+
+    bb19: {
+        storage_live(_71); // 39:19
+        _71 = &ref _65; // 39:19
+        storage_live(_72); // 39:19
+        _72 = &in ul#7; // 39:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _71, copy _72) -> bb20; // 39:19
+    }
+
+    bb20: {
+        storage_live(_73); // 39:19
+        _73 = &ref _65; // 39:19
+        storage_live(_74); // 39:19
+        _74 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _73) -> bb21; // 39:19
+    }
+
+    bb21: {
+        storage_live(_75); // 39:19
+        _75 = &in _74; // 39:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _75) -> bb22; // 39:1
+    }
+
+    bb22: {
+        storage_dead(_75); // 39:1
+        storage_dead(_74); // 39:1
+        storage_dead(_73); // 39:1
+        storage_dead(_72); // 39:1
+        storage_dead(_71); // 39:1
+        storage_dead(_70); // 39:1
+        storage_dead(_69); // 39:1
+        storage_dead(_68); // 39:1
+        storage_dead(_67); // 39:1
+        storage_dead(_66); // 39:1
+        storage_dead(_65); // 39:1
+        storage_dead(_64); // 39:1
+        storage_dead(_63); // 39:1
+        storage_dead(_62); // 39:1
+        storage_dead(_61); // 39:1
+        storage_live(_76); // 40:19
+        _76 = 1; // 40:19
+        storage_live(_77); // 40:19
+        _77 = &in _76; // 40:19
+        storage_live(_78); // 40:19
+        _78 = 2; // 40:19
+        storage_live(_79); // 40:19
+        _79 = &in _78; // 40:19
+        storage_live(_80); // 40:19
+        _80 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _77, copy _79) -> bb23; // 40:19
+    }
+
+    bb23: {
+        storage_live(_81); // 40:19
+        _81 = &ref _80; // 40:19
+        storage_live(_82); // 40:19
+        _82 = &in n#8; // 40:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _81, copy _82) -> bb24; // 40:19
+    }
+
+    bb24: {
+        storage_live(_83); // 40:19
+        _83 = &ref _80; // 40:19
+        storage_live(_84); // 40:19
+        _84 = " "; // 40:19
+        storage_live(_85); // 40:19
+        _85 = &in _84; // 40:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _83, copy _85) -> bb25; // 40:19
+    }
+
+    bb25: {
+        storage_live(_86); // 40:19
+        _86 = &ref _80; // 40:19
+        storage_live(_87); // 40:19
+        _87 = &in nu#9; // 40:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _86, copy _87) -> bb26; // 40:19
+    }
+
+    bb26: {
+        storage_live(_88); // 40:19
+        _88 = &ref _80; // 40:19
+        storage_live(_89); // 40:19
+        _89 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _88) -> bb27; // 40:19
+    }
+
+    bb27: {
+        storage_live(_90); // 40:19
+        _90 = &in _89; // 40:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _90) -> bb28; // 40:1
+    }
+
+    bb28: {
+        storage_dead(_90); // 40:1
+        storage_dead(_89); // 40:1
+        storage_dead(_88); // 40:1
+        storage_dead(_87); // 40:1
+        storage_dead(_86); // 40:1
+        storage_dead(_85); // 40:1
+        storage_dead(_84); // 40:1
+        storage_dead(_83); // 40:1
+        storage_dead(_82); // 40:1
+        storage_dead(_81); // 40:1
+        storage_dead(_80); // 40:1
+        storage_dead(_79); // 40:1
+        storage_dead(_78); // 40:1
+        storage_dead(_77); // 40:1
+        storage_dead(_76); // 40:1
+        storage_live(_91); // 41:19
+        _91 = 2; // 41:19
+        storage_live(_92); // 41:19
+        _92 = &in _91; // 41:19
+        storage_live(_93); // 41:19
+        _93 = 3; // 41:19
+        storage_live(_94); // 41:19
+        _94 = &in _93; // 41:19
+        storage_live(_95); // 41:19
+        _95 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _92, copy _94) -> bb29; // 41:19
+    }
+
+    bb29: {
+        storage_live(_96); // 41:19
+        _96 = &ref _95; // 41:19
+        storage_live(_97); // 41:19
+        _97 = &in f#10; // 41:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _96, copy _97) -> bb30; // 41:19
+    }
+
+    bb30: {
+        storage_live(_98); // 41:19
+        _98 = &ref _95; // 41:19
+        storage_live(_99); // 41:19
+        _99 = " "; // 41:19
+        storage_live(_100); // 41:19
+        _100 = &in _99; // 41:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _98, copy _100) -> bb31; // 41:19
+    }
+
+    bb31: {
+        storage_live(_101); // 41:19
+        _101 = &ref _95; // 41:19
+        storage_live(_102); // 41:19
+        _102 = &in d#12; // 41:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _101, copy _102) -> bb32; // 41:19
+    }
+
+    bb32: {
+        storage_live(_103); // 41:19
+        _103 = &ref _95; // 41:19
+        storage_live(_104); // 41:19
+        _104 = " "; // 41:19
+        storage_live(_105); // 41:19
+        _105 = &in _104; // 41:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _103, copy _105) -> bb33; // 41:19
+    }
+
+    bb33: {
+        storage_live(_106); // 41:19
+        _106 = &ref _95; // 41:19
+        storage_live(_107); // 41:19
+        _107 = &in negativeZero#14; // 41:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _106, copy _107) -> bb34; // 41:19
+    }
+
+    bb34: {
+        storage_live(_108); // 41:19
+        _108 = &ref _95; // 41:19
+        storage_live(_109); // 41:19
+        _109 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _108) -> bb35; // 41:19
+    }
+
+    bb35: {
+        storage_live(_110); // 41:19
+        _110 = &in _109; // 41:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _110) -> bb36; // 41:1
+    }
+
+    bb36: {
+        storage_dead(_110); // 41:1
+        storage_dead(_109); // 41:1
+        storage_dead(_108); // 41:1
+        storage_dead(_107); // 41:1
+        storage_dead(_106); // 41:1
+        storage_dead(_105); // 41:1
+        storage_dead(_104); // 41:1
+        storage_dead(_103); // 41:1
+        storage_dead(_102); // 41:1
+        storage_dead(_101); // 41:1
+        storage_dead(_100); // 41:1
+        storage_dead(_99); // 41:1
+        storage_dead(_98); // 41:1
+        storage_dead(_97); // 41:1
+        storage_dead(_96); // 41:1
+        storage_dead(_95); // 41:1
+        storage_dead(_94); // 41:1
+        storage_dead(_93); // 41:1
+        storage_dead(_92); // 41:1
+        storage_dead(_91); // 41:1
+        storage_live(_111); // 42:19
+        _111 = 0; // 42:19
+        storage_live(_112); // 42:19
+        _112 = &in _111; // 42:19
+        storage_live(_113); // 42:19
+        _113 = 1; // 42:19
+        storage_live(_114); // 42:19
+        _114 = &in _113; // 42:19
+        storage_live(_115); // 42:19
+        _115 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _112, copy _114) -> bb37; // 42:19
+    }
+
+    bb37: {
+        storage_live(_116); // 42:19
+        _116 = &ref _115; // 42:19
+        storage_live(_117); // 42:19
+        _117 = &in big#15; // 42:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _116, copy _117) -> bb38; // 42:19
+    }
+
+    bb38: {
+        storage_live(_118); // 42:19
+        _118 = &ref _115; // 42:19
+        storage_live(_119); // 42:19
+        _119 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _118) -> bb39; // 42:19
+    }
+
+    bb39: {
+        storage_live(_120); // 42:19
+        _120 = &in _119; // 42:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _120) -> bb40; // 42:1
+    }
+
+    bb40: {
+        storage_dead(_120); // 42:1
+        storage_dead(_119); // 42:1
+        storage_dead(_118); // 42:1
+        storage_dead(_117); // 42:1
+        storage_dead(_116); // 42:1
+        storage_dead(_115); // 42:1
+        storage_dead(_114); // 42:1
+        storage_dead(_113); // 42:1
+        storage_dead(_112); // 42:1
+        storage_dead(_111); // 42:1
+        storage_live(_121); // 43:19
+        _121 = 0; // 43:19
+        storage_live(_122); // 43:19
+        _122 = &in _121; // 43:19
+        storage_live(_123); // 43:19
+        _123 = 1; // 43:19
+        storage_live(_124); // 43:19
+        _124 = &in _123; // 43:19
+        storage_live(_125); // 43:19
+        _125 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _122, copy _124) -> bb41; // 43:19
+    }
+
+    bb41: {
+        storage_live(_126); // 43:19
+        _126 = &ref _125; // 43:19
+        storage_live(_127); // 43:19
+        _127 = &in tiny#16; // 43:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _126, copy _127) -> bb42; // 43:19
+    }
+
+    bb42: {
+        storage_live(_128); // 43:19
+        _128 = &ref _125; // 43:19
+        storage_live(_129); // 43:19
+        _129 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _128) -> bb43; // 43:19
+    }
+
+    bb43: {
+        storage_live(_130); // 43:19
+        _130 = &in _129; // 43:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _130) -> bb44; // 43:1
+    }
+
+    bb44: {
+        storage_dead(_130); // 43:1
+        storage_dead(_129); // 43:1
+        storage_dead(_128); // 43:1
+        storage_dead(_127); // 43:1
+        storage_dead(_126); // 43:1
+        storage_dead(_125); // 43:1
+        storage_dead(_124); // 43:1
+        storage_dead(_123); // 43:1
+        storage_dead(_122); // 43:1
+        storage_dead(_121); // 43:1
+        storage_live(_131); // 44:19
+        _131 = 2; // 44:19
+        storage_live(_132); // 44:19
+        _132 = &in _131; // 44:19
+        storage_live(_133); // 44:19
+        _133 = 3; // 44:19
+        storage_live(_134); // 44:19
+        _134 = &in _133; // 44:19
+        storage_live(_135); // 44:19
+        _135 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _132, copy _134) -> bb45; // 44:19
+    }
+
+    bb45: {
+        storage_live(_136); // 44:19
+        _136 = &ref _135; // 44:19
+        storage_live(_137); // 44:19
+        _137 = &in t#17; // 44:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _136, copy _137) -> bb46; // 44:19
+    }
+
+    bb46: {
+        storage_live(_138); // 44:19
+        _138 = &ref _135; // 44:19
+        storage_live(_139); // 44:19
+        _139 = " "; // 44:19
+        storage_live(_140); // 44:19
+        _140 = &in _139; // 44:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _138, copy _140) -> bb47; // 44:19
+    }
+
+    bb47: {
+        storage_live(_141); // 44:19
+        _141 = &ref _135; // 44:19
+        storage_live(_142); // 44:19
+        _142 = &in c#18; // 44:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _141, copy _142) -> bb48; // 44:19
+    }
+
+    bb48: {
+        storage_live(_143); // 44:19
+        _143 = &ref _135; // 44:19
+        storage_live(_144); // 44:19
+        _144 = " "; // 44:19
+        storage_live(_145); // 44:19
+        _145 = &in _144; // 44:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _143, copy _145) -> bb49; // 44:19
+    }
+
+    bb49: {
+        storage_live(_146); // 44:19
+        _146 = &ref _135; // 44:19
+        storage_live(_147); // 44:19
+        _147 = &in name#19; // 44:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _146, copy _147) -> bb50; // 44:19
+    }
+
+    bb50: {
+        storage_live(_148); // 44:19
+        _148 = &ref _135; // 44:19
+        storage_live(_149); // 44:19
+        _149 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _148) -> bb51; // 44:19
+    }
+
+    bb51: {
+        storage_live(_150); // 44:19
+        _150 = &in _149; // 44:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _150) -> bb52; // 44:1
+    }
+
+    bb52: {
+        storage_dead(_150); // 44:1
+        storage_dead(_149); // 44:1
+        storage_dead(_148); // 44:1
+        storage_dead(_147); // 44:1
+        storage_dead(_146); // 44:1
+        storage_dead(_145); // 44:1
+        storage_dead(_144); // 44:1
+        storage_dead(_143); // 44:1
+        storage_dead(_142); // 44:1
+        storage_dead(_141); // 44:1
+        storage_dead(_140); // 44:1
+        storage_dead(_139); // 44:1
+        storage_dead(_138); // 44:1
+        storage_dead(_137); // 44:1
+        storage_dead(_136); // 44:1
+        storage_dead(_135); // 44:1
+        storage_dead(_134); // 44:1
+        storage_dead(_133); // 44:1
+        storage_dead(_132); // 44:1
+        storage_dead(_131); // 44:1
+        storage_live(_151); // 45:23
+        _151 = 3; // 45:23
+        storage_live(_152); // 45:23
+        _152 = &in _151; // 45:23
+        storage_live(_153); // 45:23
+        _153 = 2; // 45:23
+        storage_live(_154); // 45:23
+        _154 = &in _153; // 45:23
+        storage_live(_155); // 45:23
+        _155 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _152, copy _154) -> bb53; // 45:23
+    }
+
+    bb53: {
+        storage_live(_156); // 45:23
+        _156 = &ref _155; // 45:23
+        storage_live(_157); // 45:23
+        _157 = "["; // 45:23
+        storage_live(_158); // 45:23
+        _158 = &in _157; // 45:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _156, copy _158) -> bb54; // 45:23
+    }
+
+    bb54: {
+        storage_live(_159); // 45:23
+        _159 = &ref _155; // 45:23
+        storage_live(_160); // 45:23
+        _160 = &in name#19; // 45:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _159, copy _160) -> bb55; // 45:23
+    }
+
+    bb55: {
+        storage_live(_161); // 45:23
+        _161 = &ref _155; // 45:23
+        storage_live(_162); // 45:23
+        _162 = ":"; // 45:23
+        storage_live(_163); // 45:23
+        _163 = &in _162; // 45:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _161, copy _163) -> bb56; // 45:23
+    }
+
+    bb56: {
+        storage_live(_164); // 45:23
+        _164 = &ref _155; // 45:23
+        storage_live(_165); // 45:23
+        _165 = &in b#0; // 45:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _164, copy _165) -> bb57; // 45:23
+    }
+
+    bb57: {
+        storage_live(_166); // 45:23
+        _166 = &ref _155; // 45:23
+        storage_live(_167); // 45:23
+        _167 = "]"; // 45:23
+        storage_live(_168); // 45:23
+        _168 = &in _167; // 45:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _166, copy _168) -> bb58; // 45:23
+    }
+
+    bb58: {
+        storage_live(_169); // 45:23
+        _169 = &ref _155; // 45:23
+        storage_live(_170); // 45:23
+        _170 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _169) -> bb59; // 45:23
+    }
+
+    bb59: {
+        storage_live(_171); // 45:19
+        _171 = 2; // 45:19
+        storage_live(_172); // 45:19
+        _172 = &in _171; // 45:19
+        storage_live(_173); // 45:19
+        _173 = 1; // 45:19
+        storage_live(_174); // 45:19
+        _174 = &in _173; // 45:19
+        storage_live(_175); // 45:19
+        _175 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _172, copy _174) -> bb60; // 45:19
+    }
+
+    bb60: {
+        storage_live(_176); // 45:19
+        _176 = &ref _175; // 45:19
+        storage_live(_177); // 45:19
+        _177 = "<"; // 45:19
+        storage_live(_178); // 45:19
+        _178 = &in _177; // 45:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _176, copy _178) -> bb61; // 45:19
+    }
+
+    bb61: {
+        storage_live(_179); // 45:19
+        _179 = &ref _175; // 45:19
+        storage_live(_180); // 45:19
+        _180 = &in _170; // 45:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _179, copy _180) -> bb62; // 45:19
+    }
+
+    bb62: {
+        storage_live(_181); // 45:19
+        _181 = &ref _175; // 45:19
+        storage_live(_182); // 45:19
+        _182 = ">"; // 45:19
+        storage_live(_183); // 45:19
+        _183 = &in _182; // 45:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _181, copy _183) -> bb63; // 45:19
+    }
+
+    bb63: {
+        storage_live(_184); // 45:19
+        _184 = &ref _175; // 45:19
+        storage_live(_185); // 45:19
+        _185 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _184) -> bb64; // 45:19
+    }
+
+    bb64: {
+        storage_live(_186); // 45:19
+        _186 = &in _185; // 45:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _186) -> bb65; // 45:1
+    }
+
+    bb65: {
+        storage_dead(_186); // 45:1
+        storage_dead(_185); // 45:1
+        storage_dead(_184); // 45:1
+        storage_dead(_183); // 45:1
+        storage_dead(_182); // 45:1
+        storage_dead(_181); // 45:1
+        storage_dead(_180); // 45:1
+        storage_dead(_179); // 45:1
+        storage_dead(_178); // 45:1
+        storage_dead(_177); // 45:1
+        storage_dead(_176); // 45:1
+        storage_dead(_175); // 45:1
+        storage_dead(_174); // 45:1
+        storage_dead(_173); // 45:1
+        storage_dead(_172); // 45:1
+        storage_dead(_171); // 45:1
+        storage_dead(_170); // 45:1
+        storage_dead(_169); // 45:1
+        storage_dead(_168); // 45:1
+        storage_dead(_167); // 45:1
+        storage_dead(_166); // 45:1
+        storage_dead(_165); // 45:1
+        storage_dead(_164); // 45:1
+        storage_dead(_163); // 45:1
+        storage_dead(_162); // 45:1
+        storage_dead(_161); // 45:1
+        storage_dead(_160); // 45:1
+        storage_dead(_159); // 45:1
+        storage_dead(_158); // 45:1
+        storage_dead(_157); // 45:1
+        storage_dead(_156); // 45:1
+        storage_dead(_155); // 45:1
+        storage_dead(_154); // 45:1
+        storage_dead(_153); // 45:1
+        storage_dead(_152); // 45:1
+        storage_dead(_151); // 45:1
+        storage_live(_187); // 46:19
+        _187 = 8; // 46:19
+        storage_live(_188); // 46:19
+        _188 = &in _187; // 46:19
+        storage_live(_189); // 46:19
+        _189 = 0; // 46:19
+        storage_live(_190); // 46:19
+        _190 = &in _189; // 46:19
+        storage_live(_191); // 46:19
+        _191 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _188, copy _190) -> bb66; // 46:19
+    }
+
+    bb66: {
+        storage_live(_192); // 46:19
+        _192 = &ref _191; // 46:19
+        storage_live(_193); // 46:19
+        _193 = "no holes"; // 46:19
+        storage_live(_194); // 46:19
+        _194 = &in _193; // 46:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _192, copy _194) -> bb67; // 46:19
+    }
+
+    bb67: {
+        storage_live(_195); // 46:19
+        _195 = &ref _191; // 46:19
+        storage_live(_196); // 46:19
+        _196 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _195) -> bb68; // 46:19
+    }
+
+    bb68: {
+        storage_live(_197); // 46:19
+        _197 = &in _196; // 46:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _197) -> bb69; // 46:1
+    }
+
+    bb69: {
+        storage_dead(_197); // 46:1
+        storage_dead(_196); // 46:1
+        storage_dead(_195); // 46:1
+        storage_dead(_194); // 46:1
+        storage_dead(_193); // 46:1
+        storage_dead(_192); // 46:1
+        storage_dead(_191); // 46:1
+        storage_dead(_190); // 46:1
+        storage_dead(_189); // 46:1
+        storage_dead(_188); // 46:1
+        storage_dead(_187); // 46:1
+        storage_live(_198); // 47:19
+        _198 = &in b#0; // 47:19
+        storage_live(_199); // 47:19
+        _199 = call Std.extension(byte).ToString{extension Std.extension(byte).ToString}(copy _198) -> bb70; // 47:19
+    }
+
+    bb70: {
+        storage_live(_200); // 47:40
+        _200 = &in sb#1; // 47:40
+        storage_live(_201); // 47:40
+        _201 = call Std.extension(sbyte).ToString{extension Std.extension(sbyte).ToString}(copy _200) -> bb71; // 47:40
+    }
+
+    bb71: {
+        storage_live(_202); // 47:62
+        _202 = &in s#2; // 47:62
+        storage_live(_203); // 47:62
+        _203 = call Std.extension(short).ToString{extension Std.extension(short).ToString}(copy _202) -> bb72; // 47:62
+    }
+
+    bb72: {
+        storage_live(_204); // 47:83
+        _204 = &in us#3; // 47:83
+        storage_live(_205); // 47:83
+        _205 = call Std.extension(ushort).ToString{extension Std.extension(ushort).ToString}(copy _204) -> bb73; // 47:83
+    }
+
+    bb73: {
+        storage_live(_206); // 47:105
+        _206 = &in i#4; // 47:105
+        storage_live(_207); // 47:105
+        _207 = call Std.extension(int).ToString{extension Std.extension(int).ToString}(copy _206) -> bb74; // 47:105
+    }
+
+    bb74: {
+        storage_live(_208); // 47:126
+        _208 = &in ui#5; // 47:126
+        storage_live(_209); // 47:126
+        _209 = call Std.extension(uint).ToString{extension Std.extension(uint).ToString}(copy _208) -> bb75; // 47:126
+    }
+
+    bb75: {
+        storage_live(_210); // 47:19
+        _210 = concat(copy _199, " ", copy _201, " ", copy _203, " ", copy _205, " ", copy _207, " ", copy _209); // 47:19
+        storage_live(_211); // 47:19
+        _211 = &in _210; // 47:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _211) -> bb76; // 47:1
+    }
+
+    bb76: {
+        storage_dead(_211); // 47:1
+        storage_dead(_210); // 47:1
+        storage_dead(_209); // 47:1
+        storage_dead(_208); // 47:1
+        storage_dead(_207); // 47:1
+        storage_dead(_206); // 47:1
+        storage_dead(_205); // 47:1
+        storage_dead(_204); // 47:1
+        storage_dead(_203); // 47:1
+        storage_dead(_202); // 47:1
+        storage_dead(_201); // 47:1
+        storage_dead(_200); // 47:1
+        storage_dead(_199); // 47:1
+        storage_dead(_198); // 47:1
+        storage_live(_212); // 48:19
+        _212 = &in l#6; // 48:19
+        storage_live(_213); // 48:19
+        _213 = call Std.extension(long).ToString{extension Std.extension(long).ToString}(copy _212) -> bb77; // 48:19
+    }
+
+    bb77: {
+        storage_live(_214); // 48:40
+        _214 = &in ul#7; // 48:40
+        storage_live(_215); // 48:40
+        _215 = call Std.extension(ulong).ToString{extension Std.extension(ulong).ToString}(copy _214) -> bb78; // 48:40
+    }
+
+    bb78: {
+        storage_live(_216); // 48:62
+        _216 = &in n#8; // 48:62
+        storage_live(_217); // 48:62
+        _217 = call Std.extension(nint).ToString{extension Std.extension(nint).ToString}(copy _216) -> bb79; // 48:62
+    }
+
+    bb79: {
+        storage_live(_218); // 48:83
+        _218 = &in nu#9; // 48:83
+        storage_live(_219); // 48:83
+        _219 = call Std.extension(nuint).ToString{extension Std.extension(nuint).ToString}(copy _218) -> bb80; // 48:83
+    }
+
+    bb80: {
+        storage_live(_220); // 48:19
+        _220 = concat(copy _213, " ", copy _215, " ", copy _217, " ", copy _219); // 48:19
+        storage_live(_221); // 48:19
+        _221 = &in _220; // 48:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _221) -> bb81; // 48:1
+    }
+
+    bb81: {
+        storage_dead(_221); // 48:1
+        storage_dead(_220); // 48:1
+        storage_dead(_219); // 48:1
+        storage_dead(_218); // 48:1
+        storage_dead(_217); // 48:1
+        storage_dead(_216); // 48:1
+        storage_dead(_215); // 48:1
+        storage_dead(_214); // 48:1
+        storage_dead(_213); // 48:1
+        storage_dead(_212); // 48:1
+        storage_live(_222); // 49:19
+        _222 = &in f#10; // 49:19
+        storage_live(_223); // 49:19
+        _223 = call Std.extension(float).ToString{extension Std.extension(float).ToString}(copy _222) -> bb82; // 49:19
+    }
+
+    bb82: {
+        storage_live(_224); // 49:40
+        _224 = &in d#12; // 49:40
+        storage_live(_225); // 49:40
+        _225 = call Std.extension(double).ToString{extension Std.extension(double).ToString}(copy _224) -> bb83; // 49:40
+    }
+
+    bb83: {
+        storage_live(_226); // 49:61
+        _226 = &in t#17; // 49:61
+        storage_live(_227); // 49:61
+        _227 = call Std.extension(bool).ToString{extension Std.extension(bool).ToString}(copy _226) -> bb84; // 49:61
+    }
+
+    bb84: {
+        storage_live(_228); // 49:82
+        _228 = &in c#18; // 49:82
+        storage_live(_229); // 49:82
+        _229 = call Std.extension(char).ToString{extension Std.extension(char).ToString}(copy _228) -> bb85; // 49:82
+    }
+
+    bb85: {
+        storage_live(_230); // 49:19
+        _230 = concat(copy _223, " ", copy _225, " ", copy _227, " ", copy _229); // 49:19
+        storage_live(_231); // 49:19
+        _231 = &in _230; // 49:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _231) -> bb86; // 49:1
+    }
+
+    bb86: {
+        storage_dead(_231); // 49:1
+        storage_dead(_230); // 49:1
+        storage_dead(_229); // 49:1
+        storage_dead(_228); // 49:1
+        storage_dead(_227); // 49:1
+        storage_dead(_226); // 49:1
+        storage_dead(_225); // 49:1
+        storage_dead(_224); // 49:1
+        storage_dead(_223); // 49:1
+        storage_dead(_222); // 49:1
+        _0 = (); // 49:96
+        storage_dead(name#19); // 49:96
+        storage_dead(c#18); // 49:96
+        storage_dead(t#17); // 49:96
+        storage_dead(tiny#16); // 49:96
+        storage_dead(big#15); // 49:96
+        storage_dead(negativeZero#14); // 49:96
+        storage_dead(zero#13); // 49:96
+        storage_dead(d#12); // 49:96
+        storage_dead(a#11); // 49:96
+        storage_dead(f#10); // 49:96
+        storage_dead(nu#9); // 49:96
+        storage_dead(n#8); // 49:96
+        storage_dead(ul#7); // 49:96
+        storage_dead(l#6); // 49:96
+        storage_dead(ui#5); // 49:96
+        storage_dead(i#4); // 49:96
+        storage_dead(us#3); // 49:96
+        storage_dead(s#2); // 49:96
+        storage_dead(sb#1); // 49:96
+        storage_dead(b#0); // 49:96
+        return; // 49:96
+    }
+}

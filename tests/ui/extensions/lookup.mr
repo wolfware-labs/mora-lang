@@ -1,0 +1,12 @@
+// Two extension blocks of one level that both have the member are
+// ambiguous (§6.9), for a method and for a getter alike.
+extension (v: int) {
+    public Twice(): int => v * 2;
+    public Half: int => v / 2;
+}
+extension (w: int) {
+    public Twice(): int => w + w;
+    public Half: int => w / 2;
+}
+let t = 1.Twice(); //~ ERROR MR0128
+let h = 1.Half; //~ ERROR MR0128

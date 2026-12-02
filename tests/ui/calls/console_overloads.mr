@@ -1,3 +1,16 @@
 // A call that no overload of a standard library function takes lists the
 // first few overloads and counts the rest.
 Console.WriteLine(1, 2); //~ ERROR MR0205
+// `Console.WriteLine` takes a primitive or a `string`, not a struct, until
+// generic functions bring `IDisplay` arguments (§15.6).
+struct Point {
+    public X: int;
+}
+let p = new Point { X = 1 };
+Console.WriteLine(p); //~ ERROR MR0205
+// Its overloads have different parameter types, so none gives a `new`
+// without a type its target (§6.9).
+Console.WriteLine(new { X = 1 }); //~ ERROR MR0154
+// An argument that never has a value fits every overload and ranks none
+// above another: the call is not ambiguous.
+Console.WriteLine(Todo());

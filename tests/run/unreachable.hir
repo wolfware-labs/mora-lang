@@ -1,0 +1,14 @@
+top-level {
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Sign{fn App.Sign}(-1));
+    Unreachable{fn Std.Unreachable}();
+}
+
+fn App.Sign(n#0) {
+    if (n#0 < 0) {
+        return "negative";
+    }
+    if (n#0 >= 0) {
+        return "not negative";
+    }
+    Unreachable{fn Std.Unreachable}();
+}
