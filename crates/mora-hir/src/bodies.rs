@@ -31,7 +31,9 @@ use crate::type_ref::TypeRef;
 
 pub use dump::{TOP_LEVEL, escape_char, hir_dump, item_text, owner_name};
 pub(crate) use resolve::{BodyError, body_scope};
-pub use resolve::{BodyResolution, PathResolution, Target, ValueRef, body_resolution};
+pub use resolve::{
+    BodyResolution, PathResolution, Target, ValueRef, body_resolution, generic_extension_member,
+};
 
 /// What a body belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

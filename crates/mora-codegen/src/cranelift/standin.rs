@@ -142,7 +142,7 @@ mod tests {
 
     use super::super::function::tests::jit_one_without_std_with;
     use crate::Profile;
-    use crate::test_util::{child, func, jit_without_std, only_in_child, string_bytes};
+    use crate::test_util::{func, jit_without_std, only_in_child, string_bytes};
 
     /// What `F` writes to its `ref` string when it is `text`.
     fn built(text: &str) -> Vec<u8> {
@@ -228,51 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn write_line_prints_through_the_stand_ins() {
-        let out = child("cranelift::standin::tests::child_write_line");
-        assert!(out.status.success());
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("1\n2.5\nHello, world!\n"), "{stdout}");
-        let out = child("cranelift::standin::tests::child_write_line_every_type");
-        assert!(out.status.success());
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let lines = "-7\n300\n18446744073709551615\n4294967295\n0.1\ntrue\nfalse\né\nAda!\n";
-        assert!(stdout.contains(lines), "{stdout}");
-    }
-
-    #[test]
-    #[ignore = "runs in a child process"]
-    fn child_write_line() {
-        only_in_child(|| {
-            let program = jit_without_std(
-                "Console.WriteLine(1);\nConsole.WriteLine(2.5);\nConsole.WriteLine(\"Hello, world!\");\n",
-                Profile::Debug,
-            );
-            assert_eq!(program.run_main(), 0);
-        });
-    }
-
-    #[test]
-    #[ignore = "runs in a child process"]
-    fn child_write_line_every_type() {
-        only_in_child(|| {
-            let program = jit_without_std(
-                "A(move v: sbyte) { Console.WriteLine(v); }\n\
-                 B(move v: short) { Console.WriteLine(v); }\n\
-                 C(move v: ulong) { Console.WriteLine(v); }\n\
-                 D(move v: nuint) { Console.WriteLine(v); }\n\
-                 E(move v: float) { Console.WriteLine(v); }\n\
-                 G(move v: bool) { Console.WriteLine(v); }\n\
-                 H(move v: char) { Console.WriteLine(v); }\n\
-                 A(-7);\nB(300);\nC(18446744073709551615);\nD(4294967295);\nE(0.1);\n\
-                 G(true);\nG(false);\nH('é');\nConsole.WriteLine($\"Ada{\"!\"}\");\n",
-                Profile::Debug,
-            );
-            assert_eq!(program.run_main(), 0);
-        });
-    }
-
-    #[test]
     #[should_panic(expected = "M1.15")]
     fn a_format_specifier_waits_for_the_standard_library() {
         jit_without_std("let n = 1; let s = $\"{n:X2}\";\n", Profile::Debug);
@@ -282,33 +237,6 @@ mod tests {
     #[should_panic(expected = "an alignment or a format in an interpolated string")]
     fn an_alignment_waits_for_the_standard_library() {
         jit_without_std("let n = 1; let s = $\"{n,5}\";\n", Profile::Debug);
-    }
-
-    #[test]
-    #[should_panic(expected = "M1.15")]
-    fn write_line_of_a_struct_waits_for_the_standard_library() {
-        jit_without_std(
-            "struct P {\n    public X: int;\n}\nlet p = new P { X = 1 };\nConsole.WriteLine(p);\n",
-            Profile::Debug,
-        );
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "a call of `Console.Write`, a standard library function, is not lowered \
-                    until M1.15"
-    )]
-    fn other_callees_wait_for_the_standard_library() {
-        jit_without_std("Console.Write(1);\n", Profile::Debug);
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "a call of `Console.WriteLine`, a standard library function, is not \
-                    lowered until M1.15"
-    )]
-    fn write_line_of_two_arguments_waits_for_the_standard_library() {
-        jit_without_std("Console.WriteLine(1, 2);\n", Profile::Debug);
     }
 
     #[test]

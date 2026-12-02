@@ -814,7 +814,7 @@ pub(in crate::cranelift) mod tests {
     use crate::cranelift::{define_functions, isa, jit_builder};
     use crate::jit::JitProgram;
     use crate::program::Program;
-    use crate::test_util::{app_of, app_without_std_of, func, jit, jit_without_std, x86_64};
+    use crate::test_util::{app_of, app_without_std_of, func, jit, x86_64};
 
     /// The body of the function `name` of `project`, or of its top-level
     /// statements when `name` is `None`.
@@ -1540,14 +1540,5 @@ pub(in crate::cranelift) mod tests {
             });
         });
         assert_eq!(func::<extern "C" fn() -> i32>(&program, "F")(), 4);
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "internal error generating code for top-level: a call of `Console.Write`, \
-                    a standard library function, is not lowered until M1.15"
-    )]
-    fn external_callees_wait_for_the_standard_library() {
-        jit_without_std("Console.Write(1);\n", Profile::Debug);
     }
 }

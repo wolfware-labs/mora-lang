@@ -50,7 +50,8 @@ pub use bodies::{
     CaptureTarget, Expr, ExprId, InitRanges, InterpPart, Lambda, Literal, Local, LocalFunction,
     LocalId, LocalKind, MatchArm, Pat, PatId, Path, PathResolution, RefDefaultRanges, ScopeData,
     ScopeId, Stmt, StmtId, TOP_LEVEL, Target, TypeId, UnaryOp, ValueRef, body, body_owners,
-    body_resolution, body_source_map, escape_char, hir_dump, item_text, owner_name,
+    body_resolution, body_source_map, escape_char, generic_extension_member, hir_dump, item_text,
+    owner_name,
 };
 pub use captures::{Captured, LocalFunctionCaptures, local_functions};
 pub use defs::{

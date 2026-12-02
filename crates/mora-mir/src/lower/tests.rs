@@ -852,68 +852,30 @@ fn an_alignment_after_a_place_with_effects_copies_the_place() {
 }
 
 #[test]
-fn external_call_is_a_statement_without_dest() {
-    let lowered =
-        lowered_without_std("let x = 1;\nConsole.WriteLine(x);\nConsole.WriteLine(\"done\");\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "call Console.WriteLine{external}(copy x#0) -> bb1;",
-            "call Console.WriteLine{external}(\"done\") -> bb2;",
-            "_0 = ();",
-        ],
-    );
-    let body = &lowered.mir("top-level").bodies[0];
-    let TerminatorKind::Call { callee, dest, .. } = &body.blocks[0].terminator.kind else {
-        panic!("not a call: {:?}", body.blocks[0].terminator);
-    };
-    assert_eq!(
-        *callee,
-        Callee::External(vec!["Console".to_owned(), "WriteLine".to_owned()])
-    );
-    assert_eq!(*dest, None);
-}
-
-#[test]
-fn a_value_of_the_library_comes_with_the_library() {
-    // The value of a call of one of its functions, used as an argument or
-    // stored, and a function of it used as a value.
+fn a_call_or_a_value_of_the_library_waits_for_its_row() {
+    // A call of a function the library promises, wherever it stands, its
+    // value used as an argument, stored, a receiver or a callee, wait for
+    // the milestone of its row: `Console.ReadLine` comes with console input.
     for text in [
+        "Console.ReadLine();\n",
         "Console.WriteLine(Console.ReadLine());\n",
         "let line = Console.ReadLine();\n",
         "let line: string = Console.ReadLine();\n",
-        "let f = Console.WriteLine;\n",
-        // A library value as a receiver or a callee is used, even in a
-        // statement whose own value nothing uses.
         "Console.ReadLine().Trim();\n",
         "Console.ReadLine().Inst();\n",
         "Console.ReadLine()();\n",
         "Console.ReadLine()(1);\n",
     ] {
-        assert_eq!(
-            later_error_without_std(text, |l| l.owner("top-level")),
-            "internal error lowering top-level: a value of the standard library is not lowered until M1.15",
-            "{text}"
+        let found = later_error(text, |l| l.owner("top-level"));
+        assert!(
+            found.ends_with(" is not lowered until M5.8"),
+            "{text}: {found}"
         );
     }
-}
-
-#[test]
-fn a_library_call_with_an_argument_mode_comes_with_the_library() {
-    for mode in ["ref", "in", "move"] {
-        let text = format!("var x = 1;\nConsole.WriteLine({mode} x);\n");
-        assert_eq!(
-            later_error_without_std(&text, |l| l.owner("top-level")),
-            "internal error lowering top-level: a call of the standard library with an \
-             argument mode is not lowered until M1.15",
-            "{text}"
-        );
-    }
-    // Without one, the stand-in call lowers.
-    let lowered = lowered_without_std("var x = 1;\nConsole.WriteLine(x);\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &["call Console.WriteLine{external}(copy x#0) -> bb1;"],
+    // A member that is read, not called.
+    assert_eq!(
+        later_error("let e = Console.Error;\n", |l| l.owner("top-level")),
+        "internal error lowering top-level: a value of the standard library is not lowered until M5.8"
     );
 }
 
@@ -3674,14 +3636,15 @@ fn an_as_expression_comes_with_dynamic_interfaces() {
 }
 
 #[test]
-fn a_member_of_a_type_keyword_comes_with_the_library() {
-    // The library declares the members of the built-in types.
+fn a_member_of_a_type_keyword_comes_with_the_numbers() {
+    // The members of the number types come with number parsing and
+    // formatting.
     let text = "F(): int => int.MaxValue;\nG() {\n    let n = int.Parse(\"1\");\n}\n";
     for name in ["F", "G"] {
         assert_eq!(
             later_error(text, |l| l.owner(name)),
             format!(
-                "internal error lowering UsersApi.{name}: a member of a built-in type is not lowered until M1.15"
+                "internal error lowering UsersApi.{name}: a member of a built-in type is not lowered until M5.3"
             )
         );
     }
@@ -3735,13 +3698,12 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
         ("F2", "a function used as a value", "M2.11"),
         ("F3", "a function used as a value", "M2.11"),
         ("F4", "a function used as a value", "M2.11"),
-        ("F5", "a value of the standard library", "M1.15"),
+        // With the standard library loaded, `Console.WriteLine` is its
+        // overloads, and a function used as a value.
+        ("F5", "a function used as a value", "M2.11"),
         // A member of a generic block is not looked up.
         ("E1", "a generic extension member", "M3.9"),
         ("E2", "a generic extension member", "M3.9"),
-        ("B1", "a member of a value of a built-in type", "M1.15"),
-        ("B2", "a member of a value of a built-in type", "M1.15"),
-        ("B3", "a member of a value of a built-in type", "M1.15"),
         ("O1", "`?.`", "M3.5"),
         ("O2", "`??`", "M3.5"),
         ("O3", "`??`", "M3.5"),
@@ -3749,20 +3711,22 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
         ("I1", "an index", "M3.6"),
         ("I2", "an index", "M3.6"),
         ("D1", "a deconstruction", "M3.12"),
-        ("R1", "a value of the standard library", "M1.15"),
-        ("R2", "a value of the standard library", "M1.15"),
+        // `Console.ReadLine` comes with console input.
+        ("R1", "a call of the standard library", "M5.8"),
+        ("R2", "a call of the standard library", "M5.8"),
     ] {
         assert_eq!(
-            later_error_without_std(text, |l| l.owner(name)),
+            later_error(text, |l| l.owner(name)),
             format!(
                 "internal error lowering UsersApi.{name}: {what} is not lowered until {milestone}"
             )
         );
     }
-    // A call of the library whose value nothing uses is lowered, and so is
-    // the read of a getter found in an extension block.
-    let lowered = lowered_without_std(text);
-    for name in ["W1", "W2", "E3"] {
+    // A call of a function the library declares is lowered, and so is the
+    // read of a getter found in an extension block, the library's own
+    // included.
+    let lowered = lowered(text);
+    for name in ["W1", "W2", "E3", "B1", "B2", "B3"] {
         assert!(!lowered.code(name).is_empty(), "{name}");
     }
 }
@@ -3781,7 +3745,7 @@ fn values_by_where_they_are_declared_come_with_their_milestone() {
                 D() {\n    let z = Color.Red;\n}\nE() {\n    TakeC(Color.Red);\n}\n\
                 G() {\n    let s = Shape.Circle(1.0);\n}\nH() {\n    let z = Shape.Dot;\n}\n\
                 I(p: P) {\n    p.S3(new { Y = 1 });\n}\n\
-                J(p: P) {\n    p.S4(Console.ReadLine());\n}\n";
+                J(p: P) {\n    p.S4(Ok(1));\n}\n";
     for (name, what, milestone) in [
         ("B", "a static", "M3.13"),
         ("C", "a static", "M3.13"),
@@ -3982,13 +3946,13 @@ fn a_call_a_static_overload_may_take_through_a_type_not_known_yet_waits_for_stat
                public static K(x: string, y: string): string => x;";
     for (methods, call) in [
         // An argument of a type not known yet, to one instance method.
-        (one, "s.M(Console.ReadLine(), 1)"),
+        (one, "s.M(Ok(1), 1)"),
         // Every argument known, both instance overloads taking the first
         // through an option parameter.
         (options, "s.M(1, 1)"),
         // One instance overload left by the known argument, the other
         // argument of a type not known yet.
-        (two, "s.K(Console.ReadLine(), \"a\")"),
+        (two, "s.K(Ok(1), \"a\")"),
     ] {
         let text = format!(
             "struct S {{\n    public X: int;\n    {methods}\n}}\n\
@@ -4397,7 +4361,7 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
                 extension<T> (q: P) {\n    E(): int => 1;\n}\n\
                 Put(x: int) {}\nPut(x: string) {}\nOpt(x: int?) {}\nOpt(x: string) {}\n\
                 A() {\n    Put(Console.ReadLine());\n}\n\
-                B() {\n    Opt(Console.ReadLine());\n}\n\
+                B() {\n    Opt(ReferenceEquals(1, 2));\n}\n\
                 C(p: P): int => p.E();\n\
                 struct Q {\n    public F: (() => int);\n}\n\
                 D(q: Q): int => q.F();\n\
@@ -4406,7 +4370,7 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
     for (name, what) in [
         (
             "A",
-            "a call with an argument from the standard library is not lowered until M1.15",
+            "a call with an argument from the standard library is not lowered until M5.8",
         ),
         (
             "B",
@@ -4770,13 +4734,6 @@ fn later_error(text: &str, owner: impl FnOnce(&Lowered) -> BodyOwner) -> String 
     lowered.internal_error_of(owner)
 }
 
-/// [`later_error`] in an app with no standard library ([`lowered_without_std`]).
-fn later_error_without_std(text: &str, owner: impl FnOnce(&Lowered) -> BodyOwner) -> String {
-    let lowered = lowered_without_std(text);
-    let owner = owner(&lowered);
-    lowered.internal_error_of(owner)
-}
-
 #[test]
 fn a_call_that_converts_an_argument_to_an_option_waits_for_options() {
     let what = "internal error lowering top-level: a conversion to an option type is not \
@@ -4842,6 +4799,28 @@ fn the_fields_of_a_long_chain_of_structs_are_looked_into() {
 /// A file, the owner in it that a later milestone lowers, and the message
 /// lowering it stops with, after `internal error lowering `.
 type LaterCase = (&'static str, fn(&Lowered) -> BodyOwner, &'static str);
+
+#[test]
+fn every_row_the_library_promises_later_names_its_milestone() {
+    for row in mora_hir::LIBRARY {
+        if row.milestone == (1, 15) {
+            continue;
+        }
+        let (phase, number) = row.milestone;
+        assert_eq!(
+            super::later::library_milestone(Some(row)).to_string(),
+            format!("M{phase}.{number}"),
+            "{}",
+            row.path
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "an external name with no standard library")]
+fn an_external_name_with_no_standard_library_is_an_internal_error() {
+    super::later::library_milestone(None);
+}
 
 #[test]
 fn every_owner_lowered_later_names_its_milestone() {
@@ -5082,10 +5061,109 @@ fn every_owner_lowered_later_names_its_milestone() {
             |l| l.initializer("B", "S"),
             "UsersApi.B.S: the initializer of a static field is not lowered until M3.13",
         ),
+        // A name the standard library promises waits for the milestone of
+        // its row in the library's table, however it is reached.
         (
             "F(l: List<int>) {}\n",
             |l| l.owner("F"),
-            "UsersApi.F: a signature with a type of the standard library is not lowered until M1.15",
+            "UsersApi.F: a signature with a type of the standard library is not lowered until M5.4",
+        ),
+        (
+            "F() {\n    Math.Max(1, 2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "F() {\n    Debug.Assert(true);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.12",
+        ),
+        (
+            "F() {\n    let r: Result<int, string> = Ok(1);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: the local `r` with a type of the standard library is not lowered until \
+             M3.7",
+        ),
+        (
+            "using M = Std.Math;\nF() {\n    M.Max(1, 2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "using Std.Json;\nF() {\n    JsonValue.Parse(\"1\");\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.10",
+        ),
+        // A member §15.6 promises on `Console` comes with console input.
+        (
+            "F() {\n    Console.Out.Flush();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "F(): string => Console.ReadLine();\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "F() {\n    let e = Console.Error;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a value of the standard library is not lowered until M5.8",
+        ),
+        // A member of a value of a built-in type that no block declares
+        // waits for what declares it: a generic block, an interface of
+        // §8.5, the text of §15.2 or the numbers.
+        (
+            "extension<T> (n: int) {\n    GN: int => 4;\n}\nF() {\n    let g = 1.GN;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a generic extension member is not lowered until M3.9",
+        ),
+        (
+            "F() {\n    let c = 1.CompareTo(2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in interface is not lowered until M3.10",
+        ),
+        (
+            "F(x: long) {\n    let e = x.Equals(2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in interface is not lowered until M3.10",
+        ),
+        (
+            "F() {\n    let t = \"a\".Trim();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.2",
+        ),
+        // `CompareTo` is a member §15.2 lists on `string`.
+        (
+            "F() {\n    let c = \"a\".CompareTo(\"b\");\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.2",
+        ),
+        (
+            "F() {\n    let d = 'a'.IsDigit();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.2",
+        ),
+        (
+            "F(x: double) {\n    let r = x.Round();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.3",
+        ),
+        (
+            "F(b: bool) {\n    let r = b.Negate;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.3",
+        ),
+        // A member of a built-in type itself.
+        (
+            "F() {\n    let m = int.MaxValue;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in type is not lowered until M5.3",
+        ),
+        (
+            "F() {\n    let s = string.Join(\",\", \"a\");\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in type is not lowered until M5.2",
         ),
         (
             "struct P {\n    public X: int;\n    M(c: (int) => int) {}\n}\n",

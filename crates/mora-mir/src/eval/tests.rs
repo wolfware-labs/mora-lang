@@ -1848,17 +1848,18 @@ fn an_initializer_names_the_same_milestone_whatever_reads_it_first() {
 #[test]
 fn a_call_of_the_library_waits_for_its_signatures() {
     // Whether a library function is generic is unknown until the library
-    // has signatures, so no library call is `MR0460` yet.
-    for call in [
-        "Math.Max(1, 2)",
-        "Math.Max<int>(1, 2)",
-        "List.Empty<int>()",
-        "Std.Math.Max(1, 2)",
+    // declares it, so no library call is `MR0460` yet: it waits for the
+    // milestone of its row.
+    for (call, milestone) in [
+        ("Math.Max(1, 2)", "M5.8"),
+        ("Math.Max<int>(1, 2)", "M5.8"),
+        ("List.Empty<int>()", "M5.4"),
+        ("Std.Math.Max(1, 2)", "M5.8"),
     ] {
         let source = checked(&format!("const X: int = {call};\n"));
         assert_eq!(
             outcome(source.evaluated(source.constant("X"))),
-            "a value of the standard library M1.15",
+            format!("a call of the standard library {milestone}"),
             "{call}"
         );
     }
@@ -2133,7 +2134,7 @@ fn every_expression_kind_in_a_constant_evaluates_reports_or_waits() {
         ),
         (
             "const A: int = int.MaxValue;",
-            "a member of a built-in type M1.15",
+            "a member of a built-in type M5.3",
         ),
         ("const A: int[] = [1, 2];", "a collection expression M3.12"),
         (

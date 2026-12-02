@@ -30,10 +30,10 @@ use std::fmt;
 use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
     Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
-    Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp,
-    ValueKind, ValueMember, body, body_resolution, creation, enclosing_types, extension_signature,
-    infer, instance_fields, instance_methods, is_generic_type, item_tree, local_functions, same,
-    signature, struct_field,
+    LibraryRow, LibraryRowId, Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt,
+    Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
+    extension_signature, generic_extension_member, infer, instance_fields, instance_methods,
+    is_generic_type, item_tree, local_functions, same, signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile};
 
@@ -61,11 +61,6 @@ impl fmt::Display for Milestone {
 const SHARED_OBJECTS: Milestone = Milestone {
     phase: 2,
     number: 3,
-};
-/// M1.15, the standard library bootstrap.
-const STD_BOOTSTRAP: Milestone = Milestone {
-    phase: 1,
-    number: 15,
 };
 /// M2.1, classes, fields, getters and constructors.
 const CLASSES: Milestone = Milestone {
@@ -179,6 +174,144 @@ const ASYNC: Milestone = Milestone {
     phase: 6,
     number: 2,
 };
+
+/// M2.5, move checking and drop elaboration.
+const MOVE_CHECKING: Milestone = Milestone {
+    phase: 2,
+    number: 5,
+};
+/// M3.16, platform capabilities and standard library layers.
+const LIBRARY_LAYERS: Milestone = Milestone {
+    phase: 3,
+    number: 16,
+};
+/// M3.17, interpolation handlers.
+const INTERPOLATION_HANDLERS: Milestone = Milestone {
+    phase: 3,
+    number: 17,
+};
+/// M4.2, the `Std.Meta` model.
+const META_MODEL: Milestone = Milestone {
+    phase: 4,
+    number: 2,
+};
+/// M5.1, standard library internals.
+const LIBRARY_INTERNALS: Milestone = Milestone {
+    phase: 5,
+    number: 1,
+};
+/// M5.3, number parsing and formatting.
+const NUMBERS: Milestone = Milestone {
+    phase: 5,
+    number: 3,
+};
+/// M5.4, `List`, arrays, spans and memory.
+const LISTS: Milestone = Milestone {
+    phase: 5,
+    number: 4,
+};
+/// M5.5, `Dictionary`, `HashSet`, `Queue` and `Stack`.
+const DICTIONARIES: Milestone = Milestone {
+    phase: 5,
+    number: 5,
+};
+/// M5.8, console, environment, time and random.
+const CONSOLE_AND_TIME: Milestone = Milestone {
+    phase: 5,
+    number: 8,
+};
+/// M5.10, JSON values, parser and writer.
+const JSON: Milestone = Milestone {
+    phase: 5,
+    number: 10,
+};
+/// M5.12, the testing library and `mora test`.
+const TESTING: Milestone = Milestone {
+    phase: 5,
+    number: 12,
+};
+/// M5.14, `Html`, `Url` and `Literal`.
+const HTML_AND_URLS: Milestone = Milestone {
+    phase: 5,
+    number: 14,
+};
+/// M5.15, logging and tracing.
+const LOGGING: Milestone = Milestone {
+    phase: 5,
+    number: 15,
+};
+/// M5.16, `Secret<T>`.
+const SECRETS: Milestone = Milestone {
+    phase: 5,
+    number: 16,
+};
+/// M5.17, `Report` and `Context`.
+const REPORTS: Milestone = Milestone {
+    phase: 5,
+    number: 17,
+};
+/// M6.3, the executor, tasks and cancellation.
+const TASKS: Milestone = Milestone {
+    phase: 6,
+    number: 3,
+};
+/// M6.6, HTTP/1.1 connections.
+const HTTP: Milestone = Milestone {
+    phase: 6,
+    number: 6,
+};
+/// M6.9, dependency injection.
+const DEPENDENCY_INJECTION: Milestone = Milestone {
+    phase: 6,
+    number: 9,
+};
+
+/// The milestone that declares `row`, a name the standard library promises
+/// and does not declare yet ([`LIBRARY`](mora_hir::LIBRARY)).
+///
+/// # Panics
+///
+/// With an internal error for no row, which only a name under `Std` has
+/// while the standard library is not loaded, and for a row of a milestone
+/// that names no constant here: one this milestone declares, which is
+/// never external with the library loaded.
+pub(super) fn library_milestone(row: Option<&LibraryRow>) -> Milestone {
+    let Some(row) = row else {
+        panic!("internal error: an external name with no standard library");
+    };
+    match row.milestone {
+        (2, 5) => MOVE_CHECKING,
+        (2, 6) => DESTRUCTORS,
+        (2, 9) => SPANS,
+        (2, 11) => CLOSURES,
+        (3, 5) => OPTIONS,
+        (3, 7) => RESULTS,
+        (3, 10) => INTERFACES,
+        (3, 16) => LIBRARY_LAYERS,
+        (3, 17) => INTERPOLATION_HANDLERS,
+        (4, 2) => META_MODEL,
+        (5, 1) => LIBRARY_INTERNALS,
+        (5, 3) => NUMBERS,
+        (5, 4) => LISTS,
+        (5, 5) => DICTIONARIES,
+        (5, 6) => ENUMERATION,
+        (5, 8) => CONSOLE_AND_TIME,
+        (5, 10) => JSON,
+        (5, 12) => TESTING,
+        (5, 14) => HTML_AND_URLS,
+        (5, 15) => LOGGING,
+        (5, 16) => SECRETS,
+        (5, 17) => REPORTS,
+        (6, 2) => ASYNC,
+        (6, 3) => TASKS,
+        (6, 6) => HTTP,
+        (6, 9) => DEPENDENCY_INJECTION,
+        (phase, number) => panic!(
+            "internal error: `{}` waits for M{phase}.{number}, which names no milestone here",
+            row.path
+        ),
+    }
+}
 
 /// A body that is not lowered yet: what it is and the milestone of the
 /// roadmap that lowers it.
@@ -494,7 +627,7 @@ impl<'a> ExprRules<'a> {
         let hir = body(db, file, owner);
         let inference = infer(db, project, file, owner);
         let resolution = body_resolution(db, project, file, owner);
-        let uses = Uses::of(db, project, file, owner, hir, inference, resolution);
+        let uses = Uses::of(db, project, file, owner, hir, inference);
         Self {
             db,
             hir,
@@ -606,7 +739,7 @@ fn expressions_later(
     let hir = body(db, file, owner);
     let inference = infer(db, project, file, owner);
     let resolution = body_resolution(db, project, file, owner);
-    let uses = Uses::of(db, project, file, owner, hir, inference, resolution);
+    let uses = Uses::of(db, project, file, owner, hir, inference);
     let exprs = hir
         .exprs
         .iter()
@@ -663,9 +796,7 @@ fn expression_later(
         _ if uses.function_value(db, hir, inference, resolution, id) => {
             ("a function used as a value", CLOSURES)
         }
-        _ if uses.library_value(hir, inference, resolution, id) => {
-            ("a value of the standard library", STD_BOOTSTRAP)
-        }
+        _ if let Some(found) = uses.library_value(hir, inference, resolution, id) => found,
         // A member that inference found in an extension block lowers as a
         // call of it, whatever its receiver, before the rows of tuples and
         // of built-in types; the read of a getter that takes its receiver
@@ -679,20 +810,23 @@ fn expression_later(
             }
         }
         // A member a struct does not declare and inference did not find
-        // is one of a generic block, which is not looked up.
-        Expr::Member { .. } if undeclared_member(db, hir, inference, id) => {
+        // is one of a generic block, which is not looked up; so is a member
+        // of a value of a built-in type that a generic block declares.
+        Expr::Member { .. }
+            if undeclared_member(db, hir, inference, id) || uses.generic_members.contains(&id) =>
+        {
             ("a generic extension member", MONOMORPHIZATION)
         }
-        // The members of a built-in type, and of its values, are
-        // declared in the library.
-        Expr::Type(_) => ("a member of a built-in type", STD_BOOTSTRAP),
-        Expr::Member { receiver, .. }
-            if matches!(
-                inference.expr(*receiver),
-                Some(Ty::Primitive(_) | Ty::String)
-            ) =>
+        // The members of a built-in type, and of its values, are declared
+        // with what §15 puts them in.
+        Expr::Type(ty) => (
+            "a member of a built-in type",
+            built_in_members(&resolution.written(*ty)),
+        ),
+        Expr::Member { receiver, name, .. }
+            if let Some(ty @ (Ty::Primitive(_) | Ty::String)) = inference.expr(*receiver) =>
         {
-            ("a member of a value of a built-in type", STD_BOOTSTRAP)
+            built_in_member(ty, name)
         }
         Expr::NewArray { .. } => ("an array creation", SHARED_OBJECTS),
         Expr::With { .. } => ("`with`", POSITIONAL_STRUCTS),
@@ -828,16 +962,6 @@ fn expression_later(
                 .is_some_and(|receiver| !is_place(db, hir, inference, resolution, receiver)) =>
         {
             (EXTENSION_NOT_A_PLACE, PARAMETER_MODES)
-        }
-        // A stand-in call passes its arguments as values: the modes they
-        // are written with come with the library's signatures.
-        Expr::Call { args, .. }
-            if from_library(hir, resolution, id) && args.iter().any(|arg| arg.mode.is_some()) =>
-        {
-            (
-                "a call of the standard library with an argument mode",
-                STD_BOOTSTRAP,
-            )
         }
         Expr::Await(_) => ("`await`", ASYNC),
         Expr::As { .. } => ("`as`", DYNAMIC_INTERFACES),
@@ -1076,16 +1200,6 @@ fn named_value_later(
     }
 }
 
-/// Adds `expr`, an expression in statement position, to `statements`,
-/// and the branches of a conditional there, which are statements too.
-fn statement_branches(hir: &Body, expr: ExprId, statements: &mut HashSet<ExprId>) {
-    statements.insert(expr);
-    if let Expr::Conditional { then, r#else, .. } = hir.exprs[expr] {
-        statement_branches(hir, then, statements);
-        statement_branches(hir, r#else, statements);
-    }
-}
-
 /// How the expressions of a body are used, for the rules of
 /// [`expressions_later`] that depend on it.
 struct Uses {
@@ -1101,9 +1215,10 @@ struct Uses {
     /// The operands of `nameof` and the receivers they are members of,
     /// which are named, never evaluated.
     named: HashSet<ExprId>,
-    /// The expressions whose value nothing uses: expression statements,
-    /// and the expression body of a function that returns `()`.
-    statements: HashSet<ExprId>,
+    /// The members of values of built-in types that a generic extension
+    /// block the body sees declares, which the lookup does not find until
+    /// generics.
+    generic_members: HashSet<ExprId>,
 }
 
 impl Uses {
@@ -1115,12 +1230,12 @@ impl Uses {
         owner: BodyOwner,
         hir: &Body,
         inference: &Inference,
-        resolution: &BodyResolution,
     ) -> Self {
         let mut callees = HashMap::new();
         let mut receivers = HashSet::new();
         let mut named = HashSet::new();
         let mut extensions = HashSet::new();
+        let mut generic_members = HashSet::new();
         for (id, expr) in hir.exprs.iter() {
             if let Some(Callee::Extension(_)) = inference.callee(id) {
                 extensions.insert(match expr {
@@ -1150,50 +1265,27 @@ impl Uses {
                     };
                     callees.insert(*callee, resolved);
                 }
-                Expr::Member { receiver, .. } => {
+                Expr::Member { receiver, name, .. } => {
                     receivers.insert(*receiver);
+                    if matches!(
+                        inference.expr(*receiver),
+                        Some(Ty::Primitive(_) | Ty::String)
+                    ) && inference.callee(id).is_none()
+                        && generic_extension_member(db, project, file, owner, name)
+                    {
+                        generic_members.insert(id);
+                    }
                 }
                 Expr::Nameof(operand) => named.extend(member_chain(hir, *operand)),
                 _ => {}
             }
-        }
-        let mut statements = HashSet::new();
-        for (_, stmt) in hir.stmts.iter() {
-            match stmt {
-                Stmt::Expr(expr) => statement_branches(hir, *expr, &mut statements),
-                Stmt::Function(function)
-                    if resolution.return_type(function.ret) == Ty::UNIT
-                        && let Some(root) = function.body =>
-                {
-                    statement_branches(hir, root, &mut statements);
-                }
-                _ => {}
-            }
-        }
-        let returns_unit = match owner {
-            BodyOwner::Item(item) => {
-                let item = ItemId {
-                    project,
-                    file,
-                    item,
-                };
-                signature(db, item)
-                    .as_function()
-                    .is_some_and(|function| function.ret == Ty::UNIT)
-            }
-            // The top-level statements are a block, and every other body
-            // with an expression of its own comes later for what it is.
-            _ => false,
-        };
-        if returns_unit && let Some(root) = hir.root {
-            statement_branches(hir, root, &mut statements);
         }
         Self {
             callees,
             receivers,
             extensions,
             named,
-            statements,
+            generic_members,
         }
     }
 
@@ -1224,33 +1316,32 @@ impl Uses {
         names_functions || method || local
     }
 
-    /// Whether `expr` is a value of the standard library that the body
-    /// uses: a path into it, or a member of one, that is neither called
-    /// nor the receiver of a member, and a call of one of its functions
-    /// whose value is used, a receiver or a callee included: in
-    /// `Console.ReadLine().Trim();` the inner call is a receiver, so the
-    /// body uses a value of the library, while `Console.WriteLine(..);`, a
-    /// statement, uses none. A call that never returns has no value.
+    /// What `expr` is when it is something of the standard library that it
+    /// does not declare yet, and the milestone of the row it waits for
+    /// ([`library_milestone`]): a call of one of its functions, wherever it
+    /// stands, or a path into it, or a member of one, that is neither called
+    /// nor the receiver of a member, which the call or the member around it
+    /// names. A call that never returns is none, since it has no value.
     fn library_value(
         &self,
         hir: &Body,
         inference: &Inference,
         resolution: &BodyResolution,
         expr: ExprId,
-    ) -> bool {
-        if !from_library(hir, resolution, expr) {
-            return false;
-        }
+    ) -> Option<(&'static str, Milestone)> {
+        let row = library_row_of(hir, resolution, expr)?;
         // A value that never exists is never used.
         if inference.expr(expr) == Some(&Ty::Never) {
-            return false;
+            return None;
         }
-        match hir.exprs[expr] {
-            // A callee or a receiver is part of a larger expression, never a
-            // statement itself.
-            Expr::Call { .. } => !self.statements.contains(&expr),
-            _ => !self.callees.contains_key(&expr) && !self.receivers.contains(&expr),
-        }
+        let what = match hir.exprs[expr] {
+            Expr::Call { .. } => "a call of the standard library",
+            _ if self.callees.contains_key(&expr) || self.receivers.contains(&expr) => {
+                return None;
+            }
+            _ => "a value of the standard library",
+        };
+        Some((what, library_milestone(row)))
     }
 }
 
@@ -1403,8 +1494,8 @@ fn unresolved_call_later(
 
 /// The milestone that lowers a call of overloads that a type not known
 /// yet leaves unresolved (D-137): that of a parameter type of one of
-/// `functions`, and the standard library for an argument that is a value
-/// of the library, which has no type until the library is loaded. An
+/// `functions`, and that of the row of an argument that is a value the
+/// library does not declare yet, which has no type until it does. An
 /// argument of a type that comes later already puts the body there, as
 /// every expression's type does ([`body_types_later`]). The first of them
 /// names it on a tie; `None` when every type is known.
@@ -1421,28 +1512,122 @@ fn unresolved_later(
             .later(|what| format!("a call of an overload with {what}"))
     });
     let arguments = args.iter().map(|arg| {
-        from_library(hir, resolution, arg.expr).then(|| {
-            Later::new(
-                "a call with an argument from the standard library",
-                STD_BOOTSTRAP,
-            )
-        })
+        let row = library_row_of(hir, resolution, arg.expr)?;
+        Some(Later::new(
+            "a call with an argument from the standard library",
+            library_milestone(row),
+        ))
     });
     latest(params.chain(arguments))
 }
 
 /// Whether `expr` is a value of the standard library that it does not
-/// declare yet: a path into it, a member of one or such a member of a type
-/// it declares, as `Console.ReadLine`, or a call of one of its functions.
+/// declare yet ([`library_row_of`]).
 pub(super) fn from_library(hir: &Body, resolution: &BodyResolution, expr: ExprId) -> bool {
+    library_row_of(hir, resolution, expr).is_some()
+}
+
+/// The row `expr` waits for when it is a value of the standard library
+/// that it does not declare yet: a path into it, a member of one or such a
+/// member of a type it declares, as `Console.ReadLine`, or a call of one of
+/// its functions. The row is `None` while the standard library is not
+/// loaded; the result is `None` for any other expression.
+fn library_row_of(
+    hir: &Body,
+    resolution: &BodyResolution,
+    expr: ExprId,
+) -> Option<Option<&'static LibraryRow>> {
+    let own = || match resolution.paths.get(&expr)?.target {
+        Target::Item(Resolved::External(row)) => Some(row),
+        _ => None,
+    };
     match &hir.exprs[expr] {
-        Expr::Path(_) => resolution.is_external(expr),
+        Expr::Path(_) => own(),
         Expr::Member { receiver, .. } => {
-            resolution.is_external(expr) || from_library(hir, resolution, *receiver)
+            own().or_else(|| library_row_of(hir, resolution, *receiver))
         }
-        Expr::Call { callee, .. } => from_library(hir, resolution, *callee),
-        _ => false,
+        Expr::Call { callee, .. } => library_row_of(hir, resolution, *callee),
+        _ => None,
     }
+}
+
+/// The instance members §8.5 gives a built-in type through the interfaces
+/// it implements: `IEquatable`, `IComparable`, `IHashable`, `IDisplay` and
+/// `IClone`.
+const INTERFACE_MEMBERS: &[&str] = &["Clone", "CompareTo", "Equals", "Format", "Hash", "ToString"];
+
+/// The members of `string` §15.2 lists.
+const STRING_MEMBERS: &[&str] = &[
+    "AsBytes",
+    "AsSpan",
+    "Chars",
+    "CompareTo",
+    "Concat",
+    "Contains",
+    "EndsWith",
+    "Equals",
+    "FromUtf8",
+    "IndexOf",
+    "IsEmpty",
+    "IsNullOrEmpty",
+    "Join",
+    "Length",
+    "PadLeft",
+    "PadRight",
+    "Repeat",
+    "Replace",
+    "Split",
+    "StartsWith",
+    "Substring",
+    "ToLower",
+    "ToUpper",
+    "Trim",
+    "TrimEnd",
+    "TrimStart",
+];
+
+/// The members of `char` §15.2 lists.
+const CHAR_MEMBERS: &[&str] = &[
+    "IsDigit",
+    "IsLetter",
+    "IsLower",
+    "IsUpper",
+    "IsWhiteSpace",
+    "ToLower",
+    "ToString",
+    "ToUpper",
+    "Utf8Length",
+];
+
+/// The milestone that declares the members of the built-in type `ty`: text
+/// for `string` and `char` (§15.2), numbers for the other primitive types,
+/// whose static members and parsing §15.1 lists with them, `bool`
+/// included.
+fn built_in_members(ty: &Ty) -> Milestone {
+    match ty {
+        Ty::String | Ty::Primitive(Primitive::Char) => STRINGS,
+        _ => NUMBERS,
+    }
+}
+
+/// What a member `name` of a value of the built-in type `ty` is that no
+/// extension block declares, and the milestone that declares it: a member
+/// §15.2 lists on `string` or `char` comes with text, a member of an
+/// interface §8.5 gives the type with interfaces, and any other member
+/// with the type's members ([`built_in_members`]).
+fn built_in_member(ty: &Ty, name: &str) -> (&'static str, Milestone) {
+    let listed = match ty {
+        Ty::String => STRING_MEMBERS,
+        Ty::Primitive(Primitive::Char) => CHAR_MEMBERS,
+        _ => &[],
+    };
+    if !listed.contains(&name) && INTERFACE_MEMBERS.contains(&name) {
+        return ("a member of a built-in interface", INTERFACES);
+    }
+    (
+        "a member of a value of a built-in type",
+        built_in_members(ty),
+    )
 }
 
 /// The milestone that lowers a call through a value of a struct type of a
@@ -2064,7 +2249,7 @@ impl<'a> TypeWalk<'a> {
 fn type_construct_later(construct: Construct) -> Kind {
     let milestone = match construct {
         Construct::Array => SHARED_OBJECTS,
-        Construct::External(_) => STD_BOOTSTRAP,
+        Construct::External(row) => library_milestone(row.map(LibraryRowId::row)),
         Construct::Class => CLASSES,
         Construct::Weak => WEAK_REFERENCES,
         Construct::Function => CLOSURES,

@@ -8,8 +8,8 @@ use crate::arena::arena_index;
 use crate::defs::ItemId;
 use crate::items::{ItemKind, ValueMember, Visibility, item_tree, signature_refs};
 use crate::resolve::{
-    ExprTarget, ResolveErrorKind, Resolved, Scope, effective_visibility, item_data,
-    resolve_expr_path, resolve_static_member,
+    ExprTarget, ResolveErrorKind, Resolved, Scope, effective_visibility,
+    generic_extension_declares, item_data, resolve_expr_path, resolve_static_member,
 };
 use crate::signature::{ResolveTypes, SignatureError, type_params};
 use crate::ty::Ty;
@@ -154,6 +154,19 @@ impl From<ExprTarget> for Target {
             ExprTarget::Value(ty, index) => Target::Value(ValueRef { ty, index }),
         }
     }
+}
+
+/// Whether a generic extension block that the body of `owner` sees
+/// declares a member named `name` (§6.9): the lookup does not find those
+/// members until generics (§8.1), so a member of the name waits for them.
+pub fn generic_extension_member(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    owner: BodyOwner,
+    name: &str,
+) -> bool {
+    generic_extension_declares(db, body_scope(project, file, owner), name)
 }
 
 /// Where the names of `owner`'s body are looked up from.
