@@ -41,7 +41,7 @@ use crate::extensions::ExtensionMemberId;
 use crate::items::Visibility;
 use crate::report::Declared;
 use crate::resolve::{Resolved, Scope, item_data};
-use crate::ty::{ParamMode, Primitive, TupleElem, Ty};
+use crate::ty::{Construct, ParamMode, Primitive, TupleElem, Ty, Unsupported};
 
 pub use constant::literal_constant;
 pub(crate) use diagnostic::{Source, type_error};
@@ -699,18 +699,31 @@ pub fn is_known(ty: &Ty) -> bool {
 /// `Result<(), E>` or `Result<int, E>`. A call that does not return gives
 /// no value to check, and a type with an error has been reported already.
 ///
-/// Until the standard library declares it (M3.7), a `Result` is an external
-/// type, whose name the checker does not see: one with two arguments the
-/// first of which is `()` or `int`, or one whose arguments it does not see,
-/// may be a `Result`. Every other type is not one.
+/// Until the standard library declares it (M3.7), a `Result` is the external
+/// type that waits for the row `Std.Result`: one whose first argument is
+/// `()` or `int`, or whose arguments the checker does not see, is accepted.
+/// Every other external type is not a `Result`, whatever its arguments.
 pub fn is_entry_return(ty: &Ty) -> bool {
-    match ty.as_external() {
-        Some([]) => true,
-        Some([ok, _]) => is_exit_value(ok),
-        Some(_) => false,
-        None => matches!(ty, Ty::Never) || is_exit_value(ty),
+    match ty {
+        Ty::Unsupported(Unsupported {
+            construct: Construct::External(row),
+            parts,
+            ..
+        }) => {
+            row.row().path == RESULT
+                && match parts.as_slice() {
+                    [] => true,
+                    [ok, _] => is_exit_value(ok),
+                    _ => false,
+                }
+        }
+        _ => matches!(ty, Ty::Never) || is_exit_value(ty),
     }
 }
+
+/// The path of the standard library's `Result` (§15.1), the row an
+/// entry point's external return type waits for.
+const RESULT: &str = "Std.Result";
 
 /// Whether an entry point may return a value of `ty`, by itself or as the
 /// value of its `Result` (§4.6): `()` or `int`, or a type with an error,

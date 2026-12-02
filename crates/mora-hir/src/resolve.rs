@@ -115,30 +115,6 @@ pub fn resolve_path(db: &dyn Db, scope: Scope, path: &[String]) -> Result<Resolv
     resolve(db, scope, path, true)
 }
 
-/// The path `path` stands for from `scope` when it names something of
-/// `Std` that the standard library does not declare yet, so that only the
-/// path tells its names apart: the written path, with a first segment that
-/// is a `using` alias replaced by the path the alias stands for. `None`
-/// when `path` names something else.
-pub(crate) fn unaliased_external_path(
-    db: &dyn Db,
-    scope: Scope,
-    path: &[String],
-) -> Option<Vec<String>> {
-    if !matches!(resolve_path(db, scope, path), Ok(Resolved::External(_))) {
-        return None;
-    }
-    let (first, rest) = path.split_first()?;
-    let aliased = imports(db, scope.project, scope.file)
-        .aliases
-        .iter()
-        .find(|alias| alias.name == *first && matches!(alias.target, Resolved::External(_)));
-    Some(match aliased {
-        Some(alias) => alias.path.iter().chain(rest).cloned().collect(),
-        None => path.to_vec(),
-    })
-}
-
 /// Looks up the path of a `using` directive: like [`resolve_path`], but
 /// without the levels that `using` directives and the prelude add, so the
 /// directives of a project never depend on each other.

@@ -13,17 +13,15 @@ use crate::extensions::{
     ExtensionMemberId, extension_block, extension_member, extension_visibility,
 };
 use crate::inference::{Source, is_entry_return, type_error, type_errors};
-use crate::items::{
-    ItemKind, Visibility, item_source_map, item_tree, signature_refs, signature_sources,
-};
+use crate::items::{ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
     ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, item_data,
-    resolve_using, unaliased_external_path, value_visible, visible_names,
+    resolve_using, value_visible, visible_names,
 };
 use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_errors};
 use crate::suggest::closest;
 use crate::ty::Signature;
-use crate::type_ref::{SignatureRefKind, TypeRef, type_keywords};
+use crate::type_ref::type_keywords;
 use modifiers::{modifier_diagnostics, std_only};
 
 pub(crate) use modifiers::remove_keyword;
@@ -801,9 +799,7 @@ fn main_return(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
     let Signature::Function(function) = signature(db, main) else {
         return;
     };
-    if is_entry_return(&function.ret)
-        && (function.ret.as_external().is_none() || names_result(db, main))
-    {
+    if is_entry_return(&function.ret) {
         return;
     }
     let Some(range) = signature_sources(db, main.file)[arena_index(main.item)].ret else {
@@ -815,29 +811,6 @@ fn main_return(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
         Span::new(main.file.id(db), range),
         "the return type of `Main`",
     ));
-}
-
-/// Whether the return type written on the function `main` names `Result`
-/// of the standard library: of an external type, only its path tells a
-/// `Result` apart, followed through a `using` alias as names resolve.
-fn names_result(db: &dyn Db, main: ItemId) -> bool {
-    let refs = &signature_refs(db, main.file)[arena_index(main.item)];
-    let SignatureRefKind::Function {
-        ret: Some(TypeRef::Path(path)),
-        ..
-    } = &refs.kind
-    else {
-        return false;
-    };
-    // Looked up as the signature's own types are.
-    let scope = Scope {
-        project: main.project,
-        file: main.file,
-        within: Some(main.item),
-        block: None,
-    };
-    unaliased_external_path(db, scope, &path.segments)
-        .is_some_and(|path| path.last().is_some_and(|name| name == "Result"))
 }
 
 /// `MR0120` at `span`, `label`ed: an entry point returns `what`, a type
@@ -1486,6 +1459,12 @@ mod tests {
             ("F(): int? => 1;\nreturn F();\n", "return F();"),
             (
                 "F(): Result<string, string> => Ok(\"x\");\nreturn F();\n",
+                "return F();",
+            ),
+            // A type of the standard library with two arguments, the first
+            // `int`, is not a `Result` for that.
+            (
+                "F(): Dictionary<int, int> => [];\nreturn F();\n",
                 "return F();",
             ),
         ] {
