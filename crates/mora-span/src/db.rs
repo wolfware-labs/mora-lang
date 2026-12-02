@@ -35,8 +35,9 @@ pub struct Project {
     /// The path of the entry file, relative to the project root (§4.6).
     #[returns(ref)]
     pub entry: String,
-    /// The projects this one depends on, the standard library among them
-    /// when it is loaded (§4.4).
+    /// The projects this one depends on. The driver gives every project but
+    /// the standard library itself the dependency `Std`, the standard
+    /// library (§4.4).
     #[returns(ref)]
     pub dependencies: Vec<Dependency>,
     /// Whether this is the standard library, built from the source embedded
