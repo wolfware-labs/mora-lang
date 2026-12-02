@@ -8,20 +8,22 @@ use crate::bodies::{
     BodyError, LocalKind, RefDefaultRanges, body, body_owners, body_resolution, body_scope,
     body_source_map,
 };
-use crate::defs::{DefMap, FolderProblem, ItemId, def_map};
+use crate::defs::{DefMap, FolderProblem, ItemId, NamespaceId, def_map};
 use crate::extensions::{
     ExtensionMemberId, declares_again, extension_block, extension_member, extension_members,
     extension_receiver, extension_visibility,
 };
-use crate::inference::{Source, is_entry_return, ty_name, type_error, type_errors};
-use crate::items::{ItemKind, Visibility, item_source_map, item_tree, signature_sources};
+use crate::inference::{
+    Source, is_entry_return, same_parameter_types, ty_name, type_error, type_errors,
+};
+use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
     ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, item_data,
     resolve_using, value_visible, visible_names,
 };
 use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_errors};
 use crate::suggest::closest;
-use crate::ty::Signature;
+use crate::ty::{FnSignature, Signature};
 use crate::type_ref::type_keywords;
 use modifiers::{modifier_diagnostics, std_only};
 
@@ -49,7 +51,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     for file in map.files() {
         usings(db, project, file, &mut out);
         signatures(db, project, file, &mut out);
-        member_names(db, file, &mut out);
+        member_names(db, project, file, &mut out);
         out.extend(modifier_diagnostics(db, file).iter().cloned());
         if !project.is_std(db) {
             out.extend(std_only(db, file).iter().cloned());
@@ -57,6 +59,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         out.extend(body_diagnostics(db, project, file).iter().cloned());
     }
     extension_member_names(db, project, map, &mut out);
+    namespace_function_names(db, map, &mut out);
     entry_point(db, project, map, &mut out);
     out
 }
@@ -330,34 +333,49 @@ enum Lookup {
 }
 
 /// `MR0146`: two members of one type with one name, unless both are
-/// methods. The members are the nested types, the methods and the value
-/// members (§14.5); constructors, operators and indexers have no name.
-fn member_names(db: &dyn Db, file: SourceFile, out: &mut Vec<Diagnostic>) {
+/// methods with different parameter types ([`same_parameter_types`]).
+/// The members are the nested types, the methods and the value members
+/// (§14.5); constructors, operators and indexers have no name.
+fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<Diagnostic>) {
     let tree = item_tree(db, file);
     let map = item_source_map(db, file);
     let id = file.id(db);
+    let scope = Scope::file(project, file);
+    // Whether the methods `a` and `b` take the same parameter types.
+    let same_types = |a: ItemIdx, b: ItemIdx| match (
+        signature(db, scope.item(a)).as_function(),
+        signature(db, scope.item(b)).as_function(),
+    ) {
+        (Some(a), Some(b)) => same_parameter_types(a, b),
+        _ => false,
+    };
     for (idx, item) in tree.items() {
-        // Each member's name, where it is, and whether it is a method.
-        let mut members: Vec<(&str, TextRange, bool)> = item
+        // Each member's name, where it is, and the method it is, if any.
+        let mut members: Vec<(&str, TextRange, Option<ItemIdx>)> = item
             .members
             .iter()
             .map(|&member| {
                 let data = tree.item(member);
                 let range = map.item(member).name;
-                (data.name.as_str(), range, data.kind == ItemKind::Function)
+                let method = (data.kind == ItemKind::Function).then_some(member);
+                (data.name.as_str(), range, method)
             })
             .collect();
         members.extend(
             item.values
                 .iter()
                 .zip(&map.item(idx).values)
-                .map(|(value, source)| (value.name.as_str(), source.name, false)),
+                .map(|(value, source)| (value.name.as_str(), source.name, None)),
         );
         members.sort_by_key(|&(_, range, _)| range.start());
         for (index, &(name, range, method)) in members.iter().enumerate() {
-            let first = members[..index]
-                .iter()
-                .find(|&&(other, _, other_method)| other == name && !(method && other_method));
+            let first = members[..index].iter().find(|&&(other, _, other_method)| {
+                other == name
+                    && match (method, other_method) {
+                        (Some(a), Some(b)) => same_types(a, b),
+                        _ => true,
+                    }
+            });
             let Some(&(_, first, _)) = first else {
                 continue;
             };
@@ -368,10 +386,63 @@ fn member_names(db: &dyn Db, file: SourceFile, out: &mut Vec<Diagnostic>) {
                     Label::new(Span::new(id, range), "declared again here"),
                 )
                 .with_secondary(Label::new(Span::new(id, first), "first declared here"))
-                .with_note(
-                    "the members of a type share one set of names; only methods may share a name, as overloads",
-                ),
+                .with_note(OVERLOADS_NOTE),
             );
+        }
+    }
+}
+
+/// The note of `MR0146` for the members of a type.
+const OVERLOADS_NOTE: &str = "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads";
+
+/// `MR0146`: a function at namespace level that takes the same parameter
+/// types as an earlier one of its name in the same namespace, in any of
+/// its files ([`same_parameter_types`], §6.9): the two would share a
+/// symbol (§13.7). Two `Main` functions are `MR0124` instead, and
+/// declarations of other kinds that share a name are ambiguous where a
+/// path names them (`MR0128`).
+fn namespace_function_names(db: &dyn Db, map: &DefMap, out: &mut Vec<Diagnostic>) {
+    let mut namespaces: Vec<NamespaceId> = Vec::new();
+    for namespace in map.files().filter_map(|file| map.file_namespace(file)) {
+        if !namespaces.contains(&namespace) {
+            namespaces.push(namespace);
+        }
+    }
+    for namespace in namespaces {
+        for (name, items) in &map.namespace(namespace).items {
+            let functions: Vec<(ItemId, &FnSignature)> = items
+                .iter()
+                .filter(|item| !map.mains().contains(item))
+                .filter_map(|&item| Some((item, signature(db, item).as_function()?)))
+                .collect();
+            for (index, &(item, function)) in functions.iter().enumerate() {
+                let Some(&(first, _)) = functions[..index]
+                    .iter()
+                    .find(|&&(_, other)| same_parameter_types(other, function))
+                else {
+                    continue;
+                };
+                let name_span = |item: ItemId| {
+                    Span::new(
+                        item.file.id(db),
+                        item_source_map(db, item.file).item(item.item).name,
+                    )
+                };
+                out.push(
+                    Diagnostic::error(
+                        codes::MR0146,
+                        format!(
+                            "`{name}` is already declared in `{}`",
+                            map.namespace_path(namespace)
+                        ),
+                        Label::new(name_span(item), "declared again here"),
+                    )
+                    .with_secondary(Label::new(name_span(first), "first declared here"))
+                    .with_note(
+                        "the functions of a namespace may share a name only with different parameter types, as overloads",
+                    ),
+                );
+            }
         }
     }
 }
@@ -942,6 +1013,65 @@ mod tests {
         let reported = diagnostics(&db, project);
         assert_eq!(codes(reported), ["MR0125"]);
         assert_eq!(primary_text(&db, project, &reported[0]), "Setup();");
+    }
+
+    #[test]
+    fn two_overloads_with_the_same_parameter_types_declare_one_name_twice() {
+        // Each case with the text the error points at: the name of the
+        // second declaration, whose first is a secondary label.
+        for (text, at, first) in [
+            (
+                "struct S {\n    public F(a: int): int => a;\n    public F(b: int): int => b;\n}\n",
+                "F(b: int)",
+                "F(a: int)",
+            ),
+            // The modes, the return types and `static` are not part of
+            // the parameter types (§6.9, §13.7).
+            (
+                "struct S {\n    public F(a: int): int => a;\n    \
+                 public static F(ref b: int): long => 1;\n}\n",
+                "F(ref b",
+                "F(a: int)",
+            ),
+            (
+                "interface I {\n    F(a: int): int;\n    F(b: int): long;\n}\n",
+                "F(b: int)",
+                "F(a: int)",
+            ),
+            // Functions of one namespace, in one file.
+            (
+                "F(a: (A: int, B: int)): int => 1;\nF(b: (int, int)): int => 2;\n",
+                "F(b: (int",
+                "F(a: (A",
+            ),
+        ] {
+            let db = TestDb::new();
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0146"], "{text:?}");
+            let source = &text[reported[0].primary.span.range.start().into()..];
+            assert!(source.starts_with(at), "{text:?}: {source:?}");
+            let secondary = &text[reported[0].secondary[0].span.range.start().into()..];
+            assert!(secondary.starts_with(first), "{text:?}: {secondary:?}");
+        }
+        // Functions of one namespace in two files.
+        let db = TestDb::new();
+        let project = app(
+            &db,
+            &[
+                ("src/Program.mr", "F(a: int): int => a;\n"),
+                ("src/Text.mr", "F(b: int): int => b;\n"),
+            ],
+        );
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0146"]);
+        // Different parameter types are overloads.
+        for text in [
+            "struct S {\n    public F(a: int): int => a;\n    public F(s: string): int => 0;\n}\n",
+            "F(a: int): int => a;\nF(a: long): int => 0;\nF(): int => 1;\n",
+            "interface I {\n    F(a: int): int;\n    F(a: int, b: int): int;\n}\n",
+        ] {
+            assert_eq!(codes(&diagnostics_of(text)), [""; 0], "{text:?}");
+        }
     }
 
     #[test]

@@ -120,7 +120,7 @@ registry! {
     MR0143 = 143: "memberwise creation does not assign a field that has no initializer",
     MR0144 = 144: "memberwise creation where a field without an initializer is not visible",
     MR0145 = 145: "`[Test]` outside a `test` section",
-    MR0146 = 146: "two members of one type, or of the extension blocks of one type in one namespace, with the same name, other than overloaded methods",
+    MR0146 = 146: "a name declared twice in one type, in the extension blocks of one type in one namespace, or among the functions of one namespace, other than overloads with different parameter types",
     MR0147 = 147: "memberwise creation of `T`, or an assignment after its constructor, names something that is not an instance field of `T`",
     MR0148 = 148: "memberwise creation of `T` assigns a field twice",
     MR0149 = 149: "a static member uses `this` or an instance member of its type, or a nested type's member uses one of a type around it",

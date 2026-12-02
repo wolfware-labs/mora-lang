@@ -41,7 +41,7 @@ use crate::extensions::ExtensionMemberId;
 use crate::items::Visibility;
 use crate::report::Declared;
 use crate::resolve::{Resolved, Scope, item_data};
-use crate::ty::{Construct, ParamMode, Primitive, TupleElem, Ty, Unsupported};
+use crate::ty::{Construct, FnSignature, ParamMode, Primitive, TupleElem, Ty, Unsupported};
 
 pub use constant::literal_constant;
 pub(crate) use diagnostic::{Source, type_error};
@@ -742,6 +742,21 @@ pub fn same(a: &Ty, b: &Ty) -> bool {
         }
         _ => a == b,
     }
+}
+
+/// Whether two functions with one name take the same parameter types, so
+/// that they are not overloads but one name declared twice, whose symbols
+/// would be one (§6.9, §13.7): the types in order, the names of tuple
+/// elements aside. Modes, defaults, the return type and `static` do not
+/// tell overloads apart, and a generic function waits for generics (§8.1).
+pub(crate) fn same_parameter_types(a: &FnSignature, b: &FnSignature) -> bool {
+    !a.is_generic
+        && !b.is_generic
+        && a.params.len() == b.params.len()
+        && a.params
+            .iter()
+            .zip(&b.params)
+            .all(|(a, b)| same(&a.ty, &b.ty))
 }
 
 /// Whether a value of `from` converts implicitly to `to` (§5.10): the same
@@ -2039,7 +2054,8 @@ mod tests {
         let store = "public struct S {\n    public X: int;\n    \
                      public M(a: int, b: int): int => a;\n    \
                      public static M(a: string, b: int): string => a;\n    \
-                     private N(): int => 1;\n    public static N(): string => \"\";\n}\n";
+                     private N(): int => 1;\n    \
+                     public static N(t: string = \"\"): string => t;\n}\n";
         for (line, local, expected) in [
             ("let p = s.M(b: 1, \"x\");", "p: {error}", vec!["MR0207"]),
             ("let p = s.N();", "p: {error}", vec!["MR0129"]),

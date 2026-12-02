@@ -624,7 +624,7 @@ mod tests {
                 (
                     "src/Store/S.mr",
                     "public struct S {\n    public X: int;\n    private N(): int => 1;\n    \
-                     public static N(): string => \"\";\n}\n",
+                     public static N(t: string = \"\"): string => t;\n}\n",
                 ),
             ],
         );

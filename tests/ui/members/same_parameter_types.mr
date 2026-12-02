@@ -1,0 +1,18 @@
+// Overloads differ in their parameter types (§6.9). Two methods, interface
+// members or functions of one namespace whose parameter types are the same
+// declare one name twice, whatever their modes, return types or `static`.
+struct Counter {
+    public Add(n: int): int => n;
+    public static Add(ref m: int): long => 1; //~ ERROR MR0146
+    public Add(s: string): int => 0;
+}
+
+interface IStore {
+    Load(id: int): string;
+    Load(key: int): int; //~ ERROR MR0146
+    Load(id: int, version: int): string;
+}
+
+Scale(x: (Width: int, Height: int)): int => 1;
+Scale(y: (int, int)): int => 2; //~ ERROR MR0146
+Scale(z: int): int => 3;

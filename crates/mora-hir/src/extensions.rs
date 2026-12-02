@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bodies::{BodyOwner, body, body_resolution};
 use crate::defs::{NamespaceId, def_map};
-use crate::inference::same;
+use crate::inference::{same, same_parameter_types};
 use crate::items::{ExtensionDecl, ExtensionMember, Visibility, item_tree};
 use crate::ty::{FnSignature, Param, ParamMode, Ty};
 
@@ -186,14 +186,10 @@ pub(crate) fn declares_again(
     if !(first_data.is_method && second_data.is_method) {
         return true;
     }
-    if first_data.is_generic || second_data.is_generic {
-        return false;
-    }
-    let (first, second) = (
-        &extension_signature(db, earlier).params,
-        &extension_signature(db, later).params,
-    );
-    first.len() == second.len() && first.iter().zip(second).all(|(a, b)| same(&a.ty, &b.ty))
+    same_parameter_types(
+        extension_signature(db, earlier),
+        extension_signature(db, later),
+    )
 }
 
 /// The names of the members of the generic extension blocks that the
