@@ -370,6 +370,34 @@ fn only_a_panic_of_std_ends_the_path() {
 }
 
 #[test]
+fn a_call_of_an_unknown_function_reports_nothing_more() {
+    // Without the standard library `Todo` does not resolve (`MR0127`), so
+    // whether the call returns is unknown and the end of `F` is not
+    // reported on top of it.
+    // Nor is the code after it, which may never run.
+    let text =
+        "F(): int {\n    Todo();\n}\nG() {\n    Nope();\n    let a: int;\n    let b = a;\n}\n";
+    let db = TestDb::isolated();
+    let project = db.project(
+        "users-api",
+        mora_span::ProjectKind::App,
+        &[("src/Program.mr", text)],
+        Vec::new(),
+    );
+    assert_eq!(
+        codes(mora_hir::diagnostics(&db, project)),
+        ["MR0127", "MR0127"],
+        "both calls are unresolved"
+    );
+    assert_eq!(codes(crate::diagnostics(&db, project)), [""; 0]);
+    // A call of a name the standard library does not declare yet returns.
+    assert_eq!(
+        reported("F(): int {\n    Std.Debug.panic();\n}\n"),
+        ["MR0184"]
+    );
+}
+
+#[test]
 fn every_kind_of_expression_is_walked_for_reads() {
     let text = "let x: int;\nlet a = (x, [x], $\"{x,x}\", x.Y, x[x], -x, x + x, x ?? x, \
                 x is 1, x as int, (int)x, x..x, x with { Y = x }, new P(x) { Y = x }, \

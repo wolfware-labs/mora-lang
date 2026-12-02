@@ -736,7 +736,7 @@ impl Flow<'_> {
             Expr::Call { callee, args } => {
                 self.expr(*callee);
                 self.args(args);
-                if self.diverges(expr) {
+                if self.diverges(expr) || self.is_mistake(*callee) {
                     self.state = self.unreachable();
                 }
             }
@@ -826,14 +826,24 @@ impl Flow<'_> {
     /// Whether the call `call` never returns (D-138): it calls a function
     /// marked `@NoReturn` (§11.4).
     fn diverges(&self, call: ExprId) -> bool {
-        let inference = self
-            .inference
-            .get_or_init(|| infer(self.db, self.project, self.file, self.owner));
-        inference
+        self.inference()
             .callee(call)
             .and_then(Callee::item)
             .and_then(|item| signature(self.db, item).as_function())
             .is_some_and(|function| function.no_return)
+    }
+
+    /// Whether `callee`, what a call calls, is a mistake reported already,
+    /// as a name that is not found: whether the call returns is unknown, so
+    /// as for the error type (§14.5), nothing after it is reported.
+    fn is_mistake(&self, callee: ExprId) -> bool {
+        self.inference().expr(callee) == Some(&Ty::Error)
+    }
+
+    /// The types of the body, inferred once.
+    fn inference(&self) -> &Inference {
+        self.inference
+            .get_or_init(|| infer(self.db, self.project, self.file, self.owner))
     }
 
     /// A read of `local` at `expr`: `MR0181` when it may not be assigned.
