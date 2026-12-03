@@ -165,8 +165,9 @@ pub struct Item {
     /// What its `@Import(Lib = "...", Name = "...")` attribute names
     /// (§13.9), when it has one with both arguments as plain strings.
     pub import: Option<Import>,
-    /// Whether it carries `@NoReturn`: a call of it has the never type
-    /// (§6.11, §11.4).
+    /// Whether it is a function that carries `@NoReturn`: a call of it has
+    /// the never type (§6.11, §11.4). The attribute is for functions, so a
+    /// type or a value that carries it keeps nothing.
     pub no_return: bool,
 }
 
@@ -531,7 +532,7 @@ impl Lowered {
             has_constructor,
             is_extern: written.is_extern,
             import: attributes.import,
-            no_return: attributes.no_return,
+            no_return: decl.kind == ItemKind::Function && attributes.no_return,
         });
         self.map.items.push(ItemSource {
             name: name.text_range(),
@@ -1116,6 +1117,33 @@ mod tests {
                 ("Extra", true, None, false),
                 ("NotLiteral", true, None, false),
                 ("TwoImports", true, Some(("c", "a")), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_function_item_keeps_no_return() {
+        // `@NoReturn` is for functions (§6.11): a type or a value that
+        // carries it is not one.
+        let db = TestDb::new();
+        let text = "@NoReturn struct S {\n    @NoReturn M() {}\n    @NoReturn static N() {}\n}\n\
+                    @NoReturn interface I {}\n@NoReturn enum E { A }\n\
+                    @NoReturn const C: int = 1;\n@NoReturn static V: int = 2;\n";
+        let file = db.file("src/A.mr", text);
+        let kept: Vec<_> = item_tree(&db, file)
+            .items()
+            .map(|(_, item)| (item.name.as_str(), item.no_return))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("S", false),
+                ("M", true),
+                ("N", true),
+                ("I", false),
+                ("E", false),
+                ("C", false),
+                ("V", false),
             ]
         );
     }

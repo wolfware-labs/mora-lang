@@ -950,6 +950,30 @@ fn a_call_of_a_no_return_import_ends_its_block() {
 }
 
 #[test]
+fn a_read_of_a_getter_marked_no_return_goes_on_after_it() {
+    // `@NoReturn` is for functions (§6.11): the read of an extension
+    // getter is a call that returns, and the code after it is lowered, as
+    // is a constant's. A type's getter is not lowered until M2.1.
+    let lowered = lowered_with_std(
+        "public extension (v: int) {\n    @NoReturn public G: int => v;\n}\n\
+         @NoReturn public const C: int = 3;\n",
+        "F(i: int): int {\n    let g = i.G;\n    return g + C;\n}\n",
+    );
+    let code = lowered.code("F");
+    assert!(
+        !code.iter().any(|line| line.ends_with("-> !;")),
+        "{}",
+        lowered.dump("F")
+    );
+    assert_eq!(
+        code.last().map(String::as_str),
+        Some("return;"),
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
 fn a_call_of_a_no_return_extension_method_ends_its_block() {
     let lowered = lowered_with_std(
         "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n}\n",

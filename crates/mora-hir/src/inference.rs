@@ -3112,6 +3112,25 @@ mod tests {
     }
 
     #[test]
+    fn a_getter_or_a_value_marked_no_return_keeps_its_type() {
+        // `@NoReturn` is for functions (§6.11): on a getter or a constant
+        // it changes no type, whatever inference gives without it.
+        let std = "public struct P {\n    public X: int;\n    @NoReturn public G: int => 1;\n    \
+                   @NoReturn public static S: int => 2;\n}\n\
+                   public interface I {\n    @NoReturn K: int => 1;\n}\n\
+                   @NoReturn public const C: int = 3;\n";
+        let text = "let p = new P { X = 1 };\nlet g = p.G;\nlet s = P.S;\nlet c = C;\n\
+                    F(i: I): int => i.K;\n";
+        let (reported, types) = with_std(std, text);
+        assert_eq!(reported, Vec::<String>::new());
+        assert!(!types.iter().any(|ty| ty.ends_with(": !")), "{types:?}");
+        assert_eq!(
+            (reported, types),
+            with_std(&std.replace("@NoReturn ", ""), text)
+        );
+    }
+
+    #[test]
     fn a_call_of_a_no_return_local_function_has_the_never_type() {
         // The standard library alone may write `@NoReturn`.
         let text = "public F() {\n    @NoReturn L(): int => 1;\n    K(): int => 1;\n    \
