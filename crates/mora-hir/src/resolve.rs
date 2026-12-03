@@ -651,7 +651,7 @@ struct ImportAlias {
 #[salsa::tracked(returns(ref))]
 pub(crate) fn imports(db: &dyn Db, project: Project, file: SourceFile) -> Imports {
     let mut imports = Imports::default();
-    for other in def_map(db, project).files() {
+    for &other in using_files(db, project) {
         for using in item_tree(db, other).usings() {
             if other != file && !using.global {
                 continue;
@@ -677,6 +677,18 @@ pub(crate) fn imports(db: &dyn Db, project: Project, file: SourceFile) -> Import
         }
     }
     imports
+}
+
+/// The files of `project` that have a `using` directive, in the order of
+/// the def map, which [`imports`] reads: each file's imports read these
+/// files alone, rather than every file of the project, and stay the same
+/// when a file without directives changes.
+#[salsa::tracked(returns(ref))]
+fn using_files(db: &dyn Db, project: Project) -> Vec<SourceFile> {
+    def_map(db, project)
+        .files()
+        .filter(|&file| !item_tree(db, file).usings().is_empty())
+        .collect()
 }
 
 /// What the item tree of its file says about `item`.
@@ -1118,6 +1130,39 @@ mod tests {
             .filter(|key| key.starts_with("extension_levels("))
             .count();
         assert_eq!(found, 1);
+    }
+
+    #[test]
+    fn the_imports_of_a_file_read_only_the_files_with_directives() {
+        let mut db = TestDb::isolated();
+        let project = app(
+            &db,
+            &[
+                ("src/A.mr", "public F(): int => 1;\n"),
+                (
+                    "src/Text/B.mr",
+                    "global using UsersApi;\npublic G(): int => F();\n",
+                ),
+            ],
+        );
+        let (a, b) = (
+            file_named(&db, project, "src/A.mr"),
+            file_named(&db, project, "src/Text/B.mr"),
+        );
+        let opened =
+            |db: &TestDb| [a, b].map(|file| super::imports(db, project, file).namespaces.len());
+        assert_eq!(opened(&db), [1, 1]);
+        db.take_executed();
+        // A change to the item tree of a file with no `using` directive,
+        // which leaves the namespaces and their names as they were, changes
+        // no file's imports, so none is computed again.
+        a.set_text(&mut db).to("internal F(): int => 1;\n".into());
+        assert_eq!(opened(&db), [1, 1]);
+        let executed = db.take_executed();
+        assert!(
+            !executed.iter().any(|key| key.starts_with("imports(")),
+            "{executed:?}"
+        );
     }
 
     #[test]
