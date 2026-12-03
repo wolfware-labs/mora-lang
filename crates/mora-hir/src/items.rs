@@ -822,7 +822,7 @@ pub(crate) fn attribute_name(attribute: ast::Attribute) -> Option<String> {
 }
 
 /// The library and the name an `@Import` attribute gives, when both are
-/// named arguments that are plain string literals.
+/// named arguments that are plain string literals, neither empty.
 fn import(attribute: ast::Attribute) -> Option<Import> {
     let (mut lib, mut name) = (None, None);
     for arg in attribute.attribute_arg_list()?.attribute_args() {
@@ -844,9 +844,11 @@ fn import(attribute: ast::Attribute) -> Option<Import> {
             _ => return None,
         }
     }
+    // An empty string names no library and no symbol.
+    let named = |value: Option<String>| value.filter(|value| !value.is_empty());
     Some(Import {
-        lib: lib?,
-        name: name?,
+        lib: named(lib)?,
+        name: named(name)?,
     })
 }
 

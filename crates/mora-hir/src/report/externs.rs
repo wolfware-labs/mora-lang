@@ -127,8 +127,9 @@ fn no_import(id: FileId, node: &SyntaxNode, at: Span, name: &str) -> Diagnostic 
 struct Body {
     /// The block, or `=> e`.
     shown: TextRange,
-    /// From the end of what comes before the body, so the space before it
-    /// goes too, to its end, the `;` after `=> e` included.
+    /// From the end of what comes before the body, a comment included, so
+    /// the space before it goes too, to its end, the `;` after `=> e`
+    /// included.
     removed: TextRange,
 }
 
@@ -138,13 +139,25 @@ fn body_of(function: &ast::FunctionDecl) -> Option<Body> {
         (None, Some(body)) => body.syntax().text_range(),
         (None, None) => return None,
     };
-    let start = function
+    // A comment before the body stays, and so does the line break that
+    // ends a line comment, or the `;` would join the comment.
+    let mut start = shown.start();
+    let mut after_line_comment = false;
+    for element in function
         .syntax()
         .children_with_tokens()
         .take_while(|element| element.text_range().start() < shown.start())
-        .filter(|element| !element.kind().is_trivia())
-        .last()
-        .map_or(shown.start(), |element| element.text_range().end());
+    {
+        match element.kind() {
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::Newline if !after_line_comment => {}
+            kind => {
+                start = element.text_range().end();
+                after_line_comment =
+                    matches!(kind, SyntaxKind::LineComment | SyntaxKind::DocComment);
+            }
+        }
+    }
     let end = function
         .semicolon_token()
         .map(|token| token.text_range().end())
@@ -188,6 +201,8 @@ mod tests {
                     @Import(\"c\", \"v\") extern Positional();\n\
                     @Import(Lib = c, Name = \"e\") extern NotLiteral();\n\
                     @Import(Lib = \"c\"u8, Name = \"t\") extern Bytes();\n\
+                    @Import(Lib = \"\", Name = \"t\") extern EmptyLib();\n\
+                    @Import(Lib = \"c\", Name = \"\") extern EmptyName();\n\
                     @Import(Lib = \"c\", Name = \"getpid\") extern GetPid(): int;\n\
                     @Import(Lib = c, Name = \"e\") @Import(Lib = \"c\", Name = \"a\")\n\
                     extern SecondValid();\n";
@@ -200,6 +215,8 @@ mod tests {
                 ("MR0451".into(), "Positional"),
                 ("MR0451".into(), "NotLiteral"),
                 ("MR0451".into(), "Bytes"),
+                ("MR0451".into(), "EmptyLib"),
+                ("MR0451".into(), "EmptyName"),
             ]
         );
         assert_eq!(
@@ -223,7 +240,9 @@ mod tests {
         let text = "@Import(Lib = \"c\", Name = \"f\") extern F(): int { return 1; }\n\
                     @Import(Lib = \"c\", Name = \"g\") extern G(): int => 1;\n\
                     @Import(Lib = \"c\", Name = \"h\") extern H() {}\n\
-                    extern K(): int => 2;\n";
+                    extern K(): int => 2;\n\
+                    @Import(Lib = \"c\", Name = \"b\") extern B() /* keep */ { }\n\
+                    @Import(Lib = \"c\", Name = \"c\") extern C(): int // keep\n    => 3;\n";
         let found = std_externs(text);
         assert_eq!(
             shown(text, &found),
@@ -233,6 +252,8 @@ mod tests {
                 ("MR0453".into(), "{}"),
                 ("MR0451".into(), "K"),
                 ("MR0453".into(), "=> 2"),
+                ("MR0453".into(), "{ }"),
+                ("MR0453".into(), "=> 3"),
             ]
         );
         assert_eq!(
@@ -245,9 +266,11 @@ mod tests {
             "@Import(Lib = \"c\", Name = \"f\") extern F(): int;\n\
              @Import(Lib = \"c\", Name = \"g\") extern G(): int;\n\
              @Import(Lib = \"c\", Name = \"h\") extern H();\n\
-             extern K(): int;\n"
+             extern K(): int;\n\
+             @Import(Lib = \"c\", Name = \"b\") extern B() /* keep */;\n\
+             @Import(Lib = \"c\", Name = \"c\") extern C(): int // keep\n;\n"
         );
-        assert_eq!(fixed.edits, 4);
+        assert_eq!(fixed.edits, 6);
         // `K` still lacks its `@Import`, which no fix can write.
         assert_eq!(fixed.remaining, ["extern K(): int;"]);
     }
