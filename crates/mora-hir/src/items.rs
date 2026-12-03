@@ -855,6 +855,19 @@ mod tests {
     }
 
     #[test]
+    fn an_extension_member_is_found_by_its_name_counting_from_one() {
+        let db = TestDb::new();
+        let text = "extension (v: int) {\n    public Twice(): int => v;\n}\n";
+        let file = db.file("src/A.mr", text);
+        let map = item_source_map(&db, file);
+        let name = map.extension_member(0, 1).expect("the first member");
+        assert_eq!(&text[name], "Twice");
+        assert_eq!(map.extension_member(0, 0), None);
+        assert_eq!(map.extension_member(0, 2), None);
+        assert_eq!(map.extension_member(1, 1), None);
+    }
+
+    #[test]
     fn item_trees_keep_names_kinds_visibility_and_nesting() {
         let db = TestDb::new();
         let file = db.file(

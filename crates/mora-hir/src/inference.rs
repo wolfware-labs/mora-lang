@@ -2500,9 +2500,13 @@ mod tests {
             "float", "double",
         ];
         const OPERATORS: [&str; 11] = ["+", "-", "*", "/", "%", "&", "|", "^", "+%", "-%", "*%"];
-        let mut text = String::new();
-        let mut index = 0;
+        // One program per type of the place keeps each one small: a
+        // mistake that leaves names unresolved then fails in seconds,
+        // rather than searching every name of one large file for each.
+        let mut edits = 0;
         for place in NUMERIC {
+            let mut text = String::new();
+            let mut index = 0;
             for value in NUMERIC {
                 for op in OPERATORS {
                     // Writing to a `String` cannot fail.
@@ -2514,10 +2518,11 @@ mod tests {
                     index += 1;
                 }
             }
+            let fixed = apply_fixes(&text);
+            assert_eq!(fixed.remaining, Vec::<String>::new(), "{place}");
+            edits += fixed.edits;
         }
-        let fixed = apply_fixes(&text);
-        assert!(fixed.edits > 100, "{}", fixed.edits);
-        assert_eq!(fixed.remaining, Vec::<String>::new());
+        assert!(edits > 100, "{edits}");
     }
 
     /// `text` with every fix its diagnostics offer applied.
@@ -3210,6 +3215,90 @@ mod tests {
                 .iter()
                 .all(|(expr, _)| inference.interpolation(expr).is_none())
         );
+    }
+
+    #[test]
+    fn a_hole_of_a_type_not_known_yet_has_no_write_overload() {
+        // With a single `Write`, nothing but the type rules out a hole of a
+        // class, which waits for classes.
+        let db = TestDb::new();
+        let std = "public struct Formatter {\n    \
+                   internal static Begin(a: int, b: int): Formatter => new Formatter {};\n    \
+                   public mut Write(value: string) {}\n    public Finish(): string => \"\";\n}\n";
+        let dependency = mora_span::Dependency {
+            name: STD.into(),
+            project: db.std_project(&[("src/Lib.mr", std)]),
+        };
+        let text = "class C {}\nlet c: C = new();\nlet s = $\"{c}\";\n";
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            vec![dependency],
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        let (expr, _) = hir
+            .exprs
+            .iter()
+            .find(|(_, expr)| matches!(expr, Expr::Interpolated(_)))
+            .unwrap();
+        let interpolation = inference.interpolation(expr).unwrap();
+        assert_eq!(interpolation.holes, [None]);
+    }
+
+    #[test]
+    fn a_call_of_extension_methods_left_unchecked_names_them() {
+        // A `params` method is checked with collections; a plain function
+        // left so names no extension member.
+        let text = "extension (v: int) {\n    public Sum(params xs: int[]): int => v;\n}\n\
+                    Many(params xs: int[]) {}\nlet s = 1.Sum(2);\nMany(3);\n";
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        let unchecked: Vec<usize> = hir
+            .exprs
+            .iter()
+            .filter(|(_, expr)| matches!(expr, Expr::Call { .. }))
+            .map(|(call, _)| inference.unchecked_extensions(call).len())
+            .collect();
+        assert_eq!(unchecked, [1, 0]);
+    }
+
+    #[test]
+    fn a_misspelled_member_suggests_a_visible_instance_member() {
+        let suggested = |members: &str| {
+            let text = format!(
+                "struct P {{\n    public X: int;\n{members}}}\n\
+                 let p = new P {{ X = 1 }};\nlet n = p.Coutn;\n"
+            );
+            let found = diagnostics_of(&text);
+            assert_eq!(found.len(), 1, "{text}: {found:#?}");
+            found[0].fixes.first().map(|fix| fix.message.clone())
+        };
+        let count = Some("did you mean `Count`?".to_owned());
+        assert_eq!(suggested("    public Count: int = 0;\n"), count);
+        assert_eq!(suggested("    public Count(): int => 1;\n"), count);
+        // A static member is named through the type.
+        assert_eq!(suggested("    public static Count: int = 1;\n"), None);
+        assert_eq!(suggested("    public static Count(): int => 1;\n"), None);
+    }
+
+    #[test]
+    fn a_result_whose_arguments_the_checker_does_not_see_is_an_entry_return() {
+        let result = |parts| {
+            crate::test_support::unsupported_of(
+                Construct::External(crate::test_support::library_row_id("Std.Result")),
+                parts,
+            )
+        };
+        assert!(is_entry_return(&result(Vec::new())));
+        assert!(is_entry_return(&result(vec![Ty::UNIT, Ty::String])));
+        assert!(!is_entry_return(&result(vec![Ty::String, Ty::String])));
+        assert!(!is_entry_return(&result(vec![Ty::UNIT])));
     }
 
     #[test]
@@ -4803,6 +4892,7 @@ mod tests {
             "let a = new { X = 1 }.X;\n",
             "Console.WriteLine(new { X = 1 });\n",
             "Console.Out.WriteLine(new { X = 1 });\n",
+            "ReferenceEquals(new { X = 1 }, 1);\n",
         ] {
             let text = format!("{p}{text}");
             let found = diagnostics_of(&text);

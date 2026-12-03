@@ -477,9 +477,13 @@ mod tests {
                 "extension (v: int) {\n    public X: int => 1;\n    public X: int => 2;\n}\n",
                 vec!["MR0146"],
             ),
-            // A getter and a method.
+            // A getter and a method, whatever the method's parameters.
             (
                 "extension (v: int) {\n    public X: int => 1;\n    public X(): int => 2;\n}\n",
+                vec!["MR0146"],
+            ),
+            (
+                "extension (v: int) {\n    public X: int => 1;\n    public X(a: int): int => a;\n}\n",
                 vec!["MR0146"],
             ),
             // Two methods with the same parameter types, in one block.
@@ -857,5 +861,72 @@ mod tests {
         };
         assert_eq!(flags(1), [true, false]);
         assert_eq!(flags(2), [false, true]);
+    }
+
+    #[test]
+    fn each_parameter_says_whether_it_has_a_default() {
+        let db = TestDb::new();
+        let text = "extension (v: int) {\n    public F(a: int, b: int = 1): int => a;\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let id = ExtensionMemberId {
+            project,
+            file,
+            block: 0,
+            member: 1,
+        };
+        let defaults: Vec<_> = extension_signature(&db, id)
+            .params
+            .iter()
+            .map(|param| param.has_default)
+            .collect();
+        assert_eq!(defaults, [false, true]);
+    }
+
+    #[test]
+    fn a_member_of_a_file_block_or_itself_file_is_visible_in_its_file_alone() {
+        let db = TestDb::new();
+        let text = "file extension (v: int) {\n    public F(): int => v;\n}\n\
+                    extension (w: int) {\n    file G(): int => w;\n    public H(): int => w;\n}\n\
+                    public extension (u: long) {\n    public K(): long => u;\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let scope = |block, member| {
+            extension_file_scope(
+                &db,
+                ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                },
+            )
+        };
+        assert_eq!(scope(0, 1), Some(file));
+        assert_eq!(scope(1, 1), Some(file));
+        assert_eq!(scope(1, 2), None);
+        assert_eq!(scope(2, 1), None);
+    }
+
+    #[test]
+    fn a_static_method_of_the_struct_hides_an_extension_method_of_its_name() {
+        // The struct declares `M`, so a call through a value is no
+        // extension method's, and `MR0155` is left to statics.
+        let found = program(
+            "struct P {\n    public X: int;\n    public static M(): int => 1;\n}\n\
+             extension (p: P) {\n    public M(): string => \"a\";\n}\n\
+             let p = new P { X = 1 };\nlet m = p.M();\n",
+        );
+        assert_eq!(found.callees, Vec::<String>::new());
+        assert_eq!(found.locals, ["p: P", "m: ?"]);
+    }
+
+    #[test]
+    fn a_receiver_of_a_type_not_known_yet_finds_no_extension_member() {
+        let found = program(
+            "class C {}\nextension (c: C) {\n    public M(): int => 1;\n    \
+             public G: int => 2;\n}\nlet c: C = new();\nlet m = c.M();\nlet g = c.G;\n",
+        );
+        assert_eq!(found.callees, Vec::<String>::new());
     }
 }

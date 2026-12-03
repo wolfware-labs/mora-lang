@@ -946,6 +946,18 @@ mod tests {
     use crate::*;
 
     #[test]
+    fn a_body_sees_the_member_names_of_generic_blocks() {
+        let db = TestDb::new();
+        let text = "extension<T> (n: int) {\n    GN: int => 4;\n}\nlet g = 1;\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let declares =
+            |name| generic_extension_member(&db, project, file, BodyOwner::TopLevel, name);
+        assert!(declares("GN"));
+        assert!(!declares("Other"));
+    }
+
+    #[test]
     fn a_local_function_records_the_modes_of_its_parameters() {
         let db = TestDb::new();
         let text = "F() {\n    G(ref a: int, b: int, move c: int, in d: int) {}\n}\n";
