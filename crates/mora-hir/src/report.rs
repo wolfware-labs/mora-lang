@@ -10,11 +10,11 @@ use crate::bodies::{
 };
 use crate::defs::{DefMap, FolderProblem, ItemId, NamespaceId, def_map};
 use crate::extensions::{
-    ExtensionMemberId, declares_again, extension_block, extension_member, extension_members,
-    extension_receiver, extension_visibility,
+    ExtensionMemberId, IndexedMember, declares_again, extension_block, extension_member,
+    extension_members, extension_receiver, extension_visibility,
 };
 use crate::inference::{
-    Source, is_entry_return, same_parameter_types, ty_name, type_error, type_errors,
+    Source, is_entry_return, same, same_parameter_types, ty_name, type_error, type_errors,
 };
 use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
@@ -58,8 +58,26 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         }
         out.extend(body_diagnostics(db, project, file).iter().cloned());
     }
-    extension_member_names(db, project, map, &mut out);
-    namespace_function_names(db, map, &mut out);
+    for file in map.files() {
+        out.extend(
+            extension_name_diagnostics(db, project, file)
+                .iter()
+                .cloned(),
+        );
+    }
+    let mut namespaces: Vec<NamespaceId> = Vec::new();
+    for namespace in map.files().filter_map(|file| map.file_namespace(file)) {
+        if !namespaces.contains(&namespace) {
+            namespaces.push(namespace);
+        }
+    }
+    for namespace in namespaces {
+        out.extend(
+            function_name_diagnostics(db, project, namespace)
+                .iter()
+                .cloned(),
+        );
+    }
     entry_point(db, project, map, &mut out);
     out
 }
@@ -400,104 +418,114 @@ fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diag
 }
 
 /// `MR0146`: a function at namespace level that takes the same parameter
-/// types as an earlier one of its name in the same namespace, in any of
-/// its files ([`same_parameter_types`], §6.9), when the two are visible
-/// together somewhere ([`visible_together`]): they would share a symbol
-/// (§13.7), and a call that sees both could not choose. Two `file`
-/// functions of two files are never visible together, and the file in
-/// their symbols tells them apart. Two `Main` functions are `MR0124` instead, and
-/// declarations of other kinds that share a name are ambiguous where a
-/// path names them (`MR0128`).
-fn namespace_function_names(db: &dyn Db, map: &DefMap, out: &mut Vec<Diagnostic>) {
-    let mut namespaces: Vec<NamespaceId> = Vec::new();
-    for namespace in map.files().filter_map(|file| map.file_namespace(file)) {
-        if !namespaces.contains(&namespace) {
-            namespaces.push(namespace);
+/// types as an earlier one of its name in `namespace`, in any of its files
+/// ([`same_parameter_types`], §6.9), when the two are visible together
+/// somewhere ([`visible_together`]): they would share a symbol (§13.7),
+/// and a call that sees both could not choose. Two `file` functions of two
+/// files are never visible together, and the file in their symbols tells
+/// them apart. Two `Main` functions are `MR0124` instead, and declarations
+/// of other kinds that share a name are ambiguous where a path names them
+/// (`MR0128`). A namespace whose functions did not change keeps its
+/// result.
+#[salsa::tracked(returns(ref))]
+fn function_name_diagnostics(
+    db: &dyn Db,
+    project: Project,
+    namespace: NamespaceId,
+) -> Vec<Diagnostic> {
+    let map = def_map(db, project);
+    let mut out = Vec::new();
+    for (name, items) in &map.namespace(namespace).items {
+        let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
+            .iter()
+            .filter(|item| !map.mains().contains(item))
+            .filter_map(|&item| {
+                let function = signature(db, item).as_function()?;
+                Some((item, function, file_scope(db, item)))
+            })
+            .collect();
+        for (index, &(item, function, scope)) in functions.iter().enumerate() {
+            let Some(&(first, ..)) = functions[..index].iter().find(|&&(_, other, other_scope)| {
+                same_parameter_types(other, function) && visible_together(other_scope, scope)
+            }) else {
+                continue;
+            };
+            let name_span = |item: ItemId| {
+                Span::new(
+                    item.file.id(db),
+                    item_source_map(db, item.file).item(item.item).name,
+                )
+            };
+            out.push(declared_again(
+                format!(
+                    "`{name}` is already declared in `{}`",
+                    map.namespace_path(namespace)
+                ),
+                name_span(item),
+                name_span(first),
+                "the functions of a namespace may share a name only with different parameter types, as overloads",
+            ));
         }
     }
-    for namespace in namespaces {
-        for (name, items) in &map.namespace(namespace).items {
-            let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
-                .iter()
-                .filter(|item| !map.mains().contains(item))
-                .filter_map(|&item| {
-                    let function = signature(db, item).as_function()?;
-                    Some((item, function, file_scope(db, item)))
-                })
-                .collect();
-            for (index, &(item, function, scope)) in functions.iter().enumerate() {
-                let Some(&(first, ..)) =
-                    functions[..index].iter().find(|&&(_, other, other_scope)| {
-                        same_parameter_types(other, function)
-                            && visible_together(other_scope, scope)
-                    })
-                else {
-                    continue;
-                };
-                let name_span = |item: ItemId| {
-                    Span::new(
-                        item.file.id(db),
-                        item_source_map(db, item.file).item(item.item).name,
-                    )
-                };
-                out.push(declared_again(
-                    format!(
-                        "`{name}` is already declared in `{}`",
-                        map.namespace_path(namespace)
-                    ),
-                    name_span(item),
-                    name_span(first),
-                    "the functions of a namespace may share a name only with different parameter types, as overloads",
-                ));
-            }
-        }
-    }
+    out
 }
 
-/// `MR0146`: an extension member that declares a name again, after a
-/// member of a block of the same receiver type in the same namespace,
-/// possibly in another file ([`declares_again`], §6.9), at the second
-/// declaration with the first as a secondary label.
-fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagnostic>) {
-    let files = map
-        .files()
-        .filter_map(|file| Some((file, map.file_namespace(file)?)));
-    for (file, namespace) in files {
-        let index = extension_members(db, project, namespace);
-        for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
-            for (member, data) in (1u32..).zip(&decl.members) {
-                let id = ExtensionMemberId {
-                    project,
-                    file,
-                    block,
-                    member,
-                };
-                let Some(same_name) = index.get(&data.name) else {
-                    continue;
-                };
-                let Some(first) = same_name
-                    .iter()
-                    .map(|indexed| indexed.member)
-                    .take_while(|&other| other != id)
-                    .find(|&other| declares_again(db, other, id))
-                else {
-                    continue;
-                };
-                let receiver =
-                    extension_receiver(db, id).map_or_else(String::new, |ty| ty_name(db, &ty));
-                out.push(declared_again(
-                    format!(
-                        "`{}` is already declared for `{receiver}` in `{}`",
-                        data.name,
-                        map.namespace_path(namespace)
-                    ),
-                    Declared::Extension(id).name_span(db),
-                    Declared::Extension(first).name_span(db),
-                    "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
-                ));
-            }
+/// `MR0146`: an extension member of `file` that declares a name again,
+/// after a member of a block of the same receiver type in the same
+/// namespace, possibly in another file ([`declares_again`], §6.9), at the
+/// second declaration with the first as a secondary label. Only an earlier
+/// member of that receiver type can be the first, so the others are not
+/// compared. A file keeps its result while its blocks and the index of its
+/// namespace do not change.
+#[salsa::tracked(returns(ref))]
+fn extension_name_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
+    let map = def_map(db, project);
+    let mut out = Vec::new();
+    let Some(namespace) = map.file_namespace(file) else {
+        return out;
+    };
+    let index = extension_members(db, project, namespace);
+    for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
+        for (member, data) in (1u32..).zip(&decl.members) {
+            let id = ExtensionMemberId {
+                project,
+                file,
+                block,
+                member,
+            };
+            let Some(same_name) = index.get(&data.name) else {
+                continue;
+            };
+            let receiver = extension_receiver(db, id);
+            let same_receiver = |other: &IndexedMember| {
+                receiver
+                    .as_ref()
+                    .zip(other.receiver.as_ref())
+                    .is_some_and(|(ty, other)| same(ty, other))
+            };
+            let Some(first) = same_name
+                .iter()
+                .take_while(|other| other.member != id)
+                .filter(|other| same_receiver(other))
+                .map(|other| other.member)
+                .find(|&other| declares_again(db, other, id))
+            else {
+                continue;
+            };
+            let receiver = receiver.map_or_else(String::new, |ty| ty_name(db, &ty));
+            out.push(declared_again(
+                format!(
+                    "`{}` is already declared for `{receiver}` in `{}`",
+                    data.name,
+                    map.namespace_path(namespace)
+                ),
+                Declared::Extension(id).name_span(db),
+                Declared::Extension(first).name_span(db),
+                "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
+            ));
         }
     }
+    out
 }
 
 /// The diagnostic for a path that does not resolve from `scope`. A type
@@ -964,11 +992,46 @@ pub(crate) fn entry_return_error(what: &str, span: Span, label: &str) -> Diagnos
 mod tests {
     use mora_diag::Diagnostic;
     use mora_span::{Dependency, Project, ProjectKind};
+    use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, codes, diagnostics_of, function, messages, resolve, signature_of,
+        TestDb, app, codes, diagnostics_of, file_named, function, messages, resolve, signature_of,
     };
     use crate::*;
+
+    #[test]
+    fn an_edit_checks_the_names_of_its_own_file_and_namespace_again_only() {
+        let mut db = TestDb::isolated();
+        let a = "public extension (s: string) {\n    public Twice(): string => s;\n}\n\
+                 public F(n: int): int => n;\npublic F(s: string): int => 0;\n";
+        let b = |member: &str, param: &str| {
+            format!(
+                "public extension (v: int) {{\n    public {member}(): int => v;\n}}\n\
+                 public G(n: {param}): int => 0;\npublic G(s: string): int => 0;\n"
+            )
+        };
+        let project = app(
+            &db,
+            &[("src/A.mr", a), ("src/Text/B.mr", &b("Twice", "int"))],
+        );
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        db.take_executed();
+        // A new member name and a new parameter type in `B.mr`: the names of
+        // `A.mr` and of its namespace are not checked again.
+        file_named(&db, project, "src/Text/B.mr")
+            .set_text(&mut db)
+            .to(b("Half", "long"));
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        let executed = db.take_executed();
+        let ran = |query: &str| {
+            executed
+                .iter()
+                .filter(|key| key.starts_with(&format!("{query}(")))
+                .count()
+        };
+        assert_eq!(ran("extension_name_diagnostics"), 1, "{executed:?}");
+        assert_eq!(ran("function_name_diagnostics"), 1, "{executed:?}");
+    }
 
     /// The text a diagnostic's primary span covers.
     fn primary_text(db: &TestDb, project: Project, diagnostic: &Diagnostic) -> String {
