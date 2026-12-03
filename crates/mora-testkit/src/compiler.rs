@@ -240,7 +240,7 @@ impl FrontEnd {
         // database, so they come first.
         let mut files = Files::new();
         for (path, text) in &shared.files {
-            files.add(std_shown_path(path), text);
+            files.add(mora_std::repository_path(path), text);
         }
         let mut sources = Vec::new();
         let mut inputs = Vec::new();
@@ -276,13 +276,6 @@ impl FrontEnd {
             },
         }
     }
-}
-
-/// The path a label in the standard library shows for its file at `path`
-/// in the project, `src/<file>`: `std/<file>`, where the repository holds
-/// it.
-fn std_shown_path(path: &str) -> String {
-    format!("std/{}", path.strip_prefix("src/").unwrap_or(path))
 }
 
 impl Compiler for FrontEnd {
@@ -492,12 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_the_standard_library_is_shown_under_std() {
-        assert_eq!(std_shown_path("src/Console.mr"), "std/Console.mr");
-        assert_eq!(std_shown_path("src/Json/Macros.mr"), "std/Json/Macros.mr");
-    }
-
-    #[test]
     fn a_label_in_the_standard_library_shows_its_file_under_std() {
         let checked = FrontEnd::new().check("a.mr", "Console.WriteLine(1, 2);\n");
         let shown = crate::ui::rendered(&checked);
@@ -524,7 +511,10 @@ mod tests {
             ));
             // A label into the standard library still names its file.
             let id = file.id(&a.db);
-            assert_eq!(b.checked.files.path(id), std_shown_path(file.path(&a.db)));
+            assert_eq!(
+                b.checked.files.path(id),
+                mora_std::repository_path(file.path(&a.db))
+            );
         })
         .unwrap();
     }

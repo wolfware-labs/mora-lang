@@ -25,7 +25,7 @@ use crate::resolve::{
     ExtensionLookup, Resolved, extension_candidates, is_visible, members_named, std_item,
 };
 use crate::signature::instance_methods;
-use crate::ty::{ParamMode, Ty};
+use crate::ty::{FnSignature, ParamMode, Ty};
 
 /// A function a call may call, borrowed from its signature.
 struct Candidate<'a> {
@@ -46,7 +46,30 @@ struct Candidate<'a> {
     no_return: bool,
 }
 
-impl Candidate<'_> {
+impl<'a> Candidate<'a> {
+    /// The function `origin`, named `name`, of the signature `function`:
+    /// a function or a method, or an extension method, whose receiver is
+    /// not among the parameters a call binds.
+    fn of_function(origin: Callee, name: &'a str, function: &'a FnSignature) -> Self {
+        Candidate {
+            origin,
+            name,
+            params: function
+                .params
+                .iter()
+                .map(|param| Parameter {
+                    name: &param.name,
+                    mode: param.mode,
+                    has_default: param.has_default,
+                    ty: Cow::Borrowed(&param.ty),
+                })
+                .collect(),
+            ret: Cow::Borrowed(&function.ret),
+            unchecked: function.is_generic || function.is_async || function.has_params(),
+            no_return: function.no_return,
+        }
+    }
+
     /// The type of a call that calls it: its return type, or the never
     /// type when it never returns (§11.4).
     fn call_type(&self) -> Ty {
@@ -680,46 +703,15 @@ impl<'a> Check<'a> {
     /// A function or method as a candidate.
     fn item_candidate(&self, item: ItemId) -> Option<Candidate<'a>> {
         let function = self.signature(item).as_function()?;
-        Some(Candidate {
-            origin: Callee::Item(item),
-            name: &self.item_data(item).name,
-            params: function
-                .params
-                .iter()
-                .map(|param| Parameter {
-                    name: &param.name,
-                    mode: param.mode,
-                    has_default: param.has_default,
-                    ty: Cow::Borrowed(&param.ty),
-                })
-                .collect(),
-            ret: Cow::Borrowed(&function.ret),
-            unchecked: function.is_generic || function.is_async || function.has_params(),
-            no_return: function.no_return,
-        })
+        let name = &self.item_data(item).name;
+        Some(Candidate::of_function(Callee::Item(item), name, function))
     }
 
-    /// The extension method `member` as a candidate; its receiver is not
-    /// among the parameters a call binds.
+    /// The extension method `member` as a candidate.
     fn extension_candidate(&self, member: ExtensionMemberId) -> Candidate<'a> {
         let function = extension_signature(self.db, member);
-        Candidate {
-            origin: Callee::Extension(member),
-            name: &extension_member(self.db, member).name,
-            params: function
-                .params
-                .iter()
-                .map(|param| Parameter {
-                    name: &param.name,
-                    mode: param.mode,
-                    has_default: param.has_default,
-                    ty: Cow::Borrowed(&param.ty),
-                })
-                .collect(),
-            ret: Cow::Borrowed(&function.ret),
-            unchecked: function.is_generic || function.is_async || function.has_params(),
-            no_return: function.no_return,
-        }
+        let name = &extension_member(self.db, member).name;
+        Candidate::of_function(Callee::Extension(member), name, function)
     }
 
     /// The local function `local` as a candidate.

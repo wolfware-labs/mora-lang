@@ -389,7 +389,7 @@ Done when:
 
 ### M1.15 Standard library bootstrap and console output
 
-Spec: [§15.1](docs/design/mora.md#151-prelude-std), [§15.6](docs/design/mora.md#156-console-environment-and-time), [§14.15](docs/design/mora.md#1415-standard-library-compilation). Crates: `std`, `mora-driver`. Blocked by: M1.9, M1.13.
+Spec: [§15.1](docs/design/mora.md#151-prelude-std), [§15.6](docs/design/mora.md#156-console-environment-and-time), [§14.15](docs/design/mora.md#1415-standard-library-compilation). Crates: `std`, `mora-std`, `mora-driver`. Blocked by: M1.9, M1.13.
 
 The `std/` source tree embedded in the toolchain, the prelude as an implicit `global using Std;`, `Console.Write` and `Console.WriteLine` for primitives and `string`, `IDisplay` for primitives, and interpolated strings lowered to `Formatter` writes, without format specifiers yet. To settle in the spec: the error for a project that takes the root namespace `Std` (§4.2, §4.4).
 

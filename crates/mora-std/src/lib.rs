@@ -3,4 +3,4 @@
 
 mod embedded;
 
-pub use embedded::{FILES, project};
+pub use embedded::{FILES, project, repository_path};

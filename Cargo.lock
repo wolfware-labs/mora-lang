@@ -1173,6 +1173,7 @@ dependencies = [
  "mora-mir",
  "mora-rt",
  "mora-span",
+ "mora-std",
  "mora-target",
  "mora-test-support",
  "salsa",

@@ -50,6 +50,14 @@ fn project_path(path: &str) -> String {
     format!("src/{}", path.strip_prefix("std/").unwrap_or(path))
 }
 
+/// The path from the repository root of the file at `path` in the project
+/// of the standard library, `src/<file>`: `std/<file>`, the path of
+/// [`FILES`], which a label in it shows. The reverse of the path
+/// [`project`] gives each file.
+pub fn repository_path(path: &str) -> String {
+    format!("std/{}", path.strip_prefix("src/").unwrap_or(path))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -103,5 +111,14 @@ mod tests {
     fn project_paths_start_with_src() {
         assert_eq!(project_path("std/Console.mr"), "src/Console.mr");
         assert_eq!(project_path("std/Json/X.mr"), "src/Json/X.mr");
+    }
+
+    #[test]
+    fn repository_paths_undo_project_paths() {
+        assert_eq!(repository_path("src/Console.mr"), "std/Console.mr");
+        assert_eq!(repository_path("src/Json/Macros.mr"), "std/Json/Macros.mr");
+        for (path, _) in FILES {
+            assert_eq!(repository_path(&project_path(path)), *path);
+        }
     }
 }

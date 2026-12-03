@@ -177,7 +177,8 @@ pub(super) fn infer_body(
         .iter()
         .map(|(_, local)| local.ty.map(|ty| check.resolution.written(ty)))
         .collect();
-    // An extension member's receiver has the type its block declares.
+    // An extension member's receiver has the type its block declares; a
+    // block that declares none gives none.
     if let BodyOwner::Extension(block, member @ 1..) = owner {
         let id = ExtensionMemberId {
             project,
@@ -185,12 +186,8 @@ pub(super) fn infer_body(
             block,
             member,
         };
-        let declared = !crate::bodies::body(db, file, id.block_owner())
-            .params
-            .is_empty();
-        if declared
+        if let Some(ty) = extension_receiver(db, id)
             && let Some(&receiver) = body.params.first()
-            && let Some(ty) = extension_receiver(db, id)
         {
             check.locals[arena_index(receiver)] = Some(ty);
         }

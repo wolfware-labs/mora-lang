@@ -4693,9 +4693,6 @@ type LaterCase = (&'static str, fn(&Lowered) -> BodyOwner, &'static str);
 #[test]
 fn every_row_the_library_promises_later_names_its_milestone() {
     for row in mora_hir::LIBRARY {
-        if row.milestone == (1, 15) {
-            continue;
-        }
         let (phase, number) = row.milestone;
         assert_eq!(
             super::later::library_milestone(row).to_string(),

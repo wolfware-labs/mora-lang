@@ -175,137 +175,18 @@ const ASYNC: Milestone = Milestone {
     number: 2,
 };
 
-/// M2.5, move checking and drop elaboration.
-const MOVE_CHECKING: Milestone = Milestone {
-    phase: 2,
-    number: 5,
-};
-/// M3.16, platform capabilities and standard library layers.
-const LIBRARY_LAYERS: Milestone = Milestone {
-    phase: 3,
-    number: 16,
-};
-/// M3.17, interpolation handlers.
-const INTERPOLATION_HANDLERS: Milestone = Milestone {
-    phase: 3,
-    number: 17,
-};
-/// M4.2, the `Std.Meta` model.
-const META_MODEL: Milestone = Milestone {
-    phase: 4,
-    number: 2,
-};
-/// M5.1, standard library internals.
-const LIBRARY_INTERNALS: Milestone = Milestone {
-    phase: 5,
-    number: 1,
-};
 /// M5.3, number parsing and formatting.
 const NUMBERS: Milestone = Milestone {
     phase: 5,
     number: 3,
 };
-/// M5.4, `List`, arrays, spans and memory.
-const LISTS: Milestone = Milestone {
-    phase: 5,
-    number: 4,
-};
-/// M5.5, `Dictionary`, `HashSet`, `Queue` and `Stack`.
-const DICTIONARIES: Milestone = Milestone {
-    phase: 5,
-    number: 5,
-};
-/// M5.8, console, environment, time and random.
-const CONSOLE_AND_TIME: Milestone = Milestone {
-    phase: 5,
-    number: 8,
-};
-/// M5.10, JSON values, parser and writer.
-const JSON: Milestone = Milestone {
-    phase: 5,
-    number: 10,
-};
-/// M5.12, the testing library and `mora test`.
-const TESTING: Milestone = Milestone {
-    phase: 5,
-    number: 12,
-};
-/// M5.14, `Html`, `Url` and `Literal`.
-const HTML_AND_URLS: Milestone = Milestone {
-    phase: 5,
-    number: 14,
-};
-/// M5.15, logging and tracing.
-const LOGGING: Milestone = Milestone {
-    phase: 5,
-    number: 15,
-};
-/// M5.16, `Secret<T>`.
-const SECRETS: Milestone = Milestone {
-    phase: 5,
-    number: 16,
-};
-/// M5.17, `Report` and `Context`.
-const REPORTS: Milestone = Milestone {
-    phase: 5,
-    number: 17,
-};
-/// M6.3, the executor, tasks and cancellation.
-const TASKS: Milestone = Milestone {
-    phase: 6,
-    number: 3,
-};
-/// M6.6, HTTP/1.1 connections.
-const HTTP: Milestone = Milestone {
-    phase: 6,
-    number: 6,
-};
-/// M6.9, dependency injection.
-const DEPENDENCY_INJECTION: Milestone = Milestone {
-    phase: 6,
-    number: 9,
-};
 
 /// The milestone that declares `row`, a name the standard library promises
-/// and does not declare yet ([`LIBRARY`](mora_hir::LIBRARY)).
-///
-/// # Panics
-///
-/// With an internal error for a row of a milestone that names no constant
-/// here: one this milestone declares, which is never external.
+/// and does not declare yet ([`LIBRARY`](mora_hir::LIBRARY)): the one its
+/// row names.
 pub(super) fn library_milestone(row: &LibraryRow) -> Milestone {
-    match row.milestone {
-        (2, 5) => MOVE_CHECKING,
-        (2, 6) => DESTRUCTORS,
-        (2, 9) => SPANS,
-        (2, 11) => CLOSURES,
-        (3, 5) => OPTIONS,
-        (3, 7) => RESULTS,
-        (3, 10) => INTERFACES,
-        (3, 16) => LIBRARY_LAYERS,
-        (3, 17) => INTERPOLATION_HANDLERS,
-        (4, 2) => META_MODEL,
-        (5, 1) => LIBRARY_INTERNALS,
-        (5, 3) => NUMBERS,
-        (5, 4) => LISTS,
-        (5, 5) => DICTIONARIES,
-        (5, 6) => ENUMERATION,
-        (5, 8) => CONSOLE_AND_TIME,
-        (5, 10) => JSON,
-        (5, 12) => TESTING,
-        (5, 14) => HTML_AND_URLS,
-        (5, 15) => LOGGING,
-        (5, 16) => SECRETS,
-        (5, 17) => REPORTS,
-        (6, 2) => ASYNC,
-        (6, 3) => TASKS,
-        (6, 6) => HTTP,
-        (6, 9) => DEPENDENCY_INJECTION,
-        (phase, number) => panic!(
-            "internal error: `{}` waits for M{phase}.{number}, which names no milestone here",
-            row.path
-        ),
-    }
+    let (phase, number) = row.milestone;
+    Milestone { phase, number }
 }
 
 /// A body that is not lowered yet: what it is and the milestone of the
@@ -543,14 +424,11 @@ fn call_omitted_defaults(
                 declared.hir.defaults.as_slice(),
             )
         }
-        // The receiver comes before the parameters a call binds.
         Callee::Extension(member) => {
             let declared = Declared::of(db, member.project, member.file, member.owner());
-            let params = declared.hir.params.as_slice();
-            let receivers = params.len().saturating_sub(count.unwrap_or_default());
             (
                 declared,
-                &params[receivers..],
+                declared.bound_params(count.unwrap_or_default()),
                 declared.hir.defaults.as_slice(),
             )
         }

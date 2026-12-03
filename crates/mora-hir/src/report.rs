@@ -379,21 +379,27 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
             let Some(&(_, first, _)) = first else {
                 continue;
             };
-            out.push(
-                Diagnostic::error(
-                    codes::MR0146,
-                    format!("`{name}` is already declared in `{}`", item.name),
-                    Label::new(Span::new(id, range), "declared again here"),
-                )
-                .with_secondary(Label::new(Span::new(id, first), "first declared here"))
-                .with_note(OVERLOADS_NOTE),
-            );
+            out.push(declared_again(
+                format!("`{name}` is already declared in `{}`", item.name),
+                Span::new(id, range),
+                Span::new(id, first),
+                "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads",
+            ));
         }
     }
 }
 
-/// The note of `MR0146` for the members of a type.
-const OVERLOADS_NOTE: &str = "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads";
+/// `MR0146` with `message`: a name declared again at `again`, first
+/// declared at `first`, with `note`, the rule of the names it shares.
+fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diagnostic {
+    Diagnostic::error(
+        codes::MR0146,
+        message,
+        Label::new(again, "declared again here"),
+    )
+    .with_secondary(Label::new(first, "first declared here"))
+    .with_note(note)
+}
 
 /// `MR0146`: a function at namespace level that takes the same parameter
 /// types as an earlier one of its name in the same namespace, in any of
@@ -428,20 +434,15 @@ fn namespace_function_names(db: &dyn Db, map: &DefMap, out: &mut Vec<Diagnostic>
                         item_source_map(db, item.file).item(item.item).name,
                     )
                 };
-                out.push(
-                    Diagnostic::error(
-                        codes::MR0146,
-                        format!(
-                            "`{name}` is already declared in `{}`",
-                            map.namespace_path(namespace)
-                        ),
-                        Label::new(name_span(item), "declared again here"),
-                    )
-                    .with_secondary(Label::new(name_span(first), "first declared here"))
-                    .with_note(
-                        "the functions of a namespace may share a name only with different parameter types, as overloads",
+                out.push(declared_again(
+                    format!(
+                        "`{name}` is already declared in `{}`",
+                        map.namespace_path(namespace)
                     ),
-                );
+                    name_span(item),
+                    name_span(first),
+                    "the functions of a namespace may share a name only with different parameter types, as overloads",
+                ));
             }
         }
     }
@@ -483,24 +484,16 @@ fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut
                 };
                 let receiver =
                     extension_receiver(db, id).map_or_else(String::new, |ty| ty_name(db, &ty));
-                out.push(
-                    Diagnostic::error(
-                        codes::MR0146,
-                        format!(
-                            "`{}` is already declared for `{receiver}` in `{}`",
-                            data.name,
-                            map.namespace_path(namespace)
-                        ),
-                        Label::new(Span::new(file.id(db), range), "declared again here"),
-                    )
-                    .with_secondary(Label::new(
-                        Span::new(first.file.id(db), first_range),
-                        "first declared here",
-                    ))
-                    .with_note(
-                        "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
+                out.push(declared_again(
+                    format!(
+                        "`{}` is already declared for `{receiver}` in `{}`",
+                        data.name,
+                        map.namespace_path(namespace)
                     ),
-                );
+                    Span::new(file.id(db), range),
+                    Span::new(first.file.id(db), first_range),
+                    "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
+                ));
             }
         }
     }

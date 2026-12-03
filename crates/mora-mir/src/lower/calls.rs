@@ -146,13 +146,10 @@ impl Lowerer<'_> {
                 None => {
                     let declared =
                         *callee_hir.get_or_insert_with(|| Declared::of(db, project, file, owner));
-                    // An extension member's body declares its receiver
-                    // before the parameters a call binds.
-                    let receivers = declared.hir.params.len().saturating_sub(modes.len());
                     self.default_argument(
                         expr,
                         declared,
-                        declared.hir.params.get(receivers + index).copied(),
+                        declared.bound_params(modes.len()).get(index).copied(),
                         &declared.hir.defaults,
                         modes[index],
                     )
@@ -473,6 +470,14 @@ impl<'a> Declared<'a> {
             hir: body(db, file, owner),
             inference: infer(db, project, file, owner),
         }
+    }
+
+    /// The last `count` parameters of this body, those a call of a callee
+    /// with `count` parameters binds: an extension member's body declares
+    /// its receiver before them (§6.9).
+    pub(super) fn bound_params(self, count: usize) -> &'a [mora_hir::LocalId] {
+        let params = self.hir.params.as_slice();
+        &params[params.len().saturating_sub(count)..]
     }
 
     /// The key that constant evaluation computes the default value
