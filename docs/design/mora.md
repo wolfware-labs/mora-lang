@@ -2055,7 +2055,7 @@ extern GetPid(): int;
 
 An `extern` function has `;` instead of a body and MUST carry `@Import` (`MR0451`). In the MVP, an `extern` function's parameter and return types MUST be plain types, `nint`, or `ReadOnlySpan<byte>` / `Span<byte>` (passed as pointer plus `nint` length) (`MR0450`). The import is resolved at link time against the named library. Calling an imported function is the only way a Mora program can break the guarantees of §10.14, and post-MVP packages that use `@Import` require the `ffi` capability (§18.6). `@Export` makes a Mora function callable from C under a fixed name.
 
-Until M5.19, foreign functions, brings them to every project, only `Std` declares `extern` functions; an `extern` function in any other project is error `MR0452`.
+Until M5.19 (foreign functions) brings `extern` functions to every project, only `Std` may declare them; an `extern` function in any other project is error `MR0452`.
 
 ### 13.10 Stacks
 
