@@ -134,9 +134,19 @@ struct Body {
 }
 
 fn body_of(function: &ast::FunctionDecl) -> Option<Body> {
-    let shown = match (function.block(), function.expr_body()) {
-        (Some(block), _) => block.syntax().text_range(),
-        (None, Some(body)) => body.syntax().text_range(),
+    // A function has a `;` only after `=> e`, or in place of a body.
+    let (shown, end) = match (function.block(), function.expr_body()) {
+        (Some(block), _) => {
+            let shown = block.syntax().text_range();
+            (shown, shown.end())
+        }
+        (None, Some(body)) => {
+            let shown = body.syntax().text_range();
+            let end = function
+                .semicolon_token()
+                .map_or(shown.end(), |token| token.text_range().end());
+            (shown, end)
+        }
         (None, None) => return None,
     };
     // A comment before the body stays, and so does the line break that
@@ -158,11 +168,6 @@ fn body_of(function: &ast::FunctionDecl) -> Option<Body> {
             }
         }
     }
-    let end = function
-        .semicolon_token()
-        .map(|token| token.text_range().end())
-        .filter(|&end| end > shown.end())
-        .unwrap_or(shown.end());
     Some(Body {
         shown,
         removed: TextRange::new(start, end),
@@ -242,7 +247,8 @@ mod tests {
                     @Import(Lib = \"c\", Name = \"h\") extern H() {}\n\
                     extern K(): int => 2;\n\
                     @Import(Lib = \"c\", Name = \"b\") extern B() /* keep */ { }\n\
-                    @Import(Lib = \"c\", Name = \"c\") extern C(): int // keep\n    => 3;\n";
+                    @Import(Lib = \"c\", Name = \"c\") extern C(): int // keep\n    => 3;\n\
+                    @Import(Lib = \"c\", Name = \"d\") extern D(): int\n    => 4;\n";
         let found = std_externs(text);
         assert_eq!(
             shown(text, &found),
@@ -254,6 +260,7 @@ mod tests {
                 ("MR0453".into(), "=> 2"),
                 ("MR0453".into(), "{ }"),
                 ("MR0453".into(), "=> 3"),
+                ("MR0453".into(), "=> 4"),
             ]
         );
         assert_eq!(
@@ -268,9 +275,11 @@ mod tests {
              @Import(Lib = \"c\", Name = \"h\") extern H();\n\
              extern K(): int;\n\
              @Import(Lib = \"c\", Name = \"b\") extern B() /* keep */;\n\
-             @Import(Lib = \"c\", Name = \"c\") extern C(): int // keep\n;\n"
+             @Import(Lib = \"c\", Name = \"c\") extern C(): int // keep\n;\n\
+             @Import(Lib = \"c\", Name = \"d\") extern D(): int;\n"
         );
-        assert_eq!(fixed.edits, 6);
+        // A line break with no line comment before it goes with the body.
+        assert_eq!(fixed.edits, 7);
         // `K` still lacks its `@Import`, which no fix can write.
         assert_eq!(fixed.remaining, ["extern K(): int;"]);
     }
