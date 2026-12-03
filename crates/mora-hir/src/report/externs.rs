@@ -8,7 +8,7 @@ use mora_span::{Db, FileId, SourceFile, Span, TextRange};
 use mora_syntax::ast::{self, AstNode};
 use mora_syntax::{SyntaxKind, SyntaxNode};
 
-use crate::items::{IMPORT, attribute_name, import_of, parse};
+use crate::items::{IMPORT, attribute_name, extern_name, import_of, parse};
 
 /// `MR0451`, `MR0453` and `MR0454`: an `extern` function of a project that
 /// may declare one, the standard library until M5.19 (§13.9). One declared
@@ -40,14 +40,7 @@ pub(super) fn extern_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnosti
         let Some(function) = ast::FunctionDecl::cast(node) else {
             continue;
         };
-        let is_extern = function.modifiers().any(|modifier| {
-            modifier.kind().map(|token| token.kind()) == Some(SyntaxKind::ExternKw)
-        });
-        let Some(name) = function
-            .name()
-            .and_then(|name| name.ident_token())
-            .filter(|_| is_extern)
-        else {
+        let Some(name) = extern_name(&function) else {
             continue;
         };
         let at = Span::new(id, name.text_range());

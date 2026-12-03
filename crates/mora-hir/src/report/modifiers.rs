@@ -11,7 +11,7 @@ use mora_span::{Db, FileId, SourceFile, Span, TextRange, to_text_size};
 use mora_syntax::ast::{self, AstNode};
 use mora_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxNodeChildren};
 
-use crate::items::{NO_RETURN, attribute_name, parse};
+use crate::items::{NO_RETURN, attribute_name, extern_name, parse};
 
 /// `MR0111`, `MR0112` and `MR0113`: a modifier written again in the
 /// modifiers of one declaration, parameter or lambda, one that conflicts
@@ -106,10 +106,7 @@ pub(super) fn std_only(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
     }
     for node in parse(db, file).syntax().descendants() {
         if let Some(function) = ast::FunctionDecl::cast(node)
-            && function.modifiers().any(|modifier| {
-                modifier.kind().map(|token| token.kind()) == Some(SyntaxKind::ExternKw)
-            })
-            && let Some(name) = function.name().and_then(|name| name.ident_token())
+            && let Some(name) = extern_name(&function)
         {
             found.push(
                 Diagnostic::error(

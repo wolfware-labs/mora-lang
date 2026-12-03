@@ -800,6 +800,16 @@ pub(crate) fn import_of(node: &SyntaxNode) -> Option<Import> {
 /// (§13.9).
 pub(crate) const IMPORT: &str = "Import";
 
+/// The name of `function` when it has the `extern` modifier (§13.9), as
+/// [`Written::of`] reads its modifiers; `None` for any other function, and
+/// for one whose name the parser recovered from.
+pub(crate) fn extern_name<'a>(function: &ast::FunctionDecl<'a>) -> Option<SyntaxToken<'a>> {
+    if !Written::of(function.modifiers()).is_extern {
+        return None;
+    }
+    function.name()?.ident_token()
+}
+
 /// The name of the attribute that makes a call of a function the never
 /// type (§6.11).
 pub(crate) const NO_RETURN: &str = "NoReturn";
