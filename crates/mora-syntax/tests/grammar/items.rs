@@ -93,6 +93,20 @@ fn modifiers_do_not_make_an_attributed_statement() {
     );
 }
 
+// `at_extern_function`: after `extern`, a name and its parameters declare a
+// function without a body only before `;`.
+
+#[test]
+fn extern_before_a_call_that_goes_on_declares_no_function() {
+    let text = "extern Stop() + 1;";
+    assert!(!has(text, K::FunctionDecl));
+    let text = "F() {\n    extern Stop() + 1;\n}\n";
+    assert!(!has(text, K::LocalFunctionStmt));
+    // Before `;` it does, at the top level and in a body.
+    assert_clean_with("extern Stop();", K::FunctionDecl);
+    assert_clean_with("F() {\n    extern Stop();\n}\n", K::LocalFunctionStmt);
+}
+
 // `at_declaration_start`: a variable at the top level is a local.
 
 #[test]
