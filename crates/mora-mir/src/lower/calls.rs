@@ -162,15 +162,7 @@ impl Lowerer<'_> {
         }
         operands.extend(arguments);
         if function.no_return {
-            let call = TerminatorKind::Call {
-                callee: target,
-                args: operands,
-                dest: None,
-                next: None,
-            };
-            let span = self.span(expr);
-            self.builder.terminate_dead_end(call, span);
-            return Err(Diverged);
+            return Err(self.diverging_call(expr, target, operands));
         }
         Ok(self.finish_call(expr, target, operands, function.ret.clone(), dest))
     }
@@ -266,8 +258,26 @@ impl Lowerer<'_> {
             let place = Operand::Copy(self.local_place(local));
             operands.push(self.pass(place, mode, span));
         }
+        if def.no_return {
+            return Err(self.diverging_call(expr, Callee::Local(index), operands));
+        }
         let ret = owner.resolution.return_type(def.ret);
         Ok(self.finish_call(expr, Callee::Local(index), operands, ret, dest))
+    }
+
+    /// Ends the current block with the call of `callee` that `expr` makes,
+    /// with `args`, to a function marked `@NoReturn`: no block follows it,
+    /// and the code after it is not reached (§6.11, D-138).
+    fn diverging_call(&mut self, expr: ExprId, callee: Callee, args: Vec<Operand>) -> Diverged {
+        let call = TerminatorKind::Call {
+            callee,
+            args,
+            dest: None,
+            next: None,
+        };
+        let span = self.span(expr);
+        self.builder.terminate_dead_end(call, span);
+        Diverged
     }
 
     /// The arguments `values` of `call`, evaluated in the order they are

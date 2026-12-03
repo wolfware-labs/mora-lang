@@ -125,13 +125,14 @@ fn member_signature(
             }
         })
         .collect();
+    let data = extension_member(db, id);
     FnSignature {
         params,
         ret: resolution.return_type(body.ret),
         is_async: body.is_async,
-        is_generic: extension_member(db, id).is_generic,
+        is_generic: data.is_generic,
         receiver: Some(header.modes.first().copied().unwrap_or(ParamMode::In)),
-        no_return: false,
+        no_return: data.no_return,
     }
 }
 

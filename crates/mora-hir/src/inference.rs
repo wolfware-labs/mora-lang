@@ -3095,6 +3095,32 @@ mod tests {
     }
 
     #[test]
+    fn a_call_of_a_no_return_extension_method_has_the_never_type() {
+        // `@NoReturn` is for functions (§6.11): a getter that carries it
+        // still gives its type.
+        let std = "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n    \
+                   public Keep(): int => v;\n    @NoReturn public Got: int => v;\n}\n";
+        let text = "let i = 1;\nlet a = i.Fail();\nlet b = i.Keep();\nlet g = i.Got;\n";
+        let (reported, types) = with_std(std, text);
+        assert_eq!(reported, Vec::<String>::new());
+        assert_eq!(types, ["i: int", "a: !", "b: int", "g: int"]);
+    }
+
+    #[test]
+    fn a_call_of_a_no_return_local_function_has_the_never_type() {
+        // The standard library alone may write `@NoReturn`.
+        let text = "public F() {\n    @NoReturn L(): int => 1;\n    K(): int => 1;\n    \
+                    let a = L();\n    let b = K();\n}\n";
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, std)), Vec::<String>::new());
+        let file = file_named(&db, std, "src/Lib.mr");
+        let f = crate::test_db::item_named(&db, std, file, "F");
+        let types = types_of_locals(&db, std, file, BodyOwner::Item(f.item));
+        assert_eq!(types, ["L: ?", "K: ?", "a: !", "b: int"]);
+    }
+
+    #[test]
     fn an_interpolation_names_the_formatter_calls() {
         let text = "struct P {\n    X: int;\n}\nlet n = 1;\nlet d = 0.5;\nlet c = 'x';\n\
                     let p = new P { X = 1 };\nlet s = $\"a{n}b{d}{c}{\"t\"}{p}\";\n";

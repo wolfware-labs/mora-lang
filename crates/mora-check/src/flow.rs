@@ -12,7 +12,8 @@ use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_hir::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Callee, CaptureTarget,
     Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Stmt, StmtId, Ty,
-    UnaryOp, arena_index, body_resolution, infer, is_literal_bool, item_tree, signature,
+    UnaryOp, arena_index, body_resolution, extension_signature, infer, is_literal_bool, item_tree,
+    signature,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange};
 
@@ -149,10 +150,16 @@ pub(crate) fn check(
     // without a value: `let x;` and `var x: T;`.
     let mut unassigned = Locals::empty(len);
     let mut assigned = Locals::full(len);
+    // A local function marked `@NoReturn` never returns from a call.
+    let mut no_return = Locals::empty(len);
     for (_, stmt) in body.stmts.iter() {
-        if let Stmt::Local { local, init: None } = stmt {
-            unassigned.insert(*local);
-            assigned.remove(*local);
+        match stmt {
+            Stmt::Local { local, init: None } => {
+                unassigned.insert(*local);
+                assigned.remove(*local);
+            }
+            Stmt::Function(function) if function.no_return => no_return.insert(function.local),
+            _ => {}
         }
     }
     // A pattern's binding is assigned where the pattern matches.
@@ -180,6 +187,7 @@ pub(crate) fn check(
         },
         unassigned,
         bound,
+        no_return,
         depth: vec![0; len],
         closure: 0,
         loops: Vec::new(),
@@ -265,6 +273,8 @@ struct Flow<'a> {
     unassigned: Locals,
     /// The bindings of patterns.
     bound: Locals,
+    /// The local functions marked `@NoReturn`.
+    no_return: Locals,
     /// How many closures each local is declared inside.
     depth: Vec<u32>,
     /// How many closures the walk is inside.
@@ -823,14 +833,17 @@ impl Flow<'_> {
         }
     }
 
-    /// Whether the call `call` never returns (D-138): it calls a function
-    /// marked `@NoReturn` (§11.4).
+    /// Whether the call `call` never returns (D-138): it calls a function,
+    /// an extension method or a local function marked `@NoReturn` (§11.4).
     fn diverges(&self, call: ExprId) -> bool {
-        self.inference()
-            .callee(call)
-            .and_then(Callee::item)
-            .and_then(|item| signature(self.db, item).as_function())
-            .is_some_and(|function| function.no_return)
+        match self.inference().callee(call) {
+            Some(Callee::Item(item)) => signature(self.db, item)
+                .as_function()
+                .is_some_and(|function| function.no_return),
+            Some(Callee::Extension(member)) => extension_signature(self.db, member).no_return,
+            Some(Callee::Local(local)) => self.no_return.contains(local),
+            None => false,
+        }
     }
 
     /// Whether `callee`, what a call calls, is a mistake reported already,

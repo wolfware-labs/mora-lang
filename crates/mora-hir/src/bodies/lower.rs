@@ -13,7 +13,7 @@ use super::{
     MatchArm, Pat, PatId, Path, RefDefaultRanges, ScopeData, ScopeId, Stmt, StmtId, TypeId,
     UnaryOp,
 };
-use crate::items::Written;
+use crate::items::{Written, has_no_return};
 use crate::name::{name_ref_of, token_name};
 use crate::ty::ParamMode;
 use crate::type_ref::{LowerTypes, TypeRef, is_params, param_mode, predefined, type_param_names};
@@ -285,7 +285,14 @@ impl Lower {
                 Some(function) => Stmt::Function(self.local_function(&function)),
                 None => Stmt::Missing,
             },
-            ast::Stmt::AttributedStmt(it) => return self.opt_stmt(it.stmt()),
+            ast::Stmt::AttributedStmt(it) => {
+                let id = self.opt_stmt(it.stmt());
+                // The attributes of a local function are the statement's.
+                if let Stmt::Function(function) = &mut self.body.stmts[id] {
+                    function.no_return = has_no_return(it.syntax());
+                }
+                return id;
+            }
             _ => self.scoped(|this| this.scoped_stmt(stmt)),
         };
         let id = self.alloc_stmt(lowered);
@@ -484,6 +491,9 @@ impl Lower {
                 is_async,
                 has_params,
                 is_generic,
+                // Read from the statement around it, when it has
+                // attributes.
+                no_return: false,
                 body,
             }
         })

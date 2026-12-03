@@ -131,6 +131,10 @@ pub struct ExtensionMember {
     pub is_generic: bool,
     /// The visibility as written; [`Visibility::Folder`] when none is.
     pub visibility: Visibility,
+    /// Whether it is a method that carries `@NoReturn`: a call of it has
+    /// the never type (§6.11, §11.4). The attribute is for functions, so a
+    /// getter that carries it gives its type.
+    pub no_return: bool,
 }
 
 /// A declaration that has a name: a type, a function, a macro, or a
@@ -425,6 +429,7 @@ fn extension_decl(extension: &ast::ExtensionDecl) -> (ExtensionDecl, ExtensionSo
                 is_method,
                 is_generic,
                 visibility: written.visibility_or_folder(),
+                no_return: is_method && has_no_return(member.syntax()),
             };
             Some((member, source))
         })
@@ -776,6 +781,13 @@ impl Attributes {
         }
         found
     }
+}
+
+/// Whether the declaration `node` carries `@NoReturn` (§6.11), for one
+/// the item tree does not keep as an item: a local function or an
+/// extension method.
+pub(crate) fn has_no_return(node: &SyntaxNode) -> bool {
+    Attributes::of(node).no_return
 }
 
 /// The name of the attribute that makes a call of a function the never

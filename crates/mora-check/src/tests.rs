@@ -354,6 +354,40 @@ fn a_call_of_a_no_return_function_ends_the_path() {
 }
 
 #[test]
+fn a_call_of_a_no_return_extension_method_ends_the_path() {
+    let std = "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n    \
+               public Keep(): int => v;\n}\n";
+    for (text, expected) in [
+        ("F(i: int): int {\n    i.Fail();\n}\n", vec![]),
+        ("F(i: int): int {\n    i.Keep();\n}\n", vec!["MR0184"]),
+        (
+            "F(i: int) {\n    i.Fail();\n    let a: int;\n    let b = a;\n}\n",
+            vec![],
+        ),
+    ] {
+        assert_eq!(reported_with_std(std, text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_call_of_a_no_return_local_function_ends_the_path() {
+    for (text, expected) in [
+        (
+            "public F(): int {\n    @NoReturn G() {}\n    G();\n}\n",
+            vec![],
+        ),
+        (
+            "public F(): int {\n    G() {}\n    G();\n}\n",
+            vec!["MR0184"],
+        ),
+    ] {
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", text)]);
+        assert_eq!(codes(crate::diagnostics(&db, std)), expected, "{text}");
+    }
+}
+
+#[test]
 fn only_a_panic_of_std_ends_the_path() {
     for (text, expected) in [
         ("F(): int {\n    Todo();\n}\n", vec![]),

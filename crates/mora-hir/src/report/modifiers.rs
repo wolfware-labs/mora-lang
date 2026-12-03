@@ -1794,7 +1794,8 @@ mod tests {
                     struct S {\n    @NoReturn public extern M(): int;\n    @NoReturn X: int;\n}\n\
                     F() {\n    extern L(): int;\n    @NoReturn let x = 1;\n}\n\
                     @NoReturn @NoReturn G() {}\n@NoReturn(1) struct T {}\n\
-                    @Std.NoReturn H() {}\n@Cheap K() {}\n";
+                    @Std.NoReturn H() {}\n@Cheap K() {}\n\
+                    extension (v: int) {\n    @NoReturn E() {}\n    @NoReturn EG: int => v;\n}\n";
         let found = diagnostics_of(text);
         let shown: Vec<_> = found
             .iter()
@@ -1812,6 +1813,8 @@ mod tests {
                 ("MR0255".into(), "@NoReturn"),
                 ("MR0255".into(), "@NoReturn"),
                 ("MR0255".into(), "@NoReturn(1)"),
+                ("MR0255".into(), "@NoReturn"),
+                ("MR0255".into(), "@NoReturn"),
             ]
         );
         assert_eq!(
@@ -1823,7 +1826,7 @@ mod tests {
         );
         let fixed = crate::test_support::apply_fixes(text, diagnostics_of);
         assert!(!fixed.text.contains("@NoReturn"), "{}", fixed.text);
-        assert_eq!(fixed.edits, 6);
+        assert_eq!(fixed.edits, 8);
         // The standard library may write both.
         let db = crate::test_db::TestDb::new();
         let std = db.std_project(&[("src/Lib.mr", text)]);

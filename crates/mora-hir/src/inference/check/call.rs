@@ -750,7 +750,7 @@ impl<'a> Check<'a> {
                 .collect(),
             ret: Cow::Owned(ret),
             unchecked: generic || function.is_async || function.has_params,
-            no_return: false,
+            no_return: function.no_return,
         })
     }
 

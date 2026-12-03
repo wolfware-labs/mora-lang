@@ -774,6 +774,9 @@ pub struct LocalFunction {
     /// function item or of a type around the body are not counted: the
     /// item's own signature says whether it is generic.
     pub is_generic: bool,
+    /// Whether it carries `@NoReturn`: a call of it has the never type
+    /// (§6.11, §11.4).
+    pub no_return: bool,
     /// The block or the expression of `=> e`.
     pub body: Option<ExprId>,
 }

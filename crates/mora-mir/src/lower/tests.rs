@@ -943,6 +943,40 @@ fn a_call_of_a_no_return_import_ends_its_block() {
     assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
 }
 
+#[test]
+fn a_call_of_a_no_return_extension_method_ends_its_block() {
+    let lowered = lowered_with_std(
+        "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n}\n",
+        "F(i: int): int {\n    i.Fail();\n    let x = 1;\n}\n",
+    );
+    let code = lowered.code("F");
+    assert!(
+        code.last().is_some_and(|last| last.ends_with("-> !;")),
+        "{}",
+        lowered.dump("F")
+    );
+    assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_call_of_a_no_return_local_function_ends_its_block() {
+    // The standard library alone may write `@NoReturn`.
+    let db = TestDb::new();
+    let std = db.std_project(&[(
+        "src/Program.mr",
+        "public F(): int {\n    @NoReturn G() {}\n    G();\n    let x = 1;\n}\n",
+    )]);
+    let lowered = in_project(db, std);
+    // `F` ends at the call, and `G`, its local function, follows it.
+    assert_eq!(
+        lowered.code("F"),
+        ["call Std.F.G() -> !;", "_0 = ();", "return;"],
+        "{}",
+        lowered.dump("F")
+    );
+    assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
 /// A call of the body `body`, in the order of its blocks: what it calls, as
 /// its name and parameter types (`Write(int)`) for a function, and the
 /// constant each argument passes, when it passes one through a borrow.
