@@ -588,14 +588,11 @@ impl Lowerer<'_> {
         ];
         let begin = self.generated_call(expr, interpolation.begin, None, counts, Dest::Temp);
         let formatter = self.expect(begin, expr, "`Formatter.Begin` has no result");
-        for part in parts {
+        for part in parts.iter().filter(|part| !is_empty_text(part)) {
             let (writer, value) = match part {
                 InterpPart::Text { value, .. } => {
                     let what = "the text of the string has no value";
                     let text = self.expect(value.clone(), expr, what);
-                    if text.is_empty() {
-                        continue;
-                    }
                     (
                         interpolation.text,
                         Operand::Const(Const::String(text.into())),
@@ -620,6 +617,12 @@ impl Lowerer<'_> {
             dest,
         ))
     }
+}
+
+/// Whether `part` is a literal part of an interpolated string with no text,
+/// which writes nothing.
+fn is_empty_text(part: &&InterpPart) -> bool {
+    matches!(part, InterpPart::Text { value: Some(text), .. } if text.is_empty())
 }
 
 /// `count` as an `int` constant, saturated at `int.MaxValue`: the length

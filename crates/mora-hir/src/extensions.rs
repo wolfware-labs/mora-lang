@@ -155,10 +155,10 @@ pub(crate) fn extension_members(
             if decl.is_generic {
                 continue;
             }
-            for (member, data) in (1u32..).zip(&decl.members) {
-                if data.name.is_empty() {
-                    continue;
-                }
+            let named = (1u32..)
+                .zip(&decl.members)
+                .filter(|(_, data)| !data.name.is_empty());
+            for (member, data) in named {
                 index
                     .entry(data.name.clone())
                     .or_default()
@@ -396,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_without_a_name_is_not_found() {
+    fn a_member_written_without_a_name_leaves_the_others_found() {
         let found = program(
             "extension (v: int) {\n    public (): int => 1;\n    public Twice(): int => v * 2;\n}\n\
              let t = 1.Twice();\n",
