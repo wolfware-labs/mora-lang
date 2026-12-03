@@ -1,3 +1,4 @@
+mod externs;
 mod modifiers;
 
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
@@ -25,6 +26,7 @@ use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_
 use crate::suggest::closest;
 use crate::ty::{FnSignature, Signature};
 use crate::type_ref::type_keywords;
+use externs::extern_diagnostics;
 use modifiers::{modifier_diagnostics, std_only};
 
 pub(crate) use modifiers::remove_keyword;
@@ -37,6 +39,8 @@ pub(crate) use modifiers::remove_keyword;
 /// `MR0113`), its constants without a value (`MR0114`), the members its
 /// declarations cannot have (`MR0115`), outside the standard library its
 /// `extern` functions (`MR0452`) and `@NoReturn` attributes (`MR0255`),
+/// in the standard library the shape of its `extern` functions (`MR0451`,
+/// `MR0453`, `MR0454`),
 /// the locals of its bodies
 /// (`MR0180`), the types in its bodies (`MR0010`, `MR0203`, `MR0204`) and
 /// its entry point (`MR0124`, `MR0125`). Lexical and syntax errors come
@@ -53,7 +57,9 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         signatures(db, project, file, &mut out);
         member_names(db, project, file, &mut out);
         out.extend(modifier_diagnostics(db, file).iter().cloned());
-        if !project.is_std(db) {
+        if project.is_std(db) {
+            out.extend(extern_diagnostics(db, file).iter().cloned());
+        } else {
             out.extend(std_only(db, file).iter().cloned());
         }
         out.extend(body_diagnostics(db, project, file).iter().cloned());

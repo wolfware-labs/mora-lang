@@ -254,7 +254,8 @@ enum Target {
 /// # Panics
 ///
 /// With an internal error for an `extern` function without a recognized
-/// `@Import`: only `Std` declares them, and its test checks each one.
+/// `@Import`, which a checked program does not have: only `Std` declares
+/// them, and one without is `MR0451` there.
 fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
     let body = match callee {
         Callee::Item(item) => {

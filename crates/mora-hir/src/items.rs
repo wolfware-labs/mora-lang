@@ -775,7 +775,7 @@ impl Attributes {
         for attribute in node.children().filter_map(ast::Attribute::cast) {
             match attribute_name(attribute).as_deref() {
                 Some(NO_RETURN) => found.no_return = true,
-                Some("Import") => found.import = found.import.or_else(|| import(attribute)),
+                Some(IMPORT) => found.import = found.import.or_else(|| import(attribute)),
                 _ => {}
             }
         }
@@ -789,6 +789,16 @@ impl Attributes {
 pub(crate) fn has_no_return(node: &SyntaxNode) -> bool {
     Attributes::of(node).no_return
 }
+
+/// What the `@Import` of the declaration `node` names (§13.9), when it
+/// has one with both arguments as plain strings.
+pub(crate) fn import_of(node: &SyntaxNode) -> Option<Import> {
+    Attributes::of(node).import
+}
+
+/// The name of the attribute that imports a function from a library
+/// (§13.9).
+pub(crate) const IMPORT: &str = "Import";
 
 /// The name of the attribute that makes a call of a function the never
 /// type (§6.11).

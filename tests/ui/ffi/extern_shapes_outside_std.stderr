@@ -1,0 +1,31 @@
+error[MR0452]: `NoImport` is an `extern` function, which only the standard library declares until M5.19
+ --> tests/ui/ffi/extern_shapes_outside_std.mr:5:8
+  |
+5 | extern NoImport(): int; //~ ERROR MR0452
+  |        ^^^^^^^^ declared `extern` here
+  |
+  = note: foreign functions (§13.9) come to every project with M5.19; until then, a program reaches the system through the standard library
+
+error[MR0452]: `WithBody` is an `extern` function, which only the standard library declares until M5.19
+ --> tests/ui/ffi/extern_shapes_outside_std.mr:6:8
+  |
+6 | extern WithBody(): int => 1; //~ ERROR MR0452
+  |        ^^^^^^^^ declared `extern` here
+  |
+  = note: foreign functions (§13.9) come to every project with M5.19; until then, a program reaches the system through the standard library
+
+error[MR0452]: `Member` is an `extern` function, which only the standard library declares until M5.19
+ --> tests/ui/ffi/extern_shapes_outside_std.mr:9:12
+  |
+9 |     extern Member(); //~ ERROR MR0452
+  |            ^^^^^^ declared `extern` here
+  |
+  = note: foreign functions (§13.9) come to every project with M5.19; until then, a program reaches the system through the standard library
+
+error[MR0452]: `Local` is an `extern` function, which only the standard library declares until M5.19
+  --> tests/ui/ffi/extern_shapes_outside_std.mr:13:12
+   |
+13 |     extern Local(); //~ ERROR MR0452
+   |            ^^^^^ declared `extern` here
+   |
+   = note: foreign functions (§13.9) come to every project with M5.19; until then, a program reaches the system through the standard library
