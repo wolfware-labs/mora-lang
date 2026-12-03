@@ -1446,12 +1446,13 @@ Done when:
 
 Spec: [§13.9](docs/design/mora.md#139-foreign-functions). Crates: `mora-hir`, `mora-codegen`, `mora-link`. Blocked by: M5.1, M2.9.
 
-`extern` functions with `@Import` in any project, which lifts `MR0452`: `MR0450` for a parameter or return type that is not plain, `nint`, `ReadOnlySpan<byte>` or `Span<byte>`, `MR0451` for an `extern` function without `@Import`, calls through the C calling convention of the target, and linking the library each import names.
+`extern` functions with `@Import` in any project, which lifts `MR0452`: `MR0450` for a parameter or return type that is not plain, `nint`, `ReadOnlySpan<byte>` or `Span<byte>`, `MR0451` for an `extern` function without `@Import`, `MR0453` for one with a body, `MR0454` for one declared in a type, an extension block or a body, calls through the C calling convention of the target, and linking the library each import names.
 
 Done when:
 
 - Run test in `dev` and in `release`, JIT and AOT on every Tier 1 runner: a program that declares `@Import(Lib = "c", Name = "abs") extern Abs(n: int): int;` prints `5` for `Abs(-5)`.
 - UI tests: an `extern` function with a struct parameter reports `MR0450`, one without `@Import` reports `MR0451`, and an `extern` function with `@Import` in a user project reports nothing.
+- UI tests in a user project: an `extern` function with a body reports `MR0453`, whose fix replaces the body with `;`, and a local or member `extern` function reports `MR0454`.
 - An import of a symbol the named library does not have fails the build with an error that names the symbol and the library.
 
 ## M6: Async and HTTP
