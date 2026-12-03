@@ -833,6 +833,12 @@ fn a_call_or_a_value_of_the_library_waits_for_its_row() {
         later_error("let e = Console.Error;\n", |l| l.owner("top-level")),
         "internal error lowering top-level: a value of the standard library is not lowered until M5.8"
     );
+    // A function of the prelude, named by its path alone.
+    assert_eq!(
+        later_error("let same = ReferenceEquals(1, 2);\n", |l| l
+            .owner("top-level")),
+        "internal error lowering top-level: a call of the standard library is not lowered until M2.6"
+    );
 }
 
 #[test]
@@ -975,6 +981,37 @@ fn a_call_of_a_no_return_local_function_ends_its_block() {
         lowered.dump("F")
     );
     assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_member_listed_on_char_waits_for_text_before_interfaces() {
+    // `ToString` is a member §15.2 lists on `char` and one of an interface
+    // of §8.5; a standard library that declares neither leaves it to text.
+    let lowered = lowered_with_std(
+        "public struct Unused {}\n",
+        "F() {\n    let t = 'a'.ToString();\n}\n",
+    );
+    assert_eq!(
+        lowered.internal_error("F"),
+        "internal error lowering UsersApi.F: a member of a value of a built-in type is not \
+         lowered until M5.2"
+    );
+}
+
+#[test]
+fn a_formatter_call_that_does_not_fit_its_member_is_an_internal_error() {
+    // `Begin` takes a receiver here, which the call the compiler adds for an
+    // interpolated string does not pass; its two counts fit.
+    let std = "public struct Formatter {\n    public Begin(a: int, b: int): Formatter => this;\n    \
+               public mut Write(value: string) {}\n    public Finish(): string => \"\";\n}\n";
+    let lowered = lowered_with_std(std, "F(): string => $\"a\";\n");
+    assert!(
+        lowered
+            .internal_error("F")
+            .contains("a generated call does not match its callee"),
+        "{}",
+        lowered.internal_error("F")
+    );
 }
 
 /// A call of the body `body`, in the order of its blocks: what it calls, as
@@ -1206,6 +1243,24 @@ fn an_empty_interpolation_writes_no_part() {
     assert_eq!(
         callees,
         ["Begin(int, int)", "Finish()"],
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
+fn a_literal_part_left_empty_writes_nothing() {
+    // The raw string's first and last lines and its indentation are not
+    // text, so the parts around the hole are empty.
+    let lowered = lowered("F(n: int): string => $`\n    {n}\n    `;\n");
+    let body = &lowered.mir("F").bodies[0];
+    let callees: Vec<String> = call_sites(&lowered.db, body)
+        .into_iter()
+        .map(|call| call.callee)
+        .collect();
+    assert_eq!(
+        callees,
+        ["Begin(int, int)", "Write(int)", "Finish()"],
         "{}",
         lowered.dump("F")
     );
@@ -2925,6 +2980,25 @@ fn fields_and_structs_without_effects_keep_earlier_places() {
     }
     // A struct with a value that calls is evaluated after a copy of `x`.
     assert_in_order(&lowered.code("W"), &["_2 = copy (*x#0);", "_3 = &in _2;"]);
+}
+
+#[test]
+fn a_getter_read_after_a_place_is_a_call_that_copies_it_first() {
+    // The receiver `y` has no effects, but reading the getter calls it.
+    let lowered = lowered(
+        "extension (v: int) {\n    public Doubled: int => v * 2;\n}\n\
+         F(x: int, y: int): int => x + y.Doubled;\n",
+    );
+    let code = lowered.code("F");
+    let copied = code
+        .iter()
+        .position(|line| line.ends_with("= copy (*x#0);"))
+        .unwrap_or_else(|| panic!("`x` is not copied first in {code:#?}"));
+    let called = code
+        .iter()
+        .position(|line| line.contains("Doubled"))
+        .unwrap_or_else(|| panic!("no getter call in {code:#?}"));
+    assert!(copied < called, "{code:#?}");
 }
 
 #[test]

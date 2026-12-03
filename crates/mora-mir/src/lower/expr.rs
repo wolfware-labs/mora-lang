@@ -566,15 +566,9 @@ impl Lowerer<'_> {
         let mut literal = 0usize;
         for part in parts {
             match part {
-                InterpPart::Hole {
-                    value,
-                    alignment,
-                    format,
-                } => {
-                    let what = "a hole with an alignment or a format is lowered";
-                    self.check(alignment.is_none() && format.is_none(), expr, what);
-                    values.push(*value);
-                }
+                // A hole with an alignment or a format waits for strings
+                // (`expression_later`), so it never reaches lowering.
+                InterpPart::Hole { value, .. } => values.push(*value),
                 InterpPart::Text { value, .. } => {
                     literal = literal.saturating_add(value.as_ref().map_or(0, String::len));
                 }
