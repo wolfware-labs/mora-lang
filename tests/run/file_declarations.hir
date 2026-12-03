@@ -1,0 +1,29 @@
+//@ file src/Program.mr
+top-level {
+    A{fn App.A}();
+    B{fn App.B}();
+}
+//@ file src/A.mr
+fn App.Helper(x#0) => x#0 + 1;
+
+fn App.extension(int).Twice(v#0) => v#0 * 2;
+
+get App.extension(int).Half(v#0) => v#0 / 2;
+
+fn App.P.M() => 1;
+
+fn App.A() {
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{Helper{fn App.Helper}(1)} {6.Twice{extension App.extension(int).Twice}()} {6.Half{extension App.extension(int).Half}} {new P {}.M()}");
+}
+//@ file src/B.mr
+fn App.Helper(x#0) => x#0 + 2;
+
+fn App.extension(int).Twice(v#0) => v#0 * 3;
+
+get App.extension(int).Half(v#0) => v#0 / 3;
+
+fn App.P.M() => 2;
+
+fn App.B() {
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{Helper{fn App.Helper}(1)} {6.Twice{extension App.extension(int).Twice}()} {6.Half{extension App.extension(int).Half}} {new P {}.M()}");
+}

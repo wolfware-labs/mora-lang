@@ -58,7 +58,9 @@ pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
 };
 pub use diverging::is_literal_bool;
-pub use extensions::{ExtensionMemberId, extension_receiver, extension_signature};
+pub use extensions::{
+    ExtensionMemberId, extension_file_scope, extension_receiver, extension_signature,
+};
 pub use inference::{
     Callee, Constant, Conversion, ConversionKind, Inference, Interpolation, converts_implicitly,
     infer, is_entry_return, is_known, literal_constant, real_text, same, ty_name,
@@ -73,7 +75,7 @@ pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
 pub use resolve::{
     ResolveError, ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types,
-    is_visible, resolve_path,
+    file_scope, is_visible, resolve_path,
 };
 pub use signature::{
     Creation, creation, instance_fields, instance_methods, is_generic_type, signature,

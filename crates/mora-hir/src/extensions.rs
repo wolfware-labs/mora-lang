@@ -12,6 +12,7 @@ use crate::bodies::{BodyOwner, body, body_resolution};
 use crate::defs::{NamespaceId, def_map};
 use crate::inference::{same, same_parameter_types};
 use crate::items::{ExtensionDecl, ExtensionMember, Visibility, item_tree};
+use crate::resolve::visible_together;
 use crate::ty::{FnSignature, Param, ParamMode, Ty};
 
 /// A method or a getter of an extension block: the body owner
@@ -66,6 +67,17 @@ pub fn extension_receiver(db: &dyn Db, member: ExtensionMemberId) -> Option<Ty> 
 pub(crate) fn extension_visibility(db: &dyn Db, member: ExtensionMemberId) -> Visibility {
     let block = extension_block(db, member).visibility.max(Visibility::File);
     extension_member(db, member).visibility.min(block)
+}
+
+/// The file that `member` is visible in alone, `None` when it is visible
+/// more widely (§4.5): the file of a member of a `file` or `private`
+/// block, or that is `file` or `private` itself.
+pub fn extension_file_scope(db: &dyn Db, member: ExtensionMemberId) -> Option<SourceFile> {
+    if extension_visibility(db, member) <= Visibility::File {
+        Some(member.file)
+    } else {
+        None
+    }
 }
 
 /// The signature of `member` (§6.9): the receiver's mode from the block,
@@ -167,12 +179,21 @@ pub(crate) fn extension_members(
 /// non-generic blocks of one receiver type in one namespace share one set
 /// of names, as the members of one type do, so only two methods whose
 /// parameter types differ, or one of them generic, may share it, as
-/// overloads. Two such bodies would otherwise share a symbol (§13.7).
+/// overloads. Two such bodies would otherwise share a symbol (§13.7). Two
+/// members that are never visible together ([`visible_together`]), each
+/// visible only in its own file, do not share the set.
 pub(crate) fn declares_again(
     db: &dyn Db,
     earlier: ExtensionMemberId,
     later: ExtensionMemberId,
 ) -> bool {
+    let scopes = (
+        extension_file_scope(db, earlier),
+        extension_file_scope(db, later),
+    );
+    if !visible_together(scopes.0, scopes.1) {
+        return false;
+    }
     let (Some(first), Some(second)) = (
         extension_receiver(db, earlier),
         extension_receiver(db, later),

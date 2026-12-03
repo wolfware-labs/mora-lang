@@ -18,8 +18,19 @@ use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, P
 ///
 /// When the text has an error.
 pub(crate) fn app_of(db: &TestDb, text: &str) -> Project {
-    let project = app(db, &[("src/Program.mr", text)]);
-    assert_no_errors(db, project, text);
+    app_of_files(db, &[("src/Program.mr", text)])
+}
+
+/// An app of `files`, each a path and its text. The front end and MIR
+/// lowering must report no error for it.
+///
+/// # Panics
+///
+/// When a file has an error.
+pub(crate) fn app_of_files(db: &TestDb, files: &[(&str, &str)]) -> Project {
+    let project = app(db, files);
+    let texts: Vec<&str> = files.iter().map(|&(_, text)| text).collect();
+    assert_no_errors(db, project, &texts.join("\n"));
     project
 }
 

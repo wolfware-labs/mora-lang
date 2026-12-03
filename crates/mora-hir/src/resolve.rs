@@ -717,6 +717,37 @@ pub fn effective_visibility(db: &dyn Db, item: ItemId) -> Visibility {
     visibility
 }
 
+/// The file that `item` is visible in alone, `None` when it is visible
+/// more widely (§4.5): the file of an item whose declaration at namespace
+/// level, the item itself or the outermost type around it, is `file`, or
+/// `private`, which means `file` there. A member that is only `private`
+/// in a type of wider visibility is visible together with the type's
+/// other members, since the type's name sets it apart from the members of
+/// other types.
+pub fn file_scope(db: &dyn Db, item: ItemId) -> Option<SourceFile> {
+    let tree = item_tree(db, item.file);
+    let outermost = enclosing_types(tree, Some(item.item))
+        .last()
+        .unwrap_or(item.item);
+    if tree.item(outermost).visibility <= Visibility::File {
+        Some(item.file)
+    } else {
+        None
+    }
+}
+
+/// Whether two declarations of one namespace, visible each in the file of
+/// its [`file_scope`] alone when it has one, are visible together in some
+/// file: unless both are visible in one file only and the files differ.
+/// Two declarations that are never visible together never share a name
+/// (§6.9), and the file in their symbols tells them apart (§13.7).
+pub(crate) fn visible_together(a: Option<SourceFile>, b: Option<SourceFile>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
 /// Whether code in `from` can see `item` (§4.5). A `private` member is
 /// visible only inside its type; when several types around it are
 /// `private`, inside the type of the innermost one.

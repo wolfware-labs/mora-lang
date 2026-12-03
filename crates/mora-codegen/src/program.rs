@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use mora_hir::{
-    BodyOwner, EntryPoint, ExtensionMemberId, ItemId, TOP_LEVEL, def_map, extension_receiver,
-    extension_signature, instance_fields, item_tree, signature,
+    BodyOwner, EntryPoint, ExtensionMemberId, ItemId, TOP_LEVEL, def_map, extension_file_scope,
+    extension_receiver, extension_signature, file_scope, instance_fields, item_tree, signature,
 };
 use mora_mir::{Body, Callee, TerminatorKind, mir};
 use mora_span::{Db, Project, SourceFile};
@@ -129,7 +129,7 @@ impl<'db> Program<'db> {
             functions: vec![Function {
                 key,
                 body,
-                symbol: symbol_of(&body.name, project.root_namespace(db), None),
+                symbol: symbol_of(&body.name, project.root_namespace(db), None, None),
             }],
             index,
             entry: FunctionId(0),
@@ -165,7 +165,7 @@ impl<'db> Program<'db> {
             None => {
                 let function = function_segment(self.db, key)
                     .map(|segment| (owner.split('.').count() - 1, segment));
-                symbol_of(&body.name, root, function)
+                symbol_of(&body.name, root, function, file_segment(self.db, key))
             }
         };
         self.functions.push(Function { key, body, symbol });
@@ -297,11 +297,20 @@ fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
 /// The symbol of a body named `name`. A body in the top-level statements is
 /// named below `top-level`, which stands for the root namespace. `function`
 /// replaces the segment at its position, that of a declared function, with
-/// the one that holds its parameter types.
-fn symbol_of(name: &str, root: &str, function: Option<(usize, String)>) -> String {
+/// the one that holds its parameter types; `file` goes in at its position,
+/// after the namespace, for a declaration visible only in its file.
+fn symbol_of(
+    name: &str,
+    root: &str,
+    function: Option<(usize, String)>,
+    file: Option<(usize, String)>,
+) -> String {
     let mut segments: Vec<&str> = name.split('.').collect();
     if let Some((index, segment)) = &function {
         segments[*index] = segment;
+    }
+    if let Some((index, segment)) = &file {
+        segments.insert(*index, segment);
     }
     if segments.first() == Some(&TOP_LEVEL) {
         mangle(root.split('.').chain(segments))
@@ -335,9 +344,40 @@ fn function_segment(db: &dyn Db, key: BodyKey) -> Option<String> {
     ))
 }
 
+/// The segment `file(<path>)` that the symbol of a body of a declaration
+/// visible only in its file holds (§13.7), so that two such declarations
+/// of one name in two files of a namespace get symbols of their own, with
+/// its position: after the segments of the namespace. `None` for a body of
+/// any other declaration, and for an extension member, which
+/// [`extension_segments`] names.
+fn file_segment(db: &dyn Db, key: BodyKey) -> Option<(usize, String)> {
+    let item = match key.owner {
+        BodyOwner::Item(item) | BodyOwner::Value(item, _) | BodyOwner::Member(item, _) => item,
+        BodyOwner::TopLevel | BodyOwner::Extension(..) => return None,
+    };
+    let file = file_scope(
+        db,
+        ItemId {
+            project: key.project,
+            file: key.file,
+            item,
+        },
+    )?;
+    let map = def_map(db, key.project);
+    let namespace = map.namespace_path(map.file_namespace(file)?);
+    Some((namespace.split('.').count(), file_text(db, file)))
+}
+
+/// The segment of `file` in a symbol: `file` and its path in its project
+/// between parentheses, as in `file(src/Tools.mr)` (§13.7).
+fn file_text(db: &dyn Db, file: SourceFile) -> String {
+    format!("file({})", file.path(db))
+}
+
 /// The segments that name the extension member that owns `key` (§13.7):
-/// those of its namespace, the segment of its block, [`extension_segment`],
-/// and its own, which adds its parameter types for a method, as a declared
+/// those of its namespace, that of its file when it is visible only there
+/// ([`file_text`]), the segment of its block, [`extension_segment`], and its
+/// own, which adds its parameter types for a method, as a declared
 /// function's does, and is its name for a getter; `None` for any other body.
 fn extension_segments(db: &dyn Db, key: BodyKey) -> Option<Vec<String>> {
     let BodyOwner::Extension(block, index @ 1..) = key.owner else {
@@ -350,14 +390,9 @@ fn extension_segments(db: &dyn Db, key: BodyKey) -> Option<Vec<String>> {
         member: index,
     };
     let map = def_map(db, key.project);
-    let mut segments: Vec<String> = match map.file_namespace(key.file) {
-        Some(namespace) => map
-            .namespace_path(namespace)
-            .split('.')
-            .map(str::to_owned)
-            .collect(),
-        None => Vec::new(),
-    };
+    let namespace = map.namespace_path(map.file_namespace(key.file)?);
+    let mut segments: Vec<String> = namespace.split('.').map(str::to_owned).collect();
+    segments.extend(extension_file_scope(db, member).map(|file| file_text(db, file)));
     segments.push(extension_segment(db, member));
     let declared = item_tree(db, key.file)
         .extensions()
@@ -391,7 +426,7 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
-    use crate::test_util::{app_of, app_with_std, symbol};
+    use crate::test_util::{app_of, app_of_files, app_with_std, symbol};
 
     fn symbols(program: &Program<'_>) -> Vec<String> {
         program
@@ -510,6 +545,61 @@ mod tests {
         ] {
             assert!(symbols.contains(&expected), "{expected} in {symbols:?}");
         }
+    }
+
+    #[test]
+    fn a_file_declaration_has_its_file_in_its_symbol() {
+        // Two files declare a `file` function, a member of a `file` block
+        // and a `file` struct of one name each (§6.9, §13.7).
+        let file = |name: &str| {
+            format!(
+                "file Helper(x: int): int => x;\nfile extension (v: int) {{\n    \
+                 public Twice(): int => v;\n}}\nfile struct P {{\n    \
+                 public M(): int => 1;\n}}\ninternal {name}(): int => \
+                 Helper(1) + 6.Twice() + new P {{}}.M();\n"
+            )
+        };
+        let (a, b) = (file("A"), file("B"));
+        let db = TestDb::default();
+        let project = app_of_files(
+            &db,
+            &[
+                ("src/Program.mr", "let n = A() + B();\n"),
+                ("src/A.mr", &a),
+                ("src/B.mr", &b),
+            ],
+        );
+        let program = Program::collect(&db, project).unwrap();
+        let both = symbols(&program);
+        for path in ["src/A.mr", "src/B.mr"] {
+            let file = format!("file({path})");
+            for expected in [
+                mangle(["UsersApi", &file, "Helper(int)"]),
+                mangle(["UsersApi", &file, "extension(int)", "Twice()"]),
+                mangle(["UsersApi", &file, "P", "M()"]),
+            ] {
+                assert!(both.contains(&expected), "{expected} in {both:?}");
+            }
+        }
+        // The spec's example (§13.7).
+        let db = TestDb::default();
+        let project = app_of_files(
+            &db,
+            &[
+                ("src/Program.mr", "let n = Tools();\n"),
+                (
+                    "src/Tools.mr",
+                    "file Helper(x: int): int => x;\ninternal Tools(): int => Helper(1);\n",
+                ),
+            ],
+        );
+        let program = Program::collect(&db, project).unwrap();
+        let tools = symbols(&program);
+        let expected = "_M8UsersApi18file(src/Tools.mr)11Helper(int)E";
+        assert!(
+            tools.iter().any(|s| s == expected),
+            "{expected} in {tools:?}"
+        );
     }
 
     #[test]
@@ -682,15 +772,15 @@ mod tests {
     #[test]
     fn symbols_prefix_a_dotted_root_namespace() {
         assert_eq!(
-            symbol_of("top-level.Helper", "Acme.Users", None),
+            symbol_of("top-level.Helper", "Acme.Users", None, None),
             mangle(["Acme", "Users", "top-level", "Helper"])
         );
         assert_eq!(
-            symbol_of("top-level", "Acme.Users", None),
+            symbol_of("top-level", "Acme.Users", None, None),
             mangle(["Acme", "Users", "top-level"])
         );
         assert_eq!(
-            symbol_of("A.B.C", "Acme.Users", None),
+            symbol_of("A.B.C", "Acme.Users", None, None),
             mangle(["A", "B", "C"])
         );
     }

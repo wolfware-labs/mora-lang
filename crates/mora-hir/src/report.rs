@@ -18,8 +18,8 @@ use crate::inference::{
 };
 use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
-    ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, item_data,
-    resolve_using, value_visible, visible_names,
+    ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, file_scope,
+    item_data, resolve_using, value_visible, visible_names, visible_together,
 };
 use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_errors};
 use crate::suggest::closest;
@@ -403,8 +403,11 @@ fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diag
 
 /// `MR0146`: a function at namespace level that takes the same parameter
 /// types as an earlier one of its name in the same namespace, in any of
-/// its files ([`same_parameter_types`], §6.9): the two would share a
-/// symbol (§13.7). Two `Main` functions are `MR0124` instead, and
+/// its files ([`same_parameter_types`], §6.9), when the two are visible
+/// together somewhere ([`visible_together`]): they would share a symbol
+/// (§13.7), and a call that sees both could not choose. Two `file`
+/// functions of two files are never visible together, and the file in
+/// their symbols tells them apart. Two `Main` functions are `MR0124` instead, and
 /// declarations of other kinds that share a name are ambiguous where a
 /// path names them (`MR0128`).
 fn namespace_function_names(db: &dyn Db, map: &DefMap, out: &mut Vec<Diagnostic>) {
@@ -416,15 +419,20 @@ fn namespace_function_names(db: &dyn Db, map: &DefMap, out: &mut Vec<Diagnostic>
     }
     for namespace in namespaces {
         for (name, items) in &map.namespace(namespace).items {
-            let functions: Vec<(ItemId, &FnSignature)> = items
+            let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
                 .iter()
                 .filter(|item| !map.mains().contains(item))
-                .filter_map(|&item| Some((item, signature(db, item).as_function()?)))
+                .filter_map(|&item| {
+                    let function = signature(db, item).as_function()?;
+                    Some((item, function, file_scope(db, item)))
+                })
                 .collect();
-            for (index, &(item, function)) in functions.iter().enumerate() {
-                let Some(&(first, _)) = functions[..index]
-                    .iter()
-                    .find(|&&(_, other)| same_parameter_types(other, function))
+            for (index, &(item, function, scope)) in functions.iter().enumerate() {
+                let Some(&(first, ..)) =
+                    functions[..index].iter().find(|&&(_, other, other_scope)| {
+                        same_parameter_types(other, function)
+                            && visible_together(other_scope, scope)
+                    })
                 else {
                     continue;
                 };

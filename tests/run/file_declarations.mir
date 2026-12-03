@@ -1,0 +1,511 @@
+//@ file src/Program.mr
+fn top-level() -> () {
+    let _0: ();
+
+    bb0: {
+        call App.A{fn App.A}() -> bb1; // 1:1
+    }
+
+    bb1: {
+        call App.B{fn App.B}() -> bb2; // 2:1
+    }
+
+    bb2: {
+        _0 = (); // 2:5
+        return; // 2:5
+    }
+}
+//@ file src/A.mr
+fn App.Helper(x#0: in int) -> int {
+    let _0: int;
+    let x#0: in int;
+
+    bb0: {
+        _0 = copy (*x#0) + 1; // 1:29
+        return; // 1:29
+    }
+}
+
+fn App.extension(int).Twice(v#0: in int) -> int {
+    let _0: int;
+    let v#0: in int;
+
+    bb0: {
+        _0 = copy (*v#0) * 2; // 3:28
+        return; // 3:28
+    }
+}
+
+fn App.extension(int).Half(v#0: in int) -> int {
+    let _0: int;
+    let v#0: in int;
+
+    bb0: {
+        _0 = copy (*v#0) / 2; // 4:25
+        return; // 4:25
+    }
+}
+
+fn App.P.M(this: in P) -> int {
+    let _0: int;
+    let this: in P;
+
+    bb0: {
+        _0 = 1; // 7:24
+        return; // 7:24
+    }
+}
+
+fn App.A() -> () {
+    let _0: ();
+    let _1: int;
+    let _2: in int;
+    let _3: int;
+    let _4: int;
+    let _5: in int;
+    let _6: int;
+    let _7: int;
+    let _8: in int;
+    let _9: int;
+    let _10: P;
+    let _11: in P;
+    let _12: int;
+    let _13: int;
+    let _14: in int;
+    let _15: int;
+    let _16: in int;
+    let _17: Formatter;
+    let _18: ref Formatter;
+    let _19: in int;
+    let _20: ref Formatter;
+    let _21: string;
+    let _22: in string;
+    let _23: ref Formatter;
+    let _24: in int;
+    let _25: ref Formatter;
+    let _26: string;
+    let _27: in string;
+    let _28: ref Formatter;
+    let _29: in int;
+    let _30: ref Formatter;
+    let _31: string;
+    let _32: in string;
+    let _33: ref Formatter;
+    let _34: in int;
+    let _35: ref Formatter;
+    let _36: string;
+    let _37: in string;
+
+    bb0: {
+        storage_live(_1); // 10:33
+        _1 = 1; // 10:33
+        storage_live(_2); // 10:33
+        _2 = &in _1; // 10:33
+        storage_live(_3); // 10:26
+        _3 = call App.Helper{fn App.Helper}(copy _2) -> bb1; // 10:26
+    }
+
+    bb1: {
+        storage_live(_4); // 10:38
+        _4 = 6; // 10:38
+        storage_live(_5); // 10:38
+        _5 = &in _4; // 10:38
+        storage_live(_6); // 10:38
+        _6 = call App.extension(int).Twice{extension App.extension(int).Twice}(copy _5) -> bb2; // 10:38
+    }
+
+    bb2: {
+        storage_live(_7); // 10:50
+        _7 = 6; // 10:50
+        storage_live(_8); // 10:50
+        _8 = &in _7; // 10:50
+        storage_live(_9); // 10:50
+        _9 = call App.extension(int).Half{extension App.extension(int).Half}(copy _8) -> bb3; // 10:50
+    }
+
+    bb3: {
+        storage_live(_10); // 10:59
+        _10 = App.P{struct App.P}(); // 10:59
+        storage_live(_11); // 10:59
+        _11 = &in _10; // 10:59
+        storage_live(_12); // 10:59
+        _12 = call App.P.M{fn App.P.M}(copy _11) -> bb4; // 10:59
+    }
+
+    bb4: {
+        storage_live(_13); // 10:23
+        _13 = 3; // 10:23
+        storage_live(_14); // 10:23
+        _14 = &in _13; // 10:23
+        storage_live(_15); // 10:23
+        _15 = 4; // 10:23
+        storage_live(_16); // 10:23
+        _16 = &in _15; // 10:23
+        storage_live(_17); // 10:23
+        _17 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _14, copy _16) -> bb5; // 10:23
+    }
+
+    bb5: {
+        storage_live(_18); // 10:23
+        _18 = &ref _17; // 10:23
+        storage_live(_19); // 10:23
+        _19 = &in _3; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _18, copy _19) -> bb6; // 10:23
+    }
+
+    bb6: {
+        storage_live(_20); // 10:23
+        _20 = &ref _17; // 10:23
+        storage_live(_21); // 10:23
+        _21 = " "; // 10:23
+        storage_live(_22); // 10:23
+        _22 = &in _21; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _20, copy _22) -> bb7; // 10:23
+    }
+
+    bb7: {
+        storage_live(_23); // 10:23
+        _23 = &ref _17; // 10:23
+        storage_live(_24); // 10:23
+        _24 = &in _6; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _23, copy _24) -> bb8; // 10:23
+    }
+
+    bb8: {
+        storage_live(_25); // 10:23
+        _25 = &ref _17; // 10:23
+        storage_live(_26); // 10:23
+        _26 = " "; // 10:23
+        storage_live(_27); // 10:23
+        _27 = &in _26; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _25, copy _27) -> bb9; // 10:23
+    }
+
+    bb9: {
+        storage_live(_28); // 10:23
+        _28 = &ref _17; // 10:23
+        storage_live(_29); // 10:23
+        _29 = &in _9; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _28, copy _29) -> bb10; // 10:23
+    }
+
+    bb10: {
+        storage_live(_30); // 10:23
+        _30 = &ref _17; // 10:23
+        storage_live(_31); // 10:23
+        _31 = " "; // 10:23
+        storage_live(_32); // 10:23
+        _32 = &in _31; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _30, copy _32) -> bb11; // 10:23
+    }
+
+    bb11: {
+        storage_live(_33); // 10:23
+        _33 = &ref _17; // 10:23
+        storage_live(_34); // 10:23
+        _34 = &in _12; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _33, copy _34) -> bb12; // 10:23
+    }
+
+    bb12: {
+        storage_live(_35); // 10:23
+        _35 = &ref _17; // 10:23
+        storage_live(_36); // 10:23
+        _36 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _35) -> bb13; // 10:23
+    }
+
+    bb13: {
+        storage_live(_37); // 10:23
+        _37 = &in _36; // 10:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _37) -> bb14; // 10:5
+    }
+
+    bb14: {
+        storage_dead(_37); // 10:5
+        storage_dead(_36); // 10:5
+        storage_dead(_35); // 10:5
+        storage_dead(_34); // 10:5
+        storage_dead(_33); // 10:5
+        storage_dead(_32); // 10:5
+        storage_dead(_31); // 10:5
+        storage_dead(_30); // 10:5
+        storage_dead(_29); // 10:5
+        storage_dead(_28); // 10:5
+        storage_dead(_27); // 10:5
+        storage_dead(_26); // 10:5
+        storage_dead(_25); // 10:5
+        storage_dead(_24); // 10:5
+        storage_dead(_23); // 10:5
+        storage_dead(_22); // 10:5
+        storage_dead(_21); // 10:5
+        storage_dead(_20); // 10:5
+        storage_dead(_19); // 10:5
+        storage_dead(_18); // 10:5
+        storage_dead(_17); // 10:5
+        storage_dead(_16); // 10:5
+        storage_dead(_15); // 10:5
+        storage_dead(_14); // 10:5
+        storage_dead(_13); // 10:5
+        storage_dead(_12); // 10:5
+        storage_dead(_11); // 10:5
+        storage_dead(_10); // 10:5
+        storage_dead(_9); // 10:5
+        storage_dead(_8); // 10:5
+        storage_dead(_7); // 10:5
+        storage_dead(_6); // 10:5
+        storage_dead(_5); // 10:5
+        storage_dead(_4); // 10:5
+        storage_dead(_3); // 10:5
+        storage_dead(_2); // 10:5
+        storage_dead(_1); // 10:5
+        _0 = (); // 11:1
+        return; // 11:1
+    }
+}
+//@ file src/B.mr
+fn App.Helper(x#0: in int) -> int {
+    let _0: int;
+    let x#0: in int;
+
+    bb0: {
+        _0 = copy (*x#0) + 2; // 1:29
+        return; // 1:29
+    }
+}
+
+fn App.extension(int).Twice(v#0: in int) -> int {
+    let _0: int;
+    let v#0: in int;
+
+    bb0: {
+        _0 = copy (*v#0) * 3; // 3:28
+        return; // 3:28
+    }
+}
+
+fn App.extension(int).Half(v#0: in int) -> int {
+    let _0: int;
+    let v#0: in int;
+
+    bb0: {
+        _0 = copy (*v#0) / 3; // 4:25
+        return; // 4:25
+    }
+}
+
+fn App.P.M(this: in P) -> int {
+    let _0: int;
+    let this: in P;
+
+    bb0: {
+        _0 = 2; // 7:24
+        return; // 7:24
+    }
+}
+
+fn App.B() -> () {
+    let _0: ();
+    let _1: int;
+    let _2: in int;
+    let _3: int;
+    let _4: int;
+    let _5: in int;
+    let _6: int;
+    let _7: int;
+    let _8: in int;
+    let _9: int;
+    let _10: P;
+    let _11: in P;
+    let _12: int;
+    let _13: int;
+    let _14: in int;
+    let _15: int;
+    let _16: in int;
+    let _17: Formatter;
+    let _18: ref Formatter;
+    let _19: in int;
+    let _20: ref Formatter;
+    let _21: string;
+    let _22: in string;
+    let _23: ref Formatter;
+    let _24: in int;
+    let _25: ref Formatter;
+    let _26: string;
+    let _27: in string;
+    let _28: ref Formatter;
+    let _29: in int;
+    let _30: ref Formatter;
+    let _31: string;
+    let _32: in string;
+    let _33: ref Formatter;
+    let _34: in int;
+    let _35: ref Formatter;
+    let _36: string;
+    let _37: in string;
+
+    bb0: {
+        storage_live(_1); // 10:33
+        _1 = 1; // 10:33
+        storage_live(_2); // 10:33
+        _2 = &in _1; // 10:33
+        storage_live(_3); // 10:26
+        _3 = call App.Helper{fn App.Helper}(copy _2) -> bb1; // 10:26
+    }
+
+    bb1: {
+        storage_live(_4); // 10:38
+        _4 = 6; // 10:38
+        storage_live(_5); // 10:38
+        _5 = &in _4; // 10:38
+        storage_live(_6); // 10:38
+        _6 = call App.extension(int).Twice{extension App.extension(int).Twice}(copy _5) -> bb2; // 10:38
+    }
+
+    bb2: {
+        storage_live(_7); // 10:50
+        _7 = 6; // 10:50
+        storage_live(_8); // 10:50
+        _8 = &in _7; // 10:50
+        storage_live(_9); // 10:50
+        _9 = call App.extension(int).Half{extension App.extension(int).Half}(copy _8) -> bb3; // 10:50
+    }
+
+    bb3: {
+        storage_live(_10); // 10:59
+        _10 = App.P{struct App.P}(); // 10:59
+        storage_live(_11); // 10:59
+        _11 = &in _10; // 10:59
+        storage_live(_12); // 10:59
+        _12 = call App.P.M{fn App.P.M}(copy _11) -> bb4; // 10:59
+    }
+
+    bb4: {
+        storage_live(_13); // 10:23
+        _13 = 3; // 10:23
+        storage_live(_14); // 10:23
+        _14 = &in _13; // 10:23
+        storage_live(_15); // 10:23
+        _15 = 4; // 10:23
+        storage_live(_16); // 10:23
+        _16 = &in _15; // 10:23
+        storage_live(_17); // 10:23
+        _17 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _14, copy _16) -> bb5; // 10:23
+    }
+
+    bb5: {
+        storage_live(_18); // 10:23
+        _18 = &ref _17; // 10:23
+        storage_live(_19); // 10:23
+        _19 = &in _3; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _18, copy _19) -> bb6; // 10:23
+    }
+
+    bb6: {
+        storage_live(_20); // 10:23
+        _20 = &ref _17; // 10:23
+        storage_live(_21); // 10:23
+        _21 = " "; // 10:23
+        storage_live(_22); // 10:23
+        _22 = &in _21; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _20, copy _22) -> bb7; // 10:23
+    }
+
+    bb7: {
+        storage_live(_23); // 10:23
+        _23 = &ref _17; // 10:23
+        storage_live(_24); // 10:23
+        _24 = &in _6; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _23, copy _24) -> bb8; // 10:23
+    }
+
+    bb8: {
+        storage_live(_25); // 10:23
+        _25 = &ref _17; // 10:23
+        storage_live(_26); // 10:23
+        _26 = " "; // 10:23
+        storage_live(_27); // 10:23
+        _27 = &in _26; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _25, copy _27) -> bb9; // 10:23
+    }
+
+    bb9: {
+        storage_live(_28); // 10:23
+        _28 = &ref _17; // 10:23
+        storage_live(_29); // 10:23
+        _29 = &in _9; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _28, copy _29) -> bb10; // 10:23
+    }
+
+    bb10: {
+        storage_live(_30); // 10:23
+        _30 = &ref _17; // 10:23
+        storage_live(_31); // 10:23
+        _31 = " "; // 10:23
+        storage_live(_32); // 10:23
+        _32 = &in _31; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _30, copy _32) -> bb11; // 10:23
+    }
+
+    bb11: {
+        storage_live(_33); // 10:23
+        _33 = &ref _17; // 10:23
+        storage_live(_34); // 10:23
+        _34 = &in _12; // 10:23
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _33, copy _34) -> bb12; // 10:23
+    }
+
+    bb12: {
+        storage_live(_35); // 10:23
+        _35 = &ref _17; // 10:23
+        storage_live(_36); // 10:23
+        _36 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _35) -> bb13; // 10:23
+    }
+
+    bb13: {
+        storage_live(_37); // 10:23
+        _37 = &in _36; // 10:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _37) -> bb14; // 10:5
+    }
+
+    bb14: {
+        storage_dead(_37); // 10:5
+        storage_dead(_36); // 10:5
+        storage_dead(_35); // 10:5
+        storage_dead(_34); // 10:5
+        storage_dead(_33); // 10:5
+        storage_dead(_32); // 10:5
+        storage_dead(_31); // 10:5
+        storage_dead(_30); // 10:5
+        storage_dead(_29); // 10:5
+        storage_dead(_28); // 10:5
+        storage_dead(_27); // 10:5
+        storage_dead(_26); // 10:5
+        storage_dead(_25); // 10:5
+        storage_dead(_24); // 10:5
+        storage_dead(_23); // 10:5
+        storage_dead(_22); // 10:5
+        storage_dead(_21); // 10:5
+        storage_dead(_20); // 10:5
+        storage_dead(_19); // 10:5
+        storage_dead(_18); // 10:5
+        storage_dead(_17); // 10:5
+        storage_dead(_16); // 10:5
+        storage_dead(_15); // 10:5
+        storage_dead(_14); // 10:5
+        storage_dead(_13); // 10:5
+        storage_dead(_12); // 10:5
+        storage_dead(_11); // 10:5
+        storage_dead(_10); // 10:5
+        storage_dead(_9); // 10:5
+        storage_dead(_8); // 10:5
+        storage_dead(_7); // 10:5
+        storage_dead(_6); // 10:5
+        storage_dead(_5); // 10:5
+        storage_dead(_4); // 10:5
+        storage_dead(_3); // 10:5
+        storage_dead(_2); // 10:5
+        storage_dead(_1); // 10:5
+        _0 = (); // 11:1
+        return; // 11:1
+    }
+}

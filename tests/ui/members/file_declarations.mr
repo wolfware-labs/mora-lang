@@ -1,0 +1,35 @@
+// A `file` declaration is visible only in its file, so two of one name and
+// parameter types in two files of one namespace are never visible together
+// and do not declare the name twice (§6.9). In one file they do, and so do a
+// `file` one and one that is visible more widely, since both are visible in
+// the file of the `file` one.
+//@ file src/Program.mr
+Console.WriteLine(A() + B());
+//@ file src/A.mr
+file Helper(x: int): int => x + 1;
+file Once(x: int): int => x;
+file Once(y: int): int => y; //~ ERROR MR0146
+file Shared(x: int): int => x;
+internal A(): int => Helper(1) + 1.Twice() + 1.Half + new P {}.M();
+extension (v: int) {
+    file Twice(): int => v * 2;
+}
+file extension (v: int) {
+    public Half: int => v / 2;
+}
+file struct P {
+    public M(): int => 1;
+}
+//@ file src/B.mr
+file Helper(x: int): int => x + 2;
+internal Shared(x: int): int => x; //~ ERROR MR0146
+internal B(): int => Helper(1) + 1.Twice() + 1.Half + new P {}.M();
+extension (v: int) {
+    file Twice(): int => v * 3;
+}
+file extension (v: int) {
+    public Half: int => v / 3;
+}
+file struct P {
+    public M(): int => 2;
+}
