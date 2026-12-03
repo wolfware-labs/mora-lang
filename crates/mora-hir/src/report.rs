@@ -1260,6 +1260,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dependency_extension_member_that_is_not_public_gets_a_public_fix() {
+        // The block is public already, so only the member is widened.
+        let db = TestDb::new();
+        let text = "public extension (v: int) {\n    internal Twice(): int => v * 2;\n}\n";
+        let core = db.project(
+            "core",
+            ProjectKind::Lib,
+            &[("src/Ext.mr", text)],
+            Vec::new(),
+        );
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", "using Core;\nlet t = 1.Twice();\n")],
+            vec![Dependency {
+                name: "Core".into(),
+                project: core,
+            }],
+        );
+        let reported = diagnostics(&db, project);
+        assert_eq!(codes(reported), ["MR0129"]);
+        let fix = &reported[0].fixes[0];
+        assert_eq!(fix.message, "mark `Twice` `public`");
+        assert_eq!(fix.edits.len(), 1, "{fix:#?}");
+        assert_eq!(fix.edits[0].replacement, "public");
+        assert_eq!(&text[fix.edits[0].span.range], "internal");
+    }
+
+    #[test]
     fn a_dependency_field_that_is_not_public_gets_a_public_fix() {
         let db = TestDb::new();
         let core = db.project(

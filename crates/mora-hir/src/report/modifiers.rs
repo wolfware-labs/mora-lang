@@ -941,6 +941,11 @@ mod tests {
         // then finds nothing.
         let mentioned = db.file("src/Other.mr", "// extern NoReturn\nlet s = \"extern\";\n");
         assert_eq!(super::std_only(&db, mentioned), &[]);
+        // Either word alone is enough to walk it.
+        let only_extern = db.file("src/Extern.mr", "extern Stop();\n");
+        assert_eq!(codes(super::std_only(&db, only_extern)), ["MR0452"]);
+        let only_attribute = db.file("src/Attribute.mr", "@NoReturn F() {}\n");
+        assert_eq!(codes(super::std_only(&db, only_attribute)), ["MR0255"]);
     }
 
     #[test]

@@ -1797,6 +1797,79 @@ mod tests {
     }
 
     #[test]
+    fn a_name_two_opened_namespaces_may_hold_waits_for_the_later_whatever_the_order() {
+        let db = TestDb::new();
+        // `Std.Collections` comes with M5.4 and `Std.Json` with M5.10.
+        let project = with_embedded_std(&db, "using Std.Collections;\nusing Std.Json;\n");
+        assert_eq!(
+            resolve(&db, project, "src/Program.mr", "JsonValue"),
+            Ok("external Std.Json".into())
+        );
+        // Of two with one milestone, M3.16, the first opened names it.
+        let project = with_embedded_std(&db, "using Std.Alloc;\nusing Std.Core;\n");
+        assert_eq!(
+            resolve(&db, project, "src/Program.mr", "Thing"),
+            Ok("external Std.Alloc".into())
+        );
+    }
+
+    #[test]
+    fn inside_the_standard_library_nothing_is_promised() {
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", "public struct Console {}\n")]);
+        assert_eq!(
+            resolve(&db, std, "src/Lib.mr", "Console.ReadLine"),
+            Err("unresolved at 1".into())
+        );
+    }
+
+    #[test]
+    fn an_item_declared_file_or_private_at_namespace_level_is_its_files_alone() {
+        let db = TestDb::new();
+        let text = "file struct A {\n    public F(): int => 1;\n}\nprivate struct B {}\n\
+                    public struct C {\n    private G(): int => 1;\n}\nstruct D {}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let tree = item_tree(&db, file);
+        let scope = |name: &str| {
+            let (item, _) = tree
+                .items()
+                .find(|(_, item)| item.name == name)
+                .expect("the item");
+            file_scope(
+                &db,
+                ItemId {
+                    project,
+                    file,
+                    item,
+                },
+            )
+        };
+        for (name, alone) in [
+            ("A", true),
+            ("F", true),
+            ("B", true),
+            ("C", false),
+            ("G", false),
+            ("D", false),
+        ] {
+            assert_eq!(scope(name), alone.then_some(file), "{name}");
+        }
+    }
+
+    #[test]
+    fn declarations_are_visible_together_unless_each_is_in_another_file_alone() {
+        let db = TestDb::new();
+        let a = db.file("src/A.mr", "");
+        let b = db.file("src/B.mr", "");
+        assert!(super::visible_together(Some(a), Some(a)));
+        assert!(!super::visible_together(Some(a), Some(b)));
+        assert!(super::visible_together(Some(a), None));
+        assert!(super::visible_together(None, Some(b)));
+        assert!(super::visible_together(None, None));
+    }
+
+    #[test]
     fn with_the_standard_library_the_prelude_is_its_root_namespace() {
         let mut db = TestDb::isolated();
         let std = db.project(
