@@ -3150,6 +3150,22 @@ mod tests {
     }
 
     #[test]
+    fn the_write_overload_of_a_type_is_chosen_once_per_project() {
+        let db = TestDb::isolated();
+        let text = "public A(n: int): string => $\"a{n}\";\n\
+                    public B(n: int, m: int): string => $\"{n}b{m}\";\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        // Five holes and literal parts, of two types: `int` and `string`.
+        let chosen = db
+            .take_executed()
+            .iter()
+            .filter(|key| key.starts_with("formatter_write("))
+            .count();
+        assert_eq!(chosen, 2);
+    }
+
+    #[test]
     fn an_interpolation_without_a_formatter_names_no_calls() {
         // A project with no dependency `Std`, which only a test builds.
         let db = TestDb::new();

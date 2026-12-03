@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use la_arena::Arena;
+use la_arena::{Arena, RawIdx};
+use mora_span::{Db, Project};
 use rustc_hash::FxHashMap;
 
 use super::{Check, Expect};
@@ -24,7 +25,7 @@ use crate::report::Declared;
 use crate::resolve::{
     ExtensionLookup, Resolved, extension_candidates, is_visible, members_named, std_item,
 };
-use crate::signature::instance_methods;
+use crate::signature::{instance_methods, signature};
 use crate::ty::{FnSignature, ParamMode, Ty};
 
 /// A function a call may call, borrowed from its signature.
@@ -943,7 +944,7 @@ impl<'a> Check<'a> {
     /// lowers it, and reports nothing here. Nothing is recorded when the
     /// project sees no `Formatter`.
     pub(super) fn interpolation(&mut self, expr: ExprId, holes: &[(ExprId, Option<Ty>)]) {
-        if let Some(interpolation) = self.formatter_calls(expr, holes) {
+        if let Some(interpolation) = self.formatter_calls(holes) {
             self.interpolations.insert(expr, interpolation);
         }
     }
@@ -951,23 +952,12 @@ impl<'a> Check<'a> {
     /// The calls of `Formatter` that [`Self::interpolation`] records for
     /// `expr`; `None` when the project sees no `Formatter`, or one without
     /// the members an interpolated string calls.
-    fn formatter_calls(
-        &self,
-        expr: ExprId,
-        holes: &[(ExprId, Option<Ty>)],
-    ) -> Option<Interpolation> {
-        let formatter = std_item(self.db, self.scope.project, "Formatter")?;
-        let member = |name| members_named(self.db, formatter, name).map(|(item, _)| item);
-        let (begin, finish) = (member("Begin").next()?, member("Finish").next()?);
-        let writes: Vec<Candidate<'a>> = member("Write")
-            .filter_map(|item| self.item_candidate(item))
-            .collect();
-        let writer = |value: ExprId, ty: Option<&Ty>| write_overload(&writes, value, ty);
-        let text = writer(expr, Some(&Ty::String))?;
-        let holes = holes
-            .iter()
-            .map(|(value, ty)| writer(*value, ty.as_ref()))
-            .collect();
+    fn formatter_calls(&self, holes: &[(ExprId, Option<Ty>)]) -> Option<Interpolation> {
+        let project = self.scope.project;
+        let &(begin, finish) = formatter(self.db, project).as_ref()?;
+        let writer = |ty: Option<&Ty>| *formatter_write(self.db, project, ty?.clone());
+        let text = writer(Some(&Ty::String))?;
+        let holes = holes.iter().map(|(_, ty)| writer(ty.as_ref())).collect();
         Some(Interpolation {
             begin,
             text,
@@ -1257,19 +1247,52 @@ fn literal_fits(value: Value, ty: &Ty) -> bool {
     }
 }
 
-/// The overload of `overloads` that a call with the one argument `value`,
-/// of type `ty`, calls (§6.9): the applicable one better than every other.
-/// `None` when none is, and when `ty` is not known yet or is the never
-/// type, which every overload takes alike.
-fn write_overload(overloads: &[Candidate<'_>], value: ExprId, ty: Option<&Ty>) -> Option<ItemId> {
-    let argument = Argument::Typed(ty.cloned());
-    if argument.is_unknown() || ty == Some(&Ty::Never) {
+/// `Begin` and `Finish` of the standard library's `Formatter` as `project`
+/// sees it, which every interpolated string calls (§7.13); `None` when the
+/// project sees no `Formatter`, or one without them.
+#[salsa::tracked(returns(ref))]
+fn formatter(db: &dyn Db, project: Project) -> Option<(ItemId, ItemId)> {
+    let formatter = std_item(db, project, "Formatter")?;
+    let member = |name| members_named(db, formatter, name).map(|(item, _)| item);
+    Some((member("Begin").next()?, member("Finish").next()?))
+}
+
+/// The `Write` overload of the standard library's `Formatter`, as
+/// `project` sees it, that writes a value of type `ty` (§7.13): the one a
+/// call with that value as the one argument calls ([`write_overload`]).
+/// The choice depends on the type alone, so a project makes it once for
+/// each type its interpolated strings write.
+#[salsa::tracked]
+fn formatter_write(db: &dyn Db, project: Project, ty: Ty) -> Option<ItemId> {
+    let formatter = std_item(db, project, "Formatter")?;
+    let writes: Vec<Candidate<'_>> = members_named(db, formatter, "Write")
+        .filter_map(|(item, data)| {
+            let function = signature(db, item).as_function()?;
+            Some(Candidate::of_function(
+                Callee::Item(item),
+                &data.name,
+                function,
+            ))
+        })
+        .collect();
+    write_overload(&writes, &ty)
+}
+
+/// The overload of `overloads` that a call with one argument of type `ty`
+/// calls (§6.9): the applicable one better than every other. `None` when
+/// none is, and when `ty` is not known yet or is the never type, which
+/// every overload takes alike.
+fn write_overload(overloads: &[Candidate<'_>], ty: &Ty) -> Option<ItemId> {
+    let argument = Argument::Typed(Some(ty.clone()));
+    if argument.is_unknown() || *ty == Ty::Never {
         return None;
     }
+    // A call the compiler adds has no expression of its own; binding and
+    // applicability read only an argument's name and mode.
     let args = [Arg {
         name: None,
         mode: None,
-        expr: value,
+        expr: ExprId::from_raw(RawIdx::from_u32(0)),
     }];
     let arguments = std::slice::from_ref(&argument);
     let applicable: Vec<(&Candidate<'_>, Vec<usize>)> = overloads
