@@ -21,7 +21,11 @@ pub fn write_u64<W: fmt::Write + ?Sized>(out: &mut W, value: u64) -> fmt::Result
 
 /// Writes `value` as a `float` prints without a format specifier.
 pub fn write_f32<W: fmt::Write + ?Sized>(out: &mut W, value: f32) -> fmt::Result {
-    match non_finite(value.is_nan(), value.is_infinite(), value < 0.0) {
+    match non_finite(
+        value.is_nan(),
+        value.is_infinite(),
+        value.is_sign_negative(),
+    ) {
         Some(name) => out.write_str(name),
         // `Display` with no precision prints the shortest digits that read
         // back as the same value, and never an exponent.
@@ -31,7 +35,11 @@ pub fn write_f32<W: fmt::Write + ?Sized>(out: &mut W, value: f32) -> fmt::Result
 
 /// Writes `value` as a `double` prints without a format specifier.
 pub fn write_f64<W: fmt::Write + ?Sized>(out: &mut W, value: f64) -> fmt::Result {
-    match non_finite(value.is_nan(), value.is_infinite(), value < 0.0) {
+    match non_finite(
+        value.is_nan(),
+        value.is_infinite(),
+        value.is_sign_negative(),
+    ) {
         Some(name) => out.write_str(name),
         // As for `write_f32`.
         None => write!(out, "{value}"),
@@ -39,7 +47,7 @@ pub fn write_f64<W: fmt::Write + ?Sized>(out: &mut W, value: f64) -> fmt::Result
 }
 
 /// The name of a value that is not a number when `nan`, or infinite and
-/// below zero when `negative`; `None` for a finite value.
+/// negative when `negative`, its sign; `None` for a finite value.
 fn non_finite(nan: bool, infinite: bool, negative: bool) -> Option<&'static str> {
     match (nan, infinite, negative) {
         (true, _, _) => Some("NaN"),

@@ -108,10 +108,9 @@ fn end<R>(handle: isize, what: &str, take: impl FnOnce(&[u8]) -> R) -> R {
         stack.depth = top;
         let buffer = &mut stack.buffers[top];
         let taken = take(buffer);
-        if buffer.capacity() > BUFFER_BYTES {
-            buffer.clear();
-            buffer.shrink_to(BUFFER_BYTES);
-        }
+        // `shrink_to` leaves a buffer of at most `BUFFER_BYTES` as it is.
+        buffer.clear();
+        buffer.shrink_to(BUFFER_BYTES);
         taken
     })
 }
