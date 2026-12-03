@@ -32,4 +32,6 @@ top-level {
     Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((((((((((b#0.ToString{extension Std.extension(byte).ToString}() + " ") + sb#1.ToString{extension Std.extension(sbyte).ToString}()) + " ") + s#2.ToString{extension Std.extension(short).ToString}()) + " ") + us#3.ToString{extension Std.extension(ushort).ToString}()) + " ") + i#4.ToString{extension Std.extension(int).ToString}()) + " ") + ui#5.ToString{extension Std.extension(uint).ToString}());
     Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((((((l#6.ToString{extension Std.extension(long).ToString}() + " ") + ul#7.ToString{extension Std.extension(ulong).ToString}()) + " ") + n#8.ToString{extension Std.extension(nint).ToString}()) + " ") + nu#9.ToString{extension Std.extension(nuint).ToString}());
     Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((((((f#10.ToString{extension Std.extension(float).ToString}() + " ") + d#12.ToString{extension Std.extension(double).ToString}()) + " ") + t#17.ToString{extension Std.extension(bool).ToString}()) + " ") + c#18.ToString{extension Std.extension(char).ToString}());
+    var x#20: int = 1;
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{x#20} {x#20++} {x#20}");
 }

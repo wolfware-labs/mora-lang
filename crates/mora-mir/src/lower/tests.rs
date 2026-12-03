@@ -1085,6 +1085,48 @@ fn holes_are_evaluated_before_begin() {
 }
 
 #[test]
+fn a_local_hole_is_copied_before_a_later_hole_changes_it() {
+    let lowered = lowered("F(): string {\n    var x = 1;\n    return $\"{x} {x++} {x}\";\n}\n");
+    let body = &lowered.mir("F").bodies[0];
+    let dump = lowered.dump("F");
+    let begin = call_sites(&lowered.db, body)
+        .iter()
+        .find(|call| call.callee == "Begin(int, int)")
+        .unwrap()
+        .block;
+    // The block after `Begin` writes the first hole.
+    let TerminatorKind::Call { args, .. } = &body.blocks[begin + 1].terminator.kind else {
+        panic!("no `Write` after `Begin` in\n{dump}");
+    };
+    let Operand::Copy(borrow) = &args[1] else {
+        panic!("the hole is not passed by a borrow in\n{dump}");
+    };
+    let assigned = |local: crate::LocalId| {
+        body.blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match &statement.kind {
+                StatementKind::Assign(place, rvalue) if place.local == local => Some(rvalue),
+                _ => None,
+            })
+    };
+    let Some(Rvalue::Borrow(_, written)) = assigned(borrow.local) else {
+        panic!("the hole is not passed by a borrow in\n{dump}");
+    };
+    // It writes a temporary that holds `x` as it was before `x++` ran, not
+    // `x` itself.
+    assert!(
+        body.locals[written.local.index()].source.is_none(),
+        "the first hole writes a named local in\n{dump}"
+    );
+    let Some(Rvalue::Use(Operand::Copy(read))) = assigned(written.local) else {
+        panic!("the first hole's temporary is not a copy in\n{dump}");
+    };
+    let x = &body.locals[read.local.index()].source;
+    assert_eq!(x.as_ref().map(|x| x.name.as_str()), Some("x"), "{dump}");
+}
+
+#[test]
 fn the_finished_text_goes_where_the_string_goes() {
     let lowered = lowered(
         "G(s: string) {}\nF(n: int): string {\n    G($\"{n}\");\n    let s = $\"{n}!\";\n    \

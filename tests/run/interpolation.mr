@@ -1,6 +1,7 @@
 // One hole of every primitive type and of `string`, a nested interpolation,
 // one without holes, and the `ToString()` of every primitive type. A `float`
 // or `double` prints its shortest digits, never with an exponent (§15.2).
+// A hole that changes a local cannot change an earlier hole's text.
 // expect: 255 -128 -32768 65535
 // expect: -2147483648 4294967295
 // expect: -9223372036854775808 18446744073709551615
@@ -14,6 +15,7 @@
 // expect: 255 -128 -32768 65535 -2147483648 4294967295
 // expect: -9223372036854775808 18446744073709551615 -7 7
 // expect: 0.1 0.30000000000000004 true é
+// expect: 1 1 2
 let b: byte = 255;
 let sb: sbyte = -128;
 let s: short = -32768;
@@ -47,3 +49,5 @@ Console.WriteLine($"no holes");
 Console.WriteLine(b.ToString() + " " + sb.ToString() + " " + s.ToString() + " " + us.ToString() + " " + i.ToString() + " " + ui.ToString());
 Console.WriteLine(l.ToString() + " " + ul.ToString() + " " + n.ToString() + " " + nu.ToString());
 Console.WriteLine(f.ToString() + " " + d.ToString() + " " + t.ToString() + " " + c.ToString());
+var x = 1;
+Console.WriteLine($"{x} {x++} {x}");
