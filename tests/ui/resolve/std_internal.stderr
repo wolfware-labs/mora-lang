@@ -1,0 +1,25 @@
+error[MR0129]: `Begin` is not public, so `App` cannot see it
+  --> tests/ui/resolve/std_internal.mr:3:27
+   |
+ 3 | let formatter = Formatter.Begin(0, 0); //~ ERROR MR0129
+   |                           ^^^^^ not visible here
+   |
+  ::: std/Formatter.mr:10:21
+   |
+10 |     internal static Begin(literalBytes: int, holeCount: int): Formatter {
+   |                     ----- declared here
+   |
+   = note: only `public` declarations of `Std` are visible to the projects that depend on it
+
+error[MR0129]: `StringLength` is not public, so `App` cannot see it
+  --> tests/ui/resolve/std_internal.mr:4:14
+   |
+ 4 | let length = StringLength("x"); //~ ERROR MR0129
+   |              ^^^^^^^^^^^^ not visible here
+   |
+  ::: std/Runtime.mr:48:17
+   |
+48 | internal extern StringLength(s: string): int;
+   |                 ------------ declared here
+   |
+   = note: only `public` declarations of `Std` are visible to the projects that depend on it

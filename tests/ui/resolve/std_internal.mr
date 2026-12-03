@@ -1,0 +1,4 @@
+// The internal declarations of the standard library are not visible to a
+// project, and no fix offers to change the standard library.
+let formatter = Formatter.Begin(0, 0); //~ ERROR MR0129
+let length = StringLength("x"); //~ ERROR MR0129

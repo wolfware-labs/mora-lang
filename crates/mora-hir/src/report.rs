@@ -596,11 +596,11 @@ fn less_visible(
         Visibility::Internal => Some("internal"),
         _ => None,
     };
-    if let Some(keyword) = keyword.filter(|_| parents_allow) {
-        diagnostic = diagnostic.with_fix(Fix::new(
-            format!("mark `{name}` `{keyword}`"),
-            Declared::Item(ty).widened(db, keyword),
-        ));
+    let fix = keyword
+        .filter(|_| parents_allow)
+        .and_then(|keyword| Declared::Item(ty).widening(db, name, keyword));
+    if let Some(fix) = fix {
+        diagnostic = diagnostic.with_fix(fix);
     }
     diagnostic
 }
@@ -697,12 +697,18 @@ impl Declared {
         }
     }
 
-    /// The edits that give it the visibility `keyword`, `internal` or
-    /// `public`: its own modifier, and for an extension member its block's
-    /// too when the block is narrower. A type around an item that the use
-    /// cannot see fails the lookup first, so an item needs only its own.
-    fn widened(self, db: &dyn Db, keyword: &str) -> Vec<TextEdit> {
-        let file = self.place().1;
+    /// The fix that marks it, `name`, with the visibility `keyword`,
+    /// `internal` or `public`: it edits its own modifier, and for an
+    /// extension member its block's too when the block is narrower. A type
+    /// around an item that the use cannot see fails the lookup first, so an
+    /// item needs only its own. `None` for a declaration of the standard
+    /// library, which is embedded in the toolchain and no edit reaches
+    /// (§14.15).
+    fn widening(self, db: &dyn Db, name: &str, keyword: &str) -> Option<Fix> {
+        let (project, file) = self.place();
+        if project.is_std(db) {
+            return None;
+        }
         let map = item_source_map(db, file);
         let edit = |(modifier, start): (Option<TextRange>, TextSize)| {
             let id = file.id(db);
@@ -711,7 +717,7 @@ impl Declared {
                 None => TextEdit::insert(id, start, format!("{keyword} ")),
             }
         };
-        match self {
+        let edits = match self {
             Self::Item(item) => {
                 let source = map.item(item.item);
                 vec![edit((source.visibility, source.modifiers_start))]
@@ -743,7 +749,8 @@ impl Declared {
                     .filter_map(|(_, written)| written.map(edit))
                     .collect()
             }
-        }
+        };
+        Some(Fix::new(format!("mark `{name}` `{keyword}`"), edits))
     }
 }
 
@@ -788,13 +795,14 @@ pub(crate) fn not_visible(
         ),
     };
     let keyword = if same_project { "internal" } else { "public" };
-    Diagnostic::error(codes::MR0129, message, Label::new(span, "not visible here"))
-        .with_secondary(Label::new(declared.name_span(db), "declared here"))
-        .with_note(note)
-        .with_fix(Fix::new(
-            format!("mark `{name}` `{keyword}`"),
-            declared.widened(db, keyword),
-        ))
+    let diagnostic =
+        Diagnostic::error(codes::MR0129, message, Label::new(span, "not visible here"))
+            .with_secondary(Label::new(declared.name_span(db), "declared here"))
+            .with_note(note);
+    match declared.widening(db, name, keyword) {
+        Some(fix) => diagnostic.with_fix(fix),
+        None => diagnostic,
+    }
 }
 
 /// Where the name of the declaration `item` is, as a diagnostic points at
