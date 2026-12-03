@@ -91,11 +91,19 @@ pub(super) fn modifier_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnos
 /// and `@NoReturn`, which makes a call of a function the never type, is
 /// `MR0255` wherever it is written (§6.11), with a fix that removes it.
 /// The caller leaves both out for the standard library itself.
+///
+/// A file whose text has neither word is not walked: a keyword has no
+/// escape (§3.3), and no other spelling of `NoReturn` names it once
+/// normalized (§3.1), since the one letter that a character other than
+/// itself normalizes to is `K`.
 #[salsa::tracked(returns(ref))]
 pub(super) fn std_only(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
     let id = file.id(db);
     let text = file.text(db);
     let mut found = Vec::new();
+    if !text.contains("extern") && !text.contains(NO_RETURN) {
+        return found;
+    }
     for node in parse(db, file).syntax().descendants() {
         if let Some(function) = ast::FunctionDecl::cast(node)
             && function.modifiers().any(|modifier| {
@@ -916,7 +924,24 @@ mod tests {
 
     use mora_diag::Diagnostic;
 
-    use crate::test_db::{codes, diagnostics_of, messages};
+    use crate::test_db::{TestDb, codes, diagnostics_of, messages};
+
+    #[test]
+    fn a_file_without_extern_or_no_return_in_its_text_is_not_walked_for_them() {
+        let db = TestDb::isolated();
+        let file = db.file("src/Program.mr", "let x = 1;\nstruct P {\n    X: int;\n}\n");
+        db.take_executed();
+        assert_eq!(super::std_only(&db, file), &[]);
+        let executed = db.take_executed();
+        assert!(
+            !executed.iter().any(|key| key.starts_with("parse(")),
+            "{executed:?}"
+        );
+        // A word in a comment or a string is enough to walk the file, which
+        // then finds nothing.
+        let mentioned = db.file("src/Other.mr", "// extern NoReturn\nlet s = \"extern\";\n");
+        assert_eq!(super::std_only(&db, mentioned), &[]);
+    }
 
     #[test]
     fn a_modifier_written_twice_is_mr0111_with_a_fix_that_removes_it() {
