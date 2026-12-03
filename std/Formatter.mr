@@ -1,4 +1,4 @@
-/// Builds text from parts: the sink an interpolated string and
+/// Builds text from parts: the sink that an interpolated string and
 /// `Console` write to. A formatter takes a buffer the runtime keeps for the
 /// thread and reuses, so building a string allocates only the result.
 public struct Formatter {
