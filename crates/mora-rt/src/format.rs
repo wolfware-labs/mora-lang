@@ -340,7 +340,7 @@ mod tests {
         assert!(out.status.success(), "{}", out.status);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains(&format!("{}\n", "a".repeat(3 * 4096))));
-        assert!(stdout.contains("kept: small"), "{stdout}");
+        assert!(stdout.contains("kept at most a page: true"), "{stdout}");
     }
 
     #[test]
@@ -350,12 +350,7 @@ mod tests {
             let handle = mora_rt_format_begin(0);
             part(handle, &[b'a'; 3 * 4096]);
             mora_rt_format_print(handle, 1);
-            let kept = if kept_capacity(0) <= 4096 {
-                "small"
-            } else {
-                "large"
-            };
-            println!("kept: {kept}");
+            println!("kept at most a page: {}", kept_capacity(0) <= 4096);
         });
     }
 

@@ -183,14 +183,19 @@ mod tests {
     }
 
     #[test]
+    fn row_builds_the_row_of_its_fields() {
+        // `row` builds `LIBRARY` at compile time; at run time it gives each
+        // row back from that row's own fields.
+        for entry in LIBRARY {
+            assert_eq!(row(entry.path, entry.milestone, entry.kind), *entry);
+        }
+    }
+
+    #[test]
     fn rows_are_sorted_once_each_under_std() {
         for pair in LIBRARY.windows(2) {
-            assert!(
-                pair[0].path < pair[1].path,
-                "{} before {}",
-                pair[0].path,
-                pair[1].path
-            );
+            let (first, second) = (pair[0].path, pair[1].path);
+            assert!(first < second, "{first} before {second}");
         }
         for row in LIBRARY {
             assert!(row.path.starts_with("Std."), "{}", row.path);

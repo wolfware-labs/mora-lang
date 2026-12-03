@@ -688,11 +688,13 @@ mod tests {
             assert_eq!(program.callee(length, callee), None);
             assert_eq!(program.import(callee), Some(0));
         }
+        // `Main` calls `Length`, a body, first.
         let main = program.function(program.entry()).body;
-        let TerminatorKind::Call { callee, .. } = &main.blocks[0].terminator.kind else {
-            panic!("`Main` calls `Length` first");
-        };
-        assert_eq!(program.import(callee), None);
+        let first = &main.blocks[0].terminator.kind;
+        assert!(
+            matches!(first, TerminatorKind::Call { callee, .. } if program.import(callee).is_none()),
+            "{first:?}"
+        );
     }
 
     #[test]

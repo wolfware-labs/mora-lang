@@ -395,13 +395,8 @@ mod tests {
             .iter()
             .filter(|row| row.kind == mora_hir::LibraryKind::Member);
         for row in members {
-            let Some((ty, member)) = row
-                .path
-                .strip_prefix("Std.")
-                .and_then(|p| p.rsplit_once('.'))
-            else {
-                panic!("not a member path: {}", row.path);
-            };
+            let path = row.path.strip_prefix("Std.");
+            let (ty, member) = path.and_then(|p| p.rsplit_once('.')).unwrap();
             let types = root.items.get(ty).map(Vec::as_slice).unwrap_or_default();
             assert!(
                 !types.is_empty(),

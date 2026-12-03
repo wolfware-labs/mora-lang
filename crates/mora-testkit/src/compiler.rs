@@ -130,16 +130,14 @@ impl Database {
             // Changing an input waits for every other handle of the storage
             // to go, which on a storage the whole process holds is forever.
             let storage = salsa::Storage::new(Some(Box::new(|event: salsa::Event| {
-                if let salsa::EventKind::DidSetCancellationFlag = event.kind {
-                    panic!("a case changes an input of the database the cases share");
-                }
+                let changed = matches!(event.kind, salsa::EventKind::DidSetCancellationFlag);
+                assert!(!changed, "a case changes an input of the shared database");
             })));
             let db = Database { storage };
             let mut files = Vec::new();
             let std = mora_driver::std_dependency(&db, |path, text| {
-                let Ok(id) = u32::try_from(files.len()) else {
-                    panic!("too many files in the standard library");
-                };
+                let id =
+                    u32::try_from(files.len()).expect("too many files in the standard library");
                 files.push((path.to_owned(), text.to_owned()));
                 SourceFile::new(&db, FileId::new(id), path.to_owned(), text.to_owned())
             });

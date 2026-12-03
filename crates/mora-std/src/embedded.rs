@@ -60,31 +60,29 @@ pub fn repository_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::*;
 
     /// The `.mr` files under `folder`, by their path from `root`, with `/`
-    /// between the parts.
+    /// between the parts, in no particular order.
     fn sources(root: &Path, folder: &Path, out: &mut Vec<String>) {
-        let mut entries: Vec<_> = std::fs::read_dir(folder)
+        let entries = std::fs::read_dir(folder)
             .unwrap_or_else(|error| panic!("{}: {error}", folder.display()))
-            .map(|entry| entry.unwrap_or_else(|error| panic!("{error}")).path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                sources(root, &path, out);
-            } else if path.extension().is_some_and(|ext| ext == "mr") {
-                let relative = path
-                    .strip_prefix(root)
-                    .unwrap_or_else(|error| panic!("{error}"));
-                let parts: Vec<_> = relative
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                out.push(parts.join("/"));
-            }
+            .map(|entry| entry.unwrap_or_else(|error| panic!("{error}")).path());
+        let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
+            entries.partition(|path| path.is_dir());
+        folders.iter().for_each(|folder| sources(root, folder, out));
+        let is_source = |path: &&PathBuf| path.extension().is_some_and(|ext| ext == "mr");
+        for path in files.iter().filter(is_source) {
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or_else(|error| panic!("{error}"));
+            let parts: Vec<_> = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            out.push(parts.join("/"));
         }
     }
 

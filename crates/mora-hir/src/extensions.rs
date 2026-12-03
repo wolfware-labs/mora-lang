@@ -347,6 +347,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_call_finds_a_local_function_and_never_an_extension_member() {
+        let found = program(
+            "extension (v: int) {\n    public Twice(): int => v * 2;\n}\n\
+             if true {\n    Twice(): int => 4;\n    let n = Twice();\n    let m = 1.Twice();\n}\n",
+        );
+        assert_eq!(found.codes, Vec::<String>::new());
+        assert_eq!(
+            found.callees,
+            ["call -> local", "Twice() -> App.extension(int).Twice"]
+        );
+    }
+
+    #[test]
     fn a_receiver_of_another_type_does_not_find_the_block() {
         // A receiver is never converted: `long` does not find `int`'s.
         let found = program(

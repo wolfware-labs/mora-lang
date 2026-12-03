@@ -414,9 +414,7 @@ mod tests {
         // the function that joins them, before its code is built, and with
         // 48 it does not.
         let text = "F(a: string): string => a + a + a;\nlet s = F(\"s\");\n";
-        let Err(error) = build_within(text, 47) else {
-            panic!("no error for the concatenation");
-        };
+        let error = build_within(text, 47).unwrap_err();
         assert!(
             matches!(&error, CodegenError::FrameTooLarge { span, .. }
                 if &text[std::ops::Range::<usize>::from(span.range)] == "F"),
