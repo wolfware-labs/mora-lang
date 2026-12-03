@@ -86,7 +86,7 @@ fn project_diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
             Label::new(start, "in this project"),
         )
         .with_note(
-            "rename the project or set `[project] namespace` to a name that does not start with `Std`",
+            "rename the project or set `[project] namespace` to a name whose first segment is not `Std`",
         ),
     ]
 }
