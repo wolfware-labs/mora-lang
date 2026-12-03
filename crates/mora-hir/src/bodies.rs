@@ -1083,6 +1083,17 @@ mod tests {
     }
 
     #[test]
+    fn a_name_the_standard_library_promises_dumps_as_external() {
+        // `Environment` is a row of the library table that `Std` does not
+        // declare yet.
+        let dumped = dump("Environment.Exit(1);\n");
+        assert!(
+            dumped.contains("Environment{external}.Exit{external}(1)"),
+            "{dumped}"
+        );
+    }
+
+    #[test]
     fn a_deconstructing_assignment_lowers_its_places() {
         let text = "var a = 1;\nvar b = 2;\n(a, (b, _)) = (1, (2, 3));\n(a, b) += (1, 2);\n";
         assert_eq!(

@@ -135,10 +135,14 @@ fn extension_name(db: &dyn Db, member: ExtensionMemberId) -> String {
         })
         .unwrap_or_else(|| "_".to_owned());
     let map = def_map(db, member.project);
-    match map.file_namespace(member.file) {
-        Some(namespace) => format!("{}.extension({receiver})", map.namespace_path(namespace)),
-        None => format!("extension({receiver})"),
-    }
+    let namespace = map
+        .file_namespace(member.file)
+        .map(|id| map.namespace_path(id));
+    let segments: Vec<String> = namespace
+        .into_iter()
+        .chain([format!("extension({receiver})")])
+        .collect();
+    segments.join(".")
 }
 
 struct Printer<'a> {
@@ -863,14 +867,13 @@ impl Printer<'_> {
     fn target(&self, target: &Target) -> String {
         match target {
             Target::Error => "error".to_owned(),
-            Target::Item(Resolved::External(_)) => "external".to_owned(),
             Target::Item(resolved) => {
                 let kind = match resolved {
                     Resolved::Namespace(_) => "namespace",
                     Resolved::Functions(items) if items.len() > 1 => "overloads",
                     Resolved::Functions(_) => "fn",
                     Resolved::Item(item) => item_kind_word(item_data(self.db, *item).kind),
-                    Resolved::External(_) => "external",
+                    Resolved::External(_) => return "external".to_owned(),
                 };
                 let name = full_name(self.db, resolved).unwrap_or_default();
                 format!("{kind} {name}")

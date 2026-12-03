@@ -1162,6 +1162,22 @@ fn the_finished_text_goes_where_the_string_goes() {
 }
 
 #[test]
+fn an_empty_interpolation_writes_no_part() {
+    let lowered = lowered("F(): string => $\"\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let callees: Vec<String> = call_sites(&lowered.db, body)
+        .into_iter()
+        .map(|call| call.callee)
+        .collect();
+    assert_eq!(
+        callees,
+        ["Begin(int, int)", "Finish()"],
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
 fn a_nested_interpolation_is_a_hole() {
     let lowered = lowered("F(n: int): string => $\"<{$\"{n}!\"}>\";\n");
     let body = &lowered.mir("F").bodies[0];

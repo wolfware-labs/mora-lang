@@ -943,33 +943,37 @@ impl<'a> Check<'a> {
     /// lowers it, and reports nothing here. Nothing is recorded when the
     /// project sees no `Formatter`.
     pub(super) fn interpolation(&mut self, expr: ExprId, holes: &[(ExprId, Option<Ty>)]) {
-        let Some(formatter) = std_item(self.db, self.scope.project, &["Formatter"]) else {
-            return;
-        };
+        if let Some(interpolation) = self.formatter_calls(expr, holes) {
+            self.interpolations.insert(expr, interpolation);
+        }
+    }
+
+    /// The calls of `Formatter` that [`Self::interpolation`] records for
+    /// `expr`; `None` when the project sees no `Formatter`, or one without
+    /// the members an interpolated string calls.
+    fn formatter_calls(
+        &self,
+        expr: ExprId,
+        holes: &[(ExprId, Option<Ty>)],
+    ) -> Option<Interpolation> {
+        let formatter = std_item(self.db, self.scope.project, "Formatter")?;
         let member = |name| members_named(self.db, formatter, name).map(|(item, _)| item);
-        let (Some(begin), Some(finish)) = (member("Begin").next(), member("Finish").next()) else {
-            return;
-        };
+        let (begin, finish) = (member("Begin").next()?, member("Finish").next()?);
         let writes: Vec<Candidate<'a>> = member("Write")
             .filter_map(|item| self.item_candidate(item))
             .collect();
         let writer = |value: ExprId, ty: Option<&Ty>| write_overload(&writes, value, ty);
-        let Some(text) = writer(expr, Some(&Ty::String)) else {
-            return;
-        };
+        let text = writer(expr, Some(&Ty::String))?;
         let holes = holes
             .iter()
             .map(|(value, ty)| writer(*value, ty.as_ref()))
             .collect();
-        self.interpolations.insert(
-            expr,
-            Interpolation {
-                begin,
-                text,
-                holes,
-                finish,
-            },
-        );
+        Some(Interpolation {
+            begin,
+            text,
+            holes,
+            finish,
+        })
     }
 
     /// Records that the call `expr` calls `callee`, each argument going to

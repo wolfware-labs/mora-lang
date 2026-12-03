@@ -360,6 +360,52 @@ mod tests {
     }
 
     #[test]
+    fn a_getter_called_as_a_method_is_not_callable() {
+        let found =
+            program("extension (v: int) {\n    public Half: int => v / 2;\n}\nlet h = 1.Half();\n");
+        assert_eq!(found.codes, ["MR0208"]);
+    }
+
+    #[test]
+    fn a_hidden_getter_called_as_a_method_is_reported_once() {
+        let found = checked(
+            None,
+            &[
+                ("src/Program.mr", "let h = 1.Half();\n"),
+                (
+                    "src/Text.mr",
+                    "extension (v: int) {\n    file Half: int => v / 2;\n}\n",
+                ),
+            ],
+        );
+        assert_eq!(found.codes, ["MR0129"]);
+    }
+
+    #[test]
+    fn members_of_blocks_without_a_receiver_are_not_declared_twice() {
+        let found = program(
+            "extension () {\n    public F(): int => 1;\n}\nextension () {\n    public F(): int => 2;\n}\n",
+        );
+        // The blocks have a syntax error each, and their members no type to
+        // compare.
+        assert!(
+            !found.codes.contains(&"MR0146".to_owned()),
+            "{:?}",
+            found.codes
+        );
+    }
+
+    #[test]
+    fn a_member_without_a_name_is_not_found() {
+        let found = program(
+            "extension (v: int) {\n    public (): int => 1;\n    public Twice(): int => v * 2;\n}\n\
+             let t = 1.Twice();\n",
+        );
+        assert_eq!(found.codes, Vec::<String>::new());
+        assert_eq!(found.callees, ["Twice() -> App.extension(int).Twice"]);
+    }
+
+    #[test]
     fn a_receiver_of_another_type_does_not_find_the_block() {
         // A receiver is never converted: `long` does not find `int`'s.
         let found = program(

@@ -649,13 +649,9 @@ impl<'a> Owner<'a> {
         let receiver = extension_receiver(self.db, member);
         let receiver = self.expect(receiver, "the block has no receiver");
         let mode = self.expect(function.receiver, "the member has no receiver mode");
-        if function.params.len() + 1 != self.hir.params.len() {
-            self.fail(&format!(
-                "the signature has {} parameters after the receiver but the body {}",
-                function.params.len(),
-                self.hir.params.len()
-            ));
-        }
+        let matches = function.params.len() + 1 == self.hir.params.len();
+        let what = "the signature and the body have different numbers of parameters";
+        self.expect(matches.then_some(()), what);
         let types = function.params.iter().map(|param| &param.ty);
         let known = types.chain([&function.ret, &receiver]).all(is_known);
         self.expect(

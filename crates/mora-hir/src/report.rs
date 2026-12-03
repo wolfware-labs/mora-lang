@@ -342,12 +342,10 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
     let id = file.id(db);
     let scope = Scope::file(project, file);
     // Whether the methods `a` and `b` take the same parameter types.
-    let same_types = |a: ItemIdx, b: ItemIdx| match (
-        signature(db, scope.item(a)).as_function(),
-        signature(db, scope.item(b)).as_function(),
-    ) {
-        (Some(a), Some(b)) => same_parameter_types(a, b),
-        _ => false,
+    let same_types = |a: ItemIdx, b: ItemIdx| {
+        let (a, b) = (signature(db, scope.item(a)), signature(db, scope.item(b)));
+        let functions = a.as_function().zip(b.as_function());
+        functions.is_some_and(|(a, b)| same_parameter_types(a, b))
     };
     for (idx, item) in tree.items() {
         // Each member's name, where it is, and the method it is, if any.
@@ -461,10 +459,10 @@ fn namespace_function_names(db: &dyn Db, map: &DefMap, out: &mut Vec<Diagnostic>
 /// possibly in another file ([`declares_again`], §6.9), at the second
 /// declaration with the first as a secondary label.
 fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagnostic>) {
-    for file in map.files() {
-        let Some(namespace) = map.file_namespace(file) else {
-            continue;
-        };
+    let files = map
+        .files()
+        .filter_map(|file| Some((file, map.file_namespace(file)?)));
+    for (file, namespace) in files {
         let index = extension_members(db, project, namespace);
         for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
             for (member, data) in (1u32..).zip(&decl.members) {
@@ -484,12 +482,6 @@ fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut
                 else {
                     continue;
                 };
-                let (Some(range), Some(first_range)) = (
-                    item_source_map(db, file).extension_member(block, member),
-                    item_source_map(db, first.file).extension_member(first.block, first.member),
-                ) else {
-                    continue;
-                };
                 let receiver =
                     extension_receiver(db, id).map_or_else(String::new, |ty| ty_name(db, &ty));
                 out.push(declared_again(
@@ -498,8 +490,8 @@ fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut
                         data.name,
                         map.namespace_path(namespace)
                     ),
-                    Span::new(file.id(db), range),
-                    Span::new(first.file.id(db), first_range),
+                    Declared::Extension(id).name_span(db),
+                    Declared::Extension(first).name_span(db),
                     "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
                 ));
             }
@@ -1651,6 +1643,8 @@ mod tests {
                 "Main(): Result<string, string> { return Ok(\"x\"); }\n",
                 "Result<string, string>",
             ),
+            // A `Result` takes two arguments.
+            ("Main(): Result<int> { return Ok(1); }\n", "Result<int>"),
             ("Main(): List<int> { return []; }\n", "List<int>"),
             (
                 "Main(): Dictionary<int, string> { return []; }\n",

@@ -793,13 +793,10 @@ impl Checker<'_> {
                 }
             }
             Callee::Extension(member) => {
-                let Some(receiver) = extension_receiver(self.db, *member) else {
-                    self.error(at, "extension member of a block without a receiver");
-                    return None;
-                };
                 let function = extension_signature(self.db, *member);
-                let Some(mode) = function.receiver else {
-                    self.error(at, "extension member without a receiver mode");
+                let receiver = extension_receiver(self.db, *member);
+                let (Some(receiver), Some(mode)) = (receiver, function.receiver) else {
+                    self.error(at, "extension member without a receiver");
                     return None;
                 };
                 let params = std::iter::once(param_ty(mode, receiver))
@@ -1629,6 +1626,26 @@ mod tests {
             &fx,
             &call(Callee::Initializer(fx.nop, 0), vec![], None),
             "is not a struct",
+        );
+    }
+
+    #[test]
+    fn rejects_a_member_of_a_block_without_a_receiver() {
+        let db = TestDb::new();
+        let text = "extension () {\n    public F(): int => 1;\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let member = mora_hir::ExtensionMemberId {
+            project,
+            file: file_named(&db, project, "src/Program.mr"),
+            block: 0,
+            member: 1,
+        };
+        let found = validate(&db, &call(Callee::Extension(member), vec![], None)).unwrap_err();
+        assert!(
+            found
+                .iter()
+                .any(|e| e.contains("extension member without a receiver")),
+            "{found:?}"
         );
     }
 

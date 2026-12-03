@@ -94,14 +94,13 @@ impl<'db> Program<'db> {
                     continue;
                 };
                 match target_key(db, key, callee) {
-                    Some(Target::Body(target)) => {
-                        if !program.index.contains_key(&target) {
-                            program.add(target, root);
-                            pending.push(target);
-                        }
+                    Some(Target::Body(target)) if !program.index.contains_key(&target) => {
+                        program.add(target, root);
+                        pending.push(target);
                     }
                     Some(Target::Import(item, name)) => program.add_import(item, name),
-                    None => {}
+                    // A body met before, or nothing to reach.
+                    Some(Target::Body(_)) | None => {}
                 }
             }
         }

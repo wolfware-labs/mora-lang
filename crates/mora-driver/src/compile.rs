@@ -483,6 +483,22 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_files_has_nowhere_to_report_mr0503() {
+        let db = TestDb::new();
+        let project = Project::new(
+            &db,
+            "users-api".to_owned(),
+            Vec::new(),
+            "Std".to_owned(),
+            ProjectKind::Lib,
+            "src/Lib.mr".to_owned(),
+            vec![std(&db)],
+            false,
+        );
+        assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
+    }
+
+    #[test]
     fn std_like_names_are_accepted() {
         let db = TestDb::new();
         for namespace in [

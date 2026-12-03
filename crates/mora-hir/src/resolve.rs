@@ -582,14 +582,13 @@ fn dependency(db: &dyn Db, project: Project, name: &str) -> Option<NamespaceRef>
         })
 }
 
-/// The item at `path` under `Std` as `project` sees it, the segments before
-/// the last naming namespaces: in its dependency `Std`, or in the project
-/// itself when it is the standard library. `None` when there is no such
-/// item, or no standard library. The calls the compiler adds, as those of
-/// an interpolated string, find their callee through it, so it reads
-/// declarations whatever their visibility.
-pub(crate) fn std_item(db: &dyn Db, project: Project, path: &[&str]) -> Option<ItemId> {
-    let mut namespace = if is_std(db, project) {
+/// The item `name` in the root namespace of `Std` as `project` sees it: in
+/// its dependency `Std`, or in the project itself when it is the standard
+/// library. `None` when there is no such item, or no standard library. The
+/// calls the compiler adds, as those of an interpolated string, find their
+/// callee through it, so it reads declarations whatever their visibility.
+pub(crate) fn std_item(db: &dyn Db, project: Project, name: &str) -> Option<ItemId> {
+    let namespace = if is_std(db, project) {
         NamespaceRef {
             project,
             id: def_map(db, project).root(),
@@ -597,14 +596,10 @@ pub(crate) fn std_item(db: &dyn Db, project: Project, path: &[&str]) -> Option<I
     } else {
         dependency(db, project, STD)?
     };
-    let (name, namespaces) = path.split_last()?;
-    let map = def_map(db, namespace.project);
-    for segment in namespaces {
-        namespace.id = *map.namespace(namespace.id).children.get(*segment)?;
-    }
-    map.namespace(namespace.id)
+    def_map(db, namespace.project)
+        .namespace(namespace.id)
         .items
-        .get(*name)?
+        .get(name)?
         .first()
         .copied()
 }
@@ -1104,6 +1099,23 @@ mod tests {
     use crate::*;
 
     #[test]
+    fn the_standard_library_finds_its_own_items() {
+        // Compiling `Std`, the calls the compiler adds look in the project
+        // itself, internal declarations included.
+        let db = TestDb::new();
+        let std = db.embedded_std();
+        let formatter = super::std_item(&db, std, "Formatter").unwrap();
+        assert_eq!(super::item_data(&db, formatter).name, "Formatter");
+        assert_eq!(formatter.project, std);
+        let length = super::std_item(&db, std, "StringLength").unwrap();
+        assert_eq!(
+            super::item_data(&db, length).visibility,
+            Visibility::Internal
+        );
+        assert_eq!(super::std_item(&db, std, "Missing"), None);
+    }
+
+    #[test]
     fn visibility_follows_the_folder_by_default() {
         let db = TestDb::new();
         let project = app(
@@ -1589,7 +1601,7 @@ mod tests {
             ],
         );
         let row = |path| Construct::External(LibraryRowId::named(path).unwrap());
-        let console = Ty::Struct(super::std_item(&db, project, &["Console"]).unwrap());
+        let console = Ty::Struct(super::std_item(&db, project, "Console").unwrap());
         let f = function(signature_of(&db, project, "src/Program.mr", "F"));
         assert_eq!(unsupported(&f.params[0].ty), (row("Std.Json"), 0));
         assert_eq!(f.params[1].ty, console);

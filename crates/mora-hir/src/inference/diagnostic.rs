@@ -290,11 +290,8 @@ pub(crate) fn type_error(source: &Source<'_>, error: &TypeError) -> Diagnostic {
             name,
             suggestion,
         } => {
-            let at = source.map.member_names.get(expr).copied();
-            let span = at.map_or_else(
-                || source.span(*expr),
-                |at| Span::new(source.file.id(source.db), at),
-            );
+            let (file, at) = (source.file.id(source.db), source.map.member_names.get(expr));
+            let span = at.map_or_else(|| source.span(*expr), |&at| Span::new(file, at));
             let within = Some(Resolved::Item(*ty));
             unresolved(source.db, name, span, within, suggestion.as_deref())
         }
