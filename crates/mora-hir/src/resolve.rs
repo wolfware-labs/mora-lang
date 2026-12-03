@@ -2,7 +2,7 @@ use mora_span::{Db, Project, SourceFile};
 
 use crate::defs::{ItemId, NamespaceRef, def_map};
 use crate::extensions::{
-    ExtensionMemberId, declares_again, extension_members, extension_receiver, extension_visibility,
+    ExtensionMemberId, declares_again, extension_members, extension_visibility,
     generic_extension_names,
 };
 use crate::inference::same;
@@ -832,15 +832,20 @@ pub(crate) fn extension_candidates(
     receiver: &Ty,
 ) -> ExtensionLookup {
     let mut hidden = None;
-    for level in extension_levels(db, scope) {
+    for level in extension_levels(db, scope.project, scope.file) {
         let (found, unseen): (Vec<ExtensionMemberId>, Vec<_>) = level
             .iter()
             .filter_map(|namespace| {
                 extension_members(db, namespace.project, namespace.id).get(name)
             })
             .flatten()
-            .copied()
-            .filter(|&member| extension_receiver(db, member).is_some_and(|ty| same(&ty, receiver)))
+            .filter(|indexed| {
+                indexed
+                    .receiver
+                    .as_ref()
+                    .is_some_and(|ty| same(ty, receiver))
+            })
+            .map(|indexed| indexed.member)
             .partition(|&member| extension_visible(db, member, scope));
         let Some(&first) = found.first() else {
             if hidden.is_none() && !unseen.is_empty() {
@@ -879,8 +884,8 @@ pub(crate) fn extension_candidates(
 /// members until generics (§8.1), so a member access of the name waits for
 /// them rather than being a name that is not found.
 pub(crate) fn generic_extension_declares(db: &dyn Db, scope: Scope, name: &str) -> bool {
-    extension_levels(db, scope)
-        .into_iter()
+    extension_levels(db, scope.project, scope.file)
+        .iter()
         .flatten()
         .any(|namespace| {
             generic_extension_names(db, namespace.project, namespace.id).contains(name)
@@ -888,20 +893,17 @@ pub(crate) fn generic_extension_declares(db: &dyn Db, scope: Scope, name: &str) 
 }
 
 /// The namespaces of each level of the lookup of extension members from
-/// `scope`, in order (§6.9): each enclosing namespace from the innermost
-/// out, then the namespaces the `using` directives open, then `Std`.
-fn extension_levels(db: &dyn Db, scope: Scope) -> Vec<Vec<NamespaceRef>> {
-    let map = def_map(db, scope.project);
+/// `file` of `project`, in order (§6.9): each enclosing namespace from the
+/// innermost out, then the namespaces the `using` directives open, then
+/// `Std`. Every lookup of the file walks them, so they are found once.
+#[salsa::tracked(returns(ref))]
+fn extension_levels(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Vec<NamespaceRef>> {
+    let map = def_map(db, project);
     let enclosing = map
-        .enclosing_namespaces(map.file_namespace(scope.file))
-        .map(|id| {
-            vec![NamespaceRef {
-                project: scope.project,
-                id,
-            }]
-        });
-    let opened = imports(db, scope.project, scope.file).namespaces.clone();
-    let std = dependency(db, scope.project, STD).map(|std| vec![std]);
+        .enclosing_namespaces(map.file_namespace(file))
+        .map(|id| vec![NamespaceRef { project, id }]);
+    let opened = imports(db, project, file).namespaces.clone();
+    let std = dependency(db, project, STD).map(|std| vec![std]);
     enclosing.chain([opened]).chain(std).collect()
 }
 
@@ -1097,6 +1099,26 @@ mod tests {
         unsupported,
     };
     use crate::*;
+
+    #[test]
+    fn the_levels_of_the_extension_lookup_are_found_once_per_file() {
+        let db = TestDb::isolated();
+        let text = "public A(s: string): int => s.Length;\n\
+                    public B(s: string): int => s.Length + 1;\n\
+                    public C(s: string): int => s.Length * s.Length;\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        db.take_executed();
+        for owner in body_owners(&db, file) {
+            infer(&db, project, file, owner);
+        }
+        let found = db
+            .take_executed()
+            .iter()
+            .filter(|key| key.starts_with("extension_levels("))
+            .count();
+        assert_eq!(found, 1);
+    }
 
     #[test]
     fn the_standard_library_finds_its_own_items() {

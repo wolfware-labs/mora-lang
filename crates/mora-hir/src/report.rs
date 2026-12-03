@@ -475,10 +475,11 @@ fn extension_member_names(db: &dyn Db, project: Project, map: &DefMap, out: &mut
                 let Some(same_name) = index.get(&data.name) else {
                     continue;
                 };
-                let Some(&first) = same_name
+                let Some(first) = same_name
                     .iter()
-                    .take_while(|&&other| other != id)
-                    .find(|&&other| declares_again(db, other, id))
+                    .map(|indexed| indexed.member)
+                    .take_while(|&other| other != id)
+                    .find(|&other| declares_again(db, other, id))
                 else {
                     continue;
                 };

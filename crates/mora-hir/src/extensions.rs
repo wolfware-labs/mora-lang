@@ -135,6 +135,18 @@ fn member_signature(
     }
 }
 
+/// A member in the index of a namespace ([`extension_members`]), with the
+/// receiver type of its block ([`extension_receiver`]), which a lookup
+/// compares with the type of the value before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IndexedMember {
+    /// The member.
+    pub(crate) member: ExtensionMemberId,
+    /// The type of its block's receiver; `None` when the block declares
+    /// none.
+    pub(crate) receiver: Option<Ty>,
+}
+
 /// The members of the extension blocks that the files of `namespace`
 /// declare, by name, in the order of the files and then of the text. A
 /// generic block waits for generics (§8.1), and a member without a name is
@@ -144,9 +156,9 @@ pub(crate) fn extension_members(
     db: &dyn Db,
     project: Project,
     namespace: NamespaceId,
-) -> FxHashMap<String, Vec<ExtensionMemberId>> {
+) -> FxHashMap<String, Vec<IndexedMember>> {
     let map = def_map(db, project);
-    let mut index: FxHashMap<String, Vec<ExtensionMemberId>> = FxHashMap::default();
+    let mut index: FxHashMap<String, Vec<IndexedMember>> = FxHashMap::default();
     for file in map.files() {
         if map.file_namespace(file) != Some(namespace) {
             continue;
@@ -158,16 +170,22 @@ pub(crate) fn extension_members(
             let named = (1u32..)
                 .zip(&decl.members)
                 .filter(|(_, data)| !data.name.is_empty());
+            let mut receiver = None;
             for (member, data) in named {
+                let member = ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                };
+                // The members of one block share its receiver.
+                let receiver = receiver
+                    .get_or_insert_with(|| extension_receiver(db, member))
+                    .clone();
                 index
                     .entry(data.name.clone())
                     .or_default()
-                    .push(ExtensionMemberId {
-                        project,
-                        file,
-                        block,
-                        member,
-                    });
+                    .push(IndexedMember { member, receiver });
             }
         }
     }
@@ -710,7 +728,7 @@ mod tests {
                 .get(name)
                 .into_iter()
                 .flatten()
-                .map(|member| {
+                .map(|&IndexedMember { member, .. }| {
                     assert_eq!(member.project, project);
                     (member.file, member.block, member.member)
                 })
@@ -719,6 +737,13 @@ mod tests {
         assert_eq!(found("Length"), [(a, 0, 1)]);
         assert_eq!(found("Twice"), [(a, 0, 2), (b, 0, 1), (b, 0, 2)]);
         assert_eq!(index.len(), 2);
+        // Each member with the receiver its block declares, which a lookup
+        // compares.
+        let receivers: Vec<String> = index["Twice"]
+            .iter()
+            .map(|indexed| ty_name(&db, indexed.receiver.as_ref().unwrap()))
+            .collect();
+        assert_eq!(receivers, ["string", "int", "int"]);
         let text = map.namespace(map.root()).children["Text"];
         assert_eq!(extension_members(&db, project, text)["Twice"].len(), 1);
     }
