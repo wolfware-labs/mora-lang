@@ -107,7 +107,7 @@ pub const LIBRARY: &[LibraryRow] = {
         row("Std.Intrinsics", (5, 1), Namespace),
         row("Std.Json", (5, 10), Namespace),
         row("Std.List", (5, 4), Prelude),
-        row("Std.Literal", (5, 14), Prelude),
+        row("Std.Literal", (3, 17), Prelude),
         row("Std.Log", (5, 15), Prelude),
         row("Std.Math", (5, 8), Prelude),
         row("Std.MathF", (5, 8), Prelude),

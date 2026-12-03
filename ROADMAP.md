@@ -973,7 +973,7 @@ Done when:
 
 Spec: [§7.14](docs/design/mora.md#714-interpolation-handlers), [§7.13](docs/design/mora.md#713-other-expressions), [§8.5](docs/design/mora.md#85-built-in-interfaces). Crates: `mora-hir`, `mora-mir`, `std`. Blocked by: M3.10.
 
-`IInterpolate`, `IHole<T>` and `Literal` (D-105): lowering an interpolated string whose target implements `IInterpolate` to `Begin`, `AppendLiteral`, and `AppendHole` for holes that implement `IHole<T>` or `AppendDisplay` for other `IDisplay` holes, skipping every part when `Enabled` is `false`, the hole's format and source text. Lint `skipped-hole-effects` needs the effect analysis of §6.14 and arrives with M3.18.
+`IInterpolate`, `IHole<T>` and `Literal` with its members of §15.2 (D-105): lowering an interpolated string whose target implements `IInterpolate` to `Begin`, `AppendLiteral`, and `AppendHole` for holes that implement `IHole<T>` or `AppendDisplay` for other `IDisplay` holes, skipping every part when `Enabled` is `false`, the hole's format and source text. Lint `skipped-hole-effects` needs the effect analysis of §6.14 and arrives with M3.18.
 
 Done when:
 
@@ -1196,7 +1196,7 @@ Done when:
 | [M5.11](#m511-the-json-macro) | The `@Json` macro | `std` | M5.10, M4.9, M3.21 |
 | [M5.12](#m512-testing-library-and-mora-test) | Testing library and `mora test` | `cli` | M5.7, M5.8, M5.11 |
 | [M5.13](#m513-signals-and-observable) | Signals and `@Observable` | `std` | M5.4, M2.10, M4.9 |
-| [M5.14](#m514-html-url-and-literal) | `Html`, `Url` and `Literal` | `std` | M5.2, M3.17 |
+| [M5.14](#m514-html-and-url) | `Html` and `Url` | `std` | M5.2, M3.17 |
 | [M5.15](#m515-logging-and-tracing) | Logging and tracing | `std` | M5.8, M5.10, M3.17 |
 | [M5.16](#m516-secrett) | `Secret<T>` | `std` | M5.11, M5.15, M3.18 |
 | [M5.17](#m517-report-and-context) | `Report` and `Context` | `std` | M5.2 |
@@ -1374,11 +1374,11 @@ Done when:
 - UI test: assigning an observed field outside `SetX`, inside or outside the class, is `MR0253` with a fix that calls `SetX`.
 - Run tests for each of those three cases behave as the spec then says, and none panics with `collection was modified during enumeration`.
 
-### M5.14 `Html`, `Url` and `Literal`
+### M5.14 `Html` and `Url`
 
 Spec: [§15.2](docs/design/mora.md#152-strings-and-text), [§7.14](docs/design/mora.md#714-interpolation-handlers). Crates: `std`. Blocked by: M5.2, M3.17.
 
-The `Literal` members, and the `Html` and `Url` handlers of §15.2 (D-105): escaping by context for element text and quoted attribute values, percent-encoding by URL component, the panics for holes in other positions, nested `Html` holes, `Unchecked`, and lint `unchecked-injection`. To settle in the spec (§15.2): whether `./`, `../`, `?` and `#` in the URL attribute rule are literal starts that allow a hole or text that must not follow the leading `/` (the sentence reads both ways); whether literal text that starts with `/\` is refused too, since a browser reads it as `//` (a hole cannot add the `\`, because it is percent-encoded); and what happens when a hole right after the leading `/` is empty and literal `/` or `\` follows it, as in `/{a}/x`, which an empty `a` turns into `//x`.
+The `Html` and `Url` handlers of §15.2 (D-105): escaping by context for element text and quoted attribute values, percent-encoding by URL component, the panics for holes in other positions, nested `Html` holes, `Unchecked`, and lint `unchecked-injection`. To settle in the spec (§15.2): whether `./`, `../`, `?` and `#` in the URL attribute rule are literal starts that allow a hole or text that must not follow the leading `/` (the sentence reads both ways); whether literal text that starts with `/\` is refused too, since a browser reads it as `//` (a hole cannot add the `\`, because it is percent-encoded); and what happens when a hole right after the leading `/` is empty and literal `/` or `\` follows it, as in `/{a}/x`, which an empty `a` turns into `//x`.
 
 Done when:
 

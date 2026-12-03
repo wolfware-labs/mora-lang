@@ -5028,6 +5028,13 @@ fn every_owner_lowered_later_names_its_milestone() {
             |l| l.owner("F"),
             "UsersApi.F: a signature with a type of the standard library is not lowered until M5.4",
         ),
+        // `Literal` comes with the interpolation handlers that take it.
+        (
+            "F(text: Literal) {}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a signature with a type of the standard library is not lowered until \
+             M3.17",
+        ),
         (
             "F() {\n    Math.Max(1, 2);\n}\n",
             |l| l.owner("F"),
