@@ -5,9 +5,9 @@ use mora_span::Span;
 
 use super::Source;
 use crate::bodies::{ArgMode, ExprId};
-use crate::defs::ItemId;
+use crate::extensions::extension_member;
 use crate::inference::NamedProblem;
-use crate::report::{Declared, item_name_span, remove_keyword};
+use crate::report::{Declared, remove_keyword};
 use crate::resolve::{Scope, item_data};
 use crate::ty::{ParamMode, Ty};
 
@@ -108,17 +108,30 @@ pub(super) fn mode(
     }
 }
 
-/// The candidates of a call, each as a label at its declaration.
+/// How many candidates of a call are listed as labels; the rest are only
+/// counted in the note, so a name with many overloads does not fill the
+/// screen.
+const LISTED_CANDIDATES: usize = 3;
+
+/// The first [`LISTED_CANDIDATES`] candidates of a call to `name`, each as a
+/// label at its declaration, and `note` with the count of the others.
 fn with_candidates(
     source: &Source<'_>,
     mut diagnostic: Diagnostic,
-    candidates: &[(ItemId, String)],
+    name: &str,
+    note: &str,
+    candidates: &[(Declared, String)],
 ) -> Diagnostic {
-    for (item, signature) in candidates {
-        let span = item_name_span(source.db, *item);
+    for (declared, signature) in candidates.iter().take(LISTED_CANDIDATES) {
+        let span = declared.name_span(source.db);
         diagnostic = diagnostic.with_secondary(Label::new(span, format!("`{signature}`")));
     }
-    diagnostic
+    match candidates.len().checked_sub(LISTED_CANDIDATES) {
+        Some(rest @ 1..) => diagnostic.with_note(format!(
+            "{note}; {rest} more overloads of `{name}` are not listed"
+        )),
+        _ => diagnostic.with_note(note),
+    }
 }
 
 /// `MR0205`: no overload takes the arguments of a call.
@@ -126,7 +139,7 @@ pub(super) fn no_overload(
     source: &Source<'_>,
     expr: ExprId,
     name: &str,
-    candidates: &[(ItemId, String)],
+    candidates: &[(Declared, String)],
 ) -> Diagnostic {
     let diagnostic = Diagnostic::error(
         codes::MR0205,
@@ -135,12 +148,15 @@ pub(super) fn no_overload(
             source.span(expr),
             format!("none of the {} overloads fits", candidates.len()),
         ),
-    )
-    .with_note(
+    );
+    with_candidates(
+        source,
+        diagnostic,
+        name,
         "an overload fits when every argument goes to a parameter, by position or by name, \
          converts to its type and has the marker its mode needs",
-    );
-    with_candidates(source, diagnostic, candidates)
+        candidates,
+    )
 }
 
 /// `MR0206`: more than one overload fits a call equally well.
@@ -148,7 +164,7 @@ pub(super) fn ambiguous(
     source: &Source<'_>,
     expr: ExprId,
     name: &str,
-    candidates: &[(ItemId, String)],
+    candidates: &[(Declared, String)],
 ) -> Diagnostic {
     let diagnostic = Diagnostic::error(
         codes::MR0206,
@@ -157,9 +173,14 @@ pub(super) fn ambiguous(
             source.span(expr),
             format!("{} overloads fit equally well", candidates.len()),
         ),
+    );
+    with_candidates(
+        source,
+        diagnostic,
+        name,
+        "convert an argument explicitly, as with a cast `(T)x`, to choose one",
+        candidates,
     )
-    .with_note("convert an argument explicitly, as with a cast `(T)x`, to choose one");
-    with_candidates(source, diagnostic, candidates)
 }
 
 /// `MR0207`: a named argument that names no parameter or one already
@@ -194,10 +215,14 @@ pub(super) fn named(source: &Source<'_>, arg: ExprId, problem: &NamedProblem) ->
 pub(super) fn not_visible(
     source: &Source<'_>,
     expr: ExprId,
-    item: ItemId,
+    declared: Declared,
     from: Scope,
 ) -> Diagnostic {
-    let name = &item_data(source.db, item).name;
+    let name = match declared {
+        Declared::Item(item) => &item_data(source.db, item).name,
+        Declared::Value(ty, index) => &item_data(source.db, ty).values[index as usize].name,
+        Declared::Extension(member) => &extension_member(source.db, member).name,
+    };
     let span = source
         .map
         .member_names
@@ -209,7 +234,7 @@ pub(super) fn not_visible(
         from,
         name,
         Span::new(source.file.id(source.db), span),
-        Declared::Item(item),
+        declared,
     )
 }
 

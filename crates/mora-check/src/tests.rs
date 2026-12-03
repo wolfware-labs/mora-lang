@@ -28,7 +28,7 @@ fn messages(text: &str) -> Vec<String> {
 
 #[test]
 fn an_edit_checks_the_edited_file_again_only() {
-    let mut db = TestDb::new();
+    let mut db = TestDb::isolated();
     let text = |n: u32| format!("A(): int {{\n    let x: int;\n    return x + {n};\n}}\n");
     let project = app(
         &db,
@@ -309,6 +309,126 @@ fn unreachable_code_reports_nothing() {
     assert_eq!(reported(text), Vec::<String>::new());
     // `break` outside a loop is wrong wherever it is written.
     assert_eq!(reported("F() {\n    return;\n    break;\n}\n"), ["MR0183"]);
+}
+
+/// The codes `text` reports in an app whose standard library is `std`,
+/// built by hand.
+fn reported_with_std(std: &str, text: &str) -> Vec<String> {
+    let db = TestDb::new();
+    let std = db.std_project(&[("src/Lib.mr", std)]);
+    let dependency = mora_span::Dependency {
+        name: mora_hir::STD.into(),
+        project: std,
+    };
+    let project = db.project(
+        "users-api",
+        mora_span::ProjectKind::App,
+        &[("src/Program.mr", text)],
+        vec![dependency],
+    );
+    codes(crate::diagnostics(&db, project))
+}
+
+#[test]
+fn a_call_of_a_no_return_function_ends_the_path() {
+    let std = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\n\
+               public extern Stop();\npublic Go() {}\n\
+               @NoReturn public Mixed(n: int): int => n;\npublic Mixed(s: string): int => 0;\n";
+    for (text, expected) in [
+        ("F(): int {\n    Stop();\n}\n", vec![]),
+        ("F(): int {\n    Std.Stop();\n}\n", vec![]),
+        ("F(): int {\n    Mixed(1);\n}\n", vec![]),
+        ("F(): int {\n    Go();\n}\n", vec!["MR0184"]),
+        ("F(): int {\n    Mixed(\"a\");\n}\n", vec!["MR0184"]),
+        (
+            "F() {\n    Stop();\n    let a: int;\n    let b = a;\n}\n",
+            vec![],
+        ),
+        (
+            "F() {\n    Go();\n    let a: int;\n    let b = a;\n}\n",
+            vec!["MR0181"],
+        ),
+    ] {
+        assert_eq!(reported_with_std(std, text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_call_of_a_no_return_extension_method_ends_the_path() {
+    let std = "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n    \
+               public Keep(): int => v;\n}\n";
+    for (text, expected) in [
+        ("F(i: int): int {\n    i.Fail();\n}\n", vec![]),
+        ("F(i: int): int {\n    i.Keep();\n}\n", vec!["MR0184"]),
+        (
+            "F(i: int) {\n    i.Fail();\n    let a: int;\n    let b = a;\n}\n",
+            vec![],
+        ),
+    ] {
+        assert_eq!(reported_with_std(std, text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_call_of_a_no_return_local_function_ends_the_path() {
+    for (text, expected) in [
+        (
+            "public F(): int {\n    @NoReturn G() {}\n    G();\n}\n",
+            vec![],
+        ),
+        (
+            "public F(): int {\n    G() {}\n    G();\n}\n",
+            vec!["MR0184"],
+        ),
+    ] {
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", text)]);
+        assert_eq!(codes(crate::diagnostics(&db, std)), expected, "{text}");
+    }
+}
+
+#[test]
+fn only_a_panic_of_std_ends_the_path() {
+    for (text, expected) in [
+        ("F(): int {\n    Todo();\n}\n", vec![]),
+        ("F(): int {\n    Std.panic(\"a\");\n}\n", vec![]),
+        // The project's own function of the name comes first, and returns.
+        ("Todo() {}\nF(): int {\n    Todo();\n}\n", vec!["MR0184"]),
+        (
+            "panic(s: string) {}\nF(): int {\n    panic(\"a\");\n}\n",
+            vec!["MR0184"],
+        ),
+    ] {
+        assert_eq!(reported(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_call_of_an_unknown_function_reports_nothing_more() {
+    // Without the standard library `Todo` does not resolve (`MR0127`), so
+    // whether the call returns is unknown and the end of `F` is not
+    // reported on top of it.
+    // Nor is the code after it, which may never run.
+    let text =
+        "F(): int {\n    Todo();\n}\nG() {\n    Nope();\n    let a: int;\n    let b = a;\n}\n";
+    let db = TestDb::isolated();
+    let project = db.project(
+        "users-api",
+        mora_span::ProjectKind::App,
+        &[("src/Program.mr", text)],
+        Vec::new(),
+    );
+    assert_eq!(
+        codes(mora_hir::diagnostics(&db, project)),
+        ["MR0127", "MR0127"],
+        "both calls are unresolved"
+    );
+    assert_eq!(codes(crate::diagnostics(&db, project)), [""; 0]);
+    // A call of a name the standard library does not declare yet returns.
+    assert_eq!(
+        reported("F(): int {\n    Std.Debug.panic();\n}\n"),
+        ["MR0184"]
+    );
 }
 
 #[test]

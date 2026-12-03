@@ -5,6 +5,7 @@ fn top-level() -> () {
     let _3: in int;
     let _4: in Counter;
     let _5: int;
+    let _6: in int;
 
     bb0: {
         storage_live(c#0); // 12:5
@@ -20,10 +21,13 @@ fn top-level() -> () {
     }
 
     bb1: {
-        call Console.WriteLine{external}(copy _5) -> bb2; // 13:1
+        storage_live(_6); // 13:19
+        _6 = &in _5; // 13:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _6) -> bb2; // 13:1
     }
 
     bb2: {
+        storage_dead(_6); // 13:1
         storage_dead(_5); // 13:1
         storage_dead(_4); // 13:1
         storage_dead(_3); // 13:1

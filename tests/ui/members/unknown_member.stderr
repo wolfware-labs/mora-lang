@@ -1,0 +1,29 @@
+error[MR0127]: cannot find `Z` in `App.Point`
+  --> tests/ui/members/unknown_member.mr:16:15
+   |
+16 |     let a = q.Z; //~ ERROR MR0127
+   |               ^ not found
+   |
+help: did you mean `X`?
+   |
+16 -     let a = q.Z; //~ ERROR MR0127
+16 +     let a = q.X; //~ ERROR MR0127
+   |
+
+error[MR0127]: cannot find `Lenght` in `App.Point`
+  --> tests/ui/members/unknown_member.mr:17:15
+   |
+17 |     let b = q.Lenght(); //~ ERROR MR0127
+   |               ^^^^^^ not found
+   |
+help: did you mean `Length`?
+   |
+17 -     let b = q.Lenght(); //~ ERROR MR0127
+17 +     let b = q.Length(); //~ ERROR MR0127
+   |
+
+error[MR0127]: cannot find `Nope` in `App.Point`
+  --> tests/ui/members/unknown_member.mr:18:7
+   |
+18 |     q.Nope = 1; //~ ERROR MR0127
+   |       ^^^^ not found

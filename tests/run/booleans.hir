@@ -2,8 +2,8 @@ top-level {
     let a#0: bool = 3 < 4;
     let b#1: bool = a#0 && (2 > 5);
     let c#2: bool = (!b#1) || false;
-    Console{external}.WriteLine{external}(a#0);
-    Console{external}.WriteLine{external}(b#1);
-    Console{external}.WriteLine{external}(c#2);
-    Console{external}.WriteLine{external}((a#0 != b#1) ? "yes" : "no");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(a#0);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(b#1);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(c#2);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((a#0 != b#1) ? "yes" : "no");
 }

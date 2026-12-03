@@ -143,7 +143,6 @@ pub(crate) fn check_temporaries(
     for statement in statements {
         let parts = match &statement.kind {
             StatementKind::Assign(_, Rvalue::Concat(operands)) => operands.len(),
-            StatementKind::Assign(_, Rvalue::Interpolate(pieces)) => pieces.len(),
             _ => continue,
         };
         if Layouts::array_size(&string, parts)
@@ -413,25 +412,20 @@ mod tests {
     fn a_string_built_of_too_many_parts_makes_its_frame_too_large() {
         // Three parts take 48 bytes: with a limit of 47 the build stops at
         // the function that joins them, before its code is built, and with
-        // 48 it does not. The number in the interpolation keeps it from
-        // becoming a `+`.
-        for (joins, name) in [("a + a + a", "F"), ("$\"{a}{1}{a}\"", "G")] {
-            let text = format!("{name}(a: string): string => {joins};\nlet s = {name}(\"s\");\n");
-            let Err(error) = build_within(&text, 47) else {
-                panic!("no error for {joins}");
-            };
-            assert!(
-                matches!(&error, CodegenError::FrameTooLarge { span, .. }
-                    if &text[std::ops::Range::<usize>::from(span.range)] == name),
-                "{error:?}"
-            );
-            assert_eq!(
-                error.to_string(),
-                format!("the stack frame of `UsersApi.{name}` would take more than 2^30 bytes")
-            );
-            assert_eq!(error.diagnostic().unwrap().code.to_string(), "MR0156");
-            assert_eq!(build_within(&text, 48), Ok(()));
-        }
+        // 48 it does not.
+        let text = "F(a: string): string => a + a + a;\nlet s = F(\"s\");\n";
+        let error = build_within(text, 47).unwrap_err();
+        assert!(
+            matches!(&error, CodegenError::FrameTooLarge { span, .. }
+                if &text[std::ops::Range::<usize>::from(span.range)] == "F"),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the stack frame of `UsersApi.F` would take more than 2^30 bytes"
+        );
+        assert_eq!(error.diagnostic().unwrap().code.to_string(), "MR0156");
+        assert_eq!(build_within(text, 48), Ok(()));
     }
 
     #[test]

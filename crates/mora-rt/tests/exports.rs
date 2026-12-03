@@ -1,6 +1,7 @@
 //! Every `mora_pal_*` function of the hosted layer, called through the core
 //! from a binary that links `mora-rt` as a dependency, as a program does,
-//! and the output entry points compiled code calls.
+//! and the output, formatting, string and panic entry points compiled code
+//! and `Std` call.
 //!
 //! The unit tests of `mora-rt` call the same functions from a build of the
 //! crate of their own. A coverage report keeps, for each exported function,
@@ -17,6 +18,7 @@
 use std::process::Output;
 
 use mora_rt_core::pal;
+use mora_rt_core::string::MoraString;
 use mora_test_support::{child_test, only_in_child};
 // Defines the `mora_pal_*` functions the core calls.
 use mora_rt as _;
@@ -26,8 +28,7 @@ mod abort_status;
 
 use abort_status::aborted;
 
-/// Set in the child processes of [`a_diagnostic_then_an_abort_end_the_process`]
-/// and [`a_panic_ends_the_process_with_101`].
+/// Set in the child processes of the tests of this file.
 const CHILD_ENV: &str = "MORA_RT_EXPORTS_CHILD";
 
 #[test]
@@ -62,6 +63,85 @@ fn the_output_entry_points_take_an_empty_write_and_a_flush() {
         mora_rt::output::mora_rt_write_stderr(std::ptr::null(), 0);
     }
     mora_rt::output::mora_rt_flush();
+}
+
+#[test]
+fn the_format_entry_points_build_a_string_and_print_nothing_empty() {
+    use mora_rt::format::{
+        mora_rt_format_begin, mora_rt_format_char, mora_rt_format_end, mora_rt_format_f32,
+        mora_rt_format_f64, mora_rt_format_i64, mora_rt_format_print, mora_rt_format_string,
+        mora_rt_format_u64,
+    };
+    let name = mora_rt::string::new_string(b"x");
+    let handle = mora_rt_format_begin(8);
+    mora_rt_format_i64(handle, -1);
+    mora_rt_format_u64(handle, 2);
+    mora_rt_format_f32(handle, 0.5);
+    mora_rt_format_f64(handle, 1.5);
+    mora_rt_format_char(handle, 'c' as i32);
+    let mut out = MoraString::EMPTY;
+    // SAFETY: `name` is a live string and `out` a string to write.
+    unsafe {
+        mora_rt_format_string(handle, &name);
+        mora_rt_format_end(handle, &mut out);
+    }
+    // SAFETY: an inline string needs no object.
+    assert_eq!(unsafe { out.as_bytes() }, b"-120.51.5cx");
+    // An empty text with no newline: the test's stdout gets nothing. What
+    // a print writes is tested in `mora-rt`.
+    mora_rt_format_print(mora_rt_format_begin(0), 0);
+}
+
+#[test]
+fn the_string_length_entry_point_reads_the_length() {
+    let name = mora_rt::string::new_string(b"Ada");
+    // SAFETY: `name` is a live string.
+    assert_eq!(unsafe { mora_rt::string::mora_rt_string_length(&name) }, 3);
+}
+
+#[test]
+fn the_panic_entry_points_of_std_end_the_process_with_101() {
+    for (test, message) in [
+        ("child_panics_with_a_message", "boom"),
+        ("child_reaches_unreachable_code", "entered unreachable code"),
+        ("child_reaches_a_todo", "not yet implemented"),
+    ] {
+        let out = child(test);
+        assert_eq!(out.status.code(), Some(101), "{test}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.starts_with(&format!("panic at f.mr:1:2: {message}\n")),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn child_panics_with_a_message() {
+    only_in_child(CHILD_ENV, || {
+        let message = mora_rt::string::new_string(b"boom");
+        // SAFETY: the file comes from a live slice and the message is live.
+        unsafe { mora_rt::panic::mora_rt_panic_message(c"f.mr".as_ptr().cast(), 4, 1, 2, &message) }
+    });
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn child_reaches_unreachable_code() {
+    only_in_child(CHILD_ENV, || {
+        // SAFETY: the file comes from a live slice.
+        unsafe { mora_rt::panic::mora_rt_panic_unreachable(c"f.mr".as_ptr().cast(), 4, 1, 2) }
+    });
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn child_reaches_a_todo() {
+    only_in_child(CHILD_ENV, || {
+        // SAFETY: the file comes from a live slice.
+        unsafe { mora_rt::panic::mora_rt_panic_todo(c"f.mr".as_ptr().cast(), 4, 1, 2) }
+    });
 }
 
 /// Runs the ignored test `test` of this file in a child process, with

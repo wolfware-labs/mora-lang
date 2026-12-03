@@ -1,5 +1,6 @@
 use crate::defs::ItemId;
 use crate::items::Visibility;
+use crate::library::LibraryRowId;
 
 /// A type (§5.1).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -33,24 +34,24 @@ impl Ty {
         }
     }
 
-    /// A type of the standard library while that is not loaded
-    /// ([`Construct::External`]), with the generic arguments `parts`, as
-    /// [`Ty::as_external`] gives them back.
-    pub(crate) fn external(parts: Vec<Ty>) -> Ty {
+    /// A type of the standard library it does not declare yet
+    /// ([`Construct::External`]), waiting for `row`, with the generic
+    /// arguments `parts`, as [`Ty::as_external`] gives them back.
+    pub(crate) fn external(row: LibraryRowId, parts: Vec<Ty>) -> Ty {
         Ty::Unsupported(Unsupported {
-            construct: Construct::External,
+            construct: Construct::External(row),
             item: None,
             parts,
         })
     }
 
     /// The parts of this type when it is a type of the standard library
-    /// while that is not loaded ([`Construct::External`]); `None` for
+    /// it does not declare yet ([`Construct::External`]); `None` for
     /// another type.
     pub fn as_external(&self) -> Option<&[Ty]> {
         match self {
             Ty::Unsupported(Unsupported {
-                construct: Construct::External,
+                construct: Construct::External(_),
                 parts,
                 ..
             }) => Some(parts),
@@ -186,9 +187,10 @@ pub enum Construct {
     Any,
     /// `$t` inside a macro (§9.3).
     Splice,
-    /// A type of the standard library while it is not loaded, as in tests
-    /// that compile files on their own. Nothing is known about it.
-    External,
+    /// A type the standard library promises and does not declare yet,
+    /// with the row of [`LIBRARY`](crate::LIBRARY) it waits for. Nothing
+    /// else is known about it.
+    External(LibraryRowId),
 }
 
 impl Construct {
@@ -207,7 +209,7 @@ impl Construct {
             Self::Weak => "a weak reference type",
             Self::Any => "an interface value type",
             Self::Splice => "a spliced type",
-            Self::External => "a type of the standard library",
+            Self::External(_) => "a type of the standard library",
         }
     }
 }
@@ -262,6 +264,9 @@ pub struct FnSignature {
     /// method and `move` for a `move` one (§10.3). `None` for a function
     /// that takes no receiver: one at namespace level, or a `static` one.
     pub receiver: Option<ParamMode>,
+    /// Whether the function is marked `@NoReturn`, so that a call of it has
+    /// the never type and the code after it is not reached (§6.11, §11.4).
+    pub no_return: bool,
 }
 
 impl FnSignature {

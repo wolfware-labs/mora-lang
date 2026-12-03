@@ -45,10 +45,23 @@
 //!   from UTF-16, as Windows gives them.
 //! - `output/*` times `mora_rt_write_stdout` of a line and of text with no
 //!   newline, which stays in the buffer, `mora_rt_write_stderr`,
-//!   `mora_rt_flush` of an empty buffer, and the `Console.WriteLine`
-//!   stand-in, which writes through the stdout entry point. On Unix only:
+//!   `mora_rt_flush` of an empty buffer. On Unix only:
 //!   stdout and stderr are pointed at the null device while each runs, so
 //!   the writes reach a real stream without filling the report.
+//! - `format/*` times the formatting `Std`'s `Formatter` does for an
+//!   interpolated string: `mora_rt_format_begin`, one write and
+//!   `mora_rt_format_end`, and the free of a result longer than an inline
+//!   string holds (15 bytes). `i64` writes `-1234567890123` and `u64`
+//!   `u64::MAX` (20 bytes, on the heap); `f32` writes `0.1`, and
+//!   `f64-shortest` `0.1 + 0.2`, whose shortest digits are 17 (19 bytes, on
+//!   the heap); `char` writes `é`; `string-inline` a string of 15 bytes and
+//!   `string-heap` one of 64. `nested` formats a string inside another, as a
+//!   type's `Format` that formats another value does, two levels of the
+//!   thread's buffers. `print-line` times `mora_rt_format_begin`, a write
+//!   and `mora_rt_format_print` of a line, on Unix only, with stdout pointed
+//!   at the null device as for `output/*`.
+//! - `string-length/*` times `mora_rt_string_length` of an inline string
+//!   (15 bytes) and of a heap string (64 bytes).
 //! - `panic-text/*` times how a panic's text is formatted through
 //!   `mora_rt_core::line::Stream`, with no heap, before the panic ends the
 //!   process: `short` fits in one buffer, `long` (1 KiB) hands several full
@@ -60,7 +73,9 @@
 //! measures the one part of the handler whose cost depends on the process,
 //! and `stack-guard/previous-handler-*` the work it adds before a handler
 //! installed before the runtime's, which need not end the process;
-//! `panic-text/*` measures how the panic path formats its text.
+//! `panic-text/*` measures how the panic path formats its text, which the
+//! panic entries of `Std` (`mora_rt_panic_message`,
+//! `mora_rt_panic_unreachable`, `mora_rt_panic_todo`) go through too.
 //!
 //! `cargo bench -p mora-rt --bench entry_points`, or `cargo xtask
 //! bench-compare` to compare a branch with `origin/main`.
@@ -76,7 +91,11 @@ use std::ptr::NonNull;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_rt::args::{collect_c, text_of_utf16};
-use mora_rt::string::{mora_rt_string_concat, new_string};
+use mora_rt::format::{
+    mora_rt_format_begin, mora_rt_format_char, mora_rt_format_end, mora_rt_format_f32,
+    mora_rt_format_f64, mora_rt_format_i64, mora_rt_format_string, mora_rt_format_u64,
+};
+use mora_rt::string::{mora_rt_string_concat, mora_rt_string_length, new_string};
 use mora_rt_core::alloc::mora_rt_alloc;
 use mora_rt_core::line::Stream;
 use mora_rt_core::pal;
@@ -114,6 +133,135 @@ fn free_string(string: MoraString) {
     // SAFETY: the object came from `mora_rt_alloc` with this size and
     // alignment, and nothing else refers to it.
     unsafe { pal::free(object, BYTES_OFFSET + string.len(), OBJECT_ALIGN) };
+}
+
+/// Frees the object of `string` when it is on the heap.
+fn release(string: MoraString) {
+    if !string.is_inline() {
+        free_string(string);
+    }
+}
+
+/// Ends the format buffer `handle` into a string.
+fn end_format(handle: isize) -> MoraString {
+    let mut out = MoraString::EMPTY;
+    // SAFETY: `out` is a string to write.
+    unsafe { mora_rt_format_end(handle, &mut out) };
+    out
+}
+
+/// Adds the string `s` to the format buffer `handle`.
+fn format_string(handle: isize, s: &MoraString) {
+    // SAFETY: `s` is a live string.
+    unsafe { mora_rt_format_string(handle, s) };
+}
+
+/// The string of one format buffer that `write` writes into.
+fn formatted(write: impl Fn(isize)) -> MoraString {
+    let handle = mora_rt_format_begin(0);
+    write(handle);
+    end_format(handle)
+}
+
+fn format(c: &mut Criterion) {
+    let inline = new_string(&[b'a'; INLINE_MAX]);
+    let heap = new_string(&[b'a'; 64]);
+    let mut group = c.benchmark_group("format");
+    type Write<'a> = Box<dyn Fn(isize) + 'a>;
+    let cases: [(&str, Write, &str); 7] = [
+        (
+            "i64",
+            Box::new(|h| mora_rt_format_i64(h, black_box(-1_234_567_890_123))),
+            "-1234567890123",
+        ),
+        (
+            "u64",
+            Box::new(|h| mora_rt_format_u64(h, black_box(u64::MAX))),
+            "18446744073709551615",
+        ),
+        (
+            "f32",
+            Box::new(|h| mora_rt_format_f32(h, black_box(0.1))),
+            "0.1",
+        ),
+        (
+            "f64-shortest",
+            Box::new(|h| mora_rt_format_f64(h, black_box(0.1) + 0.2)),
+            "0.30000000000000004",
+        ),
+        (
+            "char",
+            Box::new(|h| mora_rt_format_char(h, black_box('é' as i32))),
+            "é",
+        ),
+        (
+            "string-inline",
+            Box::new(|h| format_string(h, black_box(&inline))),
+            "aaaaaaaaaaaaaaa",
+        ),
+        (
+            "string-heap",
+            Box::new(|h| format_string(h, black_box(&heap))),
+            &"a".repeat(64),
+        ),
+    ];
+    for (name, write, expected) in cases {
+        let once = formatted(&write);
+        // SAFETY: the string was just built.
+        assert_eq!(unsafe { once.as_bytes() }, expected.as_bytes(), "{name}");
+        release(once);
+        group.bench_function(name, |b| {
+            b.iter(|| release(black_box(formatted(&write))));
+        });
+    }
+    let nested = || {
+        let outer = mora_rt_format_begin(8);
+        format_string(outer, black_box(&inline));
+        let inner = formatted(|h| mora_rt_format_i64(h, black_box(42)));
+        format_string(outer, &inner);
+        end_format(outer)
+    };
+    let once = nested();
+    // SAFETY: the string was just built.
+    assert_eq!(unsafe { once.as_bytes() }, b"aaaaaaaaaaaaaaa42");
+    release(once);
+    group.bench_function("nested", |b| b.iter(|| release(black_box(nested()))));
+    group.finish();
+    release(heap);
+}
+
+/// `format/print-line`; see the module doc.
+#[cfg(unix)]
+fn format_print(c: &mut Criterion) {
+    use mora_rt::format::mora_rt_format_print;
+    use silenced::Silenced;
+
+    c.bench_function("format/print-line", |b| {
+        let _silenced = Silenced::new();
+        b.iter(|| {
+            let handle = mora_rt_format_begin(0);
+            mora_rt_format_i64(handle, black_box(-1_234_567));
+            mora_rt_format_print(handle, 1);
+        });
+    });
+}
+
+/// `format/print-line` points stdout at the null device, which it does on
+/// Unix only.
+#[cfg(not(unix))]
+fn format_print(_: &mut Criterion) {}
+
+fn string_length(c: &mut Criterion) {
+    let mut group = c.benchmark_group("string-length");
+    for (name, len) in [("inline", INLINE_MAX), ("heap", 64)] {
+        let string = new_string(&vec![b'a'; len]);
+        // SAFETY: the string is alive.
+        let length = || unsafe { mora_rt_string_length(black_box(&string)) };
+        assert_eq!(length(), i32::try_from(len).unwrap());
+        group.bench_function(name, |b| b.iter(length));
+        release(string);
+    }
+    group.finish();
 }
 
 fn string_concat(c: &mut Criterion) {
@@ -262,7 +410,6 @@ mod silenced {
 #[cfg(unix)]
 fn output(c: &mut Criterion) {
     use mora_rt::output::{mora_rt_flush, mora_rt_write_stderr, mora_rt_write_stdout};
-    use mora_rt::standin::__mora_standin_write_line_i64;
     use silenced::Silenced;
 
     /// A line of 32 bytes, newline included, and 32 bytes with none.
@@ -285,10 +432,6 @@ fn output(c: &mut Criterion) {
     group.bench_function("flush-empty", |b| {
         let _silenced = Silenced::new();
         b.iter(|| mora_rt_flush());
-    });
-    group.bench_function("standin-write-line-i64", |b| {
-        let _silenced = Silenced::new();
-        b.iter(|| __mora_standin_write_line_i64(black_box(-1234567)));
     });
     group.finish();
 }
@@ -396,6 +539,9 @@ criterion_group!(
     thread_setup,
     args,
     output,
+    format,
+    format_print,
+    string_length,
     panic_text
 );
 criterion_main!(benches);

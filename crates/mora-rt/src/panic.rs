@@ -3,6 +3,7 @@
 use std::{fmt, slice};
 
 use mora_rt_core::panic::{Location, Lossy, panic_at, panic_without_location};
+use mora_rt_core::string::MoraString;
 
 /// The exit code of a panic (§11.4, D-26).
 pub const PANIC_EXIT_CODE: i32 = 101;
@@ -160,6 +161,63 @@ pub unsafe extern "C" fn mora_rt_panic_overflow(
         right,
     };
     raise(file, line, column, format_args!("{overflow}"))
+}
+
+/// `panic(message)` of `Std` (§11.4): panics with the text of the string
+/// at `message`, at the source location of the call, which the compiler
+/// passes first.
+///
+/// # Safety
+///
+/// `file` points to `file_len` readable bytes, or the length is 0, and
+/// `message` points to a string that is inline or has a live object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mora_rt_panic_message(
+    file: *const u8,
+    file_len: usize,
+    line: u32,
+    column: u32,
+    message: *const MoraString,
+) -> ! {
+    // SAFETY: the caller upholds the pointer, the length and the string.
+    let (file, message) = unsafe { (bytes(file, file_len), (*message).as_bytes()) };
+    raise(file, line, column, format_args!("{}", Lossy(message)))
+}
+
+/// `Unreachable()` of `Std` (§11.4): panics with `entered unreachable code`
+/// at the source location of the call.
+///
+/// # Safety
+///
+/// `file` points to `file_len` readable bytes, or the length is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mora_rt_panic_unreachable(
+    file: *const u8,
+    file_len: usize,
+    line: u32,
+    column: u32,
+) -> ! {
+    // SAFETY: the caller upholds the pointer and length.
+    let file = unsafe { bytes(file, file_len) };
+    raise(file, line, column, format_args!("entered unreachable code"))
+}
+
+/// `Todo()` of `Std` (§11.4): panics with `not yet implemented` at the
+/// source location of the call.
+///
+/// # Safety
+///
+/// `file` points to `file_len` readable bytes, or the length is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mora_rt_panic_todo(
+    file: *const u8,
+    file_len: usize,
+    line: u32,
+    column: u32,
+) -> ! {
+    // SAFETY: the caller upholds the pointer and length.
+    let file = unsafe { bytes(file, file_len) };
+    raise(file, line, column, format_args!("not yet implemented"))
 }
 
 #[cfg(test)]
@@ -345,6 +403,57 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_overflows_unsigned() {
         only_in_child(|| overflow_minus_one(0));
+    }
+
+    #[test]
+    fn panic_entries_of_std_print_their_message_at_the_call() {
+        for (test, message) in [
+            ("panic::tests::child_panics_with_a_message", "boom é"),
+            (
+                "panic::tests::child_reaches_unreachable_code",
+                "entered unreachable code",
+            ),
+            ("panic::tests::child_reaches_a_todo", "not yet implemented"),
+        ] {
+            let out = child(test);
+            assert_eq!(out.status.code(), Some(101), "{test}");
+            assert_eq!(
+                panic_text(&String::from_utf8_lossy(&out.stderr), DEBUG),
+                format!("panic at f.mr:1:2: {message}\n"),
+                "{test}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_panics_with_a_message() {
+        only_in_child(|| {
+            let (file, message) = ("f.mr", crate::string::new_string("boom é".as_bytes()));
+            // SAFETY: the file pointer and length come from a live slice, and
+            // the message is a live string.
+            unsafe { mora_rt_panic_message(file.as_ptr(), file.len(), 1, 2, &message) }
+        });
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_reaches_unreachable_code() {
+        only_in_child(|| {
+            let file = "f.mr";
+            // SAFETY: the file pointer and length come from a live slice.
+            unsafe { mora_rt_panic_unreachable(file.as_ptr(), file.len(), 1, 2) }
+        });
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_reaches_a_todo() {
+        only_in_child(|| {
+            let file = "f.mr";
+            // SAFETY: the file pointer and length come from a live slice.
+            unsafe { mora_rt_panic_todo(file.as_ptr(), file.len(), 1, 2) }
+        });
     }
 
     /// A message longer than the buffer a panic is formatted in.

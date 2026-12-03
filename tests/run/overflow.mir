@@ -3,22 +3,34 @@ fn top-level() -> () {
     let max#0: int;
     let one#1: int;
     let sum#2: int;
+    let _4: string;
+    let _5: in string;
+    let _6: in int;
 
     bb0: {
-        call Console.WriteLine{external}("before") -> bb1; // 5:1
+        storage_live(_4); // 5:19
+        _4 = "before"; // 5:19
+        storage_live(_5); // 5:19
+        _5 = &in _4; // 5:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _5) -> bb1; // 5:1
     }
 
     bb1: {
+        storage_dead(_5); // 5:1
+        storage_dead(_4); // 5:1
         storage_live(max#0); // 6:5
         max#0 = 2147483647; // 6:11
         storage_live(one#1); // 7:5
         one#1 = 1; // 7:11
         storage_live(sum#2); // 8:5
         sum#2 = copy max#0 + copy one#1; // 8:11
-        call Console.WriteLine{external}(copy sum#2) -> bb2; // 9:1
+        storage_live(_6); // 9:19
+        _6 = &in sum#2; // 9:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _6) -> bb2; // 9:1
     }
 
     bb2: {
+        storage_dead(_6); // 9:1
         _0 = (); // 9:24
         storage_dead(sum#2); // 9:24
         storage_dead(one#1); // 9:24

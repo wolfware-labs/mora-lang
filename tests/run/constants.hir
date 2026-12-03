@@ -1,15 +1,15 @@
 top-level {
     let n#0: int = Size{value App.Size};
-    Console{external}.WriteLine{external}(n#0);
-    Console{external}.WriteLine{external}(Greeting{value App.Greeting});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(n#0);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Greeting{value App.Greeting});
     let origin#1: Point = Origin{value App.Origin};
-    Console{external}.WriteLine{external}(origin#1.X);
-    Console{external}.WriteLine{external}(origin#1.Y);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(origin#1.X);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(origin#1.Y);
     let pair#2: (int, string) = Pair{value App.Pair};
-    Console{external}.WriteLine{external}(Small{value App.Small});
-    Console{external}.WriteLine{external}(Wrapped{value App.Wrapped});
-    Console{external}.WriteLine{external}(FromNaN{value App.FromNaN});
-    Console{external}.WriteLine{external}(Pick{value App.Pick});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Small{value App.Small});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Wrapped{value App.Wrapped});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(FromNaN{value App.FromNaN});
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Pick{value App.Pick});
 }
 
 init App.Size => 4 * 2{= 8};

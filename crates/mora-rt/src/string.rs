@@ -103,6 +103,19 @@ pub unsafe extern "C" fn mora_rt_string_eq(a: *const MoraString, b: *const MoraS
     unsafe { (*a).as_bytes() == (*b).as_bytes() }
 }
 
+/// The length of the string at `s` in bytes, `Length` (§15.2).
+///
+/// # Safety
+///
+/// `s` points to a string value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mora_rt_string_length(s: *const MoraString) -> i32 {
+    // SAFETY: the caller guarantees a string value at `s`.
+    let len = unsafe { (*s).len() };
+    // A string holds at most `i32::MAX` bytes (`MAX_LEN`).
+    len as i32
+}
+
 #[cfg(test)]
 mod tests {
     use mora_rt_core::string::{
@@ -219,6 +232,22 @@ mod tests {
         assert!(!eq(&x, &new_string(&[b'x'; 21])));
         // An inline string and a heap string never hold the same text.
         assert!(!eq(&a, &x));
+    }
+
+    #[test]
+    fn the_length_counts_bytes_of_inline_and_heap_strings() {
+        let length = |s: &MoraString| {
+            // SAFETY: the string is alive.
+            unsafe { mora_rt_string_length(s) }
+        };
+        assert_eq!(length(&MoraString::EMPTY), 0);
+        assert_eq!(length(&new_string("é".as_bytes())), 2);
+        assert_eq!(length(&new_string(&[b'a'; 15])), 15);
+        assert_eq!(length(&new_string(&[b'a'; 16])), 16);
+        assert_eq!(length(&new_string(&[b'a'; 1000])), 1000);
+        // The length is read from the value: the object is not.
+        let longest = MoraString::heap(std::ptr::null(), i32::MAX as u32);
+        assert_eq!(length(&longest), i32::MAX);
     }
 
     #[test]

@@ -3,8 +3,18 @@
 //! - `cold/*` time `Cranelift.object` for the host target on a project whose
 //!   front end and MIR queries have already run, so each time is code
 //!   generation alone. The top-level statements call every free function,
-//!   which call the methods, so that every body is in the program.
-//!   `object-debug` and `object-release` differ in the optimization level.
+//!   which call the methods, so that every body is in the program. The
+//!   project depends on the standard library embedded in the toolchain, so
+//!   the program holds the functions of `Console` it calls, and imports of
+//!   the runtime. `object-debug` and `object-release` differ in the
+//!   optimization level.
+//! - `std-features/*` are the same on the project whose files use what the
+//!   standard library brings: each helper starts with a branch that ends in
+//!   `Todo()`, which never returns, each label is an interpolated string
+//!   with holes of `string`, `int`, `long`, `double`, `char` and `bool`,
+//!   which formats through the standard library's `Formatter`, and each
+//!   file has an extension block whose method the top-level statements
+//!   call.
 //!
 //! `cargo bench -p mora-codegen --bench codegen`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.
@@ -27,8 +37,11 @@ const FILES: usize = 10;
 
 /// One file of the generated project: structs with methods and free
 /// functions that use integer loops, `if`, struct creation and string
-/// concatenation.
-fn file_text(file: usize) -> String {
+/// concatenation. With `features`, the helpers start with a branch that
+/// ends in a call of `Todo()`, the labels interpolate a value of each
+/// primitive type that `Formatter` writes, and the file has an extension
+/// block with a method and a function that calls it.
+fn file_text(file: usize, features: bool) -> String {
     let mut text = String::new();
     for s in 0..4 {
         let n = format!("{file}_{s}");
@@ -61,7 +74,7 @@ fn file_text(file: usize) -> String {
         writeln!(
             text,
             "public Helper{n}(a: int, flag: bool): int {{\n\
-             \x20   var sum = 0;\n\
+             {todo}\x20   var sum = 0;\n\
              \x20   var i = 0;\n\
              \x20   while (i < a) {{\n\
              \x20       if (flag && i % 2 == 0) {{\n\
@@ -73,12 +86,47 @@ fn file_text(file: usize) -> String {
              \x20   }}\n\
              \x20   let p = new Point{file}_0 {{ X = sum, Y = a }};\n\
              \x20   return p.Scaled(2).Length();\n\
-             }}\n\
-             \n\
-             public Label{n}(a: string, b: string): string => a + b;\n"
+             }}\n",
+            todo = if features {
+                "    if (a < 0) {\n        Todo();\n    }\n"
+            } else {
+                ""
+            }
+        )
+        .unwrap();
+        if !features {
+            writeln!(
+                text,
+                "public Label{n}(a: string, b: string): string => a + b;\n"
+            )
+            .unwrap();
+            continue;
+        }
+        writeln!(
+            text,
+            "public Label{n}(a: string, b: string): string {{\n\
+             \x20   let i = {f};\n\
+             \x20   let l = {f}L;\n\
+             \x20   let d = {f}.5;\n\
+             \x20   let c = 'x';\n\
+             \x20   let flag = i > 2;\n\
+             \x20   return $\"{{a}}: {{i}} {{l}} {{d}} {{c}} {{flag}} {{b}}\";\n\
+             }}\n"
         )
         .unwrap();
     }
+    if !features {
+        return text;
+    }
+    writeln!(
+        text,
+        "public extension (p: Point{file}_0) {{\n\
+         \x20   public Plus(k: int): int => p.X + p.Y + k;\n\
+         }}\n\
+         \n\
+         public Extended{file}(a: int): int => new Point{file}_0 {{ X = a, Y = a }}.Plus(a);\n"
+    )
+    .unwrap();
     text
 }
 
@@ -87,9 +135,12 @@ const FUNCTIONS: usize = 6;
 
 /// The top-level statements: a call of every free function of every file,
 /// so that code generation reaches all of them.
-fn entry_text() -> String {
+fn entry_text(features: bool) -> String {
     let mut text = String::new();
     for file in 0..FILES {
+        if features {
+            writeln!(text, "Console.WriteLine(Extended{file}({file}));").unwrap();
+        }
         for f in 0..FUNCTIONS {
             writeln!(
                 text,
@@ -103,18 +154,18 @@ fn entry_text() -> String {
 }
 
 /// The generated project: an entry point and `FILES` files.
-fn texts() -> Vec<(String, String)> {
-    let mut files = vec![("src/Program.mr".to_owned(), entry_text())];
+fn texts(features: bool) -> Vec<(String, String)> {
+    let mut files = vec![("src/Program.mr".to_owned(), entry_text(features))];
     for file in 0..FILES {
-        files.push((format!("src/File{file}.mr"), file_text(file)));
+        files.push((format!("src/File{file}.mr"), file_text(file, features)));
     }
     files
 }
 
 /// The project in `db`, which must have no error, or the benchmark measures
 /// error recovery instead of the common path.
-fn project(db: &TestDb) -> Project {
-    let texts = texts();
+fn project(db: &TestDb, features: bool) -> Project {
+    let texts = texts(features);
     let files: Vec<(&str, &str)> = texts
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
@@ -130,42 +181,64 @@ fn project(db: &TestDb) -> Project {
     project
 }
 
-fn cold(c: &mut Criterion) {
-    let host = Target::host().unwrap();
-    let db = TestDb::default();
-    let project = project(&db);
+/// The program of the generated project, with `features` as
+/// [`file_text`] takes it, whose functions are `own` of the project and
+/// `std` of the standard library, which are named under `Std` (§13.7).
+fn program<'db>(db: &'db TestDb, features: bool, own: usize, std: usize) -> Program<'db> {
+    let project = project(db, features);
     // Collecting runs every query the build needs.
-    let program = Program::collect(&db, project).unwrap();
+    let program = Program::collect(db, project).unwrap();
+    let (found, mine): (Vec<_>, Vec<_>) = program
+        .functions()
+        .iter()
+        .partition(|function| function.symbol.starts_with("_M3Std"));
+    assert_eq!((mine.len(), found.len()), (own, std));
+    program
+}
+
+/// `object-debug` and `object-release` of `program` in the group `name`.
+fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
+    let host = Target::host().unwrap();
+    let mut group = c.benchmark_group(name);
+    for (id, profile) in [
+        ("object-debug", Profile::Debug),
+        ("object-release", Profile::Release),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter(|| black_box(Cranelift.object(program, &host, profile).unwrap().len()));
+        });
+    }
+    group.finish();
+}
+
+fn cold(c: &mut Criterion) {
     // The entry, the free functions of each file, and the two methods of
     // the one struct of each file that its helpers create.
-    assert_eq!(program.functions().len(), 1 + FILES * (FUNCTIONS * 2 + 2));
-    let mut group = c.benchmark_group("cold");
-    group.bench_function("object-debug", |b| {
-        b.iter(|| {
-            black_box(
-                Cranelift
-                    .object(&program, &host, Profile::Debug)
-                    .unwrap()
-                    .len(),
-            )
-        });
-    });
-    group.bench_function("object-release", |b| {
-        b.iter(|| {
-            black_box(
-                Cranelift
-                    .object(&program, &host, Profile::Release)
-                    .unwrap()
-                    .len(),
-            )
-        });
-    });
-    group.finish();
+    // A storage of its own, so the queries of the standard library run as
+    // in a compilation.
+    let db = TestDb::isolated();
+    // `Console.WriteLine` of `int` and of `string`, and the members of
+    // `Formatter` they call: `Begin`, `Write` of `string` and `int`, and
+    // `Print`.
+    let program = program(&db, false, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
+    objects(c, "cold", &program);
+}
+
+fn std_features(c: &mut Criterion) {
+    // Also the function that calls each file's extension method, with that
+    // method.
+    let db = TestDb::isolated();
+    // `Console.WriteLine` of `int` and of `string`, and the members of
+    // `Formatter` they and the interpolated strings call: `Begin`, `Write`
+    // of `string`, `int`, `long`, `double`, `char` and `bool`, `Finish` and
+    // `Print`.
+    let program = program(&db, true, 1 + FILES * (FUNCTIONS * 2 + 4), 11);
+    objects(c, "std-features", &program);
 }
 
 criterion_group! {
     name = benches;
     config = Criterion::default().measurement_time(Duration::from_secs(10));
-    targets = cold
+    targets = cold, std_features
 }
 criterion_main!(benches);

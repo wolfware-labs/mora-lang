@@ -2,27 +2,158 @@ fn top-level() -> () {
     let _0: ();
     let name#0: string;
     let greeting#1: string;
-    let _3: string;
+    let heap#2: string;
+    let _4: in string;
+    let _5: int;
+    let _6: in int;
+    let _7: int;
+    let _8: in int;
+    let _9: Formatter;
+    let _10: ref Formatter;
+    let _11: in string;
+    let _12: ref Formatter;
+    let _13: string;
+    let _14: in string;
+    let _15: ref Formatter;
+    let _16: string;
+    let _17: in string;
+    let _18: in string;
+    let _19: int;
+    let _20: in int;
+    let _21: in string;
+    let _22: int;
+    let _23: in int;
+    let _24: string;
+    let _25: in string;
+    let _26: int;
+    let _27: in int;
 
     bb0: {
-        storage_live(name#0); // 3:5
-        name#0 = "Ada"; // 3:12
-        storage_live(greeting#1); // 4:5
-        greeting#1 = concat("Hello, ", copy name#0, "!"); // 4:16
-        call Console.WriteLine{external}(copy greeting#1) -> bb1; // 5:1
+        storage_live(name#0); // 6:5
+        name#0 = "Ada"; // 6:12
+        storage_live(greeting#1); // 7:5
+        greeting#1 = concat("Hello, ", copy name#0, "!"); // 7:16
+        storage_live(_4); // 8:19
+        _4 = &in greeting#1; // 8:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _4) -> bb1; // 8:1
     }
 
     bb1: {
-        storage_live(_3); // 6:19
-        _3 = $"{copy name#0}!"; // 6:19
-        call Console.WriteLine{external}(copy _3) -> bb2; // 6:1
+        storage_dead(_4); // 8:1
+        storage_live(_5); // 9:19
+        _5 = 1; // 9:19
+        storage_live(_6); // 9:19
+        _6 = &in _5; // 9:19
+        storage_live(_7); // 9:19
+        _7 = 1; // 9:19
+        storage_live(_8); // 9:19
+        _8 = &in _7; // 9:19
+        storage_live(_9); // 9:19
+        _9 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _6, copy _8) -> bb2; // 9:19
     }
 
     bb2: {
-        storage_dead(_3); // 6:1
-        _0 = (); // 6:31
-        storage_dead(greeting#1); // 6:31
-        storage_dead(name#0); // 6:31
-        return; // 6:31
+        storage_live(_10); // 9:19
+        _10 = &ref _9; // 9:19
+        storage_live(_11); // 9:19
+        _11 = &in name#0; // 9:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _10, copy _11) -> bb3; // 9:19
+    }
+
+    bb3: {
+        storage_live(_12); // 9:19
+        _12 = &ref _9; // 9:19
+        storage_live(_13); // 9:19
+        _13 = "!"; // 9:19
+        storage_live(_14); // 9:19
+        _14 = &in _13; // 9:19
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _12, copy _14) -> bb4; // 9:19
+    }
+
+    bb4: {
+        storage_live(_15); // 9:19
+        _15 = &ref _9; // 9:19
+        storage_live(_16); // 9:19
+        _16 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _15) -> bb5; // 9:19
+    }
+
+    bb5: {
+        storage_live(_17); // 9:19
+        _17 = &in _16; // 9:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _17) -> bb6; // 9:1
+    }
+
+    bb6: {
+        storage_dead(_17); // 9:1
+        storage_dead(_16); // 9:1
+        storage_dead(_15); // 9:1
+        storage_dead(_14); // 9:1
+        storage_dead(_13); // 9:1
+        storage_dead(_12); // 9:1
+        storage_dead(_11); // 9:1
+        storage_dead(_10); // 9:1
+        storage_dead(_9); // 9:1
+        storage_dead(_8); // 9:1
+        storage_dead(_7); // 9:1
+        storage_dead(_6); // 9:1
+        storage_dead(_5); // 9:1
+        storage_live(_18); // 10:19
+        _18 = &in name#0; // 10:19
+        storage_live(_19); // 10:19
+        _19 = call Std.extension(string).Length{extension Std.extension(string).Length}(copy _18) -> bb7; // 10:19
+    }
+
+    bb7: {
+        storage_live(_20); // 10:19
+        _20 = &in _19; // 10:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _20) -> bb8; // 10:1
+    }
+
+    bb8: {
+        storage_dead(_20); // 10:1
+        storage_dead(_19); // 10:1
+        storage_dead(_18); // 10:1
+        storage_live(heap#2); // 12:5
+        heap#2 = "sixteen bytes!!!"; // 12:12
+        storage_live(_21); // 13:19
+        _21 = &in heap#2; // 13:19
+        storage_live(_22); // 13:19
+        _22 = call Std.extension(string).Length{extension Std.extension(string).Length}(copy _21) -> bb9; // 13:19
+    }
+
+    bb9: {
+        storage_live(_23); // 13:19
+        _23 = &in _22; // 13:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _23) -> bb10; // 13:1
+    }
+
+    bb10: {
+        storage_dead(_23); // 13:1
+        storage_dead(_22); // 13:1
+        storage_dead(_21); // 13:1
+        storage_live(_24); // 14:19
+        _24 = "é"; // 14:19
+        storage_live(_25); // 14:19
+        _25 = &in _24; // 14:19
+        storage_live(_26); // 14:19
+        _26 = call Std.extension(string).Length{extension Std.extension(string).Length}(copy _25) -> bb11; // 14:19
+    }
+
+    bb11: {
+        storage_live(_27); // 14:19
+        _27 = &in _26; // 14:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _27) -> bb12; // 14:1
+    }
+
+    bb12: {
+        storage_dead(_27); // 14:1
+        storage_dead(_26); // 14:1
+        storage_dead(_25); // 14:1
+        storage_dead(_24); // 14:1
+        _0 = (); // 14:31
+        storage_dead(heap#2); // 14:31
+        storage_dead(greeting#1); // 14:31
+        storage_dead(name#0); // 14:31
+        return; // 14:31
     }
 }

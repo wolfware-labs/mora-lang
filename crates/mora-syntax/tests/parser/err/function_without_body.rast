@@ -1,0 +1,55 @@
+SourceFile@0..35
+  Error@0..6
+    Modifier@0..6
+      PublicKw@0..6 "public"
+  Whitespace@6..7 " "
+  ExprStmt@7..11
+    CallExpr@7..10
+      PathExpr@7..8
+        Path@7..8
+          PathSegment@7..8
+            NameRef@7..8
+              Ident@7..8 "F"
+      ArgList@8..10
+        LParen@8..9 "("
+        RParen@9..10 ")"
+    Semicolon@10..11 ";"
+  Newline@11..12 "\n"
+  Error@12..18
+    Modifier@12..18
+      StaticKw@12..18 "static"
+  Whitespace@18..19 " "
+  ExprStmt@19..29
+    CallExpr@19..28
+      PathExpr@19..20
+        Path@19..20
+          PathSegment@19..20
+            NameRef@19..20
+              Ident@19..20 "G"
+      ArgList@20..28
+        LParen@20..21 "("
+        Arg@21..27
+          NameRef@21..22
+            Ident@21..22 "x"
+          Colon@22..23 ":"
+          Whitespace@23..24 " "
+          PredefinedTypeExpr@24..27
+            PredefinedType@24..27
+              IntKw@24..27 "int"
+        RParen@27..28 ")"
+    Semicolon@28..29 ";"
+  Newline@29..30 "\n"
+  ExprStmt@30..34
+    CallExpr@30..33
+      PathExpr@30..31
+        Path@30..31
+          PathSegment@30..31
+            NameRef@30..31
+              Ident@30..31 "H"
+      ArgList@31..33
+        LParen@31..32 "("
+        RParen@32..33 ")"
+    Semicolon@33..34 ";"
+  Newline@34..35 "\n"
+error MR0110 6..6: expected a declaration after the attributes and modifiers
+error MR0110 18..18: expected a declaration after the attributes and modifiers

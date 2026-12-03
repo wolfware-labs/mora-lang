@@ -1,0 +1,14 @@
+// expect: negative
+// exit: 101
+// stderr: panic at src/Program.mr:14:1: entered unreachable code
+Sign(n: int): string {
+    if (n < 0) {
+        return "negative";
+    }
+    if (n >= 0) {
+        return "not negative";
+    }
+    Unreachable();
+}
+Console.WriteLine(Sign(-1));
+Unreachable();

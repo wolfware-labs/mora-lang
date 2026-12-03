@@ -1,3 +1,4 @@
+mod externs;
 mod modifiers;
 
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
@@ -8,29 +9,39 @@ use crate::bodies::{
     BodyError, LocalKind, RefDefaultRanges, body, body_owners, body_resolution, body_scope,
     body_source_map,
 };
-use crate::defs::{DefMap, FolderProblem, ItemId, def_map};
-use crate::inference::{Source, is_entry_return, type_error, type_errors};
-use crate::items::{
-    ItemKind, Visibility, item_source_map, item_tree, signature_refs, signature_sources,
+use crate::defs::{DefMap, FolderProblem, ItemId, NamespaceId, def_map};
+use crate::extensions::{
+    ExtensionMemberId, IndexedMember, declares_again, extension_block, extension_member,
+    extension_members, extension_receiver, extension_visibility,
 };
+use crate::inference::{
+    Source, is_entry_return, same, same_parameter_types, ty_name, type_error, type_errors,
+};
+use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
-    ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, item_data,
-    resolve_using, unaliased_external_path, value_visible, visible_names,
+    ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, file_scope,
+    item_data, resolve_using, value_visible, visible_names, visible_together,
 };
 use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_errors};
 use crate::suggest::closest;
-use crate::ty::Signature;
-use crate::type_ref::{SignatureRefKind, TypeRef, type_keywords};
-use modifiers::modifier_diagnostics;
+use crate::ty::{FnSignature, Signature};
+use crate::type_ref::type_keywords;
+use externs::extern_diagnostics;
+use modifiers::{modifier_diagnostics, std_only};
 
 pub(crate) use modifiers::remove_keyword;
 
 /// The diagnostics of a project's folders (`MR0121`), the paths in its
 /// `using` directives, signatures and bodies (`MR0127`, `MR0128`, `MR0129`,
-/// `MR0123`), the member names of its types (`MR0146`), the modifiers
+/// `MR0123`), the member names of its types and of its extension blocks
+/// (`MR0146`), the modifiers
 /// written twice, that conflict or that do not apply (`MR0111`, `MR0112`,
 /// `MR0113`), its constants without a value (`MR0114`), the members its
-/// declarations cannot have (`MR0115`), the locals of its bodies
+/// declarations cannot have (`MR0115`), outside the standard library its
+/// `extern` functions (`MR0452`) and `@NoReturn` attributes (`MR0255`),
+/// in the standard library the shape of its `extern` functions (`MR0451`,
+/// `MR0453`, `MR0454`),
+/// the locals of its bodies
 /// (`MR0180`), the types in its bodies (`MR0010`, `MR0203`, `MR0204`) and
 /// its entry point (`MR0124`, `MR0125`). Lexical and syntax errors come
 /// from [`crate::parse`].
@@ -44,9 +55,34 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     for file in map.files() {
         usings(db, project, file, &mut out);
         signatures(db, project, file, &mut out);
-        member_names(db, file, &mut out);
+        member_names(db, project, file, &mut out);
         out.extend(modifier_diagnostics(db, file).iter().cloned());
+        if project.is_std(db) {
+            out.extend(extern_diagnostics(db, file).iter().cloned());
+        } else {
+            out.extend(std_only(db, file).iter().cloned());
+        }
         out.extend(body_diagnostics(db, project, file).iter().cloned());
+    }
+    for file in map.files() {
+        out.extend(
+            extension_name_diagnostics(db, project, file)
+                .iter()
+                .cloned(),
+        );
+    }
+    let mut namespaces: Vec<NamespaceId> = Vec::new();
+    for namespace in map.files().filter_map(|file| map.file_namespace(file)) {
+        if !namespaces.contains(&namespace) {
+            namespaces.push(namespace);
+        }
+    }
+    for namespace in namespaces {
+        out.extend(
+            function_name_diagnostics(db, project, namespace)
+                .iter()
+                .cloned(),
+        );
     }
     entry_point(db, project, map, &mut out);
     out
@@ -321,50 +357,181 @@ enum Lookup {
 }
 
 /// `MR0146`: two members of one type with one name, unless both are
-/// methods. The members are the nested types, the methods and the value
-/// members (§14.5); constructors, operators and indexers have no name.
-fn member_names(db: &dyn Db, file: SourceFile, out: &mut Vec<Diagnostic>) {
+/// methods with different parameter types ([`same_parameter_types`]).
+/// The members are the nested types, the methods and the value members
+/// (§14.5); constructors, operators and indexers have no name.
+fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<Diagnostic>) {
     let tree = item_tree(db, file);
     let map = item_source_map(db, file);
     let id = file.id(db);
+    let scope = Scope::file(project, file);
+    // Whether the methods `a` and `b` take the same parameter types.
+    let same_types = |a: ItemIdx, b: ItemIdx| {
+        let (a, b) = (signature(db, scope.item(a)), signature(db, scope.item(b)));
+        let functions = a.as_function().zip(b.as_function());
+        functions.is_some_and(|(a, b)| same_parameter_types(a, b))
+    };
     for (idx, item) in tree.items() {
-        // Each member's name, where it is, and whether it is a method.
-        let mut members: Vec<(&str, TextRange, bool)> = item
+        // Each member's name, where it is, and the method it is, if any.
+        let mut members: Vec<(&str, TextRange, Option<ItemIdx>)> = item
             .members
             .iter()
             .map(|&member| {
                 let data = tree.item(member);
                 let range = map.item(member).name;
-                (data.name.as_str(), range, data.kind == ItemKind::Function)
+                let method = (data.kind == ItemKind::Function).then_some(member);
+                (data.name.as_str(), range, method)
             })
             .collect();
         members.extend(
             item.values
                 .iter()
                 .zip(&map.item(idx).values)
-                .map(|(value, source)| (value.name.as_str(), source.name, false)),
+                .map(|(value, source)| (value.name.as_str(), source.name, None)),
         );
         members.sort_by_key(|&(_, range, _)| range.start());
         for (index, &(name, range, method)) in members.iter().enumerate() {
-            let first = members[..index]
-                .iter()
-                .find(|&&(other, _, other_method)| other == name && !(method && other_method));
+            let first = members[..index].iter().find(|&&(other, _, other_method)| {
+                other == name
+                    && match (method, other_method) {
+                        (Some(a), Some(b)) => same_types(a, b),
+                        _ => true,
+                    }
+            });
             let Some(&(_, first, _)) = first else {
                 continue;
             };
-            out.push(
-                Diagnostic::error(
-                    codes::MR0146,
-                    format!("`{name}` is already declared in `{}`", item.name),
-                    Label::new(Span::new(id, range), "declared again here"),
-                )
-                .with_secondary(Label::new(Span::new(id, first), "first declared here"))
-                .with_note(
-                    "the members of a type share one set of names; only methods may share a name, as overloads",
-                ),
-            );
+            out.push(declared_again(
+                format!("`{name}` is already declared in `{}`", item.name),
+                Span::new(id, range),
+                Span::new(id, first),
+                "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads",
+            ));
         }
     }
+}
+
+/// `MR0146` with `message`: a name declared again at `again`, first
+/// declared at `first`, with `note`, the rule of the names it shares.
+fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diagnostic {
+    Diagnostic::error(
+        codes::MR0146,
+        message,
+        Label::new(again, "declared again here"),
+    )
+    .with_secondary(Label::new(first, "first declared here"))
+    .with_note(note)
+}
+
+/// `MR0146`: a function at namespace level that takes the same parameter
+/// types as an earlier one of its name in `namespace`, in any of its files
+/// ([`same_parameter_types`], §6.9), when the two are visible together
+/// somewhere ([`visible_together`]): they would share a symbol (§13.7),
+/// and a call that sees both could not choose. Two `file` functions of two
+/// files are never visible together, and the file in their symbols tells
+/// them apart. Two `Main` functions are `MR0124` instead, and declarations
+/// of other kinds that share a name are ambiguous where a path names them
+/// (`MR0128`). A namespace whose functions did not change keeps its
+/// result.
+#[salsa::tracked(returns(ref))]
+fn function_name_diagnostics(
+    db: &dyn Db,
+    project: Project,
+    namespace: NamespaceId,
+) -> Vec<Diagnostic> {
+    let map = def_map(db, project);
+    let mut out = Vec::new();
+    for (name, items) in &map.namespace(namespace).items {
+        let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
+            .iter()
+            .filter(|item| !map.mains().contains(item))
+            .filter_map(|&item| {
+                let function = signature(db, item).as_function()?;
+                Some((item, function, file_scope(db, item)))
+            })
+            .collect();
+        for (index, &(item, function, scope)) in functions.iter().enumerate() {
+            let Some(&(first, ..)) = functions[..index].iter().find(|&&(_, other, other_scope)| {
+                same_parameter_types(other, function) && visible_together(other_scope, scope)
+            }) else {
+                continue;
+            };
+            let name_span = |item: ItemId| {
+                Span::new(
+                    item.file.id(db),
+                    item_source_map(db, item.file).item(item.item).name,
+                )
+            };
+            out.push(declared_again(
+                format!(
+                    "`{name}` is already declared in `{}`",
+                    map.namespace_path(namespace)
+                ),
+                name_span(item),
+                name_span(first),
+                "the functions of a namespace may share a name only with different parameter types, as overloads",
+            ));
+        }
+    }
+    out
+}
+
+/// `MR0146`: an extension member of `file` that declares a name again,
+/// after a member of a block of the same receiver type in the same
+/// namespace, possibly in another file ([`declares_again`], §6.9), at the
+/// second declaration with the first as a secondary label. Only an earlier
+/// member of that receiver type can be the first, so the others are not
+/// compared. A file keeps its result while its blocks and the index of its
+/// namespace do not change.
+#[salsa::tracked(returns(ref))]
+fn extension_name_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
+    let map = def_map(db, project);
+    let mut out = Vec::new();
+    let Some(namespace) = map.file_namespace(file) else {
+        return out;
+    };
+    let index = extension_members(db, project, namespace);
+    for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
+        for (member, data) in (1u32..).zip(&decl.members) {
+            let id = ExtensionMemberId {
+                project,
+                file,
+                block,
+                member,
+            };
+            let Some(same_name) = index.get(&data.name) else {
+                continue;
+            };
+            let receiver = extension_receiver(db, id);
+            let same_receiver = |other: &IndexedMember| {
+                receiver
+                    .as_ref()
+                    .zip(other.receiver.as_ref())
+                    .is_some_and(|(ty, other)| same(ty, other))
+            };
+            let Some(first) = same_name
+                .iter()
+                .take_while(|other| other.member != id)
+                .filter(|other| same_receiver(other))
+                .map(|other| other.member)
+                .find(|&other| declares_again(db, other, id))
+            else {
+                continue;
+            };
+            let receiver = receiver.map_or_else(String::new, |ty| ty_name(db, &ty));
+            out.push(declared_again(
+                format!(
+                    "`{}` is already declared for `{receiver}` in `{}`",
+                    data.name,
+                    map.namespace_path(namespace)
+                ),
+                Declared::Extension(id).name_span(db),
+                Declared::Extension(first).name_span(db),
+                "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
+            ));
+        }
+    }
+    out
 }
 
 /// The diagnostic for a path that does not resolve from `scope`. A type
@@ -400,7 +567,9 @@ fn resolve_error(
     }
 }
 
-fn unresolved(
+/// `MR0127`: `name`, at `span`, is not found, in `within` when it is a
+/// member, with `suggestion`, the closest name, as a fix.
+pub(crate) fn unresolved(
     db: &dyn Db,
     name: &str,
     span: Span,
@@ -462,11 +631,11 @@ fn less_visible(
         Visibility::Internal => Some("internal"),
         _ => None,
     };
-    if let Some(keyword) = keyword.filter(|_| parents_allow) {
-        diagnostic = diagnostic.with_fix(Fix::new(
-            format!("mark `{name}` `{keyword}`"),
-            vec![widen(db, Declared::Item(ty), keyword)],
-        ));
+    let fix = keyword
+        .filter(|_| parents_allow)
+        .and_then(|keyword| Declared::Item(ty).widening(db, name, keyword));
+    if let Some(fix) = fix {
+        diagnostic = diagnostic.with_fix(fix);
     }
     diagnostic
 }
@@ -507,7 +676,7 @@ fn ambiguous(db: &dyn Db, name: &str, span: Span, candidates: &[Resolved]) -> Di
         let items = match candidate {
             Resolved::Item(item) => std::slice::from_ref(item),
             Resolved::Functions(items) => items.as_slice(),
-            Resolved::Namespace(_) | Resolved::External => &[],
+            Resolved::Namespace(_) | Resolved::External(_) => &[],
         };
         for &item in items {
             diagnostic =
@@ -517,54 +686,106 @@ fn ambiguous(db: &dyn Db, name: &str, span: Span, candidates: &[Resolved]) -> Di
     diagnostic
 }
 
-/// A declaration a use may not see: an item, or the value member at an
-/// index of a type, such as a field.
+/// A declaration a use may not see: an item, the value member at an
+/// index of a type, such as a field, or a member of an extension block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Declared {
     Item(ItemId),
     Value(ItemId, u32),
+    Extension(ExtensionMemberId),
 }
 
 impl Declared {
-    /// The item, or the type that declares the value member.
-    fn item(self) -> ItemId {
+    /// The project and the file that declare it.
+    fn place(self) -> (Project, SourceFile) {
         match self {
-            Self::Item(item) | Self::Value(item, _) => item,
+            Self::Item(item) | Self::Value(item, _) => (item.project, item.file),
+            Self::Extension(member) => (member.project, member.file),
         }
     }
 
-    /// The visibility after the types around the declaration narrow it.
+    /// The visibility after the types, or the block, around the
+    /// declaration narrow it.
     fn visibility(self, db: &dyn Db) -> Visibility {
         match self {
             Self::Item(item) => effective_visibility(db, item),
             Self::Value(ty, index) => item_data(db, ty).values[index as usize]
                 .visibility
                 .min(effective_visibility(db, ty)),
+            Self::Extension(member) => extension_visibility(db, member),
         }
     }
 
     /// Where its name is written.
-    fn name_span(self, db: &dyn Db) -> Span {
+    pub(crate) fn name_span(self, db: &dyn Db) -> Span {
         match self {
             Self::Item(item) => item_name_span(db, item),
             Self::Value(ty, index) => {
                 let source = item_source_map(db, ty.file).item(ty.item);
                 Span::new(ty.file.id(db), source.values[index as usize].name)
             }
+            Self::Extension(member) => {
+                let map = item_source_map(db, member.file);
+                let name = map.extension_member(member.block, member.member);
+                Span::new(member.file.id(db), name.unwrap_or_default())
+            }
         }
     }
 
-    /// Its visibility modifier, when it has one, and where a modifier goes.
-    fn modifiers(self, db: &dyn Db) -> (Option<TextRange>, TextSize) {
-        let item = self.item();
-        let source = item_source_map(db, item.file).item(item.item);
-        match self {
-            Self::Item(_) => (source.visibility, source.modifiers_start),
-            Self::Value(_, index) => {
-                let value = &source.values[index as usize];
-                (value.visibility, value.modifiers_start)
-            }
+    /// The fix that marks it, `name`, with the visibility `keyword`,
+    /// `internal` or `public`: it edits its own modifier, and for an
+    /// extension member its block's too when the block is narrower. A type
+    /// around an item that the use cannot see fails the lookup first, so an
+    /// item needs only its own. `None` for a declaration of the standard
+    /// library, which is embedded in the toolchain and no edit reaches
+    /// (§14.15).
+    fn widening(self, db: &dyn Db, name: &str, keyword: &str) -> Option<Fix> {
+        let (project, file) = self.place();
+        if project.is_std(db) {
+            return None;
         }
+        let map = item_source_map(db, file);
+        let edit = |(modifier, start): (Option<TextRange>, TextSize)| {
+            let id = file.id(db);
+            match modifier {
+                Some(range) => TextEdit::replace(Span::new(id, range), keyword),
+                None => TextEdit::insert(id, start, format!("{keyword} ")),
+            }
+        };
+        let edits = match self {
+            Self::Item(item) => {
+                let source = map.item(item.item);
+                vec![edit((source.visibility, source.modifiers_start))]
+            }
+            Self::Value(ty, index) => {
+                let value = &map.item(ty.item).values[index as usize];
+                vec![edit((value.visibility, value.modifiers_start))]
+            }
+            Self::Extension(member) => {
+                let wanted = match keyword {
+                    "public" => Visibility::Public,
+                    _ => Visibility::Internal,
+                };
+                let block = map.extension(member.block);
+                let own = map.extension_member_source(member.block, member.member);
+                let narrower = [
+                    (
+                        extension_block(db, member).visibility,
+                        block.map(|it| (it.visibility, it.modifiers_start)),
+                    ),
+                    (
+                        extension_member(db, member).visibility,
+                        own.map(|it| (it.visibility, it.modifiers_start)),
+                    ),
+                ];
+                narrower
+                    .into_iter()
+                    .filter(|&(visibility, _)| visibility < wanted)
+                    .filter_map(|(_, written)| written.map(edit))
+                    .collect()
+            }
+        };
+        Some(Fix::new(format!("mark `{name}` `{keyword}`"), edits))
     }
 }
 
@@ -578,10 +799,10 @@ pub(crate) fn not_visible(
     span: Span,
     declared: Declared,
 ) -> Diagnostic {
-    let item = declared.item();
-    let declared_in = file_namespace(db, item.project, item.file).unwrap_or_default();
+    let (project, file) = declared.place();
+    let declared_in = file_namespace(db, project, file).unwrap_or_default();
     let used_in = file_namespace(db, scope.project, scope.file).unwrap_or_default();
-    let same_project = item.project == scope.project;
+    let same_project = project == scope.project;
     let (message, note) = match declared.visibility(db) {
         _ if !same_project => (
             format!("`{name}` is not public, so `{used_in}` cannot see it"),
@@ -596,8 +817,12 @@ pub(crate) fn not_visible(
             ),
         ),
         Visibility::File => (
-            format!("`{name}` is visible only in `{}`", item.file.path(db)),
+            format!("`{name}` is visible only in `{}`", file.path(db)),
             "a `file` declaration is visible only in the file that declares it".to_owned(),
+        ),
+        Visibility::Private if matches!(declared, Declared::Extension(_)) => (
+            format!("`{name}` is private to the extension block that declares it"),
+            "a `private` member is visible only inside its extension block".to_owned(),
         ),
         Visibility::Private | Visibility::Internal | Visibility::Public => (
             format!("`{name}` is private to the type that declares it"),
@@ -605,23 +830,13 @@ pub(crate) fn not_visible(
         ),
     };
     let keyword = if same_project { "internal" } else { "public" };
-    Diagnostic::error(codes::MR0129, message, Label::new(span, "not visible here"))
-        .with_secondary(Label::new(declared.name_span(db), "declared here"))
-        .with_note(note)
-        .with_fix(Fix::new(
-            format!("mark `{name}` `{keyword}`"),
-            vec![widen(db, declared, keyword)],
-        ))
-}
-
-/// The edit that gives `declared` the visibility modifier `keyword`. Only
-/// the declaration needs it: a type around it that the use cannot see
-/// fails the lookup first.
-fn widen(db: &dyn Db, declared: Declared, keyword: &str) -> TextEdit {
-    let file = declared.item().file.id(db);
-    match declared.modifiers(db) {
-        (Some(range), _) => TextEdit::replace(Span::new(file, range), keyword),
-        (None, start) => TextEdit::insert(file, start, format!("{keyword} ")),
+    let diagnostic =
+        Diagnostic::error(codes::MR0129, message, Label::new(span, "not visible here"))
+            .with_secondary(Label::new(declared.name_span(db), "declared here"))
+            .with_note(note);
+    match declared.widening(db, name, keyword) {
+        Some(fix) => diagnostic.with_fix(fix),
+        None => diagnostic,
     }
 }
 
@@ -637,7 +852,7 @@ pub fn item_name_span(db: &dyn Db, item: ItemId) -> Span {
 /// What kind of declaration a path resolved to, for messages.
 pub(crate) fn kind_name(db: &dyn Db, resolved: &Resolved) -> &'static str {
     let kind = match resolved {
-        Resolved::Namespace(_) | Resolved::External => return "the namespace",
+        Resolved::Namespace(_) | Resolved::External(_) => return "the namespace",
         Resolved::Functions(_) => ItemKind::Function,
         Resolved::Item(item) => item_data(db, *item).kind,
     };
@@ -661,7 +876,7 @@ pub(crate) fn full_name(db: &dyn Db, resolved: &Resolved) -> Option<String> {
         }
         Resolved::Item(item) => Some(item_full_name(db, *item)),
         Resolved::Functions(items) => items.first().map(|&item| item_full_name(db, item)),
-        Resolved::External => Some(STD.to_owned()),
+        Resolved::External(_) => Some(STD.to_owned()),
     }
 }
 
@@ -753,9 +968,7 @@ fn main_return(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
     let Signature::Function(function) = signature(db, main) else {
         return;
     };
-    if is_entry_return(&function.ret)
-        && (function.ret.as_external().is_none() || names_result(db, main))
-    {
+    if is_entry_return(&function.ret) {
         return;
     }
     let Some(range) = signature_sources(db, main.file)[arena_index(main.item)].ret else {
@@ -767,28 +980,6 @@ fn main_return(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
         Span::new(main.file.id(db), range),
         "the return type of `Main`",
     ));
-}
-
-/// Whether the return type written on the function `main` names `Result`
-/// of the standard library: of an external type, only its path tells a
-/// `Result` apart, followed through a `using` alias as names resolve.
-fn names_result(db: &dyn Db, main: ItemId) -> bool {
-    let refs = &signature_refs(db, main.file)[arena_index(main.item)];
-    let SignatureRefKind::Function {
-        ret: Some(TypeRef::Path(path)),
-        ..
-    } = &refs.kind
-    else {
-        return false;
-    };
-    // Looked up as the signature's own types are.
-    let scope = Scope {
-        project: main.project,
-        file: main.file,
-        within: Some(main.item),
-    };
-    unaliased_external_path(db, scope, &path.segments)
-        .is_some_and(|path| path.last().is_some_and(|name| name == "Result"))
 }
 
 /// `MR0120` at `span`, `label`ed: an entry point returns `what`, a type
@@ -807,11 +998,46 @@ pub(crate) fn entry_return_error(what: &str, span: Span, label: &str) -> Diagnos
 mod tests {
     use mora_diag::Diagnostic;
     use mora_span::{Dependency, Project, ProjectKind};
+    use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, codes, diagnostics_of, function, messages, resolve, signature_of,
+        TestDb, app, codes, diagnostics_of, file_named, function, messages, resolve, signature_of,
     };
     use crate::*;
+
+    #[test]
+    fn an_edit_checks_the_names_of_its_own_file_and_namespace_again_only() {
+        let mut db = TestDb::isolated();
+        let a = "public extension (s: string) {\n    public Twice(): string => s;\n}\n\
+                 public F(n: int): int => n;\npublic F(s: string): int => 0;\n";
+        let b = |member: &str, param: &str| {
+            format!(
+                "public extension (v: int) {{\n    public {member}(): int => v;\n}}\n\
+                 public G(n: {param}): int => 0;\npublic G(s: string): int => 0;\n"
+            )
+        };
+        let project = app(
+            &db,
+            &[("src/A.mr", a), ("src/Text/B.mr", &b("Twice", "int"))],
+        );
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        db.take_executed();
+        // A new member name and a new parameter type in `B.mr`: the names of
+        // `A.mr` and of its namespace are not checked again.
+        file_named(&db, project, "src/Text/B.mr")
+            .set_text(&mut db)
+            .to(b("Half", "long"));
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        let executed = db.take_executed();
+        let ran = |query: &str| {
+            executed
+                .iter()
+                .filter(|key| key.starts_with(&format!("{query}(")))
+                .count()
+        };
+        assert_eq!(ran("extension_name_diagnostics"), 1, "{executed:?}");
+        assert_eq!(ran("function_name_diagnostics"), 1, "{executed:?}");
+    }
 
     /// The text a diagnostic's primary span covers.
     fn primary_text(db: &TestDb, project: Project, diagnostic: &Diagnostic) -> String {
@@ -858,6 +1084,65 @@ mod tests {
         let reported = diagnostics(&db, project);
         assert_eq!(codes(reported), ["MR0125"]);
         assert_eq!(primary_text(&db, project, &reported[0]), "Setup();");
+    }
+
+    #[test]
+    fn two_overloads_with_the_same_parameter_types_declare_one_name_twice() {
+        // Each case with the text the error points at: the name of the
+        // second declaration, whose first is a secondary label.
+        for (text, at, first) in [
+            (
+                "struct S {\n    public F(a: int): int => a;\n    public F(b: int): int => b;\n}\n",
+                "F(b: int)",
+                "F(a: int)",
+            ),
+            // The modes, the return types and `static` are not part of
+            // the parameter types (§6.9, §13.7).
+            (
+                "struct S {\n    public F(a: int): int => a;\n    \
+                 public static F(ref b: int): long => 1;\n}\n",
+                "F(ref b",
+                "F(a: int)",
+            ),
+            (
+                "interface I {\n    F(a: int): int;\n    F(b: int): long;\n}\n",
+                "F(b: int)",
+                "F(a: int)",
+            ),
+            // Functions of one namespace, in one file.
+            (
+                "F(a: (A: int, B: int)): int => 1;\nF(b: (int, int)): int => 2;\n",
+                "F(b: (int",
+                "F(a: (A",
+            ),
+        ] {
+            let db = TestDb::new();
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0146"], "{text:?}");
+            let source = &text[reported[0].primary.span.range.start().into()..];
+            assert!(source.starts_with(at), "{text:?}: {source:?}");
+            let secondary = &text[reported[0].secondary[0].span.range.start().into()..];
+            assert!(secondary.starts_with(first), "{text:?}: {secondary:?}");
+        }
+        // Functions of one namespace in two files.
+        let db = TestDb::new();
+        let project = app(
+            &db,
+            &[
+                ("src/Program.mr", "F(a: int): int => a;\n"),
+                ("src/Text.mr", "F(b: int): int => b;\n"),
+            ],
+        );
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0146"]);
+        // Different parameter types are overloads.
+        for text in [
+            "struct S {\n    public F(a: int): int => a;\n    public F(s: string): int => 0;\n}\n",
+            "F(a: int): int => a;\nF(a: long): int => 0;\nF(): int => 1;\n",
+            "interface I {\n    F(a: int): int;\n    F(a: int, b: int): int;\n}\n",
+        ] {
+            assert_eq!(codes(&diagnostics_of(text)), [""; 0], "{text:?}");
+        }
     }
 
     #[test]
@@ -978,6 +1263,35 @@ mod tests {
         );
         assert_eq!(reported[0].fixes[0].message, "mark `Lexer` `public`");
         assert_eq!(reported[0].fixes[0].edits[0].replacement, "public");
+    }
+
+    #[test]
+    fn a_dependency_extension_member_that_is_not_public_gets_a_public_fix() {
+        // The block is public already, so only the member is widened.
+        let db = TestDb::new();
+        let text = "public extension (v: int) {\n    internal Twice(): int => v * 2;\n}\n";
+        let core = db.project(
+            "core",
+            ProjectKind::Lib,
+            &[("src/Ext.mr", text)],
+            Vec::new(),
+        );
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", "using Core;\nlet t = 1.Twice();\n")],
+            vec![Dependency {
+                name: "Core".into(),
+                project: core,
+            }],
+        );
+        let reported = diagnostics(&db, project);
+        assert_eq!(codes(reported), ["MR0129"]);
+        let fix = &reported[0].fixes[0];
+        assert_eq!(fix.message, "mark `Twice` `public`");
+        assert_eq!(fix.edits.len(), 1, "{fix:#?}");
+        assert_eq!(fix.edits[0].replacement, "public");
+        assert_eq!(&text[fix.edits[0].span.range], "internal");
     }
 
     #[test]
@@ -1204,6 +1518,9 @@ mod tests {
                 ),
                 // `Secret` is private to `Outer`, so it is not suggested.
                 ("cannot find `Secre` in `UsersApi.Outer`".to_owned(), None),
+                // The standard library neither declares nor promises `Lst`,
+                // and no name it declares is close.
+                ("cannot find `Lst` in `Std`".to_owned(), None),
                 ("cannot find `G` in `UsersApi.F`".to_owned(), None),
             ]
         );
@@ -1425,6 +1742,8 @@ mod tests {
                 "Main(): Result<string, string> { return Ok(\"x\"); }\n",
                 "Result<string, string>",
             ),
+            // A `Result` takes two arguments.
+            ("Main(): Result<int> { return Ok(1); }\n", "Result<int>"),
             ("Main(): List<int> { return []; }\n", "List<int>"),
             (
                 "Main(): Dictionary<int, string> { return []; }\n",
@@ -1434,6 +1753,12 @@ mod tests {
             ("F(): int? => 1;\nreturn F();\n", "return F();"),
             (
                 "F(): Result<string, string> => Ok(\"x\");\nreturn F();\n",
+                "return F();",
+            ),
+            // A type of the standard library with two arguments, the first
+            // `int`, is not a `Result` for that.
+            (
+                "F(): Dictionary<int, int> => [];\nreturn F();\n",
                 "return F();",
             ),
         ] {

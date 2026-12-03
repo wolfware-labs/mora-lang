@@ -11,11 +11,11 @@ top-level {
     let u#9: uint = 3000000000;
     let negated#10: long = -u#9;
     let shifted#11: int = small#0 << 2;
-    Console{external}.WriteLine{external}(sum#1);
-    Console{external}.WriteLine{external}(wide#4);
-    Console{external}.WriteLine{external}(literal#6);
-    Console{external}.WriteLine{external}(mixed#7);
-    Console{external}.WriteLine{external}(half#8);
-    Console{external}.WriteLine{external}(negated#10);
-    Console{external}.WriteLine{external}(shifted#11);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(sum#1);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(wide#4);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(literal#6);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(mixed#7);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(half#8);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(negated#10);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(shifted#11);
 }

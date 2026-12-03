@@ -169,7 +169,7 @@ fn declaration(p: &mut Parser<'_>, cx: Context<'_>) -> bool {
                 m.complete(p, K::AttributedStmt);
                 return true;
             }
-            match shape(p, cx, !modifiers.is_empty()) {
+            match shape(p, cx, &modifiers) {
                 Some(shape) => member_with_shape(p, m, shape),
                 _ if p.pos() == start => {
                     // Nothing taken: the caller reports and recovers.
@@ -229,6 +229,13 @@ pub(crate) fn at_function(input: &Input<'_>, at: usize) -> bool {
         }
         None => false,
     }
+}
+
+/// Whether a function without a body starts at `at`: a name, its type
+/// parameters and its parameters, then `;`. Only after `extern` is that a
+/// declaration (§13.9); otherwise `Stop();` is a call.
+pub(crate) fn at_extern_function(input: &Input<'_>, at: usize) -> bool {
+    after_signature(input, at).is_some_and(|i| input.kind(i) == K::Semicolon)
 }
 
 /// Whether an extension block starts at `at`: the word `extension`, type
@@ -521,7 +528,7 @@ fn members(p: &mut Parser<'_>, cx: Context<'_>) {
     while !p.at(K::RBrace) && !p.at_end() {
         let before = p.pos();
         // `$..members;` is a splice of members; `$f: int;` declares a field.
-        if p.at(K::Dollar) && shape(p, cx, false).is_none() {
+        if p.at(K::Dollar) && shape(p, cx, &[]).is_none() {
             let m = p.start();
             exprs::splice(p);
             p.eat(K::Semicolon);
@@ -569,14 +576,17 @@ struct Shape {
     segments: usize,
 }
 
-/// The member that starts here, or `None`. At the top
-/// level a field needs `modifiers` (`const`, `static`): without them a
-/// declaration is a local, which is a statement.
-fn shape(p: &Parser<'_>, cx: Context<'_>, modifiers: bool) -> Option<Shape> {
+/// The member that starts here, or `None`, after the modifiers
+/// `modifiers`. At the top level a field needs modifiers (`const`,
+/// `static`): without them a declaration is a local, which is a statement.
+/// With `extern` among them, `Name(...);` declares a function without a
+/// body (§13.9).
+fn shape(p: &Parser<'_>, cx: Context<'_>, modifiers: &[SyntaxKind]) -> Option<Shape> {
     let input = p.input();
     let at = p.pos();
     let member = cx != Context::TopLevel;
-    let fields = member || modifiers;
+    let fields = member || !modifiers.is_empty();
+    let is_extern = modifiers.contains(&K::ExternKw);
     let shape = |kind, segments| Some(Shape { kind, segments });
     // Name first: `Area(): float`, `Count: int`, `IList<int>.this[i: int]`.
     let (segments, name_at, end) = if p.at(K::Dollar) {
@@ -597,7 +607,11 @@ fn shape(p: &Parser<'_>, cx: Context<'_>, modifiers: bool) -> Option<Shape> {
                 {
                     return shape(Kind::Constructor, 1);
                 }
-                if member || at_function(input, name_at) || p.at(K::Dollar) {
+                if member
+                    || at_function(input, name_at)
+                    || (is_extern && at_extern_function(input, name_at))
+                    || p.at(K::Dollar)
+                {
                     return shape(Kind::Function, segments);
                 }
             }

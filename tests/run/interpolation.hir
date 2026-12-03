@@ -1,0 +1,37 @@
+top-level {
+    let b#0: byte = 255;
+    let sb#1: sbyte = -128;
+    let s#2: short = -32768;
+    let us#3: ushort = 65535;
+    let i#4: int = -2147483648;
+    let ui#5: uint = 4294967295;
+    let l#6: long = -9223372036854775808;
+    let ul#7: ulong = 18446744073709551615;
+    let n#8: nint = -7;
+    let nu#9: nuint = 7;
+    let f#10: float = 0.1;
+    let a#11: double = 0.1;
+    let d#12: double = a#11 + 0.2;
+    let zero#13: double = 0.0;
+    let negativeZero#14: double = -zero#13;
+    let big#15: double = 1e300;
+    let tiny#16: double = 1e-300;
+    let t#17: bool = true;
+    let c#18: char = 'é';
+    let name#19: string = "Ada";
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{b#0} {sb#1} {s#2} {us#3}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{i#4} {ui#5}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{l#6} {ul#7}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{n#8} {nu#9}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{f#10} {d#12} {negativeZero#14}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{big#15}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{tiny#16}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{t#17} {c#18} {name#19}");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"<{$"[{name#19}:{b#0}]"}>");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"no holes");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((((((((((b#0.ToString{extension Std.extension(byte).ToString}() + " ") + sb#1.ToString{extension Std.extension(sbyte).ToString}()) + " ") + s#2.ToString{extension Std.extension(short).ToString}()) + " ") + us#3.ToString{extension Std.extension(ushort).ToString}()) + " ") + i#4.ToString{extension Std.extension(int).ToString}()) + " ") + ui#5.ToString{extension Std.extension(uint).ToString}());
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((((((l#6.ToString{extension Std.extension(long).ToString}() + " ") + ul#7.ToString{extension Std.extension(ulong).ToString}()) + " ") + n#8.ToString{extension Std.extension(nint).ToString}()) + " ") + nu#9.ToString{extension Std.extension(nuint).ToString}());
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}((((((f#10.ToString{extension Std.extension(float).ToString}() + " ") + d#12.ToString{extension Std.extension(double).ToString}()) + " ") + t#17.ToString{extension Std.extension(bool).ToString}()) + " ") + c#18.ToString{extension Std.extension(char).ToString}());
+    var x#20: int = 1;
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}($"{x#20} {x#20++} {x#20}");
+}

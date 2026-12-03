@@ -1,0 +1,18 @@
+// A getter of an extension block has no setter, as a struct's getter has
+// none: what it gives is no place to assign to or step.
+public struct P {
+    public mut X: int;
+}
+
+public extension (p: P) {
+    public G: int => p.X;
+}
+
+F(p: P) {
+    var q = p;
+    q.G = 1; //~ ERROR MR0186
+    q.G += 1; //~ ERROR MR0186
+    q.G++; //~ ERROR MR0186
+    --q.G; //~ ERROR MR0186
+    let x = q.G;
+}

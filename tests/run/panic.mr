@@ -1,0 +1,14 @@
+// A panic names the place of its call, inside the function that calls it,
+// and ends the program with code 101 in both profiles (§11.4).
+// expect: before
+// exit: 101
+// stderr: panic at src/Program.mr:10:5: bad value -2
+Check(n: int): int {
+    if (n > 0) {
+        return n;
+    }
+    panic($"bad value {n}");
+}
+Console.WriteLine("before");
+Console.WriteLine(Check(-2));
+Console.WriteLine("after");

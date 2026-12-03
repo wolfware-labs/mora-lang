@@ -793,7 +793,8 @@ mod tests {
     #[test]
     fn a_question_mark_at_top_level_waits_for_results() {
         // With the `?` the generated `Main` returns a `Result`, which neither
-        // the front end nor code generation takes for `()`.
+        // the front end nor code generation takes for `()`; its type and the
+        // `?` both wait for results, and the type names the milestone.
         for text in ["let x = F()?;\n", "let x = F()?;\nreturn x;\n"] {
             let text = format!("F(): Result<int, string> => Ok(1);\n{text}");
             let Err(BuildError::Internal(reason)) = build_and_run("a.mr", &text) else {
@@ -801,7 +802,8 @@ mod tests {
             };
             assert_eq!(
                 reason,
-                "internal error lowering top-level: `?` is not lowered until M3.7"
+                "internal error lowering top-level: an expression with a type of the standard \
+                 library is not lowered until M3.7"
             );
         }
     }

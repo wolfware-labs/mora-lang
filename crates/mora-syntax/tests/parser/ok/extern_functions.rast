@@ -1,0 +1,269 @@
+SourceFile@0..373
+  FunctionDecl@0..14
+    Modifier@0..6
+      ExternKw@0..6 "extern"
+    Whitespace@6..7 " "
+    Name@7..11
+      Ident@7..11 "Stop"
+    ParamList@11..13
+      LParen@11..12 "("
+      RParen@12..13 ")"
+    Semicolon@13..14 ";"
+  Newline@14..15 "\n"
+  FunctionDecl@15..86
+    Attribute@15..62
+      At@15..16 "@"
+      Path@16..22
+        PathSegment@16..22
+          NameRef@16..22
+            Ident@16..22 "Import"
+      AttributeArgList@22..62
+        LParen@22..23 "("
+        AttributeArg@23..38
+          NameRef@23..26
+            Ident@23..26 "Lib"
+          Whitespace@26..27 " "
+          Eq@27..28 "="
+          Whitespace@28..29 " "
+          LiteralExpr@29..38
+            String@29..38 "\"mora_rt\""
+        Comma@38..39 ","
+        Whitespace@39..40 " "
+        AttributeArg@40..61
+          NameRef@40..44
+            Ident@40..44 "Name"
+          Whitespace@44..45 " "
+          Eq@45..46 "="
+          Whitespace@46..47 " "
+          LiteralExpr@47..61
+            String@47..61 "\"mora_rt_stop\""
+        RParen@61..62 ")"
+    Whitespace@62..63 " "
+    Modifier@63..69
+      ExternKw@63..69 "extern"
+    Whitespace@69..70 " "
+    Name@70..74
+      Ident@70..74 "Halt"
+    ParamList@74..85
+      LParen@74..75 "("
+      Param@75..84
+        Name@75..79
+          Ident@75..79 "code"
+        Colon@79..80 ":"
+        Whitespace@80..81 " "
+        PredefinedType@81..84
+          IntKw@81..84 "int"
+      RParen@84..85 ")"
+    Semicolon@85..86 ";"
+  Newline@86..87 "\n"
+  FunctionDecl@87..119
+    Attribute@87..96
+      At@87..88 "@"
+      Path@88..96
+        PathSegment@88..96
+          NameRef@88..96
+            Ident@88..96 "NoReturn"
+    Whitespace@96..97 " "
+    Modifier@97..103
+      PublicKw@97..103 "public"
+    Whitespace@103..104 " "
+    Modifier@104..110
+      ExternKw@104..110 "extern"
+    Whitespace@110..111 " "
+    Name@111..116
+      Ident@111..116 "Abort"
+    ParamList@116..118
+      LParen@116..117 "("
+      RParen@117..118 ")"
+    Semicolon@118..119 ";"
+  Newline@119..120 "\n"
+  FunctionDecl@120..165
+    Modifier@120..128
+      InternalKw@120..128 "internal"
+    Whitespace@128..129 " "
+    Modifier@129..135
+      StaticKw@129..135 "static"
+    Whitespace@135..136 " "
+    Modifier@136..142
+      ExternKw@136..142 "extern"
+    Whitespace@142..143 " "
+    Name@143..148
+      Ident@143..148 "Count"
+    TypeParamList@148..151
+      Lt@148..149 "<"
+      TypeParam@149..150
+        Name@149..150
+          Ident@149..150 "T"
+      Gt@150..151 ">"
+    ParamList@151..159
+      LParen@151..152 "("
+      Param@152..158
+        Name@152..153
+          Ident@152..153 "n"
+        Colon@153..154 ":"
+        Whitespace@154..155 " "
+        PredefinedType@155..158
+          IntKw@155..158 "int"
+      RParen@158..159 ")"
+    Colon@159..160 ":"
+    Whitespace@160..161 " "
+    PredefinedType@161..164
+      IntKw@161..164 "int"
+    Semicolon@164..165 ";"
+  Newline@165..166 "\n"
+  StructDecl@166..271
+    StructKw@166..172 "struct"
+    Whitespace@172..173 " "
+    Name@173..179
+      Ident@173..179 "Native"
+    Whitespace@179..180 " "
+    MemberList@180..271
+      LBrace@180..181 "{"
+      Newline@181..182 "\n"
+      Whitespace@182..186 "    "
+      FunctionDecl@186..200
+        Modifier@186..192
+          ExternKw@186..192 "extern"
+        Whitespace@192..193 " "
+        Name@193..197
+          Ident@193..197 "Stop"
+        ParamList@197..199
+          LParen@197..198 "("
+          RParen@198..199 ")"
+        Semicolon@199..200 ";"
+      Newline@200..201 "\n"
+      Whitespace@201..205 "    "
+      FunctionDecl@205..269
+        Attribute@205..239
+          At@205..206 "@"
+          Path@206..212
+            PathSegment@206..212
+              NameRef@206..212
+                Ident@206..212 "Import"
+          AttributeArgList@212..239
+            LParen@212..213 "("
+            AttributeArg@213..222
+              NameRef@213..216
+                Ident@213..216 "Lib"
+              Whitespace@216..217 " "
+              Eq@217..218 "="
+              Whitespace@218..219 " "
+              LiteralExpr@219..222
+                String@219..222 "\"c\""
+            Comma@222..223 ","
+            Whitespace@223..224 " "
+            AttributeArg@224..238
+              NameRef@224..228
+                Ident@224..228 "Name"
+              Whitespace@228..229 " "
+              Eq@229..230 "="
+              Whitespace@230..231 " "
+              LiteralExpr@231..238
+                String@231..238 "\"abort\""
+            RParen@238..239 ")"
+        Whitespace@239..240 " "
+        Modifier@240..246
+          PublicKw@240..246 "public"
+        Whitespace@246..247 " "
+        Modifier@247..253
+          StaticKw@247..253 "static"
+        Whitespace@253..254 " "
+        Modifier@254..260
+          ExternKw@254..260 "extern"
+        Whitespace@260..261 " "
+        Name@261..266
+          Ident@261..266 "Abort"
+        ParamList@266..268
+          LParen@266..267 "("
+          RParen@267..268 ")"
+        Semicolon@268..269 ";"
+      Newline@269..270 "\n"
+      RBrace@270..271 "}"
+  Newline@271..272 "\n"
+  FunctionDecl@272..372
+    Name@272..273
+      Ident@272..273 "F"
+    ParamList@273..275
+      LParen@273..274 "("
+      RParen@274..275 ")"
+    Whitespace@275..276 " "
+    Block@276..372
+      LBrace@276..277 "{"
+      Newline@277..278 "\n"
+      Whitespace@278..282 "    "
+      LocalFunctionStmt@282..296
+        FunctionDecl@282..296
+          Modifier@282..288
+            ExternKw@282..288 "extern"
+          Whitespace@288..289 " "
+          Name@289..293
+            Ident@289..293 "Stop"
+          ParamList@293..295
+            LParen@293..294 "("
+            RParen@294..295 ")"
+          Semicolon@295..296 ";"
+      Newline@296..297 "\n"
+      Whitespace@297..301 "    "
+      AttributedStmt@301..358
+        Attribute@301..334
+          At@301..302 "@"
+          Path@302..308
+            PathSegment@302..308
+              NameRef@302..308
+                Ident@302..308 "Import"
+          AttributeArgList@308..334
+            LParen@308..309 "("
+            AttributeArg@309..318
+              NameRef@309..312
+                Ident@309..312 "Lib"
+              Whitespace@312..313 " "
+              Eq@313..314 "="
+              Whitespace@314..315 " "
+              LiteralExpr@315..318
+                String@315..318 "\"c\""
+            Comma@318..319 ","
+            Whitespace@319..320 " "
+            AttributeArg@320..333
+              NameRef@320..324
+                Ident@320..324 "Name"
+              Whitespace@324..325 " "
+              Eq@325..326 "="
+              Whitespace@326..327 " "
+              LiteralExpr@327..333
+                String@327..333 "\"exit\""
+            RParen@333..334 ")"
+        Whitespace@334..335 " "
+        LocalFunctionStmt@335..358
+          FunctionDecl@335..358
+            Modifier@335..341
+              ExternKw@335..341 "extern"
+            Whitespace@341..342 " "
+            Name@342..346
+              Ident@342..346 "Exit"
+            ParamList@346..357
+              LParen@346..347 "("
+              Param@347..356
+                Name@347..351
+                  Ident@347..351 "code"
+                Colon@351..352 ":"
+                Whitespace@352..353 " "
+                PredefinedType@353..356
+                  IntKw@353..356 "int"
+              RParen@356..357 ")"
+            Semicolon@357..358 ";"
+      Newline@358..359 "\n"
+      Whitespace@359..363 "    "
+      ExprStmt@363..370
+        CallExpr@363..369
+          PathExpr@363..367
+            Path@363..367
+              PathSegment@363..367
+                NameRef@363..367
+                  Ident@363..367 "Stop"
+          ArgList@367..369
+            LParen@367..368 "("
+            RParen@368..369 ")"
+        Semicolon@369..370 ";"
+      Newline@370..371 "\n"
+      RBrace@371..372 "}"
+  Newline@372..373 "\n"

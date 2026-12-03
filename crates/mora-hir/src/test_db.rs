@@ -4,7 +4,7 @@ use mora_span::Project;
 
 use crate::resolve::item_data;
 pub(crate) use crate::test_support::{
-    TestDb, app, codes, file_named, item_named, messages, result_of,
+    TestDb, app, codes, file_named, item_named, library_row_id, messages, result_of,
 };
 use crate::*;
 
@@ -33,7 +33,7 @@ pub(crate) fn resolve(
         }
         Ok(Resolved::Item(item)) => Ok(item_name(db, item)),
         Ok(Resolved::Functions(items)) => Ok(format!("{} functions", items.len())),
-        Ok(Resolved::External) => Ok("external".into()),
+        Ok(Resolved::External(row)) => Ok(format!("external {}", row.row().path)),
         Err(error) => Err(match error.kind {
             ResolveErrorKind::Unresolved { .. } => format!("unresolved at {}", error.segment),
             ResolveErrorKind::Ambiguous(candidates) => format!("ambiguous: {}", candidates.len()),

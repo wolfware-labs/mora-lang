@@ -70,6 +70,8 @@ pub struct ItemTree {
     usings: Vec<Using>,
     /// Whether the file has statements at top level (§4.6).
     has_statements: bool,
+    /// The extension blocks, in the order of the text (§6.9).
+    extensions: Vec<ExtensionDecl>,
 }
 
 impl ItemTree {
@@ -95,6 +97,44 @@ impl ItemTree {
     pub fn has_statements(&self) -> bool {
         self.has_statements
     }
+
+    /// The extension blocks, in the order of the text: block `b` is the
+    /// body owner `BodyOwner::Extension(b, 0)`.
+    pub fn extensions(&self) -> &[ExtensionDecl] {
+        &self.extensions
+    }
+}
+
+/// An extension block (§6.9). It names no type and declares no item: its
+/// members are found by name through [`crate::ExtensionMemberId`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionDecl {
+    /// The visibility written on the block; [`Visibility::Folder`] when none is.
+    pub visibility: Visibility,
+    /// Whether the block declares type parameters, so that it applies to
+    /// more than one receiver type (§8.1).
+    pub is_generic: bool,
+    /// Its methods and getters, in the order of the text: member `n` is
+    /// the body owner `BodyOwner::Extension(b, n + 1)`.
+    pub members: Vec<ExtensionMember>,
+}
+
+/// A method or a getter of an extension block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionMember {
+    /// The declared name, in NFC; empty when the parser recovered from a
+    /// missing one.
+    pub name: String,
+    /// Whether it is a method; a getter otherwise.
+    pub is_method: bool,
+    /// Whether it declares type parameters of its own.
+    pub is_generic: bool,
+    /// The visibility as written; [`Visibility::Folder`] when none is.
+    pub visibility: Visibility,
+    /// Whether it is a method that carries `@NoReturn`: a call of it has
+    /// the never type (§6.11, §11.4). The attribute is for functions, so a
+    /// getter that carries it gives its type.
+    pub no_return: bool,
 }
 
 /// A declaration that has a name: a type, a function, a macro, or a
@@ -120,6 +160,24 @@ pub struct Item {
     pub is_positional: bool,
     /// Whether it declares a constructor, `T(...) { ... }` (§6.9).
     pub has_constructor: bool,
+    /// Whether the declaration has the `extern` modifier (§13.9).
+    pub is_extern: bool,
+    /// What its `@Import(Lib = "...", Name = "...")` attribute names
+    /// (§13.9), when it has one with both arguments as plain strings.
+    pub import: Option<Import>,
+    /// Whether it is a function that carries `@NoReturn`: a call of it has
+    /// the never type (§6.11, §11.4). The attribute is for functions, so a
+    /// type or a value that carries it keeps nothing.
+    pub no_return: bool,
+}
+
+/// The function of a library that an `extern` function imports (§13.9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    /// The library, `Lib`.
+    pub lib: String,
+    /// The symbol in the library, `Name`.
+    pub name: String,
 }
 
 impl Item {
@@ -231,6 +289,8 @@ pub struct ItemSourceMap {
     usings: Vec<UsingSource>,
     /// The first top-level statement.
     first_statement: Option<TextRange>,
+    /// One entry per extension block, indexed like [`ItemTree::extensions`].
+    extensions: Vec<ExtensionSource>,
 }
 
 impl ItemSourceMap {
@@ -244,6 +304,24 @@ impl ItemSourceMap {
 
     pub fn first_statement(&self) -> Option<TextRange> {
         self.first_statement
+    }
+
+    /// The name of member `member` (counting from 1) of extension block
+    /// `block`, or the member itself when it has no name.
+    pub fn extension_member(&self, block: u32, member: u32) -> Option<TextRange> {
+        Some(self.extension_member_source(block, member)?.name)
+    }
+
+    /// Where extension block `block` is.
+    pub fn extension(&self, block: u32) -> Option<&ExtensionSource> {
+        self.extensions.get(usize::try_from(block).ok()?)
+    }
+
+    /// Where member `member` (counting from 1) of extension block `block`
+    /// is.
+    pub fn extension_member_source(&self, block: u32, member: u32) -> Option<&ValueSource> {
+        let members = &self.extension(block)?.members;
+        members.get(usize::try_from(member).ok()?.checked_sub(1)?)
     }
 }
 
@@ -259,6 +337,18 @@ pub struct ItemSource {
     pub visibility: Option<TextRange>,
     /// Each of [`Item::values`], in the same order.
     pub values: Vec<ValueSource>,
+}
+
+/// Where an extension block is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionSource {
+    /// Where a modifier goes, as for [`ItemSource::modifiers_start`].
+    pub modifiers_start: TextSize,
+    /// The visibility modifier, when there is one.
+    pub visibility: Option<TextRange>,
+    /// Each of [`ExtensionDecl::members`], in the same order: its name, or
+    /// the member itself when it has none.
+    pub members: Vec<ValueSource>,
 }
 
 /// Where a value member is.
@@ -288,6 +378,11 @@ fn lower(file: &ast::SourceFile) -> Lowered {
     }
     for top in file.top_level_items() {
         match top {
+            ast::TopLevelItem::Item(ast::Item::ExtensionDecl(extension)) => {
+                let (decl, source) = extension_decl(&extension);
+                lower.tree.extensions.push(decl);
+                lower.map.extensions.push(source);
+            }
             ast::TopLevelItem::Item(item) => {
                 if let Some(idx) = lower.item(item.syntax(), None) {
                     lower.tree.top_level.push(idx);
@@ -303,6 +398,55 @@ fn lower(file: &ast::SourceFile) -> Lowered {
         }
     }
     lower
+}
+
+/// An extension block's visibility and members, numbered as its bodies
+/// are: every method and getter counts, whatever else is wrong with it.
+/// Each member comes with where its name is.
+fn extension_decl(extension: &ast::ExtensionDecl) -> (ExtensionDecl, ExtensionSource) {
+    let (members, sources) = extension
+        .member_list()
+        .into_iter()
+        .flat_map(|list| list.members())
+        .filter_map(|member| {
+            let (name, modifiers, is_method, is_generic) = match member {
+                ast::Member::FunctionDecl(it) => {
+                    let generic = it.type_param_list().is_some();
+                    (it.name(), it.modifiers(), true, generic)
+                }
+                ast::Member::GetterDecl(it) => (it.name(), it.modifiers(), false, false),
+                _ => return None,
+            };
+            let written = Written::of(modifiers);
+            let source = ValueSource {
+                name: name
+                    .and_then(|name| name.ident_token())
+                    .map_or(member.syntax().text_range(), |token| token.text_range()),
+                modifiers_start: modifiers_start(member.syntax()),
+                visibility: written.visibility.map(|(_, token)| token.text_range()),
+            };
+            let member = ExtensionMember {
+                name: name_of(name).unwrap_or_default(),
+                is_method,
+                is_generic,
+                visibility: written.visibility_or_folder(),
+                no_return: is_method && has_no_return(member.syntax()),
+            };
+            Some((member, source))
+        })
+        .unzip();
+    let written = Written::of(extension.modifiers());
+    let decl = ExtensionDecl {
+        visibility: written.visibility_or_folder(),
+        is_generic: extension.type_param_list().is_some(),
+        members,
+    };
+    let source = ExtensionSource {
+        modifiers_start: modifiers_start(extension.syntax()),
+        visibility: written.visibility.map(|(_, token)| token.text_range()),
+        members: sources,
+    };
+    (decl, source)
 }
 
 /// The parts of a declaration the item tree keeps.
@@ -370,6 +514,7 @@ impl Lowered {
         let mut decl = decl(node, parent.is_some())?;
         let name = decl.name?.ident_token()?;
         let written = Written::of(decl.modifiers.iter().copied());
+        let attributes = Attributes::of(node);
         let (values, value_sources) = std::mem::take(&mut decl.values).into_iter().unzip();
         let has_constructor = decl
             .members
@@ -385,6 +530,9 @@ impl Lowered {
             values,
             is_positional: decl.is_positional,
             has_constructor,
+            is_extern: written.is_extern,
+            import: attributes.import,
+            no_return: decl.kind == ItemKind::Function && attributes.no_return,
         });
         self.map.items.push(ItemSource {
             name: name.text_range(),
@@ -566,6 +714,8 @@ pub(crate) struct Written<'a> {
     pub(crate) is_const: bool,
     /// Whether `async` is among them.
     pub(crate) is_async: bool,
+    /// Whether `extern` is among them.
+    pub(crate) is_extern: bool,
     /// Whether `mut` is among them and none of them has a write scope, so
     /// any code that sees the declaration may write it (§6.9). A `mut`
     /// written twice is `MR0111`; until it is fixed, a write scope on any
@@ -590,6 +740,7 @@ impl<'a> Written<'a> {
                 SyntaxKind::StaticKw => written.is_static = true,
                 SyntaxKind::ConstKw => written.is_const = true,
                 SyntaxKind::AsyncKw => written.is_async = true,
+                SyntaxKind::ExternKw => written.is_extern = true,
                 kind => {
                     if written.visibility.is_none() {
                         written.visibility = visibility(kind).map(|v| (v, token));
@@ -605,6 +756,101 @@ impl<'a> Written<'a> {
         self.visibility
             .map_or(Visibility::Folder, |(visibility, _)| visibility)
     }
+}
+
+/// The built-in attributes the item tree reads on a declaration (§6.11).
+/// Attributes are not resolved before macros run (M4), so only the bare
+/// names `Import` and `NoReturn` count; any other attribute is left alone.
+#[derive(Default)]
+struct Attributes {
+    /// `@Import(Lib = "...", Name = "...")`, with both arguments named and
+    /// each a plain string literal, in either order.
+    import: Option<Import>,
+    /// `@NoReturn`, written once or more.
+    no_return: bool,
+}
+
+impl Attributes {
+    fn of(node: &SyntaxNode) -> Self {
+        let mut found = Self::default();
+        for attribute in node.children().filter_map(ast::Attribute::cast) {
+            match attribute_name(attribute).as_deref() {
+                Some(NO_RETURN) => found.no_return = true,
+                Some(IMPORT) => found.import = found.import.or_else(|| import(attribute)),
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
+/// Whether the declaration `node` carries `@NoReturn` (§6.11), for one
+/// the item tree does not keep as an item: a local function or an
+/// extension method.
+pub(crate) fn has_no_return(node: &SyntaxNode) -> bool {
+    Attributes::of(node).no_return
+}
+
+/// What the `@Import` of the declaration `node` names (§13.9), when it
+/// has one with both arguments as plain strings.
+pub(crate) fn import_of(node: &SyntaxNode) -> Option<Import> {
+    Attributes::of(node).import
+}
+
+/// The name of the attribute that imports a function from a library
+/// (§13.9).
+pub(crate) const IMPORT: &str = "Import";
+
+/// The name of `function` when it has the `extern` modifier (§13.9), as
+/// [`Written::of`] reads its modifiers; `None` for any other function, and
+/// for one whose name the parser recovered from.
+pub(crate) fn extern_name<'a>(function: &ast::FunctionDecl<'a>) -> Option<SyntaxToken<'a>> {
+    if !Written::of(function.modifiers()).is_extern {
+        return None;
+    }
+    function.name()?.ident_token()
+}
+
+/// The name of the attribute that makes a call of a function the never
+/// type (§6.11).
+pub(crate) const NO_RETURN: &str = "NoReturn";
+
+/// The name of `attribute` when its path is one segment, in NFC.
+pub(crate) fn attribute_name(attribute: ast::Attribute) -> Option<String> {
+    let mut segments = attribute.path()?.path_segments();
+    let name = segments.next()?.name_ref()?.ident_token()?;
+    segments.next().is_none().then(|| token_name(name))
+}
+
+/// The library and the name an `@Import` attribute gives, when both are
+/// named arguments that are plain string literals, neither empty.
+fn import(attribute: ast::Attribute) -> Option<Import> {
+    let (mut lib, mut name) = (None, None);
+    for arg in attribute.attribute_arg_list()?.attribute_args() {
+        let key = arg.name_ref()?.ident_token()?;
+        let ast::Expr::LiteralExpr(literal) = arg.expr()? else {
+            return None;
+        };
+        let token = literal.value()?;
+        if token.kind() != SyntaxKind::String {
+            return None;
+        }
+        let (value, utf8) = mora_syntax::lexer::literal::string_value(token.text())?;
+        if utf8 {
+            return None;
+        }
+        match key.text() {
+            "Lib" => lib = Some(value),
+            "Name" => name = Some(value),
+            _ => return None,
+        }
+    }
+    // An empty string names no library and no symbol.
+    let named = |value: Option<String>| value.filter(|value| !value.is_empty());
+    Some(Import {
+        lib: named(lib)?,
+        name: named(name)?,
+    })
 }
 
 /// The start of the first child of a declaration that is not an attribute
@@ -629,6 +875,19 @@ mod tests {
         let b = db.file("src/B.mr", "\n\n  class A {   F() { let x = 1; }\n}");
         assert_eq!(item_tree(&db, a), item_tree(&db, b));
         assert_ne!(item_source_map(&db, a), item_source_map(&db, b));
+    }
+
+    #[test]
+    fn an_extension_member_is_found_by_its_name_counting_from_one() {
+        let db = TestDb::new();
+        let text = "extension (v: int) {\n    public Twice(): int => v;\n}\n";
+        let file = db.file("src/A.mr", text);
+        let map = item_source_map(&db, file);
+        let name = map.extension_member(0, 1).expect("the first member");
+        assert_eq!(&text[name], "Twice");
+        assert_eq!(map.extension_member(0, 0), None);
+        assert_eq!(map.extension_member(0, 2), None);
+        assert_eq!(map.extension_member(1, 1), None);
     }
 
     #[test]
@@ -740,6 +999,151 @@ mod tests {
                 ("Area", ItemKind::Function),
                 ("Log", ItemKind::Macro),
                 ("Square", ItemKind::Class),
+            ]
+        );
+    }
+
+    #[test]
+    fn item_trees_list_extension_blocks_as_their_bodies_number_them() {
+        // Member `n` of block `b` is the body owner `Extension(b, n)`: a
+        // field, which `MR0115` reports, is not counted.
+        let text = "struct S {\n    X: int;\n}\n\
+                    public extension (s: S) {\n    public Twice(): int => 2;\n    \
+                    Y: int;\n    internal Half: int => 1;\n    \
+                    Last<T>(t: T): int => 3;\n}\n\
+                    extension<T> (t: T[]) {\n    First(): T => t[0];\n}\n";
+        let db = TestDb::new();
+        let file = db.file("src/A.mr", text);
+        let tree = item_tree(&db, file);
+        let blocks: Vec<_> = tree
+            .extensions()
+            .iter()
+            .map(|block| {
+                let members: Vec<_> = block
+                    .members
+                    .iter()
+                    .map(|member| {
+                        (
+                            member.name.as_str(),
+                            member.is_method,
+                            member.is_generic,
+                            member.visibility,
+                        )
+                    })
+                    .collect();
+                (block.visibility, block.is_generic, members)
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                (
+                    Visibility::Public,
+                    false,
+                    vec![
+                        ("Twice", true, false, Visibility::Public),
+                        ("Half", false, false, Visibility::Internal),
+                        ("Last", true, true, Visibility::Folder),
+                    ]
+                ),
+                (
+                    Visibility::Folder,
+                    true,
+                    vec![("First", true, false, Visibility::Folder)]
+                ),
+            ]
+        );
+        // The item tree's items are unchanged: blocks are not items.
+        assert_eq!(tree.items().count(), 1);
+        let owners: Vec<_> = body_owners(&db, file)
+            .into_iter()
+            .filter(|owner| matches!(owner, BodyOwner::Extension(..)))
+            .collect();
+        assert_eq!(
+            owners,
+            [
+                BodyOwner::Extension(0, 0),
+                BodyOwner::Extension(0, 1),
+                BodyOwner::Extension(0, 2),
+                BodyOwner::Extension(0, 3),
+                BodyOwner::Extension(1, 0),
+                BodyOwner::Extension(1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn item_trees_keep_extern_imports_and_no_return() {
+        let db = TestDb::new();
+        let text = "@Import(Lib = \"mora_rt\", Name = \"x\") internal extern F(): int;\n\
+                    @Import(Name = \"y\", Lib = \"c\")\nextern G(): ();\n\
+                    @NoReturn @Import(Lib = \"mora_rt\", Name = \"z\") public extern Stop();\n\
+                    @Unknown(Lib = \"c\", Name = \"w\") H() {}\n\
+                    @Import(Lib = \"c\") extern NoName();\n\
+                    @Import(\"c\", \"v\") extern Positional();\n\
+                    @Import(Lib = `c`, Name = \"u\") extern Raw();\n\
+                    @NoReturn @NoReturn Twice() {}\n\
+                    @Std.NoReturn Qualified() {}\n\
+                    @Import(Lib = \"c\"u8, Name = \"t\") extern Bytes();\n\
+                    @Import(Lib = \"c\", Name = \"s\", Other = \"o\") extern Extra();\n\
+                    @Import(Lib = c, Name = \"e\") extern NotLiteral();\n\
+                    @Import(Lib = \"c\", Name = \"a\") @Import(Lib = \"d\", Name = \"b\")\n\
+                    extern TwoImports();\n";
+        let file = db.file("src/A.mr", text);
+        let tree = item_tree(&db, file);
+        let summary: Vec<_> = tree
+            .items()
+            .map(|(_, item)| {
+                let import = item
+                    .import
+                    .as_ref()
+                    .map(|import| (import.lib.as_str(), import.name.as_str()));
+                (item.name.as_str(), item.is_extern, import, item.no_return)
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("F", true, Some(("mora_rt", "x")), false),
+                ("G", true, Some(("c", "y")), false),
+                ("Stop", true, Some(("mora_rt", "z")), true),
+                ("H", false, None, false),
+                ("NoName", true, None, false),
+                ("Positional", true, None, false),
+                ("Raw", true, None, false),
+                ("Twice", false, None, true),
+                ("Qualified", false, None, false),
+                ("Bytes", true, None, false),
+                ("Extra", true, None, false),
+                ("NotLiteral", true, None, false),
+                ("TwoImports", true, Some(("c", "a")), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_function_item_keeps_no_return() {
+        // `@NoReturn` is for functions (§6.11): a type or a value that
+        // carries it is not one.
+        let db = TestDb::new();
+        let text = "@NoReturn struct S {\n    @NoReturn M() {}\n    @NoReturn static N() {}\n}\n\
+                    @NoReturn interface I {}\n@NoReturn enum E { A }\n\
+                    @NoReturn const C: int = 1;\n@NoReturn static V: int = 2;\n";
+        let file = db.file("src/A.mr", text);
+        let kept: Vec<_> = item_tree(&db, file)
+            .items()
+            .map(|(_, item)| (item.name.as_str(), item.no_return))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("S", false),
+                ("M", true),
+                ("N", true),
+                ("I", false),
+                ("E", false),
+                ("C", false),
+                ("V", false),
             ]
         );
     }

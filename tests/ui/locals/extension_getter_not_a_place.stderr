@@ -1,0 +1,31 @@
+error[MR0186]: cannot assign to `q.G`
+  --> tests/ui/locals/extension_getter_not_a_place.mr:13:5
+   |
+13 |     q.G = 1; //~ ERROR MR0186
+   |     ^^^ this is a getter, which has no setter
+   |
+   = note: an assignment, `++` or `--` changes a place: a local, a parameter, a field of a place or an element
+
+error[MR0186]: cannot assign to `q.G`
+  --> tests/ui/locals/extension_getter_not_a_place.mr:14:5
+   |
+14 |     q.G += 1; //~ ERROR MR0186
+   |     ^^^ this is a getter, which has no setter
+   |
+   = note: an assignment, `++` or `--` changes a place: a local, a parameter, a field of a place or an element
+
+error[MR0186]: cannot assign to `q.G`
+  --> tests/ui/locals/extension_getter_not_a_place.mr:15:5
+   |
+15 |     q.G++; //~ ERROR MR0186
+   |     ^^^ this is a getter, which has no setter
+   |
+   = note: an assignment, `++` or `--` changes a place: a local, a parameter, a field of a place or an element
+
+error[MR0186]: cannot assign to `q.G`
+  --> tests/ui/locals/extension_getter_not_a_place.mr:16:7
+   |
+16 |     --q.G; //~ ERROR MR0186
+   |       ^^^ this is a getter, which has no setter
+   |
+   = note: an assignment, `++` or `--` changes a place: a local, a parameter, a field of a place or an element

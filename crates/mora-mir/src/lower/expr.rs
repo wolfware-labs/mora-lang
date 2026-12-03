@@ -1,9 +1,10 @@
 //! Expressions: values and places, operators, assignments, interpolated
-//! strings and calls.
+//! strings and calls. A read of an extension getter is a call of it
+//! (§6.9).
 
 use mora_hir::{
-    BinaryOp, Constant, Conversion, ConversionKind, Expr, ExprId, Inference, InterpPart, Literal,
-    Ty, UnaryOp, literal_constant,
+    BinaryOp, Callee, Constant, Conversion, ConversionKind, Expr, ExprId, ExtensionMemberId,
+    Inference, InterpPart, Interpolation, Literal, Primitive, Ty, UnaryOp, literal_constant,
 };
 use mora_span::Span;
 use mora_syntax::lexer::literal::{char_value, string_value};
@@ -11,8 +12,8 @@ use mora_syntax::lexer::literal::{char_value, string_value};
 use super::{Lowered, Lowerer};
 use crate::eval::const_read;
 use crate::{
-    AggregateKind, BinOp, CastKind, Const, ConstRead, InterpPiece, LocalId, LocalTy, Operand,
-    Place, Projection, Rvalue, UnOp,
+    AggregateKind, BinOp, CastKind, Const, ConstRead, LocalId, LocalTy, Operand, Place, Projection,
+    Rvalue, UnOp,
 };
 
 /// Where the value of a call goes.
@@ -75,6 +76,19 @@ impl Lowerer<'_> {
             self.call(expr, *callee, args, Dest::Place(dest))?;
             return Ok(());
         }
+        if let Some(getter) = self.getter(expr)
+            && self.owner.inference.conversion(expr).is_none()
+        {
+            self.extension_call(expr, getter, expr, &[], Dest::Place(dest))?;
+            return Ok(());
+        }
+        if let Expr::Interpolated(parts) = &hir.exprs[expr]
+            && let Some(interpolation) = self.owner.inference.interpolation(expr)
+            && self.owner.inference.conversion(expr).is_none()
+        {
+            self.interpolated(expr, parts, interpolation, Dest::Place(dest))?;
+            return Ok(());
+        }
         let value = self.converted_rvalue(expr)?;
         self.builder.assign(dest, value, self.span(expr));
         Ok(())
@@ -105,6 +119,10 @@ impl Lowerer<'_> {
         let hir = self.owner.hir;
         Ok(match &hir.exprs[expr] {
             Expr::Local(local) => Operand::Copy(self.local_place(*local)),
+            _ if let Some(getter) = self.getter(expr) => {
+                let result = self.extension_call(expr, getter, expr, &[], Dest::Temp)?;
+                Operand::Copy(self.expect(result, expr, "the getter has no result"))
+            }
             Expr::Unary {
                 op: op @ (UnaryOp::PreIncrement | UnaryOp::PreDecrement),
                 expr: target,
@@ -136,6 +154,12 @@ impl Lowerer<'_> {
             Expr::Call { callee, args } => {
                 let result = self.call(expr, *callee, args, Dest::Temp)?;
                 Operand::Copy(self.expect(result, expr, "the call has no result"))
+            }
+            Expr::Interpolated(parts)
+                if let Some(interpolation) = self.owner.inference.interpolation(expr) =>
+            {
+                let text = self.interpolated(expr, parts, interpolation, Dest::Temp)?;
+                Operand::Copy(self.expect(text, expr, "`Formatter.Finish` has no result"))
             }
             Expr::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
@@ -211,6 +235,18 @@ impl Lowerer<'_> {
             } => Rvalue::Use(self.operand_unconverted(expr)?),
             _ => self.ice(expr, "the expression is not lowered"),
         })
+    }
+
+    /// The extension getter that `expr` reads, when it is such a member
+    /// access.
+    fn getter(&self, expr: ExprId) -> Option<ExtensionMemberId> {
+        match (
+            &self.owner.hir.exprs[expr],
+            self.owner.inference.callee(expr),
+        ) {
+            (Expr::Member { .. }, Some(Callee::Extension(member))) => Some(member),
+            _ => None,
+        }
     }
 
     /// The type inference gives `expr`.
@@ -337,6 +373,8 @@ impl Lowerer<'_> {
     fn has_effects(&self, expr: ExprId) -> bool {
         match &self.owner.hir.exprs[expr] {
             Expr::Literal(_) | Expr::Local(_) | Expr::Path(_) | Expr::This => false,
+            // A getter is a call, which may change its receiver.
+            _ if self.getter(expr).is_some() => true,
             Expr::Member { receiver, .. } => self.has_effects(*receiver),
             // The initializers of omitted fields cannot change a place of
             // the body.
@@ -497,44 +535,96 @@ impl Lowerer<'_> {
 
     // Interpolated strings.
 
-    /// An interpolated string as [`Rvalue::Interpolate`], which stands in
-    /// until the standard library formats values.
+    /// An interpolated string as a computation: the text [`interpolated`]
+    /// writes to a temporary.
+    ///
+    /// [`interpolated`]: Self::interpolated
     fn interpolate(&mut self, expr: ExprId, parts: &[InterpPart]) -> Lowered<Rvalue> {
-        // Each hole's value, then its alignment, from left to right.
+        let interpolation = self.owner.inference.interpolation(expr);
+        let what = "the interpolated string has no `Formatter` calls";
+        let interpolation = self.expect(interpolation, expr, what);
+        let text = self.interpolated(expr, parts, interpolation, Dest::Temp)?;
+        let text = self.expect(text, expr, "`Formatter.Finish` has no result");
+        Ok(Rvalue::Use(Operand::Copy(text)))
+    }
+
+    /// The interpolated string `expr` of `parts` (§7.13), through the
+    /// `Formatter` calls of `interpolation`: every hole evaluated first, in
+    /// source order, then `Formatter.Begin`, one `Write` per part and
+    /// `Finish` as straight-line code, with nothing between them. A hole
+    /// that does not return ends the block before `Begin`, so no buffer is
+    /// taken. `Finish` writes the text to `dest` itself, as any call does,
+    /// so the text is not copied on; returns the place it went to.
+    fn interpolated(
+        &mut self,
+        expr: ExprId,
+        parts: &[InterpPart],
+        interpolation: &Interpolation,
+        dest: Dest,
+    ) -> Lowered<Option<Place>> {
         let mut values = Vec::new();
+        let mut literal = 0usize;
         for part in parts {
-            if let InterpPart::Hole {
-                value, alignment, ..
-            } = part
-            {
-                values.push(*value);
-                values.extend(alignment);
+            match part {
+                // A hole with an alignment or a format waits for strings
+                // (`expression_later`), so it never reaches lowering.
+                InterpPart::Hole { value, .. } => values.push(*value),
+                InterpPart::Text { value, .. } => {
+                    literal = literal.saturating_add(value.as_ref().map_or(0, String::len));
+                }
             }
         }
-        let mut operands = self.operands(&values)?.into_iter();
-        let mut pieces = Vec::with_capacity(parts.len());
-        for part in parts {
-            pieces.push(match part {
+        let mut holes = self.operands(&values)?.into_iter();
+        let mut writers = interpolation.holes.iter();
+        let counts = vec![
+            Operand::Const(saturated_int(literal)),
+            Operand::Const(saturated_int(values.len())),
+        ];
+        let begin = self.generated_call(expr, interpolation.begin, None, counts, Dest::Temp);
+        let formatter = self.expect(begin, expr, "`Formatter.Begin` has no result");
+        for part in parts.iter().filter(|part| !is_empty_text(part)) {
+            let (writer, value) = match part {
                 InterpPart::Text { value, .. } => {
                     let what = "the text of the string has no value";
-                    InterpPiece::Text(self.expect(value.clone(), expr, what))
+                    let text = self.expect(value.clone(), expr, what);
+                    (
+                        interpolation.text,
+                        Operand::Const(Const::String(text.into())),
+                    )
                 }
-                InterpPart::Hole {
-                    alignment, format, ..
-                } => {
+                InterpPart::Hole { .. } => {
                     let what = "a hole without its value";
-                    let value = self.expect(operands.next(), expr, what);
-                    let alignment = alignment.map(|_| self.expect(operands.next(), expr, what));
-                    InterpPiece::Operand {
-                        value,
-                        alignment,
-                        format: format.clone(),
-                    }
+                    let value = self.expect(holes.next(), expr, what);
+                    let what = "a hole that no `Formatter.Write` takes is lowered";
+                    let writer = self.expect(writers.next().copied().flatten(), expr, what);
+                    (writer, value)
                 }
-            });
+            };
+            let formatter = Some(formatter.clone());
+            self.generated_call(expr, writer, formatter, vec![value], Dest::Discard);
         }
-        Ok(Rvalue::Interpolate(pieces))
+        Ok(self.generated_call(
+            expr,
+            interpolation.finish,
+            Some(formatter),
+            Vec::new(),
+            dest,
+        ))
     }
+}
+
+/// Whether `part` is a literal part of an interpolated string with no text,
+/// which writes nothing.
+fn is_empty_text(part: &&InterpPart) -> bool {
+    matches!(part, InterpPart::Text { value: Some(text), .. } if text.is_empty())
+}
+
+/// `count` as an `int` constant, saturated at `int.MaxValue`: the length
+/// of the literal parts of an interpolated string can pass it, and
+/// `Formatter.Begin` takes it only as a hint of the capacity.
+pub(super) fn saturated_int(count: usize) -> Const {
+    let count = i32::try_from(count).unwrap_or(i32::MAX);
+    Const::Int(i128::from(count), Primitive::Int)
 }
 
 /// The internal error for an operator that is not an operation on two

@@ -21,9 +21,9 @@ use super::{
 };
 use crate::lower::consts::eval_mir;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, InterpPiece,
-    LocalDecl, LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement, StatementKind,
-    Terminator, TerminatorKind, UnOp,
+    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
+    LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
+    TerminatorKind, UnOp,
 };
 
 /// A file of an app, read by the front end.
@@ -36,7 +36,12 @@ struct Source {
 /// `text` as `src/Program.mr`, alone in an app, which the front end checks
 /// without an error.
 fn checked(text: &str) -> Source {
-    let source = unchecked(text);
+    checked_in(TestDb::new(), text)
+}
+
+/// [`checked`] in `db`.
+fn checked_in(db: TestDb, text: &str) -> Source {
+    let source = unchecked_in(db, text);
     assert_eq!(
         codes(diagnostics(&source.db, source.project)),
         Vec::<String>::new(),
@@ -48,7 +53,11 @@ fn checked(text: &str) -> Source {
 /// `text` as `src/Program.mr`, alone in an app, whatever the front end
 /// reports about it.
 fn unchecked(text: &str) -> Source {
-    let db = TestDb::new();
+    unchecked_in(TestDb::new(), text)
+}
+
+/// [`unchecked`] in `db`.
+fn unchecked_in(db: TestDb, text: &str) -> Source {
     let project = app(&db, &[("src/Program.mr", text)]);
     let file = file_named(&db, project, "src/Program.mr");
     Source { db, project, file }
@@ -56,9 +65,10 @@ fn unchecked(text: &str) -> Source {
 
 /// `program` as `src/Program.mr` of an app that depends on a library
 /// `Util` of `lib` as `src/Lib.mr`, whatever the front end reports about
-/// them; and the library.
+/// them; and the library. Its database is isolated, so a test may edit
+/// either file.
 fn using_util(lib: &str, program: &str) -> (Source, Project) {
-    let db = TestDb::new();
+    let db = TestDb::isolated();
     let util = db.project("util", ProjectKind::Lib, &[("src/Lib.mr", lib)], Vec::new());
     let project = db.project(
         "users-api",
@@ -475,6 +485,15 @@ fn a_scan_stops_at_the_first_unsupported_operation() {
     assert_eq!(
         source.unsupported(source.constant("S")),
         Some(("$\"{1}\"", "an interpolated string"))
+    );
+
+    // The read of an extension getter calls it.
+    let source = checked(
+        "extension (s: string) {\n    public Size: int => 2;\n}\nconst N: int = \"ab\".Size;\n",
+    );
+    assert_eq!(
+        source.unsupported(source.constant("N")),
+        Some(("\"ab\".Size", "a call"))
     );
 
     let source = unchecked("F() {\n    var n = 1;\n    G(x: int = n++) {}\n    G();\n}\n");
@@ -1266,10 +1285,6 @@ fn unsupported_forms() -> Vec<(StatementKind, TerminatorKind, &'static str)> {
         (StatementKind::StorageDead(LocalId(5)), "no local _5"),
         (assign(projected(0, &[Field(0)]), one()), "_0 has no value"),
         (
-            to_return(Rvalue::Interpolate(vec![InterpPiece::Text("a".to_owned())])),
-            "an interpolated string",
-        ),
-        (
             to_return(Rvalue::Concat(vec![int_operand(1), int_operand(2)])),
             "a concatenation",
         ),
@@ -1306,7 +1321,7 @@ fn unsupported_forms() -> Vec<(StatementKind, TerminatorKind, &'static str)> {
     forms.push((
         StatementKind::Nop,
         TerminatorKind::Call {
-            callee: Callee::External(vec!["F".to_owned()]),
+            callee: Callee::Local(0),
             args: Vec::new(),
             dest: None,
             next: Some(BlockId(0)),
@@ -1829,17 +1844,18 @@ fn an_initializer_names_the_same_milestone_whatever_reads_it_first() {
 #[test]
 fn a_call_of_the_library_waits_for_its_signatures() {
     // Whether a library function is generic is unknown until the library
-    // has signatures, so no library call is `MR0460` yet.
-    for call in [
-        "Math.Max(1, 2)",
-        "Math.Max<int>(1, 2)",
-        "List.Empty<int>()",
-        "Std.Math.Max(1, 2)",
+    // declares it, so no library call is `MR0460` yet: it waits for the
+    // milestone of its row.
+    for (call, milestone) in [
+        ("Math.Max(1, 2)", "M5.8"),
+        ("Math.Max<int>(1, 2)", "M5.8"),
+        ("List.Empty<int>()", "M5.4"),
+        ("Std.Math.Max(1, 2)", "M5.8"),
     ] {
         let source = checked(&format!("const X: int = {call};\n"));
         assert_eq!(
             outcome(source.evaluated(source.constant("X"))),
-            "a value of the standard library M1.15",
+            format!("a call of the standard library {milestone}"),
             "{call}"
         );
     }
@@ -2114,7 +2130,7 @@ fn every_expression_kind_in_a_constant_evaluates_reports_or_waits() {
         ),
         (
             "const A: int = int.MaxValue;",
-            "a member of a built-in type M1.15",
+            "a member of a built-in type M5.3",
         ),
         ("const A: int[] = [1, 2];", "a collection expression M3.12"),
         (
@@ -2190,7 +2206,7 @@ fn every_expression_kind_in_a_constant_evaluates_reports_or_waits() {
 fn editing_a_constant_changes_its_readers() {
     use salsa::Setter;
 
-    let mut source = checked("const A: int = 1;\nF(): int => A;\n");
+    let mut source = checked_in(TestDb::isolated(), "const A: int = 1;\nF(): int => A;\n");
     assert_eq!(source.code("F"), ["_0 = 1;", "return;"]);
     source
         .file
@@ -2710,7 +2726,7 @@ fn editing_a_file_keeps_reverification_shallow() {
     use salsa::Setter;
 
     on_a_small_stack(|| {
-        let db = TestDb::new();
+        let db = TestDb::isolated();
         let chain = reversed_chain("");
         let files = [
             ("src/Chain.mr", chain.as_str()),

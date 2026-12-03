@@ -6,6 +6,7 @@
 
 pub mod alloc;
 pub mod float;
+pub mod format;
 pub mod line;
 pub mod pal;
 pub mod panic;

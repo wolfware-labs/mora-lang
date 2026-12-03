@@ -1,0 +1,13 @@
+extern Stop();
+@Import(Lib = "mora_rt", Name = "mora_rt_stop") extern Halt(code: int);
+@NoReturn public extern Abort();
+internal static extern Count<T>(n: int): int;
+struct Native {
+    extern Stop();
+    @Import(Lib = "c", Name = "abort") public static extern Abort();
+}
+F() {
+    extern Stop();
+    @Import(Lib = "c", Name = "exit") extern Exit(code: int);
+    Stop();
+}

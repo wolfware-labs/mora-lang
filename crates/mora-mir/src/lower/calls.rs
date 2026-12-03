@@ -1,13 +1,14 @@
-//! Calls: of functions and methods, of local functions, and of the
-//! standard library while it is not loaded. Arguments are evaluated in the
-//! order they are written, after the receiver, and passed in the order of
-//! the parameters (§7, §10.3). A receiver taken by `in`, `ref` or `mut` is
-//! borrowed once the arguments are evaluated, so an argument may still
-//! change it; a `move` receiver is a value taken before them (D-146).
+//! Calls: of functions and methods, of extension members and of local
+//! functions. An extension member takes its receiver first, as a method
+//! does (§6.9). Arguments are evaluated in the order they are written,
+//! after the receiver, and passed in the order of the parameters (§7,
+//! §10.3). A receiver taken by `in`, `ref` or `mut` is borrowed once the
+//! arguments are evaluated, so an argument may still change it; a `move`
+//! receiver is a value taken before them (D-146).
 
 use mora_hir::{
-    Arg, BodyOwner, Captured, Expr, ExprId, Inference, ItemId, ParamMode, Ty, body,
-    calls_diverging, infer, signature,
+    Arg, BodyOwner, Captured, Expr, ExprId, ExtensionMemberId, FnSignature, Inference, ItemId,
+    ParamMode, Ty, body, extension_signature, infer, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
@@ -30,6 +31,9 @@ impl Lowerer<'_> {
         match self.owner.inference.callee(expr) {
             Some(mora_hir::Callee::Item(item)) => self.item_call(expr, item, callee, args, dest),
             Some(mora_hir::Callee::Local(local)) => self.local_call(expr, local, args, dest),
+            Some(mora_hir::Callee::Extension(member)) => {
+                self.extension_call(expr, member, callee, args, dest)
+            }
             None => {
                 // A method of a value that never exists is never called:
                 // its receiver does not return.
@@ -39,65 +43,25 @@ impl Lowerer<'_> {
                     let what = "a value of the never type was made";
                     return self.operand(*receiver).map(|_| self.ice(expr, what));
                 }
-                let path = self.external_path(callee);
-                let path = self.expect(path, expr, "the call has no callee");
-                // A call that does not return has no value to store.
-                let diverges = calls_diverging(self.owner.hir, self.owner.resolution, callee);
-                let what = "the value of an external call is used";
-                self.check(matches!(dest, Dest::Discard) || diverges, expr, what);
-                self.external_call(expr, path, args, diverges)?;
-                Ok(None)
+                // Nor is a call that an argument of the never type left
+                // unresolved, since every overload takes it alike (D-137):
+                // the arguments, in their order, end the block.
+                let inference = self.owner.inference;
+                if args
+                    .iter()
+                    .any(|arg| inference.expr(arg.expr) == Some(&Ty::Never))
+                {
+                    let what = "a value of the never type was made";
+                    return self
+                        .operands(&arg_values(args))
+                        .map(|_| self.ice(expr, what));
+                }
+                self.ice(expr, "the call has no callee")
             }
         }
     }
 
-    /// The path of `callee` when it names a function of the standard
-    /// library while the library is not loaded, as written.
-    fn external_path(&self, callee: ExprId) -> Option<Vec<String>> {
-        match &self.owner.hir.exprs[callee] {
-            Expr::Path(path) if self.owner.resolution.is_external(callee) => {
-                Some(path.segments.clone())
-            }
-            Expr::Member { receiver, name, .. } => {
-                let mut path = self.external_path(*receiver)?;
-                path.push(name.clone());
-                Some(path)
-            }
-            _ => None,
-        }
-    }
-
-    /// A call of a function of the standard library, whose arguments are
-    /// passed as values and whose result is dropped. A function that never
-    /// returns, as `diverges` says, ends the block (D-138).
-    fn external_call(
-        &mut self,
-        expr: ExprId,
-        path: Vec<String>,
-        args: &[Arg],
-        diverges: bool,
-    ) -> Lowered<()> {
-        let values = arg_values(args);
-        let args = self.operands(&values)?;
-        let span = self.span(expr);
-        let call = |next| TerminatorKind::Call {
-            callee: Callee::External(path),
-            args,
-            dest: None,
-            next,
-        };
-        if diverges {
-            self.builder.terminate_dead_end(call(None), span);
-            return Err(Diverged);
-        }
-        let next = self.builder.new_block();
-        self.builder.terminate(call(Some(next)), span);
-        self.builder.switch_to(next);
-        Ok(())
-    }
-
-    /// A call of the function or method `item` through `callee`. A method
-    /// takes its receiver first; each omitted argument is its default value.
+    /// A call of the function or method `item` through `callee`.
     fn item_call(
         &mut self,
         expr: ExprId,
@@ -108,6 +72,59 @@ impl Lowerer<'_> {
     ) -> Lowered<Option<Place>> {
         let function = signature(self.owner.db, item).as_function();
         let function = self.expect(function, expr, "the callee is not a function");
+        let target = Called {
+            callee: Callee::Item(item),
+            function,
+            project: item.project,
+            file: item.file,
+            owner: BodyOwner::Item(item.item),
+        };
+        self.function_call(expr, target, callee, args, dest)
+    }
+
+    /// The call `expr` of the extension member `member` through `callee`,
+    /// the member access that names it: a call of a method with `args`, or
+    /// the read of a getter, which is `expr` itself and passes none. The
+    /// receiver is the first argument, by the mode its block gives it, as
+    /// a method's is (§6.9).
+    pub(super) fn extension_call(
+        &mut self,
+        expr: ExprId,
+        member: ExtensionMemberId,
+        callee: ExprId,
+        args: &[Arg],
+        dest: Dest,
+    ) -> Lowered<Option<Place>> {
+        let target = Called {
+            callee: Callee::Extension(member),
+            function: extension_signature(self.owner.db, member),
+            project: member.project,
+            file: member.file,
+            owner: member.owner(),
+        };
+        self.function_call(expr, target, callee, args, dest)
+    }
+
+    /// The call `expr`, through `callee`, of the function, method or
+    /// extension member `target`. A callee with a receiver takes it first; each
+    /// omitted argument is its default value. A call of a function marked
+    /// `@NoReturn` ends the block, and the code after it is not reached
+    /// (§6.11, D-138).
+    fn function_call(
+        &mut self,
+        expr: ExprId,
+        target: Called<'_>,
+        callee: ExprId,
+        args: &[Arg],
+        dest: Dest,
+    ) -> Lowered<Option<Place>> {
+        let Called {
+            callee: target,
+            function,
+            project,
+            file,
+            owner,
+        } = target;
         let values = arg_values(args);
         // The receiver is evaluated first. One taken by `in`, `ref` or `mut`
         // is borrowed once the arguments are, as a local function borrows
@@ -121,19 +138,18 @@ impl Lowerer<'_> {
         let mut arguments = Vec::with_capacity(passed.len());
         // The callee's body is read only for a default value, so an edit
         // inside it lowers again only the callers that use one.
-        let owner = BodyOwner::Item(item.item);
         let db = self.owner.db;
         let mut callee_hir = None;
         for (index, operand) in passed.into_iter().enumerate() {
             arguments.push(match operand {
                 Some(operand) => operand,
                 None => {
-                    let declared = *callee_hir
-                        .get_or_insert_with(|| Declared::of(db, item.project, item.file, owner));
+                    let declared =
+                        *callee_hir.get_or_insert_with(|| Declared::of(db, project, file, owner));
                     self.default_argument(
                         expr,
                         declared,
-                        declared.hir.params.get(index).copied(),
+                        declared.bound_params(modes.len()).get(index).copied(),
                         &declared.hir.defaults,
                         modes[index],
                     )
@@ -145,13 +161,44 @@ impl Lowerer<'_> {
             operands.push(self.pass(receiver, mode, span));
         }
         operands.extend(arguments);
-        Ok(self.finish_call(
+        if function.no_return {
+            return Err(self.diverging_call(expr, target, operands));
+        }
+        Ok(self.finish_call(expr, target, operands, function.ret.clone(), dest))
+    }
+
+    /// A call that the compiler makes for the code `expr` of the function or
+    /// method `item`, as an interpolated string calls `Formatter.Write`:
+    /// its receiver at `receiver`, then `args`, its arguments in the order
+    /// of its parameters, already evaluated, each passed by the mode of its
+    /// parameter. The result goes to `dest`; returns the place it went to.
+    pub(super) fn generated_call(
+        &mut self,
+        expr: ExprId,
+        item: ItemId,
+        receiver: Option<Place>,
+        args: Vec<Operand>,
+        dest: Dest,
+    ) -> Option<Place> {
+        let function = signature(self.owner.db, item).as_function();
+        let function = self.expect(function, expr, "the callee is not a function");
+        let span = self.span(expr);
+        let what = "a generated call does not match its callee";
+        self.check(
+            receiver.is_some() == function.receiver.is_some()
+                && args.len() == function.params.len(),
             expr,
-            Callee::Item(item),
-            operands,
-            function.ret.clone(),
-            dest,
-        ))
+            what,
+        );
+        let mut operands = Vec::with_capacity(args.len() + 1);
+        if let (Some(place), Some(mode)) = (receiver, function.receiver) {
+            operands.push(self.pass(Operand::Copy(place), mode, span));
+        }
+        for (operand, param) in args.into_iter().zip(&function.params) {
+            operands.push(self.pass(operand, param.mode, span));
+        }
+        let ret = function.ret.clone();
+        self.finish_call(expr, Callee::Item(item), operands, ret, dest)
     }
 
     /// A call of the local function `local`: a borrow of `this` when it
@@ -211,8 +258,26 @@ impl Lowerer<'_> {
             let place = Operand::Copy(self.local_place(local));
             operands.push(self.pass(place, mode, span));
         }
+        if def.no_return {
+            return Err(self.diverging_call(expr, Callee::Local(index), operands));
+        }
         let ret = owner.resolution.return_type(def.ret);
         Ok(self.finish_call(expr, Callee::Local(index), operands, ret, dest))
+    }
+
+    /// Ends the current block with the call of `callee` that `expr` makes,
+    /// with `args`, to a function marked `@NoReturn`: no block follows it,
+    /// and the code after it is not reached (§6.11, D-138).
+    fn diverging_call(&mut self, expr: ExprId, callee: Callee, args: Vec<Operand>) -> Diverged {
+        let call = TerminatorKind::Call {
+            callee,
+            args,
+            dest: None,
+            next: None,
+        };
+        let span = self.span(expr);
+        self.builder.terminate_dead_end(call, span);
+        Diverged
     }
 
     /// The arguments `values` of `call`, evaluated in the order they are
@@ -374,6 +439,20 @@ impl Lowerer<'_> {
     }
 }
 
+/// What a call of a function, a method or an extension member calls.
+struct Called<'a> {
+    /// The callee, as MIR names it.
+    callee: Callee,
+    /// Its signature.
+    function: &'a FnSignature,
+    /// The project of the body that declares its default values.
+    project: Project,
+    /// The file of that body.
+    file: SourceFile,
+    /// The owner of that body.
+    owner: BodyOwner,
+}
+
 /// The body that declares the default values of a callee: that of a
 /// function or method, or the body around a local function, with what
 /// constant evaluation names it by.
@@ -401,6 +480,14 @@ impl<'a> Declared<'a> {
             hir: body(db, file, owner),
             inference: infer(db, project, file, owner),
         }
+    }
+
+    /// The last `count` parameters of this body, those a call of a callee
+    /// with `count` parameters binds: an extension member's body declares
+    /// its receiver before them (§6.9).
+    pub(super) fn bound_params(self, count: usize) -> &'a [mora_hir::LocalId] {
+        let params = self.hir.params.as_slice();
+        &params[params.len().saturating_sub(count)..]
     }
 
     /// The key that constant evaluation computes the default value

@@ -31,7 +31,9 @@ use crate::type_ref::TypeRef;
 
 pub use dump::{TOP_LEVEL, escape_char, hir_dump, item_text, owner_name};
 pub(crate) use resolve::{BodyError, body_scope};
-pub use resolve::{BodyResolution, PathResolution, Target, ValueRef, body_resolution};
+pub use resolve::{
+    BodyResolution, PathResolution, Target, ValueRef, body_resolution, generic_extension_member,
+};
 
 /// What a body belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -127,6 +129,12 @@ pub struct Body {
     pub type_params: FxHashMap<TypeId, Vec<String>>,
     /// The parameters of the function, in order.
     pub params: Vec<LocalId>,
+    /// The mode of each parameter, in the order of [`Body::params`]
+    /// (§10.3).
+    pub modes: Vec<ParamMode>,
+    /// Whether each parameter is `params`, taking the rest of the
+    /// arguments, in the order of [`Body::params`] (§6.9).
+    pub is_params: Vec<bool>,
     /// The default value of each parameter that has one.
     pub defaults: Vec<(LocalId, ExprId)>,
     /// The parameter and return types of a declaration whose signature the
@@ -766,6 +774,9 @@ pub struct LocalFunction {
     /// function item or of a type around the body are not counted: the
     /// item's own signature says whether it is generic.
     pub is_generic: bool,
+    /// Whether it carries `@NoReturn`: a call of it has the never type
+    /// (§6.11, §11.4).
+    pub no_return: bool,
     /// The block or the expression of `=> e`.
     pub body: Option<ExprId>,
 }
@@ -935,6 +946,18 @@ mod tests {
     use crate::*;
 
     #[test]
+    fn a_body_sees_the_member_names_of_generic_blocks() {
+        let db = TestDb::new();
+        let text = "extension<T> (n: int) {\n    GN: int => 4;\n}\nlet g = 1;\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let declares =
+            |name| generic_extension_member(&db, project, file, BodyOwner::TopLevel, name);
+        assert!(declares("GN"));
+        assert!(!declares("Other"));
+    }
+
+    #[test]
     fn a_local_function_records_the_modes_of_its_parameters() {
         let db = TestDb::new();
         let text = "F() {\n    G(ref a: int, b: int, move c: int, in d: int) {}\n}\n";
@@ -1067,10 +1090,21 @@ mod tests {
         assert_eq!(
             dump(text),
             "top-level {\n    let p#0: Point = new Point { X = 3 };\n    \
-             Console{external}.WriteLine{external}(p#0.Length());\n}\n\n\
+             Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(p#0.Length());\n}\n\n\
              fn UsersApi.Point.Length() {\n    let d#0: int = X{field UsersApi.Point.X} * X{field UsersApi.Point.X};\n    \
              return d#0 + Twice{fn UsersApi.Twice}(X{field UsersApi.Point.X});\n}\n\n\
              fn UsersApi.Twice(n#0) => n#0 * 2;\n"
+        );
+    }
+
+    #[test]
+    fn a_name_the_standard_library_promises_dumps_as_external() {
+        // `Environment` is a row of the library table that `Std` does not
+        // declare yet.
+        let dumped = dump("Environment.Exit(1);\n");
+        assert!(
+            dumped.contains("Environment{external}.Exit{external}(1)"),
+            "{dumped}"
         );
     }
 
@@ -1186,7 +1220,7 @@ mod tests {
     fn the_dump_shows_the_never_type_as_an_exclamation_mark() {
         assert_eq!(
             dump("let x = Todo();\n"),
-            "top-level {\n    let x#0: ! = Todo{external}();\n}\n"
+            "top-level {\n    let x#0: ! = Todo{fn Std.Todo}();\n}\n"
         );
     }
 
@@ -1398,8 +1432,8 @@ mod tests {
              init UsersApi.Level.Low => 1;\n\n\
              init UsersApi.Level.High => Low{enum member UsersApi.Level.Low} + 1;\n\n\
              init UsersApi.Limit => 10;\n\n\
-             fn extension#0.Doubled(m#0) => m#0 + m#0;\n\n\
-             get extension#0.Zero(m#0) => m#0.Cents == 0;\n"
+             fn UsersApi.extension(Money).Doubled(m#0) => m#0 + m#0;\n\n\
+             get UsersApi.extension(Money).Zero(m#0) => m#0.Cents == 0;\n"
         );
         assert_eq!(reported(text), Vec::<String>::new());
     }
@@ -1458,6 +1492,21 @@ mod tests {
             reported("Console.WriteLine(\u{201c}Hello\u{201d});\n"),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_rejected_run_in_an_argument_list_leaves_its_arguments_uncounted() {
+        // The run is left out of what the parser sees, so the list looks
+        // empty or short; what the run stood for is not known.
+        for text in [
+            "F(x: int) {}\nF(\u{201c}Hello\u{201d});\n",
+            "F(x: int, y: int) {}\nF(1, \u{201c}a\u{201d});\n",
+            "O(x: int) {}\nO(x: string) {}\nO(\u{201c}Hello\u{201d});\n",
+        ] {
+            assert_eq!(reported(text), Vec::<String>::new(), "{text:?}");
+        }
+        // Without a run, the count is checked.
+        assert_eq!(reported("F(x: int) {}\nF();\n"), ["MR0205"]);
     }
 
     #[test]
@@ -1561,7 +1610,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_one_body_resolves_only_that_body_again() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let text = |n: u32| {
             format!(
                 "A(): int {{\n    return {n};\n}}\nB(): int {{\n    let y = 2;\n    return y;\n}}\n"
@@ -1586,6 +1635,7 @@ mod tests {
         let text = r#"public struct P {
     public X: int;
     public Y: int;
+    public Get<A, B>(name: A): int => 0;
 }
 union Shape { Circle(r: float), Rect(w: float, h: float) }
 Use(a: int): int => a;
@@ -1649,7 +1699,9 @@ G(o: Shape, p: P, xs: int[], n: int, s: string?, flag: bool) {
         assert_eq!(reported(text), Vec::<String>::new());
         assert_eq!(
             dump(text),
-            r#"fn UsersApi.Use(a#0) => a#0;
+            r#"fn UsersApi.P.Get(name#0) => 0;
+
+fn UsersApi.Use(a#0) => a#0;
 
 fn UsersApi.Use(a#0) => 0;
 
@@ -1773,11 +1825,11 @@ set UsersApi.Square.this[](name#0, value#1) {
 
 fn UsersApi.Release(x#0) {}
 
-fn extension#0.First(items#0, fallback#1, other#2) {
+fn UsersApi.extension(T[]).First(items#0, fallback#1, other#2) {
     return other#2;
 }
 
-get extension#0.Empty(items#0) => items#0[0];
+get UsersApi.extension(T[]).Empty(items#0) => items#0[0];
 "#
         );
     }

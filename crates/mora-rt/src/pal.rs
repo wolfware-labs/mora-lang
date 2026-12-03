@@ -130,7 +130,7 @@ fn refuses_zero(size: usize, what: &str) -> bool {
 /// a panic would take the bug for it. The line is formatted into a [`Line`]
 /// on the stack, since this runs inside the allocator, and written at once,
 /// so that no other output lands inside it.
-fn misuse(message: fmt::Arguments<'_>) -> ! {
+pub(crate) fn misuse(message: fmt::Arguments<'_>) -> ! {
     let mut line = Line::new();
     // A message too long for the line is cut, which `finish` marks.
     let _ = fmt::Write::write_fmt(&mut line, format_args!("internal error: {message}"));

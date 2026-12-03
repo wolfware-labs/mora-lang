@@ -37,9 +37,11 @@ use rustc_hash::FxHashMap;
 use crate::arena::arena_index;
 use crate::bodies::{ArgMode, BinaryOp, BodyOwner, ExprId, LocalId, StmtId, TypeId, UnaryOp};
 use crate::defs::ItemId;
+use crate::extensions::ExtensionMemberId;
 use crate::items::Visibility;
+use crate::report::Declared;
 use crate::resolve::{Resolved, Scope, item_data};
-use crate::ty::{ParamMode, Primitive, TupleElem, Ty};
+use crate::ty::{Construct, FnSignature, ParamMode, Primitive, TupleElem, Ty, Unsupported};
 
 pub use constant::literal_constant;
 pub(crate) use diagnostic::{Source, type_error};
@@ -55,6 +57,10 @@ pub struct Inference {
     locals: Vec<Option<Ty>>,
     /// The function each call that is checked calls.
     calls: FxHashMap<ExprId, Callee>,
+    /// The extension members each call left unchecked could call.
+    unchecked_extensions: FxHashMap<ExprId, Vec<ExtensionMemberId>>,
+    /// The calls of `Formatter` each interpolated string makes.
+    interpolations: FxHashMap<ExprId, Interpolation>,
     /// The parameter each argument of a checked call goes to.
     arguments: FxHashMap<ExprId, Vec<usize>>,
     /// The value of each operation made only of literals that took a target
@@ -176,6 +182,23 @@ impl Inference {
     /// that overload resolution chose, or the one function of its name.
     pub fn callee(&self, call: ExprId) -> Option<Callee> {
         self.calls.get(&call).copied()
+    }
+
+    /// The extension members that the call `call` could call, when one of
+    /// them is generic, `async` or has a `params` parameter, which leaves
+    /// the call unchecked and without a callee (D-137); empty for any other
+    /// call.
+    pub fn unchecked_extensions(&self, call: ExprId) -> &[ExtensionMemberId] {
+        self.unchecked_extensions
+            .get(&call)
+            .map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The calls of `Formatter` that the interpolated string `expr` makes
+    /// (§7.13); `None` for any other expression, and when the project sees
+    /// no standard library that declares `Formatter`.
+    pub fn interpolation(&self, expr: ExprId) -> Option<&Interpolation> {
+        self.interpolations.get(&expr)
     }
 
     /// The parameter of [`Inference::callee`] that each argument of the
@@ -418,7 +441,7 @@ pub(crate) enum TypeError {
     NoOverload {
         expr: ExprId,
         name: String,
-        candidates: Vec<(ItemId, String)>,
+        candidates: Vec<(Declared, String)>,
     },
     /// Of the overloads named `name` applicable to the call `expr`, none is
     /// better than the others; each tied one, which no other applicable
@@ -427,7 +450,7 @@ pub(crate) enum TypeError {
     Ambiguous {
         expr: ExprId,
         name: String,
-        candidates: Vec<(ItemId, String)>,
+        candidates: Vec<(Declared, String)>,
     },
     /// The named argument `arg`, or the positional one after a named one,
     /// is wrong (`MR0207`).
@@ -435,6 +458,13 @@ pub(crate) enum TypeError {
     /// The callee `expr` has the type `ty`, which is not a function type
     /// (`MR0208`).
     NotCallable { expr: ExprId, ty: Ty },
+    /// The member access `expr` of `name` finds extension members of more
+    /// than one block at one level of the lookup (`MR0128`, §6.9).
+    AmbiguousExtension {
+        expr: ExprId,
+        name: String,
+        candidates: Vec<ExtensionMemberId>,
+    },
     /// The memberwise creation `expr` of a struct, `ty`, does not assign
     /// the field `field`, which has no initializer (`MR0143`).
     MissingField { expr: ExprId, ty: Ty, field: String },
@@ -534,11 +564,21 @@ pub(crate) enum TypeError {
     /// `expr`, the left side of an assignment or the operand of a step, is
     /// not a place (`MR0186`).
     NotAPlace { expr: ExprId, problem: NotAPlace },
-    /// The callee `expr` names methods of a value, none of which is visible
-    /// from `from`; `item` is the first (`MR0129`).
+    /// The member access `expr` of `name` on a value of the struct `ty`,
+    /// which neither the struct nor an extension block declares, with the
+    /// closest visible member's name as `suggestion` (`MR0127`, §6.9).
+    UnknownMember {
+        expr: ExprId,
+        ty: ItemId,
+        name: String,
+        suggestion: Option<String>,
+    },
+    /// The callee `expr` names methods of a value, or the member access
+    /// `expr` an extension member, none of which is visible from `from`;
+    /// `declared` is the first (`MR0129`).
     NotVisible {
         expr: ExprId,
-        item: ItemId,
+        declared: Declared,
         from: Scope,
     },
 }
@@ -563,6 +603,30 @@ pub enum Callee {
     Item(ItemId),
     /// A local function of the body.
     Local(LocalId),
+    /// A method or a getter of an extension block (§6.9): a call of the
+    /// method, or a read of the getter by the member access itself. The
+    /// receiver is its first argument.
+    Extension(ExtensionMemberId),
+}
+
+/// The calls of the standard library's `Formatter` that an interpolated
+/// string makes (§7.13): `Begin`, one `Write` per part in source order,
+/// and `Finish`, which gives the string. Each hole is evaluated before
+/// `Begin`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interpolation {
+    /// `Formatter.Begin`.
+    pub begin: ItemId,
+    /// The `Write` overload that writes a literal part, the one of
+    /// `string`.
+    pub text: ItemId,
+    /// The `Write` overload that writes each hole, in source order, chosen
+    /// by the rules of overloads (§6.9): `None` when no overload takes the
+    /// hole's type, as for a struct, or the type is not known yet or is
+    /// the never type.
+    pub holes: Vec<Option<ItemId>>,
+    /// `Formatter.Finish`.
+    pub finish: ItemId,
 }
 
 impl Callee {
@@ -570,7 +634,7 @@ impl Callee {
     pub fn item(self) -> Option<ItemId> {
         match self {
             Callee::Item(item) => Some(item),
-            Callee::Local(_) => None,
+            Callee::Local(_) | Callee::Extension(_) => None,
         }
     }
 }
@@ -635,18 +699,31 @@ pub fn is_known(ty: &Ty) -> bool {
 /// `Result<(), E>` or `Result<int, E>`. A call that does not return gives
 /// no value to check, and a type with an error has been reported already.
 ///
-/// While the standard library is not loaded, a `Result` is an external
-/// type, whose name the checker does not see: one with two arguments the
-/// first of which is `()` or `int`, or one whose arguments it does not see,
-/// may be a `Result`. Every other type is not one.
+/// Until the standard library declares it (M3.7), a `Result` is the external
+/// type that waits for the row `Std.Result`: one whose first argument is
+/// `()` or `int`, or whose arguments the checker does not see, is accepted.
+/// Every other external type is not a `Result`, whatever its arguments.
 pub fn is_entry_return(ty: &Ty) -> bool {
-    match ty.as_external() {
-        Some([]) => true,
-        Some([ok, _]) => is_exit_value(ok),
-        Some(_) => false,
-        None => matches!(ty, Ty::Never) || is_exit_value(ty),
+    match ty {
+        Ty::Unsupported(Unsupported {
+            construct: Construct::External(row),
+            parts,
+            ..
+        }) => {
+            row.row().path == RESULT
+                && match parts.as_slice() {
+                    [] => true,
+                    [ok, _] => is_exit_value(ok),
+                    _ => false,
+                }
+        }
+        _ => matches!(ty, Ty::Never) || is_exit_value(ty),
     }
 }
+
+/// The path of the standard library's `Result` (§15.1), the row an
+/// entry point's external return type waits for.
+const RESULT: &str = "Std.Result";
 
 /// Whether an entry point may return a value of `ty`, by itself or as the
 /// value of its `Result` (§4.6): `()` or `int`, or a type with an error,
@@ -665,6 +742,21 @@ pub fn same(a: &Ty, b: &Ty) -> bool {
         }
         _ => a == b,
     }
+}
+
+/// Whether two functions with one name take the same parameter types, so
+/// that they are not overloads but one name declared twice, whose symbols
+/// would be one (§6.9, §13.7): the types in order, the names of tuple
+/// elements aside. Modes, defaults, the return type and `static` do not
+/// tell overloads apart, and a generic function waits for generics (§8.1).
+pub(crate) fn same_parameter_types(a: &FnSignature, b: &FnSignature) -> bool {
+    !a.is_generic
+        && !b.is_generic
+        && a.params.len() == b.params.len()
+        && a.params
+            .iter()
+            .zip(&b.params)
+            .all(|(a, b)| same(&a.ty, &b.ty))
 }
 
 /// Whether a value of `from` converts implicitly to `to` (§5.10): the same
@@ -1386,7 +1478,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_one_body_infers_only_that_body_again() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => 2;\n");
         let project = app(&db, &[("src/Program.mr", &text(1))]);
         let file = file_named(&db, project, "src/Program.mr");
@@ -1598,7 +1690,7 @@ mod tests {
 
     #[test]
     fn diagnostics_check_the_bodies_of_an_edited_file_only() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let text = |n: u32| format!("A(): int {{\n    return {n};\n}}\nB(): int => \"b\";\n");
         let project = app(
             &db,
@@ -1962,7 +2054,8 @@ mod tests {
         let store = "public struct S {\n    public X: int;\n    \
                      public M(a: int, b: int): int => a;\n    \
                      public static M(a: string, b: int): string => a;\n    \
-                     private N(): int => 1;\n    public static N(): string => \"\";\n}\n";
+                     private N(): int => 1;\n    \
+                     public static N(t: string = \"\"): string => t;\n}\n";
         for (line, local, expected) in [
             ("let p = s.M(b: 1, \"x\");", "p: {error}", vec!["MR0207"]),
             ("let p = s.N();", "p: {error}", vec!["MR0129"]),
@@ -2347,7 +2440,7 @@ mod tests {
             "`&&` and `||` combine `bool` values; compare a number explicitly, as in `x != 0`"
         );
         // An operand of unknown type does not hide the other one.
-        let text = "let e: Unknwn = 1;\nlet a = e && 1;\nlet b = Console.A() || \"s\";\n";
+        let text = "let e: Unknwn = 1;\nlet a = e && 1;\nlet b = Console.ReadLine() || \"s\";\n";
         let reported = diagnostics_of(text);
         let shown: Vec<_> = reported
             .iter()
@@ -2407,9 +2500,13 @@ mod tests {
             "float", "double",
         ];
         const OPERATORS: [&str; 11] = ["+", "-", "*", "/", "%", "&", "|", "^", "+%", "-%", "*%"];
-        let mut text = String::new();
-        let mut index = 0;
+        // One program per type of the place keeps each one small: a
+        // mistake that leaves names unresolved then fails in seconds,
+        // rather than searching every name of one large file for each.
+        let mut edits = 0;
         for place in NUMERIC {
+            let mut text = String::new();
+            let mut index = 0;
             for value in NUMERIC {
                 for op in OPERATORS {
                     // Writing to a `String` cannot fail.
@@ -2421,10 +2518,11 @@ mod tests {
                     index += 1;
                 }
             }
+            let fixed = apply_fixes(&text);
+            assert_eq!(fixed.remaining, Vec::<String>::new(), "{place}");
+            edits += fixed.edits;
         }
-        let fixed = apply_fixes(&text);
-        assert!(fixed.edits > 100, "{}", fixed.edits);
-        assert_eq!(fixed.remaining, Vec::<String>::new());
+        assert!(edits > 100, "{edits}");
     }
 
     /// `text` with every fix its diagnostics offer applied.
@@ -2644,12 +2742,12 @@ mod tests {
     fn an_operand_of_unknown_type_leaves_the_result_unknown() {
         let text = "let a: int = !Missing;\nlet b: int = Missing && true;\n\
                     let c: int = true || Missing;\nlet d: int = Missing == 1;\n\
-                    let e: int = 1 < Missing;\nlet f: int = !Console.A();\n\
-                    let g: int = Console.A() != 1;\nlet h: int = Console.A() || true;\n";
+                    let e: int = 1 < Missing;\nlet f: int = !Console.ReadLine();\n\
+                    let g: int = Console.ReadLine() != 1;\nlet h: int = Console.ReadLine() || true;\n";
         assert_eq!(reported(text), ["MR0127"; 5]);
         assert_eq!(
             local_types(
-                "let f = !Console.A();\nlet g = Console.A() == 1;\nlet h = true && Console.A();\n"
+                "let f = !Console.ReadLine();\nlet g = Console.ReadLine() == 1;\nlet h = true && Console.ReadLine();\n"
             ),
             ["f: ?", "g: ?", "h: ?"]
         );
@@ -2756,7 +2854,7 @@ mod tests {
     #[test]
     fn operands_of_unknown_type_cause_no_diagnostic() {
         let text = "let e: Unknwn = 1;\nlet a = -e;\nlet b = e << 1;\nvar c = e;\nc++;\n\
-                    let d = true ? e : \"s\";\nlet f = true ? Console.A() : 1;\n";
+                    let d = true ? e : \"s\";\nlet f = true ? Console.ReadLine() : 1;\n";
         assert_eq!(reported(text), ["MR0127"]);
         assert_eq!(
             reported("let a = -\"s\";\nlet b = -true;\nlet c = -'c';\n"),
@@ -2916,18 +3014,310 @@ mod tests {
                     let a = c && Todo();\nlet b = Unreachable() || c;\nlet n = 1 + Todo();\n\
                     let k = c ? 1 : Todo();\nlet j = c ? Todo() : 2L;\nlet m = !Todo();\n\
                     let s = Std.Todo();\nlet t = -Todo();\nlet u = Todo() << 1;\n\
-                    let w = Todo() == 1;\nlet v = Console.Todo();\n\
-                    let p = Todo() == Todo();\nlet q = Todo() + Todo();\n";
+                    let w = Todo() == 1;\nlet v = K.Todo();\n\
+                    let p = Todo() == Todo();\nlet q = Todo() + Todo();\n\
+                    struct K {\n    static Todo(): int => 1;\n}\n";
         assert_eq!(reported(text), Vec::<String>::new());
         assert_eq!(
             local_types(text),
             [
                 "c: bool", "x: !", "y: int", "a: bool", "b: bool", "n: int", "k: int", "j: long",
-                "m: bool", "s: !", "t: !", "u: !", "w: bool", "v: ?", "p: bool", "q: !",
+                "m: bool", "s: !", "t: !", "u: !", "w: bool", "v: int", "p: bool", "q: !",
             ]
         );
         // A value that never exists is never converted.
         assert_eq!(conversions(text), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_the_panics_of_std_diverge() {
+        // A function of the project named as one of Std's comes first and
+        // returns; the one of Std still diverges by its declaration.
+        let text = "let x = Todo();\nlet y = Std.Todo();\nlet z = panic(\"a\");\n\
+                    let u = Unreachable();\nTodo(): int => 1;\npanic(s: string): long => 2L;\n";
+        assert_eq!(reported(text), Vec::<String>::new());
+        assert_eq!(local_types(text), ["x: int", "y: !", "z: long", "u: !"]);
+        // Without the standard library the name is not found.
+        let db = TestDb::new();
+        let text = "let x = Todo();\n";
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            Vec::new(),
+        );
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0127"]);
+        let file = file_named(&db, project, "src/Program.mr");
+        assert_eq!(
+            types_of_locals(&db, project, file, BodyOwner::TopLevel),
+            ["x: {error}"]
+        );
+    }
+
+    /// The codes `text` reports and the types of its locals, in an app whose
+    /// standard library is `std`, built by hand.
+    fn with_std(std: &str, text: &str) -> (Vec<String>, Vec<String>) {
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", std)]);
+        let dependency = mora_span::Dependency {
+            name: STD.into(),
+            project: std,
+        };
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            vec![dependency],
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        (
+            codes(diagnostics(&db, project)),
+            types_of_locals(&db, project, file, BodyOwner::TopLevel),
+        )
+    }
+
+    #[test]
+    fn a_call_of_a_no_return_function_has_the_never_type() {
+        let std = "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\n\
+                   public extern Stop();\npublic Go(): int => 1;\n\
+                   @NoReturn public Halt(n: int): int => n;\n\
+                   @NoReturn public Halt(s: string): int => 0;\n\
+                   @NoReturn public Mixed(n: int): int => n;\npublic Mixed(s: string): int => 0;\n";
+        let text = "let c = 1 < 2;\nlet x: int = c ? 1 : Std.Stop();\nlet y = Stop();\n\
+                    let z = Go();\nlet h = Halt(1);\nlet m = Mixed(1);\nlet n = Mixed(\"a\");\n";
+        let (reported, types) = with_std(std, text);
+        assert_eq!(reported, Vec::<String>::new());
+        assert_eq!(
+            types,
+            [
+                "c: bool", "x: int", "y: !", "z: int", "h: !", "m: !", "n: int"
+            ]
+        );
+        // A call with the wrong arguments says so, and still never returns.
+        let (reported, types) = with_std(std, "let c = 1 < 2;\nlet k: int = c ? 1 : Stop(2);\n");
+        assert_eq!(reported, ["MR0205"]);
+        assert_eq!(types, ["c: bool", "k: int"]);
+    }
+
+    #[test]
+    fn a_call_of_a_no_return_extension_method_has_the_never_type() {
+        // `@NoReturn` is for functions (§6.11): a getter that carries it
+        // still gives its type.
+        let std = "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n    \
+                   public Keep(): int => v;\n    @NoReturn public Got: int => v;\n}\n";
+        let text = "let i = 1;\nlet a = i.Fail();\nlet b = i.Keep();\nlet g = i.Got;\n";
+        let (reported, types) = with_std(std, text);
+        assert_eq!(reported, Vec::<String>::new());
+        assert_eq!(types, ["i: int", "a: !", "b: int", "g: int"]);
+    }
+
+    #[test]
+    fn a_getter_or_a_value_marked_no_return_keeps_its_type() {
+        // `@NoReturn` is for functions (§6.11): on a getter or a constant
+        // it changes no type, whatever inference gives without it.
+        let std = "public struct P {\n    public X: int;\n    @NoReturn public G: int => 1;\n    \
+                   @NoReturn public static S: int => 2;\n}\n\
+                   public interface I {\n    @NoReturn K: int => 1;\n}\n\
+                   @NoReturn public const C: int = 3;\n";
+        let text = "let p = new P { X = 1 };\nlet g = p.G;\nlet s = P.S;\nlet c = C;\n\
+                    F(i: I): int => i.K;\n";
+        let (reported, types) = with_std(std, text);
+        assert_eq!(reported, Vec::<String>::new());
+        assert!(!types.iter().any(|ty| ty.ends_with(": !")), "{types:?}");
+        assert_eq!(
+            (reported, types),
+            with_std(&std.replace("@NoReturn ", ""), text)
+        );
+    }
+
+    #[test]
+    fn a_call_of_a_no_return_local_function_has_the_never_type() {
+        // The standard library alone may write `@NoReturn`.
+        let text = "public F() {\n    @NoReturn L(): int => 1;\n    K(): int => 1;\n    \
+                    let a = L();\n    let b = K();\n}\n";
+        let db = TestDb::new();
+        let std = db.std_project(&[("src/Lib.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, std)), Vec::<String>::new());
+        let file = file_named(&db, std, "src/Lib.mr");
+        let f = crate::test_db::item_named(&db, std, file, "F");
+        let types = types_of_locals(&db, std, file, BodyOwner::Item(f.item));
+        assert_eq!(types, ["L: ?", "K: ?", "a: !", "b: int"]);
+    }
+
+    #[test]
+    fn an_interpolation_names_the_formatter_calls() {
+        let text = "struct P {\n    X: int;\n}\nlet n = 1;\nlet d = 0.5;\nlet c = 'x';\n\
+                    let p = new P { X = 1 };\nlet s = $\"a{n}b{d}{c}{\"t\"}{p}\";\n";
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        let (expr, _) = hir
+            .exprs
+            .iter()
+            .find(|(_, expr)| matches!(expr, Expr::Interpolated(_)))
+            .unwrap();
+        let interpolation = inference.interpolation(expr).unwrap();
+        // A function of Std, by its file, its name and its parameter types.
+        let shown = |item: ItemId| {
+            let function = signature(&db, item).as_function().unwrap();
+            let params: Vec<String> = function
+                .params
+                .iter()
+                .map(|param| super::ty_name(&db, &param.ty))
+                .collect();
+            format!(
+                "{}: {}({})",
+                item.file.path(&db),
+                crate::resolve::item_data(&db, item).name,
+                params.join(", ")
+            )
+        };
+        assert_eq!(
+            shown(interpolation.begin),
+            "src/Formatter.mr: Begin(int, int)"
+        );
+        assert_eq!(shown(interpolation.text), "src/Formatter.mr: Write(string)");
+        // No overload takes a struct, which waits for interfaces.
+        let holes: Vec<Option<String>> = interpolation
+            .holes
+            .iter()
+            .map(|hole| hole.map(shown))
+            .collect();
+        assert_eq!(
+            holes,
+            [
+                Some("src/Formatter.mr: Write(int)".to_owned()),
+                Some("src/Formatter.mr: Write(double)".to_owned()),
+                Some("src/Formatter.mr: Write(char)".to_owned()),
+                Some("src/Formatter.mr: Write(string)".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(shown(interpolation.finish), "src/Formatter.mr: Finish()");
+    }
+
+    #[test]
+    fn the_write_overload_of_a_type_is_chosen_once_per_project() {
+        let db = TestDb::isolated();
+        let text = "public A(n: int): string => $\"a{n}\";\n\
+                    public B(n: int, m: int): string => $\"{n}b{m}\";\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
+        // Five holes and literal parts, of two types: `int` and `string`.
+        let chosen = db
+            .take_executed()
+            .iter()
+            .filter(|key| key.starts_with("formatter_write("))
+            .count();
+        assert_eq!(chosen, 2);
+    }
+
+    #[test]
+    fn an_interpolation_without_a_formatter_names_no_calls() {
+        // A project with no dependency `Std`, which only a test builds.
+        let db = TestDb::new();
+        let text = "let s = $\"a{1}\";\n";
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            Vec::new(),
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        assert!(
+            hir.exprs
+                .iter()
+                .all(|(expr, _)| inference.interpolation(expr).is_none())
+        );
+    }
+
+    #[test]
+    fn a_hole_of_a_type_not_known_yet_has_no_write_overload() {
+        // With a single `Write`, nothing but the type rules out a hole of a
+        // class, which waits for classes.
+        let db = TestDb::new();
+        let std = "public struct Formatter {\n    \
+                   internal static Begin(a: int, b: int): Formatter => new Formatter {};\n    \
+                   public mut Write(value: string) {}\n    public Finish(): string => \"\";\n}\n";
+        let dependency = mora_span::Dependency {
+            name: STD.into(),
+            project: db.std_project(&[("src/Lib.mr", std)]),
+        };
+        let text = "class C {}\nlet c: C = new();\nlet s = $\"{c}\";\n";
+        let project = db.project(
+            "users-api",
+            mora_span::ProjectKind::App,
+            &[("src/Program.mr", text)],
+            vec![dependency],
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        let (expr, _) = hir
+            .exprs
+            .iter()
+            .find(|(_, expr)| matches!(expr, Expr::Interpolated(_)))
+            .unwrap();
+        let interpolation = inference.interpolation(expr).unwrap();
+        assert_eq!(interpolation.holes, [None]);
+    }
+
+    #[test]
+    fn a_call_of_extension_methods_left_unchecked_names_them() {
+        // A `params` method is checked with collections; a plain function
+        // left so names no extension member.
+        let text = "extension (v: int) {\n    public Sum(params xs: int[]): int => v;\n}\n\
+                    Many(params xs: int[]) {}\nlet s = 1.Sum(2);\nMany(3);\n";
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let hir = body(&db, file, BodyOwner::TopLevel);
+        let inference = infer(&db, project, file, BodyOwner::TopLevel);
+        let unchecked: Vec<usize> = hir
+            .exprs
+            .iter()
+            .filter(|(_, expr)| matches!(expr, Expr::Call { .. }))
+            .map(|(call, _)| inference.unchecked_extensions(call).len())
+            .collect();
+        assert_eq!(unchecked, [1, 0]);
+    }
+
+    #[test]
+    fn a_misspelled_member_suggests_a_visible_instance_member() {
+        let suggested = |members: &str| {
+            let text = format!(
+                "struct P {{\n    public X: int;\n{members}}}\n\
+                 let p = new P {{ X = 1 }};\nlet n = p.Coutn;\n"
+            );
+            let found = diagnostics_of(&text);
+            assert_eq!(found.len(), 1, "{text}: {found:#?}");
+            found[0].fixes.first().map(|fix| fix.message.clone())
+        };
+        let count = Some("did you mean `Count`?".to_owned());
+        assert_eq!(suggested("    public Count: int = 0;\n"), count);
+        assert_eq!(suggested("    public Count(): int => 1;\n"), count);
+        // A static member is named through the type.
+        assert_eq!(suggested("    public static Count: int = 1;\n"), None);
+        assert_eq!(suggested("    public static Count(): int => 1;\n"), None);
+    }
+
+    #[test]
+    fn a_result_whose_arguments_the_checker_does_not_see_is_an_entry_return() {
+        let result = |parts| {
+            crate::test_support::unsupported_of(
+                Construct::External(crate::test_support::library_row_id("Std.Result")),
+                parts,
+            )
+        };
+        assert!(is_entry_return(&result(Vec::new())));
+        assert!(is_entry_return(&result(vec![Ty::UNIT, Ty::String])));
+        assert!(!is_entry_return(&result(vec![Ty::String, Ty::String])));
+        assert!(!is_entry_return(&result(vec![Ty::UNIT])));
     }
 
     #[test]
@@ -3039,7 +3429,7 @@ mod tests {
                      D(x: int): int => 1;\nD(x: int, y: int = 0): string => \"\";\n";
         let text = format!(
             "{decls}let a = O(1);\nlet b = O(\"s\");\nlet c = P(1);\nlet d = P(1L);\n\
-             let e = D(1);\nlet f = D(1, 2);\nlet u = O(Console.A());\n"
+             let e = D(1);\nlet f = D(1, 2);\nlet u = O(Console.ReadLine());\n"
         );
         assert_eq!(
             local_types(&text),
@@ -3070,6 +3460,36 @@ mod tests {
         assert_eq!(reported[0].secondary.len(), 2);
         assert_eq!(reported[1].message, "the call of `Q` is ambiguous");
         assert_eq!(reported[1].secondary.len(), 2);
+    }
+
+    #[test]
+    fn a_call_lists_three_candidates_and_counts_the_rest() {
+        let overloads = |types: &[&str]| -> String {
+            types
+                .iter()
+                .map(|ty| format!("W(x: {ty}) {{}}\n"))
+                .collect()
+        };
+        let five = overloads(&["int", "long", "char", "bool", "string"]);
+        let reported = diagnostics_of(&format!("{five}W(1, 2);\n"));
+        assert_eq!(codes(&reported), ["MR0205"]);
+        let listed: Vec<_> = reported[0]
+            .secondary
+            .iter()
+            .map(|label| label.message.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(listed, ["`W(x: int)`", "`W(x: long)`", "`W(x: char)`"]);
+        let note = reported[0].note.as_deref().unwrap_or_default();
+        assert!(
+            note.ends_with("; 2 more overloads of `W` are not listed"),
+            "{note}"
+        );
+        // Three candidates are all listed, with no count.
+        let three = overloads(&["int", "long", "char"]);
+        let reported = diagnostics_of(&format!("{three}W(1, 2);\n"));
+        assert_eq!(reported[0].secondary.len(), 3);
+        let note = reported[0].note.as_deref().unwrap_or_default();
+        assert!(!note.contains("not listed"), "{note}");
     }
 
     #[test]
@@ -3240,9 +3660,9 @@ mod tests {
             ("s.K();", vec![]),
             ("s.F();", vec![]),
             ("s.N();", vec![]),
-            // A name the struct does not declare may be an extension
-            // member, which comes later.
-            ("s.Nope();", vec![]),
+            // A name neither the struct nor an extension block declares is
+            // not found (§6.9).
+            ("s.Nope();", vec!["MR0127"]),
         ] {
             let text = format!("{getters}H(s: S) {{\n    {call}\n}}\n");
             assert_eq!(reported(&text), expected, "{call}");
@@ -3322,7 +3742,7 @@ mod tests {
                      struct S {\n    X: int;\n    Get(): int => X;\n}\n\
                      static Origin: S = new S { X = 1 };\n";
         let text = format!(
-            "{decls}let g: int? = 1;\nlet a = O(g);\nlet b = P(Console.A());\nlet c = R(1.5);\n\
+            "{decls}let g: int? = 1;\nlet a = O(g);\nlet b = P(Console.ReadLine());\nlet c = R(1.5);\n\
              var n = 1;\nlet d = M(ref n);\nlet s = Origin;\nlet e = s?.Get();\n"
         );
         assert_eq!(
@@ -3441,19 +3861,30 @@ mod tests {
     }
 
     #[test]
+    fn an_argument_that_never_exists_leaves_overloads_unresolved() {
+        // Every overload takes a value of the never type and none is better,
+        // but the call never happens: no ambiguity is reported (D-137).
+        let text = "O(x: int): int => 1;\nO(x: string): int => 2;\nlet a = O(Todo());\n";
+        assert_eq!(reported(text), Vec::<String>::new());
+        assert_eq!(called_overload(text), None);
+        let text = "O(x: int, y: int) {}\nO(x: string, y: int) {}\nO(Todo(), \"s\");\n";
+        assert_eq!(reported(text), ["MR0205"]);
+    }
+
+    #[test]
     fn the_one_applicable_overload_is_called_whatever_the_other_arguments() {
         let text = "O(x: int, y: byte): int => 1;\nO(x: string, y: byte): string => \"\";\n\
-                    let a = O(Console.A(), 300);\n";
+                    let a = O(Console.ReadLine(), 300);\n";
         // No overload takes `300` as its `byte`, whatever the argument of
         // unknown type is, so the call is MR0205.
         assert_eq!(reported(text), ["MR0205"]);
         let text = "O(x: int, y: byte): int => 1;\nO(x: string, y: string): string => \"\";\n\
-                    let a = O(Console.A(), 1);\n";
+                    let a = O(Console.ReadLine(), 1);\n";
         assert_eq!(called_overload(text), Some(0));
         assert_eq!(local_types(text), ["a: int"]);
         // Two applicable overloads leave the call unresolved.
         let text = "O(x: int, y: int): int => 1;\nO(x: string, y: int): int => 2;\n\
-                    let a = O(Console.A(), 1);\n";
+                    let a = O(Console.ReadLine(), 1);\n";
         assert_eq!(called_overload(text), None);
     }
 
@@ -4480,6 +4911,7 @@ mod tests {
             "let a = new { X = 1 }.X;\n",
             "Console.WriteLine(new { X = 1 });\n",
             "Console.Out.WriteLine(new { X = 1 });\n",
+            "ReferenceEquals(new { X = 1 }, 1);\n",
         ] {
             let text = format!("{p}{text}");
             let found = diagnostics_of(&text);
@@ -4536,7 +4968,7 @@ mod tests {
             ("let ys = [new { X = 1 }];", 1),
             ("let f = () => {\n    return new { X = 1 };\n};", 1),
             ("panic(new { X = 1 });", 1),
-            ("Todo(new());", 1),
+            ("Console.ReadLine(new());", 1),
             ("let t = b ? (new { X = 1 }, 1) : (new { X = 2 }, 2);", 2),
             // A target the value does not fit gives its parts none, or one
             // that `new` cannot create.
@@ -4662,7 +5094,7 @@ mod tests {
             ("", "var a = 1;\n    (a, _) = (1, 2);", vec![]),
             ("", "q.SF = 1;", vec![]),
             ("", "q.K = 1;", vec![]),
-            ("", "q.Nope = 1;", vec![]),
+            ("", "q.Nope = 1;", vec!["MR0127"]),
             // A field of a struct is a place only when the value that
             // holds it is one: not what a getter or a call gives.
             ("", "P.SQ.Y = 1;", vec!["MR0186"]),
@@ -4671,13 +5103,18 @@ mod tests {
             ("", "One2().Y += 1;", vec!["MR0186"]),
             ("", "new Q { Y = 1 }.Y++;", vec!["MR0186"]),
             // Only a declared instance field is part of the value: any
-            // other name keeps the rule of its own milestone.
+            // other name keeps the rule of its own milestone, and a name
+            // nothing declares is not found.
             ("", "One2().QS = 1;", vec![]),
-            ("", "One2().Nope = 1;", vec![]),
-            ("", "One2().Nope++;", vec![]),
-            ("", "One2().Item1 = 1;", vec![]),
-            ("", "P.SQ.Item1 = 1;", vec![]),
-            ("", "var b = true;\n    (b ? q : q).Item1 = 1;", vec![]),
+            ("", "One2().Nope = 1;", vec!["MR0127"]),
+            ("", "One2().Nope++;", vec!["MR0127"]),
+            ("", "One2().Item1 = 1;", vec!["MR0127"]),
+            ("", "P.SQ.Item1 = 1;", vec!["MR0127"]),
+            (
+                "",
+                "var b = true;\n    (b ? q : q).Item1 = 1;",
+                vec!["MR0127"],
+            ),
             ("", "var b = true;\n    (b ? q : q).M = 1;", vec!["MR0186"]),
             ("", "var r = new Q { Y = 1 };\n    r.Y = 2;", vec![]),
             ("", "P.SR.Y = 1;", vec![]),

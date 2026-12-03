@@ -7,16 +7,16 @@
 use std::rc::Rc;
 
 use mora_hir::{
-    Primitive, Signature, Ty, converts_implicitly, instance_fields, is_known, item_tree, same,
-    signature, this_type,
+    Primitive, Signature, Ty, converts_implicitly, extension_receiver, extension_signature,
+    instance_fields, is_known, item_tree, same, signature, this_type,
 };
 use mora_span::Db;
 
 use crate::lower::consts::key_ty;
 use crate::types::param_ty;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, Callee, CastKind, Const, ConstRead, InterpPiece,
-    LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, UnOp,
+    AggregateKind, BinOp, Block, BlockId, Body, Callee, CastKind, Const, ConstRead, LocalId,
+    LocalTy, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, UnOp,
 };
 
 /// Checks every body of `mir` and returns every problem found, ordered by
@@ -24,14 +24,10 @@ use crate::{
 /// names its place as `fn <body> bb<block>[<statement>]`, or `[term]` for
 /// the terminator.
 ///
-/// When `std_loaded` is true the standard library's code is part of the
-/// program, so a call to [`Callee::External`] and an
-/// [`Rvalue::Interpolate`] are problems: both are replaced by calls of items.
-///
 /// An [`Operand::ConstRead`] is a problem too: only a body lowered for
 /// constant evaluation holds one.
-pub fn validate(db: &dyn Db, mir: &Mir, std_loaded: bool) -> Result<(), Vec<String>> {
-    check(db, mir, std_loaded, LoweredFor::Program)
+pub fn validate(db: &dyn Db, mir: &Mir) -> Result<(), Vec<String>> {
+    check(db, mir, LoweredFor::Program)
 }
 
 /// Runs [`validate`] and panics with every problem in debug builds; does
@@ -40,8 +36,8 @@ pub fn validate(db: &dyn Db, mir: &Mir, std_loaded: bool) -> Result<(), Vec<Stri
 /// # Panics
 ///
 /// In a debug build, when the MIR is invalid.
-pub fn debug_validate(db: &dyn Db, mir: &Mir, std_loaded: bool) {
-    debug_check(db, mir, std_loaded, LoweredFor::Program);
+pub fn debug_validate(db: &dyn Db, mir: &Mir) {
+    debug_check(db, mir, LoweredFor::Program);
 }
 
 /// [`debug_validate`] for the MIR of a body lowered for constant
@@ -50,8 +46,8 @@ pub fn debug_validate(db: &dyn Db, mir: &Mir, std_loaded: bool) {
 /// # Panics
 ///
 /// In a debug build, when the MIR is invalid.
-pub(crate) fn debug_validate_evaluation(db: &dyn Db, mir: &Mir, std_loaded: bool) {
-    debug_check(db, mir, std_loaded, LoweredFor::Evaluation);
+pub(crate) fn debug_validate_evaluation(db: &dyn Db, mir: &Mir) {
+    debug_check(db, mir, LoweredFor::Evaluation);
 }
 
 /// What the bodies of a MIR are lowered for, which decides whether an
@@ -66,14 +62,13 @@ enum LoweredFor {
 }
 
 /// The checks of [`validate`], for bodies lowered as `lowered` says.
-fn check(db: &dyn Db, mir: &Mir, std_loaded: bool, lowered: LoweredFor) -> Result<(), Vec<String>> {
+fn check(db: &dyn Db, mir: &Mir, lowered: LoweredFor) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     for body in &mir.bodies {
         Checker {
             db,
             mir,
             body,
-            std_loaded,
             lowered,
             errors: &mut errors,
         }
@@ -88,9 +83,9 @@ fn check(db: &dyn Db, mir: &Mir, std_loaded: bool, lowered: LoweredFor) -> Resul
 
 /// Runs [`check`] and panics with every problem in debug builds; does
 /// nothing in release builds.
-fn debug_check(db: &dyn Db, mir: &Mir, std_loaded: bool, lowered: LoweredFor) {
+fn debug_check(db: &dyn Db, mir: &Mir, lowered: LoweredFor) {
     if cfg!(debug_assertions)
-        && let Err(problems) = check(db, mir, std_loaded, lowered)
+        && let Err(problems) = check(db, mir, lowered)
     {
         panic!("invalid MIR:\n{}", problems.join("\n"));
     }
@@ -101,7 +96,6 @@ struct Checker<'a> {
     db: &'a dyn Db,
     mir: &'a Mir,
     body: &'a Body,
-    std_loaded: bool,
     lowered: LoweredFor,
     errors: &'a mut Vec<String>,
 }
@@ -549,31 +543,6 @@ impl Checker<'_> {
                 }
                 Some(Ty::String)
             }
-            Rvalue::Interpolate(pieces) => {
-                if self.std_loaded {
-                    self.error(at, "interpolation is not lowered once std is loaded");
-                }
-                let mut fine = true;
-                for piece in pieces {
-                    let InterpPiece::Operand {
-                        value, alignment, ..
-                    } = piece
-                    else {
-                        continue;
-                    };
-                    fine &= self.operand(at, value).is_some();
-                    let Some(alignment) = alignment else { continue };
-                    match self.operand(at, alignment) {
-                        Some(ty) if is_integer(&ty) => {}
-                        Some(ty) => {
-                            self.error(at, format!("alignment of type {ty:?}, not an integer"));
-                            fine = false;
-                        }
-                        None => fine = false,
-                    }
-                }
-                fine.then_some(Ty::String)
-            }
         };
         value.map(LocalTy::Value)
     }
@@ -717,28 +686,13 @@ impl Checker<'_> {
                     }
                     None => {}
                 }
-                self.call(at, callee, &args, dest.is_some(), dest_ty);
+                self.call(at, callee, &args, dest_ty);
             }
         }
     }
 
-    fn call(
-        &mut self,
-        at: &str,
-        callee: &Callee,
-        args: &[Option<LocalTy>],
-        has_dest: bool,
-        dest_ty: Option<Ty>,
-    ) {
+    fn call(&mut self, at: &str, callee: &Callee, args: &[Option<LocalTy>], dest_ty: Option<Ty>) {
         let Some((params, ret)) = self.callee_shape(at, callee) else {
-            if matches!(callee, Callee::External(_)) {
-                if self.std_loaded {
-                    self.error(at, "external call once std is loaded");
-                }
-                if has_dest {
-                    self.error(at, "external call has a destination");
-                }
-            }
             return;
         };
         if args.len() != params.len() {
@@ -771,8 +725,8 @@ impl Checker<'_> {
         }
     }
 
-    /// What the callee takes, in order, and what it returns; `None` for an
-    /// external callee or after reporting a callee that is not valid. A
+    /// What the callee takes, in order, and what it returns; `None` after
+    /// reporting a callee that is not valid. A
     /// method takes its receiver first.
     fn callee_shape(&mut self, at: &str, callee: &Callee) -> Option<(Vec<LocalTy>, Ty)> {
         match callee {
@@ -838,7 +792,23 @@ impl Checker<'_> {
                     }
                 }
             }
-            Callee::External(_) => None,
+            Callee::Extension(member) => {
+                let function = extension_signature(self.db, *member);
+                let receiver = extension_receiver(self.db, *member);
+                let (Some(receiver), Some(mode)) = (receiver, function.receiver) else {
+                    self.error(at, "extension member without a receiver");
+                    return None;
+                };
+                let params = std::iter::once(param_ty(mode, receiver))
+                    .chain(
+                        function
+                            .params
+                            .iter()
+                            .map(|param| param_ty(param.mode, param.ty.clone())),
+                    )
+                    .collect();
+                Some((params, function.ret.clone()))
+            }
         }
     }
 }
@@ -940,15 +910,15 @@ fn is_integer(ty: &Ty) -> bool {
 #[cfg(test)]
 mod tests {
     use mora_hir::test_support::{TestDb, app, file_named, item_named, unsupported_of};
-    use mora_hir::{Construct, ItemId, Primitive, TupleElem, Ty};
+    use mora_hir::{BodyOwner, Construct, ItemId, Primitive, TupleElem, Ty};
     use mora_span::{FileId, Span, TextRange, TextSize};
 
     use super::{Checker, LoweredFor, check, debug_validate, debug_validate_evaluation, validate};
     use crate::eval::ConstKey;
     use crate::{
         AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstRead,
-        InterpPiece, LocalDecl, LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue,
-        Statement, StatementKind, Terminator, TerminatorKind, UnOp,
+        LocalDecl, LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement,
+        StatementKind, Terminator, TerminatorKind, UnOp,
     };
 
     const SOURCE: &str = "struct P {\n    public A: int = 1;\n    public B: bool;\n}\n\
@@ -1132,12 +1102,12 @@ mod tests {
         }
     }
 
-    fn errors(fx: &Fx, mir: &Mir, std_loaded: bool) -> Vec<String> {
-        validate(&fx.db, mir, std_loaded).expect_err("the body is invalid")
+    fn errors(fx: &Fx, mir: &Mir) -> Vec<String> {
+        validate(&fx.db, mir).expect_err("the body is invalid")
     }
 
-    fn rejects(fx: &Fx, mir: &Mir, std_loaded: bool, needle: &str) {
-        let found = errors(fx, mir, std_loaded);
+    fn rejects(fx: &Fx, mir: &Mir, needle: &str) {
+        let found = errors(fx, mir);
         assert!(
             found.iter().any(|e| e.contains(needle)),
             "no error contains {needle:?}: {found:?}"
@@ -1206,21 +1176,6 @@ mod tests {
         }
     }
 
-    fn external() -> Mir {
-        call(
-            Callee::External(vec!["Std".into(), "Print".into()]),
-            vec![],
-            None,
-        )
-    }
-
-    fn interpolate() -> Mir {
-        with_stmt(assign(
-            place(2),
-            Rvalue::Interpolate(vec![InterpPiece::Text("x".into())]),
-        ))
-    }
-
     fn field_on_borrow(fx: &Fx) -> Mir {
         let locals = vec![val(int()), borrow(Ty::Struct(fx.p)), val(int())];
         Mir {
@@ -1254,9 +1209,26 @@ mod tests {
             ],
             TerminatorKind::Return,
         );
-        assert_eq!(validate(&fx.db, &mir, true), Ok(()));
-        debug_validate(&fx.db, &mir, true);
-        assert_eq!(validate(&fx.db, &Mir { bodies: vec![] }, true), Ok(()));
+        assert_eq!(validate(&fx.db, &mir), Ok(()));
+        debug_validate(&fx.db, &mir);
+        assert_eq!(validate(&fx.db, &Mir { bodies: vec![] }), Ok(()));
+    }
+
+    #[test]
+    fn accepts_an_interpolation_lowered_to_formatter_calls() {
+        let db = TestDb::new();
+        let text = "F(n: int, s: string): string => $\"n = {n}, {s}\";\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = BodyOwner::Item(item_named(&db, project, file, "F").item);
+        let mir = crate::mir(&db, project, file, owner);
+        let calls = mir.bodies[0]
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator.kind, TerminatorKind::Call { .. }))
+            .count();
+        assert!(calls >= 5, "Begin, three writes and Finish: {mir:?}");
+        assert_eq!(validate(&db, mir), Ok(()));
     }
 
     #[test]
@@ -1272,11 +1244,11 @@ mod tests {
         }));
         let mir = with_stmt(assign(place(2), Rvalue::Use(read)));
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb0[0]: a read of a constant outside constant evaluation"]
         );
-        assert_eq!(check(&fx.db, &mir, true, LoweredFor::Evaluation), Ok(()));
-        debug_validate_evaluation(&fx.db, &mir, true);
+        assert_eq!(check(&fx.db, &mir, LoweredFor::Evaluation), Ok(()));
+        debug_validate_evaluation(&fx.db, &mir);
     }
 
     #[test]
@@ -1291,8 +1263,7 @@ mod tests {
             ty: boolean(),
         }));
         let mir = with_stmt(assign(place(2), Rvalue::Use(read)));
-        let found =
-            check(&fx.db, &mir, true, LoweredFor::Evaluation).expect_err("the body is invalid");
+        let found = check(&fx.db, &mir, LoweredFor::Evaluation).expect_err("the body is invalid");
         assert_eq!(found.len(), 1, "{found:?}");
     }
 
@@ -1309,7 +1280,7 @@ mod tests {
         }));
         let mir = with_stmt(assign(place(3), Rvalue::Use(read)));
         assert_eq!(
-            check(&fx.db, &mir, true, LoweredFor::Evaluation),
+            check(&fx.db, &mir, LoweredFor::Evaluation),
             Err(vec![
                 "fn F bb0[0]: a read of a constant as Primitive(Bool), whose type is \
                  Some(Primitive(Int))"
@@ -1321,7 +1292,7 @@ mod tests {
     #[test]
     fn rejects_missing_target() {
         let fx = fx();
-        let found = errors(&fx, &missing_target(), true);
+        let found = errors(&fx, &missing_target());
         assert_eq!(
             found,
             vec!["fn F bb0[term]: goto targets missing block bb5"]
@@ -1339,7 +1310,7 @@ mod tests {
                 otherwise: BlockId(8),
             },
         );
-        let found = errors(&fx, &switch, true);
+        let found = errors(&fx, &switch);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].contains("bb7") && found[1].contains("bb8"));
         let call = simple(
@@ -1351,21 +1322,21 @@ mod tests {
                 next: Some(BlockId(9)),
             },
         );
-        rejects(&fx, &call, true, "missing block bb9");
+        rejects(&fx, &call, "missing block bb9");
     }
 
     #[test]
     fn rejects_missing_local_in_place() {
         let fx = fx();
         let mir = with_stmt(assign(place(2), Rvalue::Use(copy(9))));
-        let found = errors(&fx, &mir, true);
+        let found = errors(&fx, &mir);
         assert_eq!(found, vec!["fn F bb0[0]: no local _9"]);
     }
 
     #[test]
     fn rejects_type_mismatch_in_assign() {
         let fx = fx();
-        let found = errors(&fx, &type_mismatch(), true);
+        let found = errors(&fx, &type_mismatch());
         assert_eq!(found.len(), 1);
         assert!(found[0].starts_with("fn F bb0[0]: "), "{found:?}");
         assert!(found[0].contains("assignment"), "{found:?}");
@@ -1374,12 +1345,7 @@ mod tests {
     #[test]
     fn rejects_non_bool_switch_on_struct() {
         let fx = fx();
-        rejects(
-            &fx,
-            &switch_on_struct(&fx),
-            true,
-            "switch on a value that is not",
-        );
+        rejects(&fx, &switch_on_struct(&fx), "switch on a value that is not");
     }
 
     #[test]
@@ -1393,7 +1359,7 @@ mod tests {
                 otherwise: BlockId(0),
             },
         );
-        rejects(&fx, &mir, true, "switch constant");
+        rejects(&fx, &mir, "switch constant");
     }
 
     #[test]
@@ -1407,7 +1373,7 @@ mod tests {
                 otherwise: BlockId(0),
             },
         );
-        assert_eq!(validate(&fx.db, &on_bool, true), Ok(()));
+        assert_eq!(validate(&fx.db, &on_bool), Ok(()));
         let on_int = simple(
             vec![],
             TerminatorKind::Switch {
@@ -1416,7 +1382,7 @@ mod tests {
                 otherwise: BlockId(0),
             },
         );
-        assert_eq!(validate(&fx.db, &on_int, true), Ok(()));
+        assert_eq!(validate(&fx.db, &on_int), Ok(()));
         let on_char = simple(
             vec![],
             TerminatorKind::Switch {
@@ -1425,7 +1391,7 @@ mod tests {
                 otherwise: BlockId(0),
             },
         );
-        rejects(&fx, &on_char, true, "switch on a value that is not");
+        rejects(&fx, &on_char, "switch on a value that is not");
     }
 
     #[test]
@@ -1451,7 +1417,7 @@ mod tests {
                     otherwise: BlockId(0),
                 },
             );
-            assert_eq!(validate(&fx.db, &mir, true), Ok(()), "{primitive:?}");
+            assert_eq!(validate(&fx.db, &mir), Ok(()), "{primitive:?}");
         }
         for primitive in [Primitive::Float, Primitive::Double, Primitive::Char] {
             let mir = simple(
@@ -1462,7 +1428,7 @@ mod tests {
                     otherwise: BlockId(0),
                 },
             );
-            assert!(validate(&fx.db, &mir, true).is_err(), "{primitive:?}");
+            assert!(validate(&fx.db, &mir).is_err(), "{primitive:?}");
         }
     }
 
@@ -1472,7 +1438,6 @@ mod tests {
         rejects(
             &fx,
             &wrong_argument_count(&fx),
-            true,
             "call passes 1 arguments but the callee takes 2",
         );
     }
@@ -1481,12 +1446,12 @@ mod tests {
     fn accepts_calls_with_matching_counts() {
         let fx = fx();
         let add = call(Callee::Item(fx.add), vec![copy(4), copy(4)], Some(place(2)));
-        assert_eq!(validate(&fx.db, &add, true), Ok(()));
+        assert_eq!(validate(&fx.db, &add), Ok(()));
         let nop = call(Callee::Item(fx.nop), vec![], None);
-        assert_eq!(validate(&fx.db, &nop, true), Ok(()));
+        assert_eq!(validate(&fx.db, &nop), Ok(()));
         // A call that returns int may drop its result.
         let dropped = call(Callee::Item(fx.add), vec![copy(4), copy(4)], None);
-        assert_eq!(validate(&fx.db, &dropped, true), Ok(()));
+        assert_eq!(validate(&fx.db, &dropped), Ok(()));
     }
 
     #[test]
@@ -1503,9 +1468,9 @@ mod tests {
                 },
             )
         };
-        assert_eq!(validate(&fx.db, &diverging(None), true), Ok(()));
+        assert_eq!(validate(&fx.db, &diverging(None)), Ok(()));
         assert_eq!(
-            errors(&fx, &diverging(Some(place(2))), true),
+            errors(&fx, &diverging(Some(place(2)))),
             ["fn F bb0[term]: a call that does not return stores a result"]
         );
     }
@@ -1520,8 +1485,7 @@ mod tests {
                     Callee::Item(fx.static_method),
                     vec![copy(4)],
                     Some(place(2))
-                ),
-                true
+                )
             ),
             Ok(())
         );
@@ -1532,7 +1496,6 @@ mod tests {
                 vec![copy(4), copy(4)],
                 Some(place(2)),
             ),
-            true,
             "takes 1",
         );
     }
@@ -1547,7 +1510,6 @@ mod tests {
                 vec![copy(4), copy(4)],
                 Some(place(2)),
             ),
-            true,
             "receiver of a method of a type that is not a struct",
         );
     }
@@ -1558,7 +1520,6 @@ mod tests {
         rejects(
             &fx,
             &call(Callee::Item(fx.p), vec![], None),
-            true,
             "is not a function",
         );
     }
@@ -1573,13 +1534,11 @@ mod tests {
                 vec![int_const(1), int_const(2)],
                 Some(place(3)),
             ),
-            true,
             "returns",
         );
         rejects(
             &fx,
             &call(Callee::Item(fx.nop), vec![], Some(place(2))),
-            true,
             "returns",
         );
     }
@@ -1599,14 +1558,14 @@ mod tests {
             Some(place(3)),
         );
         mir.bodies.push(callee);
-        assert_eq!(validate(&fx.db, &mir, true), Ok(()));
+        assert_eq!(validate(&fx.db, &mir), Ok(()));
         mir.bodies[0].blocks[0].terminator = term(TerminatorKind::Call {
             callee: Callee::Local(1),
             args: vec![int_const(1)],
             dest: Some(place(2)),
             next: Some(BlockId(1)),
         });
-        let found = errors(&fx, &mir, true);
+        let found = errors(&fx, &mir);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].contains("passes 1 arguments but the callee takes 2"));
         assert!(found[1].contains("returns"));
@@ -1616,7 +1575,7 @@ mod tests {
             dest: None,
             next: None,
         });
-        rejects(&fx, &mir, true, "no local function 4");
+        rejects(&fx, &mir, "no local function 4");
         // A body whose locals do not hold its parameters.
         mir.bodies[1].locals.truncate(2);
         mir.bodies[0].blocks[0].terminator = term(TerminatorKind::Call {
@@ -1626,7 +1585,7 @@ mod tests {
             next: Some(BlockId(1)),
         });
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             [
                 "fn F bb0[term]: local function 1 has fewer locals than parameters",
                 "fn F.Inner: 2 parameters need 3 locals but the body has 2",
@@ -1640,8 +1599,7 @@ mod tests {
         assert_eq!(
             validate(
                 &fx.db,
-                &call(Callee::Initializer(fx.p, 0), vec![], Some(place(2))),
-                true
+                &call(Callee::Initializer(fx.p, 0), vec![], Some(place(2)))
             ),
             Ok(())
         );
@@ -1652,44 +1610,55 @@ mod tests {
                 vec![int_const(1)],
                 Some(place(2)),
             ),
-            true,
             "takes 0",
         );
         rejects(
             &fx,
             &call(Callee::Initializer(fx.p, 0), vec![], Some(place(3))),
-            true,
             "returns",
         );
         rejects(
             &fx,
             &call(Callee::Initializer(fx.p, 5), vec![], None),
-            true,
             "no field 5",
         );
         rejects(
             &fx,
             &call(Callee::Initializer(fx.nop, 0), vec![], None),
-            true,
             "is not a struct",
+        );
+    }
+
+    #[test]
+    fn rejects_a_member_of_a_block_without_a_receiver() {
+        let db = TestDb::new();
+        let text = "extension () {\n    public F(): int => 1;\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let member = mora_hir::ExtensionMemberId {
+            project,
+            file: file_named(&db, project, "src/Program.mr"),
+            block: 0,
+            member: 1,
+        };
+        let found = validate(&db, &call(Callee::Extension(member), vec![], None)).unwrap_err();
+        assert!(
+            found
+                .iter()
+                .any(|e| e.contains("extension member without a receiver")),
+            "{found:?}"
         );
     }
 
     #[test]
     fn rejects_deref_of_value_local() {
         let fx = fx();
-        rejects(
-            &fx,
-            &deref_of_value(),
-            true,
-            "dereference of a value local _1",
-        );
+        rejects(&fx, &deref_of_value(), "dereference of a value local _1");
     }
 
     #[test]
     fn rejects_field_out_of_range() {
         let fx = fx();
-        rejects(&fx, &field_out_of_range(&fx), true, "field 2 out of range");
+        rejects(&fx, &field_out_of_range(&fx), "field 2 out of range");
     }
 
     #[test]
@@ -1713,7 +1682,7 @@ mod tests {
         ] {
             let mut mir = with_stmt(stmt(StatementKind::Nop));
             mir.bodies[0].locals.push(decl);
-            let found = errors(&fx, &mir, true);
+            let found = errors(&fx, &mir);
             assert_eq!(found.len(), 1, "{found:?}");
             assert!(
                 found[0].starts_with("fn F: local _7 has type ")
@@ -1727,7 +1696,7 @@ mod tests {
         for ty in [Ty::Never, pair(Ty::Never), pair(Ty::String)] {
             let mut mir = with_stmt(stmt(StatementKind::Nop));
             mir.bodies[0].locals.push(val(ty));
-            assert_eq!(validate(&fx.db, &mir, true), Ok(()));
+            assert_eq!(validate(&fx.db, &mir), Ok(()));
         }
     }
 
@@ -1739,7 +1708,7 @@ mod tests {
             .locals
             .extend([val(Ty::Never), val(Ty::Never)]);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb0[0]: assignment to a place of the never type"]
         );
         let mut call = call(Callee::Item(fx.nop), vec![], Some(place(7)));
@@ -1747,7 +1716,6 @@ mod tests {
         rejects(
             &fx,
             &call,
-            true,
             "call result stored in a place of the never type",
         );
     }
@@ -1790,7 +1758,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                errors(&fx, &use_of(constant), true),
+                errors(&fx, &use_of(constant)),
                 [format!("fn F bb0[0]: {problem}")]
             );
         }
@@ -1803,7 +1771,7 @@ mod tests {
             Const::Real(0, Primitive::Float),
             Const::Real(0, Primitive::Double),
         ] {
-            assert_eq!(validate(&fx.db, &use_of(constant), true), Ok(()));
+            assert_eq!(validate(&fx.db, &use_of(constant)), Ok(()));
         }
         // A switch's constants are checked too.
         let mir = simple(
@@ -1817,7 +1785,6 @@ mod tests {
         rejects(
             &fx,
             &mir,
-            true,
             "real constant of type Long, which is not a floating-point type",
         );
     }
@@ -1832,25 +1799,20 @@ mod tests {
             Rvalue::Use(Operand::Copy(proj(7, vec![Projection::Field(0)]))),
         ));
         mir.bodies[0].locals.push(val(Ty::Struct(fx.r)));
-        assert_eq!(validate(&fx.db, &mir, true), Ok(()));
+        assert_eq!(validate(&fx.db, &mir), Ok(()));
         let mut bad = mir.clone();
         bad.bodies[0].blocks[0].statements[0] = assign(
             place(1),
             Rvalue::Use(Operand::Copy(proj(7, vec![Projection::Field(1)]))),
         );
-        rejects(
-            &fx,
-            &bad,
-            true,
-            "field 1 out of range of a struct of 1 fields",
-        );
+        rejects(&fx, &bad, "field 1 out of range of a struct of 1 fields");
         // An aggregate of `R` takes one operand.
         let mut built = with_stmt(assign(
             place(7),
             Rvalue::Aggregate(AggregateKind::Struct(fx.r), vec![int_const(1)]),
         ));
         built.bodies[0].locals.push(val(Ty::Struct(fx.r)));
-        assert_eq!(validate(&fx.db, &built, true), Ok(()));
+        assert_eq!(validate(&fx.db, &built), Ok(()));
     }
 
     #[test]
@@ -1859,7 +1821,6 @@ mod tests {
         rejects(
             &fx,
             &field_on_borrow(&fx),
-            true,
             "field of a borrow _1 without a dereference",
         );
         // With the dereference it is fine.
@@ -1871,7 +1832,7 @@ mod tests {
                 vec![Projection::Deref, Projection::Field(0)],
             ))),
         )];
-        assert_eq!(validate(&fx.db, &ok, true), Ok(()));
+        assert_eq!(validate(&fx.db, &ok), Ok(()));
     }
 
     #[test]
@@ -1884,7 +1845,6 @@ mod tests {
         rejects(
             &fx,
             &mir,
-            true,
             "field 0 of a type that is not a struct or a tuple",
         );
         let locals = vec![val(int()), val(Ty::Struct(fx.nop)), val(int())];
@@ -1902,7 +1862,7 @@ mod tests {
                 )],
             )],
         };
-        rejects(&fx, &mir, true, "whose item is not a struct");
+        rejects(&fx, &mir, "whose item is not a struct");
     }
 
     #[test]
@@ -1933,17 +1893,10 @@ mod tests {
                 )],
             )],
         };
-        assert_eq!(validate(&fx.db, &mk(1, 2), true), Ok(()));
-        assert_eq!(validate(&fx.db, &mk(0, 0), true), Ok(()));
-        rejects(&fx, &mk(2, 2), true, "field 2 out of range of a tuple of 2");
-        assert!(validate(&fx.db, &mk(0, 2), true).is_err());
-    }
-
-    #[test]
-    fn rejects_external_when_std_loaded() {
-        let fx = fx();
-        rejects(&fx, &external(), true, "external call");
-        assert_eq!(validate(&fx.db, &external(), false), Ok(()));
+        assert_eq!(validate(&fx.db, &mk(1, 2)), Ok(()));
+        assert_eq!(validate(&fx.db, &mk(0, 0)), Ok(()));
+        rejects(&fx, &mk(2, 2), "field 2 out of range of a tuple of 2");
+        assert!(validate(&fx.db, &mk(0, 2)).is_err());
     }
 
     #[test]
@@ -1956,13 +1909,13 @@ mod tests {
         mir.bodies[0].locals[1] = val(Ty::String);
         mir.bodies[0].locals[2] = val(Ty::String);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             [
                 "fn F bb0[0]: an addition of strings outside constant evaluation, where a \
               concatenation joins them"
             ]
         );
-        assert_eq!(check(&fx.db, &mir, true, LoweredFor::Evaluation), Ok(()));
+        assert_eq!(check(&fx.db, &mir, LoweredFor::Evaluation), Ok(()));
     }
 
     #[test]
@@ -1975,15 +1928,15 @@ mod tests {
         ));
         mir.bodies[0].locals[1] = val(Ty::String);
         mir.bodies[0].locals[2] = val(Ty::String);
-        assert_eq!(validate(&fx.db, &mir, true), Ok(()));
+        assert_eq!(validate(&fx.db, &mir), Ok(()));
         // An int destination does not hold a string.
         mir.bodies[0].locals[2] = val(int());
-        assert!(validate(&fx.db, &mir, true).is_err());
+        assert!(validate(&fx.db, &mir).is_err());
         // Fewer than two parts, and a part that is not a string.
         let mut one = with_stmt(assign(place(2), Rvalue::Concat(vec![copy(1)])));
         one.bodies[0].locals[1] = val(Ty::String);
         one.bodies[0].locals[2] = val(Ty::String);
-        rejects(&fx, &one, true, "fewer than two strings");
+        rejects(&fx, &one, "fewer than two strings");
         let mut number = with_stmt(assign(
             place(2),
             Rvalue::Concat(vec![text.clone(), int_const(1)]),
@@ -1992,108 +1945,16 @@ mod tests {
         rejects(
             &fx,
             &number,
-            true,
             "a concatenation of Primitive(Int), not a string",
         );
         // A bad operand is the one problem.
         let mut bad = with_stmt(assign(place(2), Rvalue::Concat(vec![text, copy(9)])));
         bad.bodies[0].locals[2] = val(Ty::String);
-        rejects(&fx, &bad, true, "no local _9");
+        rejects(&fx, &bad, "no local _9");
         assert_eq!(
-            validate(&fx.db, &bad, true).map_err(|problems| problems.len()),
+            validate(&fx.db, &bad).map_err(|problems| problems.len()),
             Err(1)
         );
-    }
-
-    #[test]
-    fn rejects_interpolate_when_std_loaded() {
-        let fx = fx();
-        rejects(&fx, &interpolate_into_string(), true, "interpolation");
-        assert_eq!(validate(&fx.db, &interpolate_into_string(), false), Ok(()));
-        // Once std is loaded the rvalue is rejected whatever its type.
-        rejects(&fx, &interpolate(), true, "interpolation");
-    }
-
-    fn interpolate_into_string() -> Mir {
-        let mut mir = interpolate();
-        mir.bodies[0].locals[2] = val(Ty::String);
-        mir
-    }
-
-    #[test]
-    fn interpolate_gives_string_from_operands_of_any_type() {
-        let fx = fx();
-        let mut mir = with_stmt(assign(
-            place(2),
-            Rvalue::Interpolate(vec![
-                InterpPiece::Text("n=".into()),
-                InterpPiece::Operand {
-                    value: copy(1),
-                    alignment: Some(copy(1)),
-                    format: Some("x".into()),
-                },
-                InterpPiece::Operand {
-                    value: copy(3),
-                    alignment: Some(Operand::Const(Const::Int(-4, Primitive::Long))),
-                    format: None,
-                },
-            ]),
-        ));
-        mir.bodies[0].locals[2] = val(Ty::String);
-        assert_eq!(validate(&fx.db, &mir, false), Ok(()));
-        // An int destination does not hold a string.
-        mir.bodies[0].locals[2] = val(int());
-        assert!(validate(&fx.db, &mir, false).is_err());
-        // Bad operands inside are reported.
-        let bad = with_stmt(assign(
-            place(2),
-            Rvalue::Interpolate(vec![InterpPiece::Operand {
-                value: copy(9),
-                alignment: None,
-                format: None,
-            }]),
-        ));
-        rejects(&fx, &bad, false, "no local _9");
-        // The bad operand is the one problem: the string's type is unknown.
-        let mut into_int = bad.clone();
-        into_int.bodies[0].locals[2] = val(int());
-        assert_eq!(
-            validate(&fx.db, &into_int, false).map_err(|problems| problems.len()),
-            Err(1)
-        );
-        let bad = with_stmt(assign(
-            place(2),
-            Rvalue::Interpolate(vec![InterpPiece::Operand {
-                value: copy(1),
-                alignment: Some(copy(8)),
-                format: None,
-            }]),
-        ));
-        rejects(&fx, &bad, false, "no local _8");
-        let bad = with_stmt(assign(
-            place(2),
-            Rvalue::Interpolate(vec![InterpPiece::Operand {
-                value: copy(1),
-                alignment: Some(Operand::Const(Const::Bool(true))),
-                format: None,
-            }]),
-        ));
-        let mut fine = bad.clone();
-        fine.bodies[0].locals[2] = val(Ty::String);
-        rejects(&fx, &fine, false, "alignment of type");
-    }
-
-    #[test]
-    fn rejects_external_call_with_dest() {
-        let fx = fx();
-        let mir = call(
-            Callee::External(vec!["Std".into(), "Print".into()]),
-            vec![],
-            Some(place(2)),
-        );
-        rejects(&fx, &mir, false, "external call has a destination");
-        let without = call(Callee::External(vec!["Std".into()]), vec![], None);
-        assert_eq!(validate(&fx.db, &without, false), Ok(()));
     }
 
     #[test]
@@ -2102,7 +1963,7 @@ mod tests {
         for local in [0, 1] {
             for kind in [StatementKind::StorageLive, StatementKind::StorageDead] {
                 let mir = with_stmt(stmt(kind(LocalId(local))));
-                rejects(&fx, &mir, true, "storage statement names");
+                rejects(&fx, &mir, "storage statement names");
             }
         }
         let paired = simple(
@@ -2112,9 +1973,9 @@ mod tests {
             ],
             TerminatorKind::Return,
         );
-        assert_eq!(validate(&fx.db, &paired, true), Ok(()));
+        assert_eq!(validate(&fx.db, &paired), Ok(()));
         for kind in [StatementKind::StorageLive, StatementKind::StorageDead] {
-            rejects(&fx, &with_stmt(stmt(kind(LocalId(9)))), true, "no local _9");
+            rejects(&fx, &with_stmt(stmt(kind(LocalId(9)))), "no local _9");
         }
     }
 
@@ -2129,7 +1990,7 @@ mod tests {
                 vec![block(vec![], TerminatorKind::Return)],
             )],
         };
-        rejects(&fx, &no_locals, true, "no return slot");
+        rejects(&fx, &no_locals, "no return slot");
         let too_many = Mir {
             bodies: vec![body(
                 "F",
@@ -2141,13 +2002,12 @@ mod tests {
         rejects(
             &fx,
             &too_many,
-            true,
             "2 parameters need 3 locals but the body has 2",
         );
         let no_blocks = Mir {
             bodies: vec![body("F", 0, vec![val(int())], vec![])],
         };
-        rejects(&fx, &no_blocks, true, "no blocks");
+        rejects(&fx, &no_blocks, "no blocks");
     }
 
     #[test]
@@ -2167,14 +2027,14 @@ mod tests {
             BinOp::BitXor,
         ] {
             let ok = with_stmt(assign(place(2), Rvalue::Binary(op, copy(1), int_const(1))));
-            assert_eq!(validate(&fx.db, &ok, true), Ok(()), "{op:?}");
+            assert_eq!(validate(&fx.db, &ok), Ok(()), "{op:?}");
             let into_bool = with_stmt(assign(place(3), Rvalue::Binary(op, copy(1), int_const(1))));
-            assert!(validate(&fx.db, &into_bool, true).is_err(), "{op:?}");
+            assert!(validate(&fx.db, &into_bool).is_err(), "{op:?}");
             let unequal = with_stmt(assign(
                 place(2),
                 Rvalue::Binary(op, copy(1), Operand::Const(Const::Bool(true))),
             ));
-            rejects(&fx, &unequal, true, "operands of");
+            rejects(&fx, &unequal, "operands of");
         }
         for op in [
             BinOp::Eq,
@@ -2185,14 +2045,14 @@ mod tests {
             BinOp::Ge,
         ] {
             let ok = with_stmt(assign(place(3), Rvalue::Binary(op, copy(1), int_const(1))));
-            assert_eq!(validate(&fx.db, &ok, true), Ok(()), "{op:?}");
+            assert_eq!(validate(&fx.db, &ok), Ok(()), "{op:?}");
             let into_int = with_stmt(assign(place(2), Rvalue::Binary(op, copy(1), int_const(1))));
-            assert!(validate(&fx.db, &into_int, true).is_err(), "{op:?}");
+            assert!(validate(&fx.db, &into_int).is_err(), "{op:?}");
             let unequal = with_stmt(assign(
                 place(3),
                 Rvalue::Binary(op, copy(1), Operand::Const(Const::Bool(true))),
             ));
-            rejects(&fx, &unequal, true, "operands of");
+            rejects(&fx, &unequal, "operands of");
         }
     }
 
@@ -2207,7 +2067,6 @@ mod tests {
             validate(
                 &fx.db,
                 &with_stmt(assign(place(3), Rvalue::Binary(op, l, r))),
-                true,
             )
         };
         for op in [BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge] {
@@ -2232,15 +2091,15 @@ mod tests {
         let long = Operand::Const(Const::Int(1, Primitive::Long));
         for op in [BinOp::Shl, BinOp::Shr, BinOp::UShr] {
             let ok = with_stmt(assign(place(2), Rvalue::Binary(op, copy(1), long.clone())));
-            assert_eq!(validate(&fx.db, &ok, true), Ok(()), "{op:?}");
+            assert_eq!(validate(&fx.db, &ok), Ok(()), "{op:?}");
             // The result has the type of the left operand.
             let wrong = with_stmt(assign(place(3), Rvalue::Binary(op, copy(1), long.clone())));
-            assert!(validate(&fx.db, &wrong, true).is_err(), "{op:?}");
+            assert!(validate(&fx.db, &wrong).is_err(), "{op:?}");
             let not_integer = with_stmt(assign(
                 place(2),
                 Rvalue::Binary(op, copy(1), Operand::Const(Const::Bool(true))),
             ));
-            rejects(&fx, &not_integer, true, "needs two integers");
+            rejects(&fx, &not_integer, "needs two integers");
         }
     }
 
@@ -2249,12 +2108,12 @@ mod tests {
         let fx = fx();
         for op in [UnOp::Neg, UnOp::BitNot] {
             let ok = with_stmt(assign(place(2), Rvalue::Unary(op, copy(1))));
-            assert_eq!(validate(&fx.db, &ok, true), Ok(()));
+            assert_eq!(validate(&fx.db, &ok), Ok(()));
             let bad = with_stmt(assign(place(3), Rvalue::Unary(op, copy(1))));
-            assert!(validate(&fx.db, &bad, true).is_err());
+            assert!(validate(&fx.db, &bad).is_err());
         }
         let not = with_stmt(assign(place(3), Rvalue::Unary(UnOp::Not, copy(3))));
-        assert_eq!(validate(&fx.db, &not, true), Ok(()));
+        assert_eq!(validate(&fx.db, &not), Ok(()));
         let cast = |dest: u32, ty: Ty| {
             with_stmt(assign(
                 place(dest),
@@ -2264,25 +2123,25 @@ mod tests {
         let long = Ty::Primitive(Primitive::Long);
         let mut ok = cast(2, long.clone());
         ok.bodies[0].locals[2] = val(long);
-        assert_eq!(validate(&fx.db, &ok, true), Ok(()));
-        assert!(validate(&fx.db, &cast(2, boolean()), true).is_err());
+        assert_eq!(validate(&fx.db, &ok), Ok(()));
+        assert!(validate(&fx.db, &cast(2, boolean())).is_err());
         let moved = with_stmt(assign(place(2), Rvalue::Use(Operand::Move(place(1)))));
-        assert_eq!(validate(&fx.db, &moved, true), Ok(()));
+        assert_eq!(validate(&fx.db, &moved), Ok(()));
         let borrowed = with_stmt(assign(place(4), Rvalue::Borrow(BorrowMode::In, place(1))));
-        assert_eq!(validate(&fx.db, &borrowed, true), Ok(()));
+        assert_eq!(validate(&fx.db, &borrowed), Ok(()));
         let wrong = with_stmt(assign(place(3), Rvalue::Borrow(BorrowMode::In, place(1))));
-        assert!(validate(&fx.db, &wrong, true).is_err());
+        assert!(validate(&fx.db, &wrong).is_err());
         let missing = with_stmt(assign(place(2), Rvalue::Borrow(BorrowMode::In, place(9))));
-        rejects(&fx, &missing, true, "no local _9");
+        rejects(&fx, &missing, "no local _9");
         let missing_dest = with_stmt(assign(place(9), Rvalue::Use(copy(1))));
-        rejects(&fx, &missing_dest, true, "no local _9");
+        rejects(&fx, &missing_dest, "no local _9");
         let bad_cast = with_stmt(assign(
             place(2),
             Rvalue::Cast(CastKind::Implicit, copy(9), int()),
         ));
-        rejects(&fx, &bad_cast, true, "no local _9");
+        rejects(&fx, &bad_cast, "no local _9");
         let bad_unary = with_stmt(assign(place(2), Rvalue::Unary(UnOp::Neg, copy(9))));
-        rejects(&fx, &bad_unary, true, "no local _9");
+        rejects(&fx, &bad_unary, "no local _9");
     }
 
     #[test]
@@ -2307,25 +2166,20 @@ mod tests {
             mir
         };
         assert_eq!(
-            validate(&fx.db, &tuple(pair.clone(), vec![copy(1), copy(3)]), true),
+            validate(&fx.db, &tuple(pair.clone(), vec![copy(1), copy(3)])),
             Ok(())
         );
-        assert!(validate(&fx.db, &tuple(pair.clone(), vec![copy(3), copy(1)]), true).is_err());
-        assert!(validate(&fx.db, &tuple(pair.clone(), vec![copy(1)]), true).is_err());
+        assert!(validate(&fx.db, &tuple(pair.clone(), vec![copy(3), copy(1)])).is_err());
+        assert!(validate(&fx.db, &tuple(pair.clone(), vec![copy(1)])).is_err());
         // Extra operands are not dropped to fit a shorter destination.
         let single = Ty::Tuple(vec![TupleElem {
             name: Some("X".into()),
             ty: int(),
         }]);
-        assert!(validate(&fx.db, &tuple(single, vec![copy(1), copy(3)]), true).is_err());
-        assert!(validate(&fx.db, &tuple(int(), vec![copy(1), copy(3)]), true).is_err());
-        assert_eq!(validate(&fx.db, &tuple(Ty::UNIT, vec![]), true), Ok(()));
-        rejects(
-            &fx,
-            &tuple(pair, vec![copy(9), copy(3)]),
-            true,
-            "no local _9",
-        );
+        assert!(validate(&fx.db, &tuple(single, vec![copy(1), copy(3)])).is_err());
+        assert!(validate(&fx.db, &tuple(int(), vec![copy(1), copy(3)])).is_err());
+        assert_eq!(validate(&fx.db, &tuple(Ty::UNIT, vec![])), Ok(()));
+        rejects(&fx, &tuple(pair, vec![copy(9), copy(3)]), "no local _9");
 
         let make = |dest_ty: Ty, ops: Vec<Operand>, item: ItemId| {
             let mut mir = with_stmt(assign(
@@ -2337,36 +2191,32 @@ mod tests {
         };
         let p = Ty::Struct(fx.p);
         assert_eq!(
-            validate(&fx.db, &make(p.clone(), vec![copy(1), copy(3)], fx.p), true),
+            validate(&fx.db, &make(p.clone(), vec![copy(1), copy(3)], fx.p)),
             Ok(())
         );
         rejects(
             &fx,
             &make(p.clone(), vec![copy(1)], fx.p),
-            true,
             "2 fields but 1 operands",
         );
         rejects(
             &fx,
             &make(p.clone(), vec![copy(3), copy(3)], fx.p),
-            true,
             "field 0",
         );
-        assert!(validate(&fx.db, &make(int(), vec![copy(1), copy(3)], fx.p), true).is_err());
-        rejects(&fx, &make(p, vec![], fx.nop), true, "is not a struct");
+        assert!(validate(&fx.db, &make(int(), vec![copy(1), copy(3)], fx.p)).is_err());
+        rejects(&fx, &make(p, vec![], fx.nop), "is not a struct");
         // The layout of a positional struct holds its positional fields,
         // which the instance fields do not list, so no count of operands
         // matches it yet.
         rejects(
             &fx,
             &make(Ty::Struct(fx.u), vec![], fx.u),
-            true,
             "aggregate of a positional struct",
         );
         rejects(
             &fx,
             &make(Ty::Struct(fx.u), vec![copy(1)], fx.u),
-            true,
             "aggregate of a positional struct",
         );
     }
@@ -2407,14 +2257,14 @@ mod tests {
                 ),
             ],
         };
-        let found = errors(&fx, &mir, true);
+        let found = errors(&fx, &mir);
         assert_eq!(found.len(), 5, "{found:?}");
         assert!(found[0].starts_with("fn App.Max bb0[0]: "));
         assert!(found[1].starts_with("fn App.Max bb0[1]: "));
         assert!(found[2].starts_with("fn App.Max bb0[term]: "));
         assert!(found[3].starts_with("fn App.Max bb2[1]: "));
         assert!(found[4].starts_with("fn App.Other bb0[term]: "));
-        assert_eq!(found, errors(&fx, &mir, true));
+        assert_eq!(found, errors(&fx, &mir));
     }
 
     #[test]
@@ -2424,68 +2274,46 @@ mod tests {
             place(2),
             Rvalue::Binary(BinOp::Add, copy(9), copy(8)),
         ));
-        let found = errors(&fx, &mir, true);
+        let found = errors(&fx, &mir);
         assert_eq!(found.len(), 2, "{found:?}");
     }
 
     #[test]
     fn no_bad_body_panics() {
         let fx = fx();
-        let bad: Vec<(Mir, bool)> = vec![
-            (missing_target(), true),
-            (type_mismatch(), true),
-            (switch_on_struct(&fx), true),
-            (wrong_argument_count(&fx), true),
-            (deref_of_value(), true),
-            (field_out_of_range(&fx), true),
-            (external(), true),
-            (interpolate(), true),
-            (field_on_borrow(&fx), true),
-            (
-                call(Callee::External(vec![]), vec![], Some(place(2))),
-                false,
-            ),
-            (with_stmt(assign(place(7), Rvalue::Use(copy(8)))), true),
-            (
-                with_stmt(assign(
-                    place(2),
-                    Rvalue::Use(Operand::Copy(proj(
-                        1,
-                        vec![Projection::Deref, Projection::Deref],
-                    ))),
-                )),
-                true,
-            ),
-            (
-                with_stmt(assign(
-                    place(2),
-                    Rvalue::Use(Operand::Copy(proj(
-                        1,
-                        vec![Projection::Field(0), Projection::Field(0)],
-                    ))),
-                )),
-                true,
-            ),
-            (
-                call(Callee::Local(99), vec![copy(77)], Some(place(66))),
-                true,
-            ),
-            (call(Callee::Initializer(fx.add, 3), vec![], None), true),
-            (
-                with_stmt(stmt(StatementKind::StorageLive(LocalId(40)))),
-                true,
-            ),
-            (
-                Mir {
-                    bodies: vec![body("E", 3, vec![], vec![])],
-                },
-                true,
-            ),
+        let bad: Vec<Mir> = vec![
+            missing_target(),
+            type_mismatch(),
+            switch_on_struct(&fx),
+            wrong_argument_count(&fx),
+            deref_of_value(),
+            field_out_of_range(&fx),
+            field_on_borrow(&fx),
+            with_stmt(assign(place(7), Rvalue::Use(copy(8)))),
+            with_stmt(assign(
+                place(2),
+                Rvalue::Use(Operand::Copy(proj(
+                    1,
+                    vec![Projection::Deref, Projection::Deref],
+                ))),
+            )),
+            with_stmt(assign(
+                place(2),
+                Rvalue::Use(Operand::Copy(proj(
+                    1,
+                    vec![Projection::Field(0), Projection::Field(0)],
+                ))),
+            )),
+            call(Callee::Local(99), vec![copy(77)], Some(place(66))),
+            call(Callee::Initializer(fx.add, 3), vec![], None),
+            with_stmt(stmt(StatementKind::StorageLive(LocalId(40)))),
+            Mir {
+                bodies: vec![body("E", 3, vec![], vec![])],
+            },
         ];
-        for (index, (mir, std_loaded)) in bad.iter().enumerate() {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                validate(&fx.db, mir, *std_loaded)
-            }));
+        for (index, mir) in bad.iter().enumerate() {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(&fx.db, mir)));
             let result = result.unwrap_or_else(|_| panic!("body {index} made validate panic"));
             assert!(result.is_err(), "body {index} was accepted");
         }
@@ -2499,7 +2327,7 @@ mod tests {
     fn call_arguments_must_match_parameter_modes() {
         let fx = fx();
         let ok = |callee: Callee, list: &[Operand]| {
-            validate(&fx.db, &call(callee, args(list), Some(place(2))), true)
+            validate(&fx.db, &call(callee, args(list), Some(place(2))))
         };
         // in, ref, move
         assert_eq!(
@@ -2510,7 +2338,6 @@ mod tests {
             rejects(
                 &fx,
                 &call(Callee::Item(fx.mix), args(list), Some(place(2))),
-                true,
                 needle,
             );
         };
@@ -2554,23 +2381,23 @@ mod tests {
         let fx = fx();
         // Q.Get(): an `in` borrow of a Q, and nothing else.
         let get = |list: &[Operand]| call_with_q(&fx, Callee::Item(fx.get), list, Some(place(2)));
-        assert_eq!(validate(&fx.db, &get(&[copy(7)]), true), Ok(()));
-        rejects(&fx, &get(&[]), true, "takes 1");
-        rejects(&fx, &get(&[copy(7), copy(7)]), true, "takes 1");
-        rejects(&fx, &get(&[copy(8)]), true, "argument 0");
-        rejects(&fx, &get(&[copy(9)]), true, "argument 0");
-        rejects(&fx, &get(&[copy(10)]), true, "argument 0");
-        rejects(&fx, &get(&[copy(4)]), true, "argument 0");
+        assert_eq!(validate(&fx.db, &get(&[copy(7)])), Ok(()));
+        rejects(&fx, &get(&[]), "takes 1");
+        rejects(&fx, &get(&[copy(7), copy(7)]), "takes 1");
+        rejects(&fx, &get(&[copy(8)]), "argument 0");
+        rejects(&fx, &get(&[copy(9)]), "argument 0");
+        rejects(&fx, &get(&[copy(10)]), "argument 0");
+        rejects(&fx, &get(&[copy(4)]), "argument 0");
         // Q.Set(v) is `mut`: a `ref` borrow of a Q, then an `in int`.
         let set = |list: &[Operand]| call_with_q(&fx, Callee::Item(fx.set), list, None);
-        assert_eq!(validate(&fx.db, &set(&[copy(8), copy(4)]), true), Ok(()));
-        rejects(&fx, &set(&[copy(7), copy(4)]), true, "argument 0");
-        rejects(&fx, &set(&[copy(8)]), true, "takes 2");
-        rejects(&fx, &set(&[copy(8), copy(1)]), true, "argument 1");
+        assert_eq!(validate(&fx.db, &set(&[copy(8), copy(4)])), Ok(()));
+        rejects(&fx, &set(&[copy(7), copy(4)]), "argument 0");
+        rejects(&fx, &set(&[copy(8)]), "takes 2");
+        rejects(&fx, &set(&[copy(8), copy(1)]), "argument 1");
         // Q.Take() is `move`: a Q by value.
         let take = |list: &[Operand]| call_with_q(&fx, Callee::Item(fx.take), list, Some(place(2)));
-        assert_eq!(validate(&fx.db, &take(&[copy(9)]), true), Ok(()));
-        rejects(&fx, &take(&[copy(7)]), true, "argument 0");
+        assert_eq!(validate(&fx.db, &take(&[copy(9)])), Ok(()));
+        rejects(&fx, &take(&[copy(7)]), "argument 0");
     }
 
     #[test]
@@ -2587,11 +2414,11 @@ mod tests {
             mir.bodies.push(callee.clone());
             mir
         };
-        assert_eq!(validate(&fx.db, &mk(&[copy(4), copy(1)]), true), Ok(()));
-        rejects(&fx, &mk(&[copy(1), copy(1)]), true, "argument 0");
-        rejects(&fx, &mk(&[copy(5), copy(1)]), true, "argument 0");
-        rejects(&fx, &mk(&[copy(4), copy(4)]), true, "argument 1");
-        rejects(&fx, &mk(&[copy(4), copy(3)]), true, "argument 1");
+        assert_eq!(validate(&fx.db, &mk(&[copy(4), copy(1)])), Ok(()));
+        rejects(&fx, &mk(&[copy(1), copy(1)]), "argument 0");
+        rejects(&fx, &mk(&[copy(5), copy(1)]), "argument 0");
+        rejects(&fx, &mk(&[copy(4), copy(4)]), "argument 1");
+        rejects(&fx, &mk(&[copy(4), copy(3)]), "argument 1");
     }
 
     #[test]
@@ -2599,60 +2426,45 @@ mod tests {
         let fx = fx();
         let one = |dest: u32, rvalue: Rvalue| with_stmt(assign(place(dest), rvalue));
         // A borrow copied between borrow locals of the same kind is fine.
-        assert_eq!(
-            validate(&fx.db, &one(4, Rvalue::Use(copy(4))), true),
-            Ok(())
-        );
+        assert_eq!(validate(&fx.db, &one(4, Rvalue::Use(copy(4)))), Ok(()));
         // A borrow local read into a value local.
-        rejects(&fx, &one(2, Rvalue::Use(copy(4))), true, "assignment");
+        rejects(&fx, &one(2, Rvalue::Use(copy(4))), "assignment");
         // A value into a borrow local.
-        rejects(&fx, &one(4, Rvalue::Use(copy(1))), true, "assignment");
-        rejects(&fx, &one(4, Rvalue::Use(int_const(1))), true, "assignment");
+        rejects(&fx, &one(4, Rvalue::Use(copy(1))), "assignment");
+        rejects(&fx, &one(4, Rvalue::Use(int_const(1))), "assignment");
         // A borrow of the right mode and type.
         assert_eq!(
-            validate(
-                &fx.db,
-                &one(4, Rvalue::Borrow(BorrowMode::In, place(1))),
-                true
-            ),
+            validate(&fx.db, &one(4, Rvalue::Borrow(BorrowMode::In, place(1)))),
             Ok(())
         );
         assert_eq!(
-            validate(
-                &fx.db,
-                &one(5, Rvalue::Borrow(BorrowMode::Ref, place(2))),
-                true
-            ),
+            validate(&fx.db, &one(5, Rvalue::Borrow(BorrowMode::Ref, place(2)))),
             Ok(())
         );
         // The wrong mode, the wrong inner type, a value destination.
         rejects(
             &fx,
             &one(4, Rvalue::Borrow(BorrowMode::Ref, place(1))),
-            true,
             "assignment",
         );
         rejects(
             &fx,
             &one(5, Rvalue::Borrow(BorrowMode::In, place(1))),
-            true,
             "assignment",
         );
         rejects(
             &fx,
             &one(4, Rvalue::Borrow(BorrowMode::In, place(3))),
-            true,
             "assignment",
         );
         rejects(
             &fx,
             &one(2, Rvalue::Borrow(BorrowMode::In, place(1))),
-            true,
             "assignment",
         );
         // A deref reads the value behind the borrow.
         let deref = Operand::Copy(proj(4, vec![Projection::Deref]));
-        assert_eq!(validate(&fx.db, &one(2, Rvalue::Use(deref)), true), Ok(()));
+        assert_eq!(validate(&fx.db, &one(2, Rvalue::Use(deref))), Ok(()));
     }
 
     #[test]
@@ -2667,13 +2479,13 @@ mod tests {
             mir
         };
         let bin = |op: BinOp, l: Operand, r: Operand, ty: Ty| {
-            validate(&fx.db, &into(ty, Rvalue::Binary(op, l, r)), true)
+            validate(&fx.db, &into(ty, Rvalue::Binary(op, l, r)))
         };
         let double = Ty::Primitive(Primitive::Double);
         // Arithmetic: numeric, and string only for Add, in constant
         // evaluation.
         let add = into(Ty::String, Rvalue::Binary(BinOp::Add, s(), s()));
-        assert_eq!(check(&fx.db, &add, true, LoweredFor::Evaluation), Ok(()));
+        assert_eq!(check(&fx.db, &add, LoweredFor::Evaluation), Ok(()));
         assert_eq!(bin(BinOp::Mul, f(), f(), double.clone()), Ok(()));
         for op in [
             BinOp::Sub,
@@ -2702,8 +2514,7 @@ mod tests {
             );
         }
         // Unary.
-        let un =
-            |op: UnOp, o: Operand, ty: Ty| validate(&fx.db, &into(ty, Rvalue::Unary(op, o)), true);
+        let un = |op: UnOp, o: Operand, ty: Ty| validate(&fx.db, &into(ty, Rvalue::Unary(op, o)));
         assert_eq!(un(UnOp::Not, b(), boolean()), Ok(()));
         assert!(un(UnOp::Not, int_const(1), int()).is_err());
         assert_eq!(un(UnOp::BitNot, int_const(1), int()), Ok(()));
@@ -2732,7 +2543,7 @@ mod tests {
                 Rvalue::Cast(kind, Operand::Const(one(from)), Ty::Primitive(to)),
             ));
             mir.bodies[0].locals[2] = val(Ty::Primitive(to));
-            validate(&fx.db, &mir, true).is_ok()
+            validate(&fx.db, &mir).is_ok()
         };
         use CastKind::{Implicit, Numeric};
         use Primitive::*;
@@ -2786,7 +2597,7 @@ mod tests {
             Rvalue::Cast(Implicit, Operand::Const(Const::Unit), int()),
         ));
         assert_eq!(
-            errors(&fx, &unit, true),
+            errors(&fx, &unit),
             ["fn F bb0[0]: Implicit cast from Tuple([]) to Primitive(Int)"]
         );
         // Numeric casts go between any two numeric types, and only those.
@@ -2801,7 +2612,7 @@ mod tests {
             place(2),
             Rvalue::Cast(Numeric, int_const(1), Ty::String),
         ));
-        assert!(validate(&fx.db, &to_string, true).is_err());
+        assert!(validate(&fx.db, &to_string).is_err());
     }
 
     #[test]
@@ -2809,14 +2620,14 @@ mod tests {
     #[should_panic(expected = "invalid MIR")]
     fn debug_validate_panics_on_a_bad_body() {
         let fx = fx();
-        debug_validate(&fx.db, &missing_target(), true);
+        debug_validate(&fx.db, &missing_target());
     }
 
     #[test]
     #[should_panic(expected = "invalid MIR")]
     fn debug_validate_evaluation_panics_on_a_bad_body() {
         let fx = fx();
-        debug_validate_evaluation(&fx.db, &missing_target(), true);
+        debug_validate_evaluation(&fx.db, &missing_target());
     }
 
     // Storage markers.
@@ -2841,7 +2652,7 @@ mod tests {
         let fx = fx();
         let mir = simple(vec![dead(2)], TerminatorKind::Return);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb0[0]: storage_dead of _2, which is not live"]
         );
     }
@@ -2851,7 +2662,7 @@ mod tests {
         let fx = fx();
         let mir = simple(vec![live(2), dead(2), dead(2)], TerminatorKind::Return);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb0[2]: storage_dead of _2, which is already dead"]
         );
     }
@@ -2861,7 +2672,7 @@ mod tests {
         let fx = fx();
         let mir = simple(vec![live(2), live(2), dead(2)], TerminatorKind::Return);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb0[1]: storage_live of _2, which is already live"]
         );
     }
@@ -2875,7 +2686,7 @@ mod tests {
             block(vec![dead(2)], TerminatorKind::Return),
         ]);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb2[0]: storage_dead of _2, which is already dead"]
         );
     }
@@ -2898,7 +2709,7 @@ mod tests {
             block(vec![dead(2)], TerminatorKind::Return),
         ]);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb2[term]: bb3 is entered with _2 live on another path but not here"]
         );
     }
@@ -2920,7 +2731,7 @@ mod tests {
             block(vec![], TerminatorKind::Return),
         ]);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb1[term]: bb3 is entered with _2 live here but not on another path"]
         );
     }
@@ -2930,7 +2741,7 @@ mod tests {
         let fx = fx();
         let mir = simple(vec![live(2)], TerminatorKind::Return);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb0[term]: return while _2 is live"]
         );
     }
@@ -2944,7 +2755,7 @@ mod tests {
             block(vec![dead(2), live(2), dead(2)], TerminatorKind::Return),
         ]);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             ["fn F bb2[0]: storage_dead of _2, which is already dead"]
         );
     }
@@ -2966,7 +2777,7 @@ mod tests {
             block(vec![live(2)], TerminatorKind::Return),
         ]);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             [
                 "fn F bb1[0]: storage_dead of _2, which is not live",
                 "fn F bb2[term]: return while _2 is live",
@@ -2999,7 +2810,6 @@ mod tests {
             db: &fx.db,
             mir: &mir,
             body: &mir.bodies[0],
-            std_loaded: true,
             lowered: LoweredFor::Program,
             errors: &mut Vec::new(),
         };
@@ -3021,7 +2831,7 @@ mod tests {
         let fx = fx();
         let mir = simple(vec![live(1), live(99)], TerminatorKind::Return);
         assert_eq!(
-            errors(&fx, &mir, true),
+            errors(&fx, &mir),
             [
                 "fn F bb0[0]: storage statement names _1, which is the return slot or a parameter",
                 "fn F bb0[1]: no local _99",
@@ -3049,6 +2859,6 @@ mod tests {
             block(vec![dead(2)], TerminatorKind::Return),
             block(vec![dead(2), dead(2)], TerminatorKind::Return),
         ]);
-        assert_eq!(validate(&fx.db, &mir, true), Ok(()));
+        assert_eq!(validate(&fx.db, &mir), Ok(()));
     }
 }

@@ -1,11 +1,19 @@
 fn App.Main() -> int {
     let _0: int;
+    let _1: string;
+    let _2: in string;
 
     bb0: {
-        call Console.WriteLine{external}("before") -> bb1; // 5:5
+        storage_live(_1); // 5:23
+        _1 = "before"; // 5:23
+        storage_live(_2); // 5:23
+        _2 = &in _1; // 5:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1; // 5:5
     }
 
     bb1: {
+        storage_dead(_2); // 5:5
+        storage_dead(_1); // 5:5
         _0 = 7; // 6:12
         return; // 6:5
     }

@@ -1,0 +1,17 @@
+error[MR0128]: `Twice` is ambiguous
+ --> src/Program.mr:3:11
+  |
+3 | let t = 1.Twice(); //~ ERROR MR0128
+  |           ^^^^^ `Twice` names 2 declarations
+  |
+ ::: src/A/Twice.mr:2:12
+  |
+2 |     public Twice(): int => v * 2;
+  |            ----- declared here
+  |
+ ::: src/B/Twice.mr:2:12
+  |
+2 |     public Twice(): int => w + w;
+  |            ----- declared here
+  |
+  = note: it could be the extension member `App.A.extension(int).Twice` or the extension member `App.B.extension(int).Twice`; rename one of them

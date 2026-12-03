@@ -1,6 +1,6 @@
 top-level {
-    Console{external}.WriteLine{external}("before");
-    Console{external}.WriteLine{external}(Div{fn App.Div}(-2147483648, -1));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("before");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Div{fn App.Div}(-2147483648, -1));
 }
 
 fn App.Div(a#0, b#1) => a#0 / b#1;

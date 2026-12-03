@@ -1,0 +1,16 @@
+// Outside the standard library an `extern` function is `MR0452` alone,
+// whatever its shape: no `@Import`, a body, in a type or in a body. The
+// shape errors (`MR0451`, `MR0453`, `MR0454`) apply where `extern` is
+// allowed, and removing the declaration is the fix here.
+extern NoImport(): int; //~ ERROR MR0452
+extern WithBody(): int => 1; //~ ERROR MR0452
+
+struct Native {
+    extern Member(); //~ ERROR MR0452
+}
+
+Run() {
+    extern Local(); //~ ERROR MR0452
+}
+
+return 0;

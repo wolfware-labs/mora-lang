@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use mora_hir::Ty;
+use mora_hir::{FnSignature, Ty};
 use mora_mir::{Body, BorrowMode, LocalId, LocalTy};
 
 use crate::layout::{Layout, Layouts, Scalar, Shape};
@@ -55,16 +55,53 @@ impl FnAbi {
     /// and its result is `_0`. An `in` parameter that passes the value it
     /// borrows (`borrowed_value`) is passed as that value.
     pub fn of(body: &Body, layouts: &Layouts<'_>) -> FnAbi {
-        let mode = |local: LocalId| {
-            let ty = &body.locals[local.index()].ty;
-            let layout = borrowed_value(ty, layouts).unwrap_or_else(|| layouts.of_local(ty));
-            PassMode::of(&layout, layouts.pointer_bytes())
-        };
+        let mode = |local: LocalId| local_mode(&body.locals[local.index()].ty, layouts);
         FnAbi {
             params: body.param_ids().map(mode).collect(),
             ret: mode(LocalId::RETURN),
         }
     }
+
+    /// The pass modes of an import (§13.9) of the signature `function`,
+    /// which has no body: each parameter as its mode passes it to a body
+    /// ([`FnAbi::of`]), so an `in` scalar is its value and an `in` string or
+    /// a `ref` parameter is an address. A string, a struct or a tuple never
+    /// crosses as a value, so the target's C classification of an aggregate
+    /// never matters.
+    ///
+    /// # Panics
+    ///
+    /// With an internal error for a parameter or a result passed in words or
+    /// by a copy: only `Std` declares imports, and its imports take and
+    /// return scalars and take strings by address.
+    pub fn of_signature(function: &FnSignature, layouts: &Layouts<'_>) -> FnAbi {
+        let checked = |ty: &Ty, local: LocalTy| {
+            let mode = local_mode(&local, layouts);
+            if matches!(mode, PassMode::Words(_) | PassMode::Indirect) {
+                panic!("internal error: an import passes a value in words or by a copy: {ty:?}");
+            }
+            mode
+        };
+        let params = function.params.iter().map(|param| {
+            let local = match BorrowMode::of(param.mode) {
+                Some(borrow) => LocalTy::Borrow(borrow, param.ty.clone()),
+                None => LocalTy::Value(param.ty.clone()),
+            };
+            checked(&param.ty, local)
+        });
+        FnAbi {
+            params: params.collect(),
+            ret: checked(&function.ret, LocalTy::Value(function.ret.clone())),
+        }
+    }
+}
+
+/// The pass mode of a local of type `ty` that is a parameter or the result:
+/// an `in` borrow that passes the value it borrows (`borrowed_value`) passes
+/// as that value.
+fn local_mode(ty: &LocalTy, layouts: &Layouts<'_>) -> PassMode {
+    let layout = borrowed_value(ty, layouts).unwrap_or_else(|| layouts.of_local(ty));
+    PassMode::of(&layout, layouts.pointer_bytes())
 }
 
 /// The layout of the value that a local of type `ty` passes in place of its
@@ -185,6 +222,83 @@ mod tests {
         let layouts = Layouts::new(&db, &x86_64());
         let param = &mir.bodies[0].locals[1].ty;
         assert_eq!(borrowed_value(param, &layouts).map(|l| l.size), Some(0));
+    }
+
+    /// The signature of the function `F` that the standard library `std`,
+    /// built by hand, declares.
+    fn std_signature(db: &TestDb, std: &str) -> mora_hir::FnSignature {
+        let project = db.std_project(&[("src/Lib.mr", std)]);
+        let file = file_named(db, project, "src/Lib.mr");
+        let item = item_named(db, project, file, "F");
+        let signature = mora_hir::signature(db, item).as_function().cloned();
+        signature.expect("a function")
+    }
+
+    #[test]
+    fn an_import_passes_scalars_and_strings_by_address() {
+        let db = TestDb::new();
+        let function = std_signature(
+            &db,
+            "@Import(Lib = \"mora_rt\", Name = \"f\")\n\
+             internal extern F(a: int, s: string, ref t: string, move d: double, b: byte): long;\n",
+        );
+        let layouts = Layouts::new(&db, &x86_64());
+        assert_eq!(
+            FnAbi::of_signature(&function, &layouts),
+            FnAbi {
+                params: vec![
+                    PassMode::Direct(Scalar::Int {
+                        bytes: 4,
+                        signed: true
+                    }),
+                    PassMode::Direct(Scalar::Pointer),
+                    PassMode::Direct(Scalar::Pointer),
+                    PassMode::Direct(Scalar::Double),
+                    PassMode::Direct(Scalar::Int {
+                        bytes: 1,
+                        signed: false
+                    }),
+                ],
+                ret: PassMode::Direct(Scalar::Int {
+                    bytes: 8,
+                    signed: true
+                }),
+            }
+        );
+        let function = std_signature(
+            &db,
+            "@Import(Lib = \"mora_rt\", Name = \"f\")\ninternal extern F();\n",
+        );
+        assert_eq!(
+            FnAbi::of_signature(&function, &layouts),
+            FnAbi {
+                params: Vec::new(),
+                ret: PassMode::Ignore,
+            }
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "an import passes a value in words or by a copy: String")]
+    fn an_import_that_moves_a_string_is_an_internal_error() {
+        let db = TestDb::new();
+        let function = std_signature(
+            &db,
+            "@Import(Lib = \"mora_rt\", Name = \"f\")\ninternal extern F(move s: string);\n",
+        );
+        FnAbi::of_signature(&function, &Layouts::new(&db, &x86_64()));
+    }
+
+    #[test]
+    #[should_panic(expected = "an import passes a value in words or by a copy: Struct")]
+    fn an_import_that_returns_a_struct_is_an_internal_error() {
+        let db = TestDb::new();
+        let function = std_signature(
+            &db,
+            "public struct S {\n    public A: long;\n}\n\
+             @Import(Lib = \"mora_rt\", Name = \"f\")\ninternal extern F(): S;\n",
+        );
+        FnAbi::of_signature(&function, &Layouts::new(&db, &x86_64()));
     }
 
     #[test]

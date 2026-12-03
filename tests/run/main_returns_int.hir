@@ -1,4 +1,4 @@
 fn App.Main() {
-    Console{external}.WriteLine{external}("before");
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}("before");
     return 7;
 }

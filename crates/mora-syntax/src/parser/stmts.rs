@@ -246,15 +246,17 @@ fn statement_inner(p: &mut Parser<'_>) {
     }
 }
 
-/// `Add(a: int, b: int): int => a + b;` or `static Max<T>(...)` in a
-/// body.
+/// `Add(a: int, b: int): int => a + b;`, `static Max<T>(...)` or
+/// `extern Exit(code: int);` in a body.
 fn at_local_function(p: &Parser<'_>) -> bool {
     let input = p.input();
     let mut at = p.pos();
+    let mut is_extern = false;
     while matches!(input.kind(at), K::StaticKw | K::AsyncKw | K::ExternKw) {
+        is_extern |= input.kind(at) == K::ExternKw;
         at += 1;
     }
-    items::at_function(input, at)
+    items::at_function(input, at) || (is_extern && items::at_extern_function(input, at))
 }
 
 /// `let x = 1;`, `var x: int = 1;`, `let x: int;` (§7.10).

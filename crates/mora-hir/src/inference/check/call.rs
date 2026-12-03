@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use la_arena::Arena;
+use la_arena::{Arena, RawIdx};
+use mora_span::{Db, Project};
 use rustc_hash::FxHashMap;
 
 use super::{Check, Expect};
@@ -13,15 +14,19 @@ use crate::bodies::{
     Arg, ArgMode, BodyOwner, Expr, ExprId, LocalId, LocalKind, Target, body, body_resolution,
 };
 use crate::defs::ItemId;
-use crate::diverging::calls_diverging;
+use crate::extensions::{ExtensionMemberId, extension_member, extension_signature};
 use crate::inference::constant::{self, Value};
 use crate::inference::{
-    Callee, Context, NamedProblem, NewTarget, TypeError, converts, is_known, numeric, same, ty_name,
+    Callee, Context, Interpolation, NamedProblem, NewTarget, TypeError, converts, is_known,
+    numeric, same, ty_name,
 };
 use crate::items::{ItemKind, ValueKind};
-use crate::resolve::{Resolved, is_visible, members_named};
-use crate::signature::instance_methods;
-use crate::ty::{ParamMode, Ty};
+use crate::report::Declared;
+use crate::resolve::{
+    ExtensionLookup, Resolved, extension_candidates, is_visible, members_named, std_item,
+};
+use crate::signature::{instance_methods, signature};
+use crate::ty::{FnSignature, ParamMode, Ty};
 
 /// A function a call may call, borrowed from its signature.
 struct Candidate<'a> {
@@ -38,6 +43,43 @@ struct Candidate<'a> {
     /// parameter, or an `async` one, which takes every argument by `move`
     /// and gives a future (§10.3, §12).
     unchecked: bool,
+    /// Whether a call of it never returns (`@NoReturn`, §11.4).
+    no_return: bool,
+}
+
+impl<'a> Candidate<'a> {
+    /// The function `origin`, named `name`, of the signature `function`:
+    /// a function or a method, or an extension method, whose receiver is
+    /// not among the parameters a call binds.
+    fn of_function(origin: Callee, name: &'a str, function: &'a FnSignature) -> Self {
+        Candidate {
+            origin,
+            name,
+            params: function
+                .params
+                .iter()
+                .map(|param| Parameter {
+                    name: &param.name,
+                    mode: param.mode,
+                    has_default: param.has_default,
+                    ty: Cow::Borrowed(&param.ty),
+                })
+                .collect(),
+            ret: Cow::Borrowed(&function.ret),
+            unchecked: function.is_generic || function.is_async || function.has_params(),
+            no_return: function.no_return,
+        }
+    }
+
+    /// The type of a call that calls it: its return type, or the never
+    /// type when it never returns (§11.4).
+    fn call_type(&self) -> Ty {
+        if self.no_return {
+            Ty::Never
+        } else {
+            Ty::clone(&self.ret)
+        }
+    }
 }
 
 /// A parameter of a [`Candidate`].
@@ -73,7 +115,7 @@ enum Callees<'a> {
     /// the first, which the error names, and all of them, whose common
     /// return type the call keeps (D-158).
     Hidden {
-        first: ItemId,
+        first: Declared,
         methods: Vec<Candidate<'a>>,
     },
     /// Functions, one of which the call calls.
@@ -128,12 +170,6 @@ impl<'a> Check<'a> {
         // calling only what can be called.
         let ordered = self.named_arguments_in_order(args);
         let candidates = match self.callees(callee) {
-            // A function of the standard library that never returns has the
-            // never type (§11.4); nothing else is known of the library.
-            Callees::Unknown if calls_diverging(self.body, self.resolution, callee) => {
-                self.external_call(args);
-                return Some(Ty::Never);
-            }
             // A method of a value that never exists, as `Todo().M()`, is
             // never called either.
             Callees::Unknown if self.exprs[arena_index(callee)] == Some(Ty::Never) => {
@@ -146,8 +182,8 @@ impl<'a> Check<'a> {
                 self.unchecked_call(args);
                 return Some(Ty::Error);
             }
-            // Nothing gives an argument of a function of the standard
-            // library a target type while the library is not loaded.
+            // Nothing gives an argument of a function the standard library
+            // does not declare yet a target type.
             Callees::Unknown if self.is_external(callee) => return self.external_call(args),
             Callees::Unknown => return self.unchecked_call(args),
             Callees::NotCallable(ty) => {
@@ -159,7 +195,7 @@ impl<'a> Check<'a> {
             Callees::Hidden { first, methods } => {
                 self.errors.push(TypeError::NotVisible {
                     expr: callee,
-                    item: first,
+                    declared: first,
                     from: self.scope,
                 });
                 self.unchecked_call(args);
@@ -174,6 +210,16 @@ impl<'a> Check<'a> {
             return Some(self.uncalled_return(callee, &candidates));
         }
         if candidates.is_empty() || candidates.iter().any(|candidate| candidate.unchecked) {
+            let members: Vec<ExtensionMemberId> = candidates
+                .iter()
+                .filter_map(|candidate| match candidate.origin {
+                    Callee::Extension(member) => Some(member),
+                    Callee::Item(_) | Callee::Local(_) => None,
+                })
+                .collect();
+            if !members.is_empty() {
+                self.unchecked_extensions.insert(expr, members);
+            }
             return self.unchecked_call(args);
         }
         // The parser reported an argument list it recovered from: its
@@ -386,10 +432,9 @@ impl<'a> Check<'a> {
         None
     }
 
-    /// The arguments of a call of a function of the standard library,
-    /// which has no parameter types while the library is not loaded: each
-    /// one is inferred without a target, so a `new` without a type among
-    /// them is `MR0154`.
+    /// The arguments of a call of a function the standard library does not
+    /// declare yet, which has no parameter types: each one is inferred
+    /// without a target, so a `new` without a type among them is `MR0154`.
     fn external_call(&mut self, args: &[Arg]) -> Option<Ty> {
         for arg in args {
             self.infer(arg.expr);
@@ -397,12 +442,15 @@ impl<'a> Check<'a> {
         None
     }
 
-    /// Whether `callee` names a function of the standard library, by a
-    /// path such as `Console.WriteLine`.
+    /// Whether `callee` names a function of the standard library that it
+    /// does not declare yet, by a path such as `Console.ReadLine` or a
+    /// member of one, as `Console.Out.Flush`.
     fn is_external(&self, callee: ExprId) -> bool {
         match &self.body.exprs[callee] {
             Expr::Path(_) => self.resolution.is_external(callee),
-            Expr::Member { receiver, .. } => self.is_external(*receiver),
+            Expr::Member { receiver, .. } => {
+                self.resolution.is_external(callee) || self.is_external(*receiver)
+            }
             _ => false,
         }
     }
@@ -517,8 +565,11 @@ impl<'a> Check<'a> {
     /// call through a value of any other type, or of a static method, is
     /// not checked yet (D-137).
     fn methods(&self, receiver: Option<&Ty>, name: &str) -> Callees<'a> {
-        let Some(ty) = receiver.and_then(Ty::as_struct) else {
+        let Some(receiver) = receiver else {
             return Callees::Unknown;
+        };
+        let Some(ty) = receiver.as_struct() else {
+            return self.extension_methods(receiver, name);
         };
         let named: Vec<_> = instance_methods(self.db, ty, name).collect();
         // A field or a getter of a type that is not a function type is not
@@ -530,8 +581,13 @@ impl<'a> Check<'a> {
                 return Callees::Unknown;
             }
             let value = self
-                .field(receiver, name)
+                .field(Some(receiver), name)
                 .or_else(|| self.getter_type(ty, name));
+            // A name the struct does not declare may be an extension
+            // member's (§6.9).
+            if value.is_none() && !self.declares(ty, name) {
+                return self.extension_methods(receiver, name);
+            }
             return self.not_callable(value);
         };
         // Only the methods visible from the call are candidates, as name
@@ -548,11 +604,78 @@ impl<'a> Check<'a> {
         let methods = candidates(visible);
         if methods.is_empty() {
             return Callees::Hidden {
-                first,
+                first: Declared::Item(first),
                 methods: candidates(hidden),
             };
         }
         Callees::Functions(methods)
+    }
+
+    /// The extension methods named `name` that a call through a value of
+    /// type `receiver` may call; a getter of the name is not callable
+    /// (`MR0208`). Blocks of two namespaces of one level are ambiguous, which the member
+    /// access the callee is reports (`MR0128`).
+    fn extension_methods(&self, receiver: &Ty, name: &str) -> Callees<'a> {
+        let is_method = |&member: &ExtensionMemberId| extension_member(self.db, member).is_method;
+        let found = match self.extensions(receiver, name) {
+            ExtensionLookup::Found(found) => found,
+            // A hidden method is reported at the call, which keeps the type
+            // its methods return (D-158); a hidden getter at its read.
+            ExtensionLookup::Hidden(hidden) => {
+                let methods: Vec<_> = hidden.into_iter().filter(is_method).collect();
+                let Some(&first) = methods.first() else {
+                    return Callees::Unknown;
+                };
+                return Callees::Hidden {
+                    first: Declared::Extension(first),
+                    methods: methods
+                        .into_iter()
+                        .map(|member| self.extension_candidate(member))
+                        .collect(),
+                };
+            }
+            ExtensionLookup::Ambiguous(_) | ExtensionLookup::Missing => {
+                return Callees::Unknown;
+            }
+        };
+        let (methods, getters): (Vec<_>, Vec<_>) = found.into_iter().partition(is_method);
+        if methods.is_empty() {
+            let getter = getters.first();
+            return self.not_callable(getter.map(|&getter| self.extension_type(getter)));
+        }
+        Callees::Functions(
+            methods
+                .into_iter()
+                .map(|member| self.extension_candidate(member))
+                .collect(),
+        )
+    }
+
+    /// The extension members named `name` of a value of type `receiver`, at
+    /// the first level of the lookup that has one (§6.9). A receiver is
+    /// never converted. One of a type not known yet is not looked up: the
+    /// milestone that brings its type checks the body (D-137).
+    pub(super) fn extensions(&self, receiver: &Ty, name: &str) -> ExtensionLookup {
+        if !is_known(receiver) || *receiver == Ty::Never {
+            return ExtensionLookup::Missing;
+        }
+        extension_candidates(self.db, self.scope, name, receiver)
+    }
+
+    /// The type a read of the extension getter `getter` gives.
+    pub(super) fn extension_type(&self, getter: ExtensionMemberId) -> Ty {
+        extension_signature(self.db, getter).ret.clone()
+    }
+
+    /// Whether the struct `item` declares a member named `name`: a nested
+    /// type, a method or a value member, `static` or not.
+    pub(super) fn declares(&self, item: ItemId, name: &str) -> bool {
+        members_named(self.db, item, name).next().is_some()
+            || self
+                .item_data(item)
+                .values
+                .iter()
+                .any(|value| value.name == name)
     }
 
     /// Whether the struct `item` declares a static field, a static getter
@@ -581,22 +704,15 @@ impl<'a> Check<'a> {
     /// A function or method as a candidate.
     fn item_candidate(&self, item: ItemId) -> Option<Candidate<'a>> {
         let function = self.signature(item).as_function()?;
-        Some(Candidate {
-            origin: Callee::Item(item),
-            name: &self.item_data(item).name,
-            params: function
-                .params
-                .iter()
-                .map(|param| Parameter {
-                    name: &param.name,
-                    mode: param.mode,
-                    has_default: param.has_default,
-                    ty: Cow::Borrowed(&param.ty),
-                })
-                .collect(),
-            ret: Cow::Borrowed(&function.ret),
-            unchecked: function.is_generic || function.is_async || function.has_params(),
-        })
+        let name = &self.item_data(item).name;
+        Some(Candidate::of_function(Callee::Item(item), name, function))
+    }
+
+    /// The extension method `member` as a candidate.
+    fn extension_candidate(&self, member: ExtensionMemberId) -> Candidate<'a> {
+        let function = extension_signature(self.db, member);
+        let name = &extension_member(self.db, member).name;
+        Candidate::of_function(Callee::Extension(member), name, function)
     }
 
     /// The local function `local` as a candidate.
@@ -634,6 +750,7 @@ impl<'a> Check<'a> {
                 .collect(),
             ret: Cow::Owned(ret),
             unchecked: generic || function.is_async || function.has_params,
+            no_return: function.no_return,
         })
     }
 
@@ -670,7 +787,7 @@ impl<'a> Check<'a> {
                     },
                     Unbound::AlreadyGiven(arg) => already_given(args, arg),
                 });
-                return Some(Ty::clone(&candidate.ret));
+                return Some(candidate.call_type());
             }
         };
         for ((arg, argument), &param) in args.iter().zip(arguments).zip(&params) {
@@ -693,7 +810,7 @@ impl<'a> Check<'a> {
             self.argument(arg.expr, argument, parameter);
         }
         self.record_call(expr, candidate.origin, params);
-        Some(Ty::clone(&candidate.ret))
+        Some(candidate.call_type())
     }
 
     /// A call of overloads: the best applicable one is called (§6.9).
@@ -724,7 +841,12 @@ impl<'a> Check<'a> {
             indexes
                 .filter_map(|index| {
                     let candidate = &candidates[index];
-                    Some((candidate.origin.item()?, check.signature_text(candidate)))
+                    let declared = match candidate.origin {
+                        Callee::Item(item) => Declared::Item(item),
+                        Callee::Extension(member) => Declared::Extension(member),
+                        Callee::Local(_) => return None,
+                    };
+                    Some((declared, check.signature_text(candidate)))
                 })
                 .collect::<Vec<_>>()
         };
@@ -755,13 +877,19 @@ impl<'a> Check<'a> {
         }
         // An argument or a parameter of a type not known yet may be what
         // decides between the overloads, so they are not ranked; the call
-        // keeps a type only when they all return it (D-137).
+        // keeps a type only when they all return it (D-137). An argument of
+        // the never type fits every overload alike, and the call never
+        // happens, so it is not ranked either.
         let unknown_parameter = applicable.iter().any(|&(index, params)| {
             params
                 .iter()
                 .any(|&param| !is_known(&candidates[index].params[param].ty))
         });
-        if applicable.len() > 1 && (unknown_parameter || arguments.iter().any(Argument::is_unknown))
+        let never = arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Typed(Some(Ty::Never))));
+        if applicable.len() > 1
+            && (unknown_parameter || never || arguments.iter().any(Argument::is_unknown))
         {
             self.infer_literals(args, arguments);
             return common_return(applicable.iter().map(|&(index, _)| &candidates[index]));
@@ -805,7 +933,37 @@ impl<'a> Check<'a> {
             self.argument(arg.expr, argument, &candidate.params[param]);
         }
         self.record_call(expr, candidate.origin, params.to_vec());
-        Some(Ty::clone(&candidate.ret))
+        Some(candidate.call_type())
+    }
+
+    /// Records the calls of the standard library's `Formatter` that the
+    /// interpolated string `expr` makes (§7.13), whose `holes` are each
+    /// value with its type, in source order. Each hole is written by the
+    /// `Write` overload that a call with it as the one argument would call
+    /// (§6.9); a hole no overload takes is left for the milestone that
+    /// lowers it, and reports nothing here. Nothing is recorded when the
+    /// project sees no `Formatter`.
+    pub(super) fn interpolation(&mut self, expr: ExprId, holes: &[(ExprId, Option<Ty>)]) {
+        if let Some(interpolation) = self.formatter_calls(holes) {
+            self.interpolations.insert(expr, interpolation);
+        }
+    }
+
+    /// The calls of `Formatter` that [`Self::interpolation`] records for
+    /// `expr`; `None` when the project sees no `Formatter`, or one without
+    /// the members an interpolated string calls.
+    fn formatter_calls(&self, holes: &[(ExprId, Option<Ty>)]) -> Option<Interpolation> {
+        let project = self.scope.project;
+        let &(begin, finish) = formatter(self.db, project).as_ref()?;
+        let writer = |ty: Option<&Ty>| *formatter_write(self.db, project, ty?.clone());
+        let text = writer(Some(&Ty::String))?;
+        let holes = holes.iter().map(|(_, ty)| writer(ty.as_ref())).collect();
+        Some(Interpolation {
+            begin,
+            text,
+            holes,
+            finish,
+        })
     }
 
     /// Records that the call `expr` calls `callee`, each argument going to
@@ -1087,6 +1245,70 @@ fn literal_fits(value: Value, ty: &Ty) -> bool {
         // Too large to compute: MR0010 says so once the call is chosen.
         Value::Overflow | Value::Infinity | Value::OverflowReal => true,
     }
+}
+
+/// `Begin` and `Finish` of the standard library's `Formatter` as `project`
+/// sees it, which every interpolated string calls (§7.13); `None` when the
+/// project sees no `Formatter`, or one without them.
+#[salsa::tracked(returns(ref))]
+fn formatter(db: &dyn Db, project: Project) -> Option<(ItemId, ItemId)> {
+    let formatter = std_item(db, project, "Formatter")?;
+    let member = |name| members_named(db, formatter, name).map(|(item, _)| item);
+    Some((member("Begin").next()?, member("Finish").next()?))
+}
+
+/// The `Write` overload of the standard library's `Formatter`, as
+/// `project` sees it, that writes a value of type `ty` (§7.13): the one a
+/// call with that value as the one argument calls ([`write_overload`]).
+/// The choice depends on the type alone, so a project makes it once for
+/// each type its interpolated strings write.
+#[salsa::tracked]
+fn formatter_write(db: &dyn Db, project: Project, ty: Ty) -> Option<ItemId> {
+    let formatter = std_item(db, project, "Formatter")?;
+    let writes: Vec<Candidate<'_>> = members_named(db, formatter, "Write")
+        .filter_map(|(item, data)| {
+            let function = signature(db, item).as_function()?;
+            Some(Candidate::of_function(
+                Callee::Item(item),
+                &data.name,
+                function,
+            ))
+        })
+        .collect();
+    write_overload(&writes, &ty)
+}
+
+/// The overload of `overloads` that a call with one argument of type `ty`
+/// calls (§6.9): the applicable one better than every other. `None` when
+/// none is, and when `ty` is not known yet or is the never type, which
+/// every overload takes alike.
+fn write_overload(overloads: &[Candidate<'_>], ty: &Ty) -> Option<ItemId> {
+    let argument = Argument::Typed(Some(ty.clone()));
+    if argument.is_unknown() || *ty == Ty::Never {
+        return None;
+    }
+    // A call the compiler adds has no expression of its own; binding and
+    // applicability read only an argument's name and mode.
+    let args = [Arg {
+        name: None,
+        mode: None,
+        expr: ExprId::from_raw(RawIdx::from_u32(0)),
+    }];
+    let arguments = std::slice::from_ref(&argument);
+    let applicable: Vec<(&Candidate<'_>, Vec<usize>)> = overloads
+        .iter()
+        .filter_map(|candidate| {
+            let params = bind(candidate, &args).ok()?;
+            takes_arguments(candidate, &args, [Some(&argument)], &params)
+                .then_some((candidate, params))
+        })
+        .collect();
+    let (best, _) = applicable.iter().find(|(a, a_params)| {
+        applicable.iter().all(|(b, b_params)| {
+            std::ptr::eq(*a, *b) || better((a, a_params), (b, b_params), arguments)
+        })
+    })?;
+    best.origin.item()
 }
 
 /// Whether the applicable candidate `a` is better than `b` (§6.9): no

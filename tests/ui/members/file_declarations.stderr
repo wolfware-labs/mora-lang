@@ -1,0 +1,22 @@
+error[MR0146]: `Once` is already declared in `App`
+ --> src/A.mr:3:6
+  |
+2 | file Once(x: int): int => x;
+  |      ---- first declared here
+3 | file Once(y: int): int => y; //~ ERROR MR0146
+  |      ^^^^ declared again here
+  |
+  = note: the functions of a namespace may share a name only with different parameter types, as overloads
+
+error[MR0146]: `Shared` is already declared in `App`
+ --> src/B.mr:2:10
+  |
+2 | internal Shared(x: int): int => x; //~ ERROR MR0146
+  |          ^^^^^^ declared again here
+  |
+ ::: src/A.mr:4:6
+  |
+4 | file Shared(x: int): int => x;
+  |      ------ first declared here
+  |
+  = note: the functions of a namespace may share a name only with different parameter types, as overloads

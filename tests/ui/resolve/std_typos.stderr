@@ -1,0 +1,16 @@
+error[MR0127]: cannot find `Colections` in `Std`
+ --> tests/ui/resolve/std_typos.mr:3:11
+  |
+3 | using Std.Colections; //~ ERROR MR0127
+  |           ^^^^^^^^^^ not found
+
+error[MR0127]: cannot find `Consle` in `Std`
+ --> tests/ui/resolve/std_typos.mr:5:5
+  |
+5 | Std.Consle.WriteLine(1); //~ ERROR MR0127
+  |     ^^^^^^ not found
+  |
+help: did you mean `Console`?
+  |
+5 | Std.Console.WriteLine(1); //~ ERROR MR0127
+  |         +

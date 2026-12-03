@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_a_body_does_not_rebuild_the_def_map() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let project = app(
             &db,
             &[
@@ -526,6 +526,7 @@ mod tests {
             ProjectKind::Lib,
             "src/Program.mr".into(),
             Vec::new(),
+            false,
         );
         let map = def_map(&db, project);
         assert_eq!(map.namespace(map.outermost()).name, "Acme");

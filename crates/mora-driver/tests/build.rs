@@ -153,6 +153,7 @@ fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildE
     mora_driver::on_compiler_stack(|| {
         let db = TestDb::new();
         let file = db.file("src/Program.mr", text);
+        let std = mora_driver::std_dependency(&db, |path, text| db.file(path, text));
         let project = mora_span::Project::new(
             &db,
             name.to_owned(),
@@ -160,7 +161,8 @@ fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildE
             "UsersApi".to_owned(),
             mora_span::ProjectKind::App,
             "src/Program.mr".to_owned(),
-            Vec::new(),
+            vec![std],
+            false,
         );
         mora_driver::build(&db, project, &target, Profile::Debug, &toolchain, out_dir)
     })

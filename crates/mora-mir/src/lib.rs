@@ -14,7 +14,7 @@ pub use eval::{ConstValue, diagnostics};
 pub use lower::{mir, mir_dump};
 pub use types::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstRead,
-    InterpPiece, LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue,
-    Statement, StatementKind, Terminator, TerminatorKind, UnOp,
+    LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement,
+    StatementKind, Terminator, TerminatorKind, UnOp,
 };
 pub use validate::{debug_validate, validate};

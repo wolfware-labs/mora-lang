@@ -9,25 +9,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use mora_codegen::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
-use mora_diag::Diagnostic;
+use mora_diag::{Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
-use mora_span::{Db, Project};
+use mora_span::{Db, Dependency, Project, SourceFile, Span, TextRange, TextSize};
 use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
 /// The diagnostics of `project`, in the order the passes report them.
 ///
-/// The lexical and syntax errors of each file come first, then the errors
+/// The errors about the project itself come first (`MR0503`), then the
+/// lexical and syntax errors of each file, then the errors
 /// of name resolution, signatures, types, control flow and entry points;
 /// when none of those is an error, the errors of constant evaluation, and
 /// when there is still none, those of the sizes of the types the project
-/// declares (`MR0156`). The standard library is not loaded yet, so names
-/// under `Std`, the names of the prelude and names in a file with a `using`
-/// directive of `Std` are not checked when nothing else declares them.
+/// declares (`MR0156`). The project gets the standard library through its
+/// dependency `Std` ([`std_dependency`]); names under `Std`, the names of
+/// the prelude and names in a file with a `using` directive of `Std` that
+/// the embedded library does not declare yet are not checked when nothing
+/// else declares them.
 ///
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
 pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = project_diagnostics(db, project);
     for &file in project.files(db) {
         let id = file.id(db);
         let errors = mora_hir::parse(db, file).errors();
@@ -44,6 +47,48 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         diagnostics.extend(error.diagnostic());
     }
     diagnostics
+}
+
+/// The standard library as the dependency `Std` of a project (§4.4), built
+/// from the embedded source by [`mora_std::project`], which `file` gives
+/// the inputs of its files.
+pub fn std_dependency(db: &dyn Db, file: impl FnMut(&str, &str) -> SourceFile) -> Dependency {
+    Dependency {
+        name: mora_hir::STD.to_owned(),
+        project: mora_std::project(db, file),
+    }
+}
+
+/// `MR0503` when `project` is not the standard library and its root
+/// namespace is `Std` or starts with `Std.` (§4.4), at the start of its
+/// entry file, or of its first file when it has no entry file. A project
+/// with no file has nowhere to point at and reports nothing.
+fn project_diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
+    let namespace = project.root_namespace(db);
+    let first = namespace.split('.').next().unwrap_or_default();
+    if project.is_std(db) || first != mora_hir::STD {
+        return Vec::new();
+    }
+    let files = project.files(db);
+    let entry = project.entry(db);
+    let Some(file) = files
+        .iter()
+        .find(|file| file.path(db) == entry)
+        .or_else(|| files.first())
+    else {
+        return Vec::new();
+    };
+    let start = Span::new(file.id(db), TextRange::empty(TextSize::new(0)));
+    vec![
+        Diagnostic::error(
+            codes::MR0503,
+            format!("the root namespace `{namespace}` belongs to the standard library"),
+            Label::new(start, "in this project"),
+        )
+        .with_note(
+            "rename the project or set `[project] namespace` to a name whose first segment is not `Std`",
+        ),
+    ]
 }
 
 /// `project` compiled for this process in `profile`, ready to run, when
@@ -209,13 +254,290 @@ impl BuildError {
 
 #[cfg(test)]
 mod tests {
-    use mora_hir::test_support::{TestDb, app, codes, doubling};
+    use mora_hir::test_support::{TestDb, app, codes, doubling, messages};
+    use mora_span::ProjectKind;
 
     use super::*;
 
     /// `text` as `src/Program.mr`, alone in an app.
     fn program(db: &TestDb, text: &str) -> mora_span::Project {
         app(db, &[("src/Program.mr", text)])
+    }
+
+    /// An app named `name` whose root namespace is `namespace`, with `text`
+    /// as its entry file and the standard library as its dependency `Std`.
+    fn named(db: &TestDb, name: &str, namespace: &str, text: &str) -> Project {
+        let file = db.file("src/Program.mr", text);
+        Project::new(
+            db,
+            name.to_owned(),
+            vec![file],
+            namespace.to_owned(),
+            ProjectKind::App,
+            "src/Program.mr".to_owned(),
+            vec![std(db)],
+            false,
+        )
+    }
+
+    /// The standard library as the dependency `Std`.
+    fn std(db: &TestDb) -> Dependency {
+        std_dependency(db, |path, text| db.file(path, text))
+    }
+
+    #[test]
+    fn a_program_resolves_console_in_std() {
+        let db = TestDb::new();
+        let project = program(&db, "Console.WriteLine(1);\nreturn 0;\n");
+        assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
+        let dump = mora_hir::hir_dump(&db, project, project.files(&db)[0]);
+        assert!(dump.contains("Console{struct Std.Console}"), "{dump}");
+    }
+
+    #[test]
+    fn the_embedded_std_reports_nothing() {
+        let db = TestDb::new();
+        let std = db.embedded_std();
+        assert!(std.is_std(&db));
+        assert_eq!(std.root_namespace(&db), mora_hir::STD);
+        assert_eq!(codes(&check(&db, std)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_std_body_lowers() {
+        let db = TestDb::new();
+        let std = db.embedded_std();
+        // `mir_dump` lowers every body that has code, which leaves out an
+        // interface member and an import, and panics on one that lowering
+        // cannot handle.
+        for &file in std.files(&db) {
+            let dump = mora_mir::mir_dump(&db, std, file);
+            let later: Vec<&str> = dump
+                .lines()
+                .filter(|line| line.contains("not lowered until"))
+                .collect();
+            assert_eq!(later, Vec::<&str>::new(), "{}", file.path(&db));
+        }
+    }
+
+    #[test]
+    fn finish_hands_the_runtime_an_empty_string_to_write_over() {
+        // `mora_rt_format_end` writes its result over the place without
+        // dropping the old value, so that value must own nothing: the
+        // inline empty string.
+        let db = TestDb::new();
+        let std = db.embedded_std();
+        let files = std.files(&db);
+        let formatter = files
+            .iter()
+            .find(|file| file.path(&db) == "src/Formatter.mr");
+        let dump = mora_mir::mir_dump(&db, std, *formatter.expect("std/Formatter.mr"));
+        let finish = dump
+            .split("\n\n")
+            .skip_while(|part| !part.starts_with("fn Std.Formatter.Finish("))
+            .take_while(|part| {
+                !part.starts_with("fn ") || part.starts_with("fn Std.Formatter.Finish(")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let code: Vec<&str> = finish
+            .lines()
+            .map(|line| line.split(" // ").next().unwrap_or(line).trim())
+            .collect();
+        let call = code
+            .iter()
+            .position(|line| line.contains("call Std.FormatEnd{"))
+            .unwrap_or_else(|| panic!("no call of FormatEnd:\n{finish}"));
+        // The place the call writes to is the local `text`, and the only
+        // value stored in it before the call is `""`.
+        let stored: Vec<&str> = code[..call]
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("text#"))
+            .collect();
+        assert_eq!(stored.len(), 1, "{finish}");
+        assert!(stored[0].ends_with(" = \"\";"), "{finish}");
+        assert!(
+            code[..call]
+                .iter()
+                .any(|line| line.contains("= &ref text#")),
+            "{finish}"
+        );
+    }
+
+    #[test]
+    fn std_declares_its_rows() {
+        let db = TestDb::new();
+        let def_map = mora_hir::def_map(&db, db.embedded_std());
+        let root = def_map.namespace(def_map.root());
+        let rows: Vec<&str> = mora_hir::LIBRARY
+            .iter()
+            .filter(|row| row.milestone == (1, 15))
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Std.Console",
+                "Std.IDisplay",
+                "Std.Todo",
+                "Std.Unreachable",
+                "Std.panic"
+            ]
+        );
+        for path in rows {
+            let name = path.strip_prefix("Std.").unwrap_or(path);
+            assert!(root.items.contains_key(name), "Std declares no `{path}`");
+        }
+        // A member row stands for a member Std does not declare yet; once
+        // it does, the row goes.
+        let members = mora_hir::LIBRARY
+            .iter()
+            .filter(|row| row.kind == mora_hir::LibraryKind::Member);
+        for row in members {
+            let path = row.path.strip_prefix("Std.");
+            let (ty, member) = path.and_then(|p| p.rsplit_once('.')).unwrap();
+            let types = root.items.get(ty).map(Vec::as_slice).unwrap_or_default();
+            assert!(
+                !types.is_empty(),
+                "Std declares no `Std.{ty}` for `{}`",
+                row.path
+            );
+            let declared = types.iter().any(|item| {
+                mora_hir::item_tree(&db, item.file)
+                    .items()
+                    .any(|(_, it)| it.parent == Some(item.item) && it.name == member)
+            });
+            assert!(!declared, "Std declares `{}`: remove its row", row.path);
+        }
+    }
+
+    #[test]
+    fn a_root_namespace_std_is_mr0503() {
+        let db = TestDb::new();
+        for (name, namespace) in [
+            ("users-api", "Std"),
+            ("users-api", "Std.Collections"),
+            ("users-api", "Std.X.Y"),
+            ("std", "Std"),
+        ] {
+            let project = named(&db, name, namespace, "return 0;\n");
+            let found = check(&db, project);
+            assert_eq!(codes(&found), ["MR0503"], "{name} {namespace}");
+            assert_eq!(
+                messages(&found),
+                [format!(
+                    "the root namespace `{namespace}` belongs to the standard library"
+                )],
+            );
+            let entry = project.files(&db)[0];
+            assert_eq!(
+                found[0].primary.span,
+                Span::new(entry.id(&db), TextRange::empty(TextSize::new(0)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_named_std_takes_the_namespace_std() {
+        let db = TestDb::new();
+        let project = db.project(
+            "std",
+            ProjectKind::Lib,
+            &[("src/Lib.mr", "")],
+            vec![std(&db)],
+        );
+        assert_eq!(codes(&check(&db, project)), ["MR0503"]);
+    }
+
+    #[test]
+    fn the_check_goes_on_after_mr0503() {
+        let db = TestDb::new();
+        let project = named(
+            &db,
+            "users-api",
+            "Std",
+            "let x: int = \"one\";\nreturn 0;\n",
+        );
+        assert_eq!(codes(&check(&db, project)), ["MR0503", "MR0203"]);
+    }
+
+    #[test]
+    fn mr0503_points_at_the_entry_file() {
+        let db = TestDb::new();
+        let other = db.file("src/Other.mr", "");
+        let entry = db.file("src/Main.mr", "return 0;\n");
+        let project = Project::new(
+            &db,
+            "users-api".to_owned(),
+            vec![other, entry],
+            "Std".to_owned(),
+            ProjectKind::App,
+            "src/Main.mr".to_owned(),
+            vec![std(&db)],
+            false,
+        );
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0503"]);
+        assert_eq!(found[0].primary.span.file, entry.id(&db));
+    }
+
+    #[test]
+    fn a_project_without_files_has_nowhere_to_report_mr0503() {
+        let db = TestDb::new();
+        let project = Project::new(
+            &db,
+            "users-api".to_owned(),
+            Vec::new(),
+            "Std".to_owned(),
+            ProjectKind::Lib,
+            "src/Lib.mr".to_owned(),
+            vec![std(&db)],
+            false,
+        );
+        assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn std_like_names_are_accepted() {
+        let db = TestDb::new();
+        for namespace in [
+            "StdLib",
+            "Standard",
+            "STD",
+            "Stdx",
+            "MyApp.Std",
+            "\u{405}td",
+        ] {
+            let project = named(&db, "users-api", namespace, "return 0;\n");
+            assert_eq!(
+                codes(&check(&db, project)),
+                Vec::<String>::new(),
+                "{namespace}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_real_std_is_not_mr0503() {
+        let db = TestDb::new();
+        let std = db.embedded_std();
+        assert_eq!(codes(&project_diagnostics(&db, std)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_std_dependency_is_the_embedded_std_bound_to_std() {
+        let db = TestDb::new();
+        let dependency = std(&db);
+        assert_eq!(dependency.name, mora_hir::STD);
+        assert!(dependency.project.is_std(&db));
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", "F(a: Console, b: Consle) {}\nreturn 0;\n")],
+            vec![dependency],
+        );
+        assert_eq!(messages(&check(&db, project)), ["cannot find `Consle`"]);
     }
 
     #[test]
@@ -313,7 +635,7 @@ mod tests {
                 (
                     "src/Store/S.mr",
                     "public struct S {\n    public X: int;\n    private N(): int => 1;\n    \
-                     public static N(): string => \"\";\n}\n",
+                     public static N(t: string = \"\"): string => t;\n}\n",
                 ),
             ],
         );

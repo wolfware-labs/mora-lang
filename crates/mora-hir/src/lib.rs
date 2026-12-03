@@ -27,8 +27,10 @@ mod bodies;
 mod captures;
 mod defs;
 mod diverging;
+mod extensions;
 mod inference;
 mod items;
+mod library;
 mod name;
 mod report;
 mod resolve;
@@ -48,26 +50,32 @@ pub use bodies::{
     CaptureTarget, Expr, ExprId, InitRanges, InterpPart, Lambda, Literal, Local, LocalFunction,
     LocalId, LocalKind, MatchArm, Pat, PatId, Path, PathResolution, RefDefaultRanges, ScopeData,
     ScopeId, Stmt, StmtId, TOP_LEVEL, Target, TypeId, UnaryOp, ValueRef, body, body_owners,
-    body_resolution, body_source_map, escape_char, hir_dump, item_text, owner_name,
+    body_resolution, body_source_map, escape_char, generic_extension_member, hir_dump, item_text,
+    owner_name,
 };
 pub use captures::{Captured, LocalFunctionCaptures, local_functions};
 pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
 };
-pub use diverging::{calls_diverging, is_literal_bool};
+pub use diverging::is_literal_bool;
+pub use extensions::{
+    ExtensionMemberId, extension_file_scope, extension_receiver, extension_signature,
+};
 pub use inference::{
-    Callee, Constant, Conversion, ConversionKind, Inference, converts_implicitly, infer,
-    is_entry_return, is_known, literal_constant, real_text, same, ty_name,
+    Callee, Constant, Conversion, ConversionKind, Inference, Interpolation, converts_implicitly,
+    infer, is_entry_return, is_known, literal_constant, real_text, same, ty_name,
 };
 pub use items::{
-    Item, ItemIdx, ItemKind, ItemSource, ItemSourceMap, ItemTree, Using, UsingSource, ValueKind,
-    ValueMember, ValueSource, Visibility, item_source_map, item_tree, parse,
+    ExtensionDecl, ExtensionMember, ExtensionSource, Import, Item, ItemIdx, ItemKind, ItemSource,
+    ItemSourceMap, ItemTree, Using, UsingSource, ValueKind, ValueMember, ValueSource, Visibility,
+    item_source_map, item_tree, parse,
 };
+pub use library::{LIBRARY, LibraryKind, LibraryRow, LibraryRowId};
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
 pub use resolve::{
     ResolveError, ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types,
-    is_visible, resolve_path,
+    file_scope, is_visible, resolve_path,
 };
 pub use signature::{
     Creation, creation, instance_fields, instance_methods, is_generic_type, signature,

@@ -1,14 +1,12 @@
 //! Tests of lowering, each from source text through the front end.
 
 use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
-use mora_hir::{
-    BodyOwner, Expr, ItemId, body, body_owners, body_resolution, diagnostics, item_tree, parse,
-};
+use mora_hir::{BodyOwner, ItemId, body, body_owners, diagnostics, item_tree, parse};
 use mora_span::{Dependency, Project, ProjectKind, SourceFile};
 
 use crate::{
-    Callee, Const, Mir, Operand, Projection, Rvalue, StatementKind, TerminatorKind, mir, mir_dump,
-    validate, write_mir,
+    Callee, Const, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, mir,
+    mir_dump, validate, write_mir,
 };
 
 /// A file of an app that the front end reads and checks without an error.
@@ -64,7 +62,7 @@ impl Lowered {
     /// The MIR of `owner`, validated.
     fn mir_of(&self, owner: BodyOwner) -> &Mir {
         let mir = mir(&self.db, self.project, self.file, owner);
-        assert_eq!(validate(&self.db, mir, false), Ok(()));
+        assert_eq!(validate(&self.db, mir), Ok(()));
         mir
     }
 
@@ -202,7 +200,13 @@ fn a_top_level_return_gives_the_generated_main_its_type() {
     assert_eq!(
         lowered.code("top-level"),
         [
-            "call Console.WriteLine{external}(1) -> bb1;",
+            "storage_live(_1);",
+            "_1 = 1;",
+            "storage_live(_2);",
+            "_2 = &in _1;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1;",
+            "storage_dead(_2);",
+            "storage_dead(_1);",
             "_0 = 3;",
             "return;",
         ]
@@ -780,122 +784,60 @@ fn assignment_stores_the_converted_value() {
 }
 
 #[test]
-fn interpolation_is_a_stand_in() {
-    let lowered = lowered("let n = 3;\nlet s = $\"n = {n}, {{n + 1}} = {n + 1}\\n\";\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "_3 = copy n#0 + 1;",
-            "s#1 = $\"n = {copy n#0}, {{n + 1}} = {copy _3}\\n\";",
-        ],
-    );
-}
-
-#[test]
-fn raw_interpolation_is_a_stand_in_too() {
+fn a_raw_interpolation_writes_its_text_as_written() {
     let lowered = lowered(
         "let s = $`n = {1}`;\nlet t = $`\\q {1}`;\nlet u = $`\n    a {2}\n      b\n    `;\n",
     );
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "s#0 = $\"n = {1}\";",
-            "t#1 = $\"\\\\q {1}\";",
-            "u#2 = $\"a {2}\\n  b\";",
-        ],
-    );
-}
-
-#[test]
-fn a_hole_keeps_its_alignment_and_format() {
-    let lowered =
-        lowered("let n = 3;\nlet w: byte = 6;\nlet s = $\"{n:x}|{n,5}|{n,-w:F2}|{n,1 + 2}\";\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "_4 = (implicit int)copy w#1;",
-            "_5 = -copy _4;",
-            "s#2 = $\"{copy n#0:x}|{copy n#0,5}|{copy n#0,copy _5:F2}|{copy n#0,3}\";",
-        ],
-    );
-}
-
-#[test]
-fn an_alignment_after_a_place_with_effects_copies_the_place() {
-    let lowered = lowered("var n = 3;\nlet s = $\"{n,n++}\";\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "_3 = copy n#0;",
-            "_4 = copy n#0;",
-            "n#0 = copy n#0 + 1;",
-            "s#1 = $\"{copy _3,copy _4}\";",
-        ],
-    );
-}
-
-#[test]
-fn external_call_is_a_statement_without_dest() {
-    let lowered = lowered("let x = 1;\nConsole.WriteLine(x);\nConsole.WriteLine(\"done\");\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &[
-            "call Console.WriteLine{external}(copy x#0) -> bb1;",
-            "call Console.WriteLine{external}(\"done\") -> bb2;",
-            "_0 = ();",
-        ],
-    );
     let body = &lowered.mir("top-level").bodies[0];
-    let TerminatorKind::Call { callee, dest, .. } = &body.blocks[0].terminator.kind else {
-        panic!("not a call: {:?}", body.blocks[0].terminator);
-    };
+    let texts: Vec<Const> = call_sites(&lowered.db, body)
+        .into_iter()
+        .filter(|call| call.callee == "Write(string)")
+        .filter_map(|call| call.constants.get(1).cloned().flatten())
+        .collect();
     assert_eq!(
-        *callee,
-        Callee::External(vec!["Console".to_owned(), "WriteLine".to_owned()])
+        texts,
+        [
+            Const::String("n = ".into()),
+            Const::String("\\q ".into()),
+            Const::String("a ".into()),
+            Const::String("\n  b".into()),
+        ],
+        "{}",
+        lowered.dump("top-level")
     );
-    assert_eq!(*dest, None);
 }
 
 #[test]
-fn a_value_of_the_library_comes_with_the_library() {
-    // The value of a call of one of its functions, used as an argument or
-    // stored, and a function of it used as a value.
+fn a_call_or_a_value_of_the_library_waits_for_its_row() {
+    // A call of a function the library promises, wherever it stands, its
+    // value used as an argument, stored, a receiver or a callee, wait for
+    // the milestone of its row: `Console.ReadLine` comes with console input.
     for text in [
+        "Console.ReadLine();\n",
         "Console.WriteLine(Console.ReadLine());\n",
         "let line = Console.ReadLine();\n",
         "let line: string = Console.ReadLine();\n",
-        "let f = Console.WriteLine;\n",
-        // A library value as a receiver or a callee is used, even in a
-        // statement whose own value nothing uses.
         "Console.ReadLine().Trim();\n",
         "Console.ReadLine().Inst();\n",
         "Console.ReadLine()();\n",
         "Console.ReadLine()(1);\n",
     ] {
-        assert_eq!(
-            later_error(text, |l| l.owner("top-level")),
-            "internal error lowering top-level: a value of the standard library is not lowered until M1.15",
-            "{text}"
+        let found = later_error(text, |l| l.owner("top-level"));
+        assert!(
+            found.ends_with(" is not lowered until M5.8"),
+            "{text}: {found}"
         );
     }
-}
-
-#[test]
-fn a_library_call_with_an_argument_mode_comes_with_the_library() {
-    for mode in ["ref", "in", "move"] {
-        let text = format!("var x = 1;\nConsole.WriteLine({mode} x);\n");
-        assert_eq!(
-            later_error(&text, |l| l.owner("top-level")),
-            "internal error lowering top-level: a call of the standard library with an \
-             argument mode is not lowered until M1.15",
-            "{text}"
-        );
-    }
-    // Without one, the stand-in call lowers.
-    let lowered = lowered("var x = 1;\nConsole.WriteLine(x);\n");
-    assert_in_order(
-        &lowered.code("top-level"),
-        &["call Console.WriteLine{external}(copy x#0) -> bb1;"],
+    // A member that is read, not called.
+    assert_eq!(
+        later_error("let e = Console.Error;\n", |l| l.owner("top-level")),
+        "internal error lowering top-level: a value of the standard library is not lowered until M5.8"
+    );
+    // A function of the prelude, named by its path alone.
+    assert_eq!(
+        later_error("let same = ReferenceEquals(1, 2);\n", |l| l
+            .owner("top-level")),
+        "internal error lowering top-level: a call of the standard library is not lowered until M2.6"
     );
 }
 
@@ -961,9 +903,472 @@ fn a_diverging_call_does_not_return() {
     let lowered = lowered("F(): int {\n    Todo();\n}\n");
     assert_eq!(
         lowered.code("F"),
-        ["call Todo{external}() -> !;"],
+        ["call Std.Todo{fn Std.Todo}() -> !;"],
         "{}",
         lowered.dump("F")
+    );
+}
+
+/// `text` as `src/Program.mr` of an app whose standard library is the file
+/// `std`, built by hand.
+fn lowered_with_std(std: &str, text: &str) -> Lowered {
+    let db = TestDb::new();
+    let std = db.std_project(&[("src/Lib.mr", std)]);
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", text)],
+        vec![Dependency {
+            name: "Std".to_owned(),
+            project: std,
+        }],
+    );
+    in_project(db, project)
+}
+
+#[test]
+fn a_call_of_a_no_return_import_ends_its_block() {
+    let lowered = lowered_with_std(
+        "@NoReturn @Import(Lib = \"mora_rt\", Name = \"stop\")\npublic extern Stop(code: int);\n",
+        "F(): int {\n    Stop(3);\n    let x = 1;\n}\n",
+    );
+    // The call has no block to go on in, and the code after it, which
+    // nothing reaches, is gone with its local.
+    assert_eq!(
+        lowered.code("F"),
+        [
+            "storage_live(_1);",
+            "_1 = 3;",
+            "storage_live(_2);",
+            "_2 = &in _1;",
+            "call Std.Stop{fn Std.Stop}(copy _2) -> !;"
+        ],
+        "{}",
+        lowered.dump("F")
+    );
+    assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_read_of_a_getter_marked_no_return_goes_on_after_it() {
+    // `@NoReturn` is for functions (§6.11): the read of an extension
+    // getter is a call that returns, and the code after it is lowered, as
+    // is a constant's. A type's getter is not lowered until M2.1.
+    let lowered = lowered_with_std(
+        "public extension (v: int) {\n    @NoReturn public G: int => v;\n}\n\
+         @NoReturn public const C: int = 3;\n",
+        "F(i: int): int {\n    let g = i.G;\n    return g + C;\n}\n",
+    );
+    let code = lowered.code("F");
+    assert!(
+        !code.iter().any(|line| line.ends_with("-> !;")),
+        "{}",
+        lowered.dump("F")
+    );
+    assert_eq!(
+        code.last().map(String::as_str),
+        Some("return;"),
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
+fn a_call_of_a_no_return_extension_method_ends_its_block() {
+    let lowered = lowered_with_std(
+        "public extension (v: int) {\n    @NoReturn public Fail(): int => v;\n}\n",
+        "F(i: int): int {\n    i.Fail();\n    let x = 1;\n}\n",
+    );
+    let code = lowered.code("F");
+    assert!(
+        code.last().is_some_and(|last| last.ends_with("-> !;")),
+        "{}",
+        lowered.dump("F")
+    );
+    assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_call_of_a_no_return_local_function_ends_its_block() {
+    // The standard library alone may write `@NoReturn`.
+    let db = TestDb::new();
+    let std = db.std_project(&[(
+        "src/Program.mr",
+        "public F(): int {\n    @NoReturn G() {}\n    G();\n    let x = 1;\n}\n",
+    )]);
+    let lowered = in_project(db, std);
+    // `F` ends at the call, and `G`, its local function, follows it.
+    assert_eq!(
+        lowered.code("F"),
+        ["call Std.F.G() -> !;", "_0 = ();", "return;"],
+        "{}",
+        lowered.dump("F")
+    );
+    assert!(!lowered.dump("F").contains("x#"), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_member_listed_on_char_waits_for_text_before_interfaces() {
+    // `ToString` is a member §15.2 lists on `char` and one of an interface
+    // of §8.5; a standard library that declares neither leaves it to text.
+    let lowered = lowered_with_std(
+        "public struct Unused {}\n",
+        "F() {\n    let t = 'a'.ToString();\n}\n",
+    );
+    assert_eq!(
+        lowered.internal_error("F"),
+        "internal error lowering UsersApi.F: a member of a value of a built-in type is not \
+         lowered until M5.2"
+    );
+}
+
+#[test]
+fn a_formatter_call_that_does_not_fit_its_member_is_an_internal_error() {
+    // `Begin` takes a receiver here, which the call the compiler adds for an
+    // interpolated string does not pass; its two counts fit.
+    let std = "public struct Formatter {\n    public Begin(a: int, b: int): Formatter => this;\n    \
+               public mut Write(value: string) {}\n    public Finish(): string => \"\";\n}\n";
+    let lowered = lowered_with_std(std, "F(): string => $\"a\";\n");
+    assert!(
+        lowered
+            .internal_error("F")
+            .contains("a generated call does not match its callee"),
+        "{}",
+        lowered.internal_error("F")
+    );
+}
+
+/// A call of the body `body`, in the order of its blocks: what it calls, as
+/// its name and parameter types (`Write(int)`) for a function, and the
+/// constant each argument passes, when it passes one through a borrow.
+struct CallSite {
+    callee: String,
+    constants: Vec<Option<Const>>,
+    block: usize,
+}
+
+fn call_sites(db: &TestDb, body: &crate::Body) -> Vec<CallSite> {
+    // The constant a borrowed temporary holds: `_t = &in _c` after
+    // `_c = <constant>`.
+    let assigned = |local: crate::LocalId| {
+        body.blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match &statement.kind {
+                StatementKind::Assign(place, rvalue) if place.local == local => Some(rvalue),
+                _ => None,
+            })
+    };
+    let constant = |operand: &Operand| {
+        let Operand::Copy(place) = operand else {
+            return None;
+        };
+        let Some(Rvalue::Borrow(_, borrowed)) = assigned(place.local) else {
+            return None;
+        };
+        match assigned(borrowed.local) {
+            Some(Rvalue::Use(Operand::Const(value))) => Some(value.clone()),
+            _ => None,
+        }
+    };
+    body.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match &block.terminator.kind {
+            TerminatorKind::Call { callee, args, .. } => Some(CallSite {
+                callee: match callee {
+                    Callee::Item(item) => {
+                        let function = mora_hir::signature(db, *item).as_function().unwrap();
+                        let params: Vec<String> = function
+                            .params
+                            .iter()
+                            .map(|param| mora_hir::ty_name(db, &param.ty))
+                            .collect();
+                        let name = &item_tree(db, item.file).item(item.item).name;
+                        format!("{name}({})", params.join(", "))
+                    }
+                    other => format!("{other:?}"),
+                },
+                constants: args.iter().map(constant).collect(),
+                block: index,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_interpolation_writes_each_part_through_the_formatter() {
+    let lowered =
+        lowered("F(n: int, d: double, c: char, s: string): string => $\"ab{n}{d}c{c}{s}\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let calls = call_sites(&lowered.db, body);
+    let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
+    assert_eq!(
+        callees,
+        [
+            "Begin(int, int)",
+            "Write(string)",
+            "Write(int)",
+            "Write(double)",
+            "Write(string)",
+            "Write(char)",
+            "Write(string)",
+            "Finish()",
+        ],
+        "{}",
+        lowered.dump("F")
+    );
+    // `Begin` takes the length of the literal parts and the number of
+    // holes; each literal part is a constant `Write` takes after the
+    // formatter.
+    assert_eq!(
+        calls[0].constants,
+        [
+            Some(Const::Int(3, mora_hir::Primitive::Int)),
+            Some(Const::Int(4, mora_hir::Primitive::Int))
+        ]
+    );
+    assert_eq!(calls[1].constants[1], Some(Const::String("ab".into())));
+    assert_eq!(calls[4].constants[1], Some(Const::String("c".into())));
+}
+
+#[test]
+fn holes_are_evaluated_before_begin() {
+    let lowered = lowered(
+        "F(): int => 1;\nG(): int => 2;\nH(x: int): string {\n    var y = x;\n    \
+         return $\"a{F() + y}b{G()}{y}\";\n}\n",
+    );
+    let body = &lowered.mir("H").bodies[0];
+    let calls = call_sites(&lowered.db, body);
+    let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
+    assert_eq!(
+        callees,
+        [
+            "F()",
+            "G()",
+            "Begin(int, int)",
+            "Write(string)",
+            "Write(int)",
+            "Write(string)",
+            "Write(int)",
+            "Write(int)",
+            "Finish()",
+        ],
+        "{}",
+        lowered.dump("H")
+    );
+    // From `Begin` to `Finish` the blocks only borrow the formatter and
+    // the values already computed, and pass constants: no part of a hole
+    // is computed there.
+    let begin = calls[2].block;
+    let finish = calls[8].block;
+    for block in &body.blocks[begin + 1..=finish] {
+        for statement in &block.statements {
+            assert!(
+                matches!(
+                    &statement.kind,
+                    StatementKind::Assign(_, Rvalue::Borrow(..) | Rvalue::Use(Operand::Const(_)))
+                        | StatementKind::StorageLive(_)
+                        | StatementKind::StorageDead(_)
+                ),
+                "{statement:?} in\n{}",
+                lowered.dump("H")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_local_hole_is_copied_before_a_later_hole_changes_it() {
+    let lowered = lowered("F(): string {\n    var x = 1;\n    return $\"{x} {x++} {x}\";\n}\n");
+    let body = &lowered.mir("F").bodies[0];
+    let dump = lowered.dump("F");
+    let begin = call_sites(&lowered.db, body)
+        .iter()
+        .find(|call| call.callee == "Begin(int, int)")
+        .unwrap()
+        .block;
+    // The block after `Begin` writes the first hole.
+    let TerminatorKind::Call { args, .. } = &body.blocks[begin + 1].terminator.kind else {
+        panic!("no `Write` after `Begin` in\n{dump}");
+    };
+    let Operand::Copy(borrow) = &args[1] else {
+        panic!("the hole is not passed by a borrow in\n{dump}");
+    };
+    let assigned = |local: crate::LocalId| {
+        body.blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .find_map(|statement| match &statement.kind {
+                StatementKind::Assign(place, rvalue) if place.local == local => Some(rvalue),
+                _ => None,
+            })
+    };
+    let Some(Rvalue::Borrow(_, written)) = assigned(borrow.local) else {
+        panic!("the hole is not passed by a borrow in\n{dump}");
+    };
+    // It writes a temporary that holds `x` as it was before `x++` ran, not
+    // `x` itself.
+    assert!(
+        body.locals[written.local.index()].source.is_none(),
+        "the first hole writes a named local in\n{dump}"
+    );
+    let Some(Rvalue::Use(Operand::Copy(read))) = assigned(written.local) else {
+        panic!("the first hole's temporary is not a copy in\n{dump}");
+    };
+    let x = &body.locals[read.local.index()].source;
+    assert_eq!(x.as_ref().map(|x| x.name.as_str()), Some("x"), "{dump}");
+}
+
+#[test]
+fn the_finished_text_goes_where_the_string_goes() {
+    let lowered = lowered(
+        "G(s: string) {}\nF(n: int): string {\n    G($\"{n}\");\n    let s = $\"{n}!\";\n    \
+         G(s);\n    return $\"<{n}>\";\n}\n",
+    );
+    let body = &lowered.mir("F").bodies[0];
+    let finished: Vec<&Place> = body
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.terminator.kind {
+            TerminatorKind::Call {
+                callee: Callee::Item(item),
+                dest: Some(dest),
+                ..
+            } if item_tree(&lowered.db, item.file).item(item.item).name == "Finish" => Some(dest),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 3, "{}", lowered.dump("F"));
+    // `Finish` writes the text into the argument, the local or the return
+    // place itself: nothing copies it on.
+    for block in &body.blocks {
+        for statement in &block.statements {
+            if let StatementKind::Assign(_, Rvalue::Use(Operand::Copy(from))) = &statement.kind {
+                assert!(
+                    !finished.contains(&from),
+                    "{statement:?} copies a finished text in\n{}",
+                    lowered.dump("F")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_interpolation_writes_no_part() {
+    let lowered = lowered("F(): string => $\"\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let callees: Vec<String> = call_sites(&lowered.db, body)
+        .into_iter()
+        .map(|call| call.callee)
+        .collect();
+    assert_eq!(
+        callees,
+        ["Begin(int, int)", "Finish()"],
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
+fn a_literal_part_left_empty_writes_nothing() {
+    // The raw string's first and last lines and its indentation are not
+    // text, so the parts around the hole are empty.
+    let lowered = lowered("F(n: int): string => $`\n    {n}\n    `;\n");
+    let body = &lowered.mir("F").bodies[0];
+    let callees: Vec<String> = call_sites(&lowered.db, body)
+        .into_iter()
+        .map(|call| call.callee)
+        .collect();
+    assert_eq!(
+        callees,
+        ["Begin(int, int)", "Write(int)", "Finish()"],
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
+fn a_nested_interpolation_is_a_hole() {
+    let lowered = lowered("F(n: int): string => $\"<{$\"{n}!\"}>\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let calls = call_sites(&lowered.db, body);
+    let callees: Vec<&str> = calls.iter().map(|call| call.callee.as_str()).collect();
+    // The inner string is done before the outer one begins.
+    assert_eq!(
+        callees,
+        [
+            "Begin(int, int)",
+            "Write(int)",
+            "Write(string)",
+            "Finish()",
+            "Begin(int, int)",
+            "Write(string)",
+            "Write(string)",
+            "Write(string)",
+            "Finish()",
+        ],
+        "{}",
+        lowered.dump("F")
+    );
+}
+
+#[test]
+fn a_diverging_hole_takes_no_buffer() {
+    let lowered = lowered("F(): string => $\"a{Todo()}\";\n");
+    let body = &lowered.mir("F").bodies[0];
+    let callees: Vec<String> = call_sites(&lowered.db, body)
+        .into_iter()
+        .map(|call| call.callee)
+        .collect();
+    assert_eq!(callees.len(), 1, "{}", lowered.dump("F"));
+    assert!(callees[0].starts_with("Todo("), "{}", lowered.dump("F"));
+}
+
+#[test]
+fn a_hole_with_a_format_waits_for_strings() {
+    for text in [
+        "let x = 1;\nlet s = $\"{x:F2}\";\n",
+        "let x = 1;\nlet s = $\"{x,5}\";\n",
+    ] {
+        let lowered = lowered(text);
+        assert_eq!(
+            lowered.internal_error("top-level"),
+            "internal error lowering top-level: a hole with an alignment or a format is not \
+             lowered until M5.2",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_struct_hole_waits_for_interfaces() {
+    let lowered =
+        lowered("struct P {\n    X: int;\n}\nlet p = new P { X = 1 };\nlet s = $\"{p}\";\n");
+    assert_eq!(
+        lowered.internal_error("top-level"),
+        "internal error lowering top-level: a hole of a type no `Formatter.Write` takes is not \
+         lowered until M3.10"
+    );
+}
+
+#[test]
+fn literal_bytes_saturate() {
+    use super::expr::saturated_int;
+    assert_eq!(saturated_int(0), Const::Int(0, mora_hir::Primitive::Int));
+    assert_eq!(
+        saturated_int(2_147_483_647),
+        Const::Int(2_147_483_647, mora_hir::Primitive::Int)
+    );
+    assert_eq!(
+        saturated_int(2_147_483_648),
+        Const::Int(2_147_483_647, mora_hir::Primitive::Int)
+    );
+    assert_eq!(
+        saturated_int(usize::MAX),
+        Const::Int(2_147_483_647, mora_hir::Primitive::Int)
     );
 }
 
@@ -1068,7 +1473,13 @@ fn expression_bodies_return_their_value() {
     assert_eq!(
         lowered.code("Hello"),
         [
-            "call Console.WriteLine{external}(\"hi\") -> bb1;",
+            "storage_live(_1);",
+            "_1 = \"hi\";",
+            "storage_live(_2);",
+            "_2 = &in _1;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1;",
+            "storage_dead(_2);",
+            "storage_dead(_1);",
             "_0 = ();",
             "return;"
         ]
@@ -1328,44 +1739,6 @@ fn an_expression_statement_evaluates_its_value() {
 }
 
 #[test]
-fn a_dependency_on_std_rejects_the_stand_ins() {
-    let db = TestDb::new();
-    let std = db.project("std", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
-    let project = db.project(
-        "users-api",
-        ProjectKind::App,
-        &[("src/Program.mr", "let n = 1;\nlet s = $\"{n}\";\n")],
-        vec![Dependency {
-            name: "Std".to_owned(),
-            project: std,
-        }],
-    );
-    let lowered = in_project(db, project);
-    let message = lowered.internal_error("top-level");
-    assert!(
-        message.contains("interpolation is not lowered once std is loaded"),
-        "{message}"
-    );
-}
-
-#[test]
-fn another_dependency_keeps_the_stand_ins() {
-    let db = TestDb::new();
-    let util = db.project("util", ProjectKind::Lib, &[("src/Lib.mr", "")], Vec::new());
-    let project = db.project(
-        "users-api",
-        ProjectKind::App,
-        &[("src/Program.mr", "let n = 1;\nlet s = $\"{n}\";\n")],
-        vec![Dependency {
-            name: "Util".to_owned(),
-            project: util,
-        }],
-    );
-    let lowered = in_project(db, project);
-    assert_in_order(&lowered.code("top-level"), &["s#1 = $\"{copy n#0}\";"]);
-}
-
-#[test]
 fn mir_dump_prints_every_body_in_order() {
     let lowered = lowered("struct P {\n    public X: int;\n}\nOne(): int => 1;\nlet x = One();\n");
     let dump = mir_dump(&lowered.db, lowered.project, lowered.file);
@@ -1579,7 +1952,7 @@ fn UsersApi.F() -> int {
     );
     let body = &lowered.mir("F").bodies[0];
     assert_eq!(body.blocks.len(), 1);
-    assert_eq!(lowered.code("G"), ["call Todo{external}() -> !;"]);
+    assert_eq!(lowered.code("G"), ["call Std.Todo{fn Std.Todo}() -> !;"]);
     assert_eq!(lowered.mir("G").bodies[0].locals.len(), 1);
 }
 
@@ -1868,13 +2241,13 @@ fn diverging_calls_in_value_positions_do_not_return() {
     for name in ["A", "B", "D"] {
         assert_eq!(
             lowered.code(name),
-            ["call Todo{external}() -> !;"],
+            ["call Std.Todo{fn Std.Todo}() -> !;"],
             "{name}"
         );
     }
     assert_eq!(
         lowered.code("C"),
-        ["storage_live(x#0);", "call Todo{external}() -> !;"]
+        ["storage_live(x#0);", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
 }
 
@@ -1964,20 +2337,20 @@ fn a_diverging_call_as_an_operand_ends_its_expression() {
     for name in ["A", "B", "C", "D"] {
         assert_eq!(
             lowered.code(name),
-            ["call Todo{external}() -> !;"],
+            ["call Std.Todo{fn Std.Todo}() -> !;"],
             "{name}"
         );
     }
     assert_eq!(
         lowered.code("E"),
-        ["goto bb1;", "call Todo{external}() -> !;"]
+        ["goto bb1;", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
     assert_eq!(
         lowered.code("F"),
         [
             "storage_live(_2);",
             "switch copy (*a#0) [false -> bb2] otherwise bb1;",
-            "call Todo{external}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
             "_2 = false;",
             "goto bb3;",
             "_0 = copy _2;",
@@ -1987,7 +2360,7 @@ fn a_diverging_call_as_an_operand_ends_its_expression() {
     );
     assert_eq!(
         lowered.code("H"),
-        ["storage_live(_2);", "call Todo{external}() -> !;"]
+        ["storage_live(_2);", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
     assert_eq!(
         lowered.dump("K"),
@@ -1998,7 +2371,7 @@ fn UsersApi.K() -> () {
 
     bb0: {
         storage_live(x#0); // 18:9
-        call Todo{external}() -> !; // 18:13
+        call Std.Todo{fn Std.Todo}() -> !; // 18:13
     }
 }
 "
@@ -2320,13 +2693,13 @@ fn a_member_index_or_method_of_a_diverging_value_diverges() {
     for name in ["A", "B", "C"] {
         assert_eq!(
             lowered.code(name),
-            ["call Todo{external}() -> !;"],
+            ["call Std.Todo{fn Std.Todo}() -> !;"],
             "{name}"
         );
     }
     assert_eq!(
         lowered.code("D"),
-        ["storage_live(x#0);", "call Todo{external}() -> !;"]
+        ["storage_live(x#0);", "call Std.Todo{fn Std.Todo}() -> !;"]
     );
 }
 
@@ -2631,6 +3004,25 @@ fn fields_and_structs_without_effects_keep_earlier_places() {
     }
     // A struct with a value that calls is evaluated after a copy of `x`.
     assert_in_order(&lowered.code("W"), &["_2 = copy (*x#0);", "_3 = &in _2;"]);
+}
+
+#[test]
+fn a_getter_read_after_a_place_is_a_call_that_copies_it_first() {
+    // The receiver `y` has no effects, but reading the getter calls it.
+    let lowered = lowered(
+        "extension (v: int) {\n    public Doubled: int => v * 2;\n}\n\
+         F(x: int, y: int): int => x + y.Doubled;\n",
+    );
+    let code = lowered.code("F");
+    let copied = code
+        .iter()
+        .position(|line| line.ends_with("= copy (*x#0);"))
+        .unwrap_or_else(|| panic!("`x` is not copied first in {code:#?}"));
+    let called = code
+        .iter()
+        .position(|line| line.contains("Doubled"))
+        .unwrap_or_else(|| panic!("no getter call in {code:#?}"));
+    assert!(copied < called, "{code:#?}");
 }
 
 #[test]
@@ -3193,7 +3585,7 @@ mod numbering {
 fn a_call_reads_the_body_of_its_callee_only_for_a_default() {
     use salsa::Setter;
 
-    let mut db = TestDb::new();
+    let mut db = TestDb::isolated();
     let callee = |n: u32| format!("G(x: int, y: int = 2): int => x + {n};\n");
     let project = app(
         &db,
@@ -3352,14 +3744,15 @@ fn an_as_expression_comes_with_dynamic_interfaces() {
 }
 
 #[test]
-fn a_member_of_a_type_keyword_comes_with_the_library() {
-    // The library declares the members of the built-in types.
+fn a_member_of_a_type_keyword_comes_with_the_numbers() {
+    // The members of the number types come with number parsing and
+    // formatting.
     let text = "F(): int => int.MaxValue;\nG() {\n    let n = int.Parse(\"1\");\n}\n";
     for name in ["F", "G"] {
         assert_eq!(
             later_error(text, |l| l.owner(name)),
             format!(
-                "internal error lowering UsersApi.{name}: a member of a built-in type is not lowered until M1.15"
+                "internal error lowering UsersApi.{name}: a member of a built-in type is not lowered until M5.3"
             )
         );
     }
@@ -3391,11 +3784,12 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
     let text = "struct P {\n    public X: int;\n    public mut M: int;\n    \
                 public Inst(): int => X;\n    public static S(): int => 1;\n}\n\
                 extension (p: P) {\n    EG: int => 2;\n}\n\
+                extension<T> (p: P) {\n    GG: int => 3;\n}\n\
                 One(p: P) {}\nOpt(): int? => none;\n\
                 F1(p: P) {\n    let f = One;\n}\nF2(p: P) {\n    let f = p.Inst;\n}\n\
                 F3() {\n    let f = P.S;\n}\nF4(): int {\n    L(): int => 1;\n    let f = L;\n    return 1;\n}\n\
                 F5() {\n    let f = Console.WriteLine;\n}\n\
-                E1(p: P) {\n    let a = p.Nope;\n}\nE2(p: P) {\n    var q = p;\n    q.Nope = 1;\n}\n\
+                E1(p: P) {\n    let a = p.GG;\n}\nE2(p: P) {\n    var q = p;\n    q.GG = 1;\n}\n\
                 E3(p: P) {\n    let a = p.EG;\n}\n\
                 B1() {\n    let n = \"abc\".Length;\n}\nB2() {\n    let s = 1.ToString();\n}\n\
                 B3(p: P) {\n    let s = p.X.ToString();\n}\n\
@@ -3412,13 +3806,12 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
         ("F2", "a function used as a value", "M2.11"),
         ("F3", "a function used as a value", "M2.11"),
         ("F4", "a function used as a value", "M2.11"),
-        ("F5", "a value of the standard library", "M1.15"),
-        ("E1", "an extension member", "M3.12"),
-        ("E2", "an extension member", "M3.12"),
-        ("E3", "an extension member", "M3.12"),
-        ("B1", "a member of a value of a built-in type", "M1.15"),
-        ("B2", "a member of a value of a built-in type", "M1.15"),
-        ("B3", "a member of a value of a built-in type", "M1.15"),
+        // With the standard library loaded, `Console.WriteLine` is its
+        // overloads, and a function used as a value.
+        ("F5", "a function used as a value", "M2.11"),
+        // A member of a generic block is not looked up.
+        ("E1", "a generic extension member", "M3.9"),
+        ("E2", "a generic extension member", "M3.9"),
         ("O1", "`?.`", "M3.5"),
         ("O2", "`??`", "M3.5"),
         ("O3", "`??`", "M3.5"),
@@ -3426,8 +3819,9 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
         ("I1", "an index", "M3.6"),
         ("I2", "an index", "M3.6"),
         ("D1", "a deconstruction", "M3.12"),
-        ("R1", "a value of the standard library", "M1.15"),
-        ("R2", "a value of the standard library", "M1.15"),
+        // `Console.ReadLine` comes with console input.
+        ("R1", "a call of the standard library", "M5.8"),
+        ("R2", "a call of the standard library", "M5.8"),
     ] {
         assert_eq!(
             later_error(text, |l| l.owner(name)),
@@ -3436,9 +3830,11 @@ fn every_member_and_expression_the_front_end_accepts_lowers_or_waits() {
             )
         );
     }
-    // A call of the library whose value nothing uses is lowered.
+    // A call of a function the library declares is lowered, and so is the
+    // read of a getter found in an extension block, the library's own
+    // included.
     let lowered = lowered(text);
-    for name in ["W1", "W2"] {
+    for name in ["W1", "W2", "E3", "B1", "B2", "B3"] {
         assert!(!lowered.code(name).is_empty(), "{name}");
     }
 }
@@ -3457,7 +3853,7 @@ fn values_by_where_they_are_declared_come_with_their_milestone() {
                 D() {\n    let z = Color.Red;\n}\nE() {\n    TakeC(Color.Red);\n}\n\
                 G() {\n    let s = Shape.Circle(1.0);\n}\nH() {\n    let z = Shape.Dot;\n}\n\
                 I(p: P) {\n    p.S3(new { Y = 1 });\n}\n\
-                J(p: P) {\n    p.S4(Console.ReadLine());\n}\n";
+                J(p: P) {\n    p.S4(Ok(1));\n}\n";
     for (name, what, milestone) in [
         ("B", "a static", "M3.13"),
         ("C", "a static", "M3.13"),
@@ -3658,13 +4054,13 @@ fn a_call_a_static_overload_may_take_through_a_type_not_known_yet_waits_for_stat
                public static K(x: string, y: string): string => x;";
     for (methods, call) in [
         // An argument of a type not known yet, to one instance method.
-        (one, "s.M(Console.ReadLine(), 1)"),
+        (one, "s.M(Ok(1), 1)"),
         // Every argument known, both instance overloads taking the first
         // through an option parameter.
         (options, "s.M(1, 1)"),
         // One instance overload left by the known argument, the other
         // argument of a type not known yet.
-        (two, "s.K(Console.ReadLine(), \"a\")"),
+        (two, "s.K(Ok(1), \"a\")"),
     ] {
         let text = format!(
             "struct S {{\n    public X: int;\n    {methods}\n}}\n\
@@ -3789,12 +4185,291 @@ fn smaller_expressions_come_with_their_milestone() {
 }
 
 #[test]
+fn an_extension_call_passes_the_receiver_first() {
+    let lowered = lowered(
+        "struct P {\n    public mut X: int;\n}\n\
+         extension (v: int) {\n    public Plus(k: int): int => v + k;\n}\n\
+         extension (ref p: P) {\n    public Bump(by: int = 1) { p.X += by; }\n}\n\
+         G(): int => 2;\nF(x: int): int => x.Plus(G());\n\
+         H() {\n    var p = new P { X = 1 };\n    p.Bump();\n}\n",
+    );
+    // The member's body takes the receiver as its first parameter, by the
+    // block's mode.
+    let plus = lowered.mir_of(BodyOwner::Extension(0, 1));
+    let mut dump = String::new();
+    write_mir(&mut dump, &lowered.db, Some(lowered.file), plus);
+    assert!(
+        dump.starts_with("fn UsersApi.extension(int).Plus(v#0: in int, k#1: in int) -> int {"),
+        "{dump}"
+    );
+    assert_eq!(code(&dump), ["_0 = copy (*v#0) + copy (*k#1);", "return;"]);
+    // The receiver is evaluated first and borrowed after the arguments,
+    // as a method's is.
+    assert_in_order(
+        &lowered.code("F"),
+        &[
+            "_2 = call UsersApi.G{fn UsersApi.G}() -> bb1;",
+            "_3 = &in _2;",
+            "_4 = &in (*x#0);",
+            "_0 = call UsersApi.extension(int).Plus{extension UsersApi.extension(int).Plus}\
+             (copy _4, copy _3) -> bb2;",
+        ],
+    );
+    // A `ref` receiver is the place itself; a left out argument is its
+    // default value.
+    let code = lowered.code("H");
+    assert!(
+        code.iter().any(|line| line.starts_with(
+            "call UsersApi.extension(P).Bump{extension UsersApi.extension(P).Bump}(copy "
+        )),
+        "{code:?}"
+    );
+    assert!(
+        code.iter().any(|line| line.ends_with("= &ref p#0;")),
+        "{code:?}"
+    );
+}
+
+#[test]
+fn an_extension_getter_read_is_a_call() {
+    let lowered = lowered(
+        "extension (s: string) {\n    public Size: int => 3;\n}\n\
+         extension (v: int) {\n    public Doubled: int => v * 2;\n}\n\
+         F(x: int): int => x.Doubled;\nG(): int => \"ab\".Size + 1;\n",
+    );
+    assert_eq!(
+        lowered.code("F"),
+        [
+            "storage_live(_2);",
+            "_2 = &in (*x#0);",
+            "_0 = call UsersApi.extension(int).Doubled{extension UsersApi.extension(int).Doubled}\
+             (copy _2) -> bb1;",
+            "storage_dead(_2);",
+            "return;",
+        ]
+    );
+    // A literal receiver is stored first, then borrowed.
+    assert_in_order(
+        &lowered.code("G"),
+        &[
+            "_1 = \"ab\";",
+            "_2 = &in _1;",
+            "_3 = call UsersApi.extension(string).Size{extension UsersApi.extension(string).Size}\
+             (copy _2) -> bb1;",
+            "_0 = copy _3 + 1;",
+        ],
+    );
+    let size = lowered.mir_of(BodyOwner::Extension(0, 1));
+    let mut dump = String::new();
+    write_mir(&mut dump, &lowered.db, Some(lowered.file), size);
+    assert!(
+        dump.starts_with("fn UsersApi.extension(string).Size(s#0: in string) -> int {"),
+        "{dump}"
+    );
+}
+
+#[test]
+fn the_validator_checks_an_extension_call_against_its_member() {
+    let lowered = lowered(
+        "extension (v: int) {\n    public Plus(k: int): int => v + k;\n}\n\
+         F(x: int): int => x.Plus(1);\n",
+    );
+    let mut mir = lowered.mir("F").clone();
+    let call = mir.bodies[0]
+        .blocks
+        .iter_mut()
+        .find_map(|block| match &mut block.terminator.kind {
+            TerminatorKind::Call { args, .. } => Some(args),
+            _ => None,
+        })
+        .expect("the call");
+    // The receiver comes first: without it the argument is the receiver's
+    // borrow of `int`, and one is missing.
+    call.remove(0);
+    let problems = validate(&lowered.db, &mir).expect_err("a missing argument");
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.ends_with("call passes 1 arguments but the callee takes 2")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn an_extension_call_waits_as_a_method_call_does() {
+    // A `ref` receiver needs a place, as a `mut` method's does, and an
+    // argument that converts to an option type waits for options.
+    let text = "struct P {\n    public mut X: int;\n}\nMkP(): P => new P { X = 1 };\n\
+                extension (ref p: P) {\n    public Shift() { p.X += 1; }\n    \
+                public G: int => p.X;\n}\n\
+                extension (v: int) {\n    public Opt(x: int?): int => 1;\n}\n\
+                A() {\n    MkP().Shift();\n}\nB(): int => MkP().G;\nC(): int => 1.Opt(2);\n\
+                D() {\n    var p = MkP();\n    p.Shift();\n    let g = p.G;\n}\n";
+    let not_a_place = "an extension member with a `ref` receiver called on a value that is \
+                       not a place is not lowered until M2.4";
+    for (name, what) in [
+        ("A", not_a_place),
+        ("B", not_a_place),
+        (
+            "C",
+            "a conversion to an option type is not lowered until M3.5",
+        ),
+    ] {
+        assert_eq!(
+            later_error(text, |l| l.owner(name)),
+            format!("internal error lowering UsersApi.{name}: {what}")
+        );
+    }
+    // What a getter gives is a value, never a place: a `ref` argument,
+    // a `ref` receiver or the receiver of a `mut` method waits for the
+    // parameter modes, which report it.
+    let getters = "public struct P {\n    public mut X: int;\n    public mut Bump() { X += 1; }\n}\n\
+                   extension (p: P) {\n    public G: P => p;\n}\n\
+                   extension (ref p: P) {\n    public Shift() { p.X += 1; }\n}\n\
+                   F(ref x: int) {}\n\
+                   R(p: P) {\n    F(ref p.G.X);\n}\nS(p: P) {\n    p.G.Shift();\n}\n\
+                   M(p: P) {\n    p.G.Bump();\n}\n";
+    for (name, what) in [
+        (
+            "R",
+            "a `ref` argument that is not a place is not lowered until M2.4",
+        ),
+        ("S", not_a_place),
+        (
+            "M",
+            "a `mut` method called on a value that is not a place is not lowered until M2.4",
+        ),
+    ] {
+        assert_eq!(
+            later_error(getters, |l| l.owner(name)),
+            format!("internal error lowering UsersApi.{name}: {what}")
+        );
+    }
+    // On a place, both lower.
+    let code = lowered(text).code("D");
+    let calls = code
+        .iter()
+        .filter(|line| line.contains("{extension UsersApi.extension(P)."))
+        .count();
+    assert_eq!(calls, 2, "{code:?}");
+}
+
+#[test]
+fn a_getter_changed_as_a_place_is_reported_before_lowering() {
+    // An extension getter is not a place (§7.11, D-155): the front end
+    // reports it, so no body that changes one reaches lowering.
+    for change in ["p.G = 2;", "p.G++;", "p.G += 1;"] {
+        let text = format!(
+            "struct P {{\n    public mut X: int;\n}}\n\
+             extension (p: P) {{\n    public G: int => p.X;\n}}\n\
+             H() {{\n    var p = new P {{ X = 1 }};\n    {change}\n}}\n"
+        );
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text.as_str())]);
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0186"], "{change}");
+    }
+}
+
+#[test]
+fn an_extension_member_lowers_whatever_its_receiver() {
+    // A block of a tuple lowers with its uses; one of an array waits for
+    // the array type.
+    let text = "extension (p: (int, int)) {\n    public Sum(): int => 0;\n    \
+                public Max: int => 0;\n}\n\
+                extension (xs: int[]) {\n    public First(): int => 0;\n}\n\
+                C(): int => (1, 2).Sum();\nG(): int => (1, 2).Max;\n\
+                D(xs: int[]): int => xs.First();\n";
+    let lowered = lowered(text);
+    assert!(
+        lowered.code("C").iter().any(|line| line.contains(
+            "call UsersApi.extension((int, int)).Sum{extension UsersApi.extension((int, int)).Sum}"
+        )),
+        "{:?}",
+        lowered.code("C")
+    );
+    assert!(
+        lowered.code("G").iter().any(|line| line.contains(
+            "call UsersApi.extension((int, int)).Max{extension UsersApi.extension((int, int)).Max}"
+        )),
+        "{:?}",
+        lowered.code("G")
+    );
+    assert_eq!(
+        later_error(text, |l| l.owner("D")),
+        "internal error lowering UsersApi.D: a signature with an array type is not lowered until M2.3"
+    );
+}
+
+#[test]
+fn a_call_of_an_unchecked_extension_member_waits_for_its_own_milestone() {
+    // As a call of such a method or function does: an `async` member waits
+    // for async lowering, one with `params` for spans and a generic one
+    // for generic code, whatever the receiver.
+    let text = "struct P {\n    public X: int;\n}\n\
+                extension (p: P) {\n    public async A(): int => 1;\n    \
+                public M(params xs: int[]): int => 0;\n    public G<T>(x: T): int => 0;\n}\n\
+                extension (v: int) {\n    public async A(): int => 1;\n    \
+                public M(params xs: int[]): int => 0;\n}\n\
+                C1(p: P) {\n    p.A();\n}\nC2(p: P) {\n    p.M(1, 2);\n}\n\
+                C3(p: P) {\n    p.G(1);\n}\nC4(v: int) {\n    v.A();\n}\nC5(v: int) {\n    v.M(1);\n}\n";
+    for (name, what) in [
+        (
+            "C1",
+            "a call of an async function is not lowered until M6.2",
+        ),
+        (
+            "C2",
+            "a call of a function with `params` is not lowered until M2.9",
+        ),
+        (
+            "C3",
+            "a call of a generic function is not lowered until M3.9",
+        ),
+        (
+            "C4",
+            "a call of an async function is not lowered until M6.2",
+        ),
+        (
+            "C5",
+            "a call of a function with `params` is not lowered until M2.9",
+        ),
+    ] {
+        assert_eq!(
+            later_error(text, |l| l.owner(name)),
+            format!("internal error lowering UsersApi.{name}: {what}")
+        );
+    }
+}
+
+#[test]
+fn a_member_of_a_generic_extension_block_waits_for_generic_code() {
+    let text = "struct P {\n    public X: int;\n}\n\
+                extension<T> (p: P) {\n    public Twice(): int => p.X * 2;\n    \
+                public Size: int => 1;\n}\n\
+                C(p: P): int => p.Twice();\nG(p: P): int => p.Size;\n";
+    for (name, what) in [
+        ("C", "a call of a generic extension member"),
+        ("G", "a generic extension member"),
+    ] {
+        assert_eq!(
+            later_error(text, |l| l.owner(name)),
+            format!("internal error lowering UsersApi.{name}: {what} is not lowered until M3.9")
+        );
+    }
+    assert_eq!(
+        later_error(text, |_| BodyOwner::Extension(0, 1)),
+        "internal error lowering UsersApi.extension(P).Twice: \
+         an extension member of a generic block is not lowered until M3.9"
+    );
+}
+
+#[test]
 fn calls_left_unresolved_come_with_what_resolves_them() {
     let text = "struct P {\n    public X: int;\n}\n\
-                extension (q: P) {\n    E(): int => 1;\n}\n\
+                extension<T> (q: P) {\n    E(): int => 1;\n}\n\
                 Put(x: int) {}\nPut(x: string) {}\nOpt(x: int?) {}\nOpt(x: string) {}\n\
                 A() {\n    Put(Console.ReadLine());\n}\n\
-                B() {\n    Opt(Console.ReadLine());\n}\n\
+                B() {\n    Opt(ReferenceEquals(1, 2));\n}\n\
                 C(p: P): int => p.E();\n\
                 struct Q {\n    public F: (() => int);\n}\n\
                 D(q: Q): int => q.F();\n\
@@ -3803,15 +4478,17 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
     for (name, what) in [
         (
             "A",
-            "a call with an argument from the standard library is not lowered until M1.15",
+            "a call with an argument from the standard library is not lowered until M5.8",
         ),
         (
             "B",
             "a call of an overload with an option type is not lowered until M3.5",
         ),
+        // A generic block is not looked up: its member waits for generic
+        // code.
         (
             "C",
-            "a call of an extension member is not lowered until M3.12",
+            "a call of a generic extension member is not lowered until M3.9",
         ),
         // A field is no extension member: its type decides.
         (
@@ -3828,34 +4505,6 @@ fn calls_left_unresolved_come_with_what_resolves_them() {
             later_error(text, |l| l.owner(name)),
             format!("internal error lowering UsersApi.{name}: {what}")
         );
-    }
-}
-
-#[test]
-fn a_value_of_the_library_is_a_path_into_it_a_member_or_a_call() {
-    let lowered = lowered(
-        "F(n: int) {\n    Console.WriteLine(Console.ReadLine());\n    \
-         Console.WriteLine(Console.Out);\n    Console.WriteLine(n);\n}\n",
-    );
-    let owner = lowered.owner("F");
-    let hir = body(&lowered.db, lowered.file, owner);
-    let resolution = body_resolution(&lowered.db, lowered.project, lowered.file, owner);
-    // Every path, member and call in the body names the library but the
-    // parameter `n`; the block is no value of it either.
-    let found: Vec<_> = hir
-        .exprs
-        .iter()
-        .filter(|(_, expr)| !matches!(expr, Expr::Block(_)))
-        .map(|(id, expr)| {
-            (
-                matches!(expr, Expr::Local(_)),
-                super::later::from_library(hir, resolution, id),
-            )
-        })
-        .collect();
-    assert_eq!(found.len(), 15, "{found:?}");
-    for (local, from) in found {
-        assert_eq!(from, !local);
     }
 }
 
@@ -3877,8 +4526,8 @@ fn a_conditional_of_writes_is_a_statement() {
     assert_in_order(
         &lowered.code("F"),
         &[
-            "call Console.WriteLine{external}(\"a\") -> bb3;",
-            "call Console.WriteLine{external}(\"b\") -> bb5;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _3) -> bb3;",
+            "call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _5) -> bb5;",
         ],
     );
 }
@@ -3987,7 +4636,7 @@ fn a_default_value_lowers_to_a_body() {
         default,
     };
     let mir = super::consts::eval_mir(&lowered.db, lowered.project, key);
-    assert_eq!(validate(&lowered.db, mir, false), Ok(()));
+    assert_eq!(validate(&lowered.db, mir), Ok(()));
     let mut out = String::new();
     write_mir(&mut out, &lowered.db, Some(lowered.file), mir);
     assert!(
@@ -4232,6 +4881,40 @@ fn the_fields_of_a_long_chain_of_structs_are_looked_into() {
 type LaterCase = (&'static str, fn(&Lowered) -> BodyOwner, &'static str);
 
 #[test]
+fn every_row_the_library_promises_later_names_its_milestone() {
+    for row in mora_hir::LIBRARY {
+        let (phase, number) = row.milestone;
+        assert_eq!(
+            super::later::library_milestone(row).to_string(),
+            format!("M{phase}.{number}"),
+            "{}",
+            row.path
+        );
+    }
+}
+
+#[test]
+fn an_interpolation_with_no_standard_library_is_an_internal_error() {
+    // Without `Formatter` inference records no calls for the string, and
+    // nothing else lowers it. Only a test builds a project with no
+    // dependency `Std`.
+    let db = TestDb::new();
+    let text = "let s = $\"{1}\";\n";
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", text)],
+        Vec::new(),
+    );
+    let lowered = in_project(db, project);
+    assert_eq!(
+        lowered.internal_error("top-level"),
+        "internal error lowering top-level: the interpolated string has no `Formatter` calls: \
+         `$\"{1}\"` at 1:9"
+    );
+}
+
+#[test]
 fn every_owner_lowered_later_names_its_milestone() {
     let cases: &[LaterCase] = &[
         (
@@ -4277,7 +4960,7 @@ fn every_owner_lowered_later_names_its_milestone() {
         (
             "struct P {\n    public X: int;\n}\nextension (p: P) {\n    Twice(): int => p.X + p.X;\n}\n",
             |_| BodyOwner::Extension(0, 0),
-            "extension#0: an extension block is not lowered until M3.12",
+            "UsersApi.extension(P): an extension block is not lowered until M3.12",
         ),
         (
             "struct P {\n    public X: int;\n    ~P() {}\n}\n",
@@ -4296,9 +4979,14 @@ fn every_owner_lowered_later_names_its_milestone() {
             "UsersApi.Sq.IShape.Area: an explicit interface implementation is not lowered until M3.10",
         ),
         (
-            "struct P {\n    public X: int;\n}\nextension (p: P) {\n    Twice(): int => p.X + p.X;\n}\n",
+            "struct P {\n    public X: int;\n}\nextension<T> (p: P) {\n    Twice(): int => p.X + p.X;\n}\n",
             |_| BodyOwner::Extension(0, 1),
-            "extension#0.Twice: an extension member is not lowered until M3.12",
+            "UsersApi.extension(P).Twice: an extension member of a generic block is not lowered until M3.9",
+        ),
+        (
+            "extension (v: int) {\n    async Twice(): int => v + v;\n}\n",
+            |_| BodyOwner::Extension(0, 1),
+            "UsersApi.extension(int).Twice: an async function is not lowered until M6.2",
         ),
         (
             "class C {\n    const K: int = 1;\n}\n",
@@ -4465,10 +5153,116 @@ fn every_owner_lowered_later_names_its_milestone() {
             |l| l.initializer("B", "S"),
             "UsersApi.B.S: the initializer of a static field is not lowered until M3.13",
         ),
+        // A name the standard library promises waits for the milestone of
+        // its row in the library's table, however it is reached.
         (
             "F(l: List<int>) {}\n",
             |l| l.owner("F"),
-            "UsersApi.F: a signature with a type of the standard library is not lowered until M1.15",
+            "UsersApi.F: a signature with a type of the standard library is not lowered until M5.4",
+        ),
+        // `Literal` comes with the interpolation handlers that take it.
+        (
+            "F(text: Literal) {}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a signature with a type of the standard library is not lowered until \
+             M3.17",
+        ),
+        (
+            "F() {\n    Math.Max(1, 2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "F() {\n    Debug.Assert(true);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.12",
+        ),
+        (
+            "F() {\n    let r: Result<int, string> = Ok(1);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: the local `r` with a type of the standard library is not lowered until \
+             M3.7",
+        ),
+        (
+            "using M = Std.Math;\nF() {\n    M.Max(1, 2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "using Std.Json;\nF() {\n    JsonValue.Parse(\"1\");\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.10",
+        ),
+        // A member §15.6 promises on `Console` comes with console input.
+        (
+            "F() {\n    Console.Out.Flush();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "F(): string => Console.ReadLine();\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a call of the standard library is not lowered until M5.8",
+        ),
+        (
+            "F() {\n    let e = Console.Error;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a value of the standard library is not lowered until M5.8",
+        ),
+        // A member of a value of a built-in type that no block declares
+        // waits for what declares it: a generic block, an interface of
+        // §8.5, the text of §15.2 or the numbers.
+        (
+            "extension<T> (n: int) {\n    GN: int => 4;\n}\nF() {\n    let g = 1.GN;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a generic extension member is not lowered until M3.9",
+        ),
+        (
+            "F() {\n    let c = 1.CompareTo(2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in interface is not lowered until M3.10",
+        ),
+        (
+            "F(x: long) {\n    let e = x.Equals(2);\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in interface is not lowered until M3.10",
+        ),
+        (
+            "F() {\n    let t = \"a\".Trim();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.2",
+        ),
+        // `CompareTo` is a member §15.2 lists on `string`.
+        (
+            "F() {\n    let c = \"a\".CompareTo(\"b\");\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.2",
+        ),
+        (
+            "F() {\n    let d = 'a'.IsDigit();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.2",
+        ),
+        (
+            "F(x: double) {\n    let r = x.Round();\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.3",
+        ),
+        (
+            "F(b: bool) {\n    let r = b.Negate;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a value of a built-in type is not lowered until M5.3",
+        ),
+        // A member of a built-in type itself.
+        (
+            "F() {\n    let m = int.MaxValue;\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in type is not lowered until M5.3",
+        ),
+        (
+            "F() {\n    let s = string.Join(\",\", \"a\");\n}\n",
+            |l| l.owner("F"),
+            "UsersApi.F: a member of a built-in type is not lowered until M5.2",
         ),
         (
             "struct P {\n    public X: int;\n    M(c: (int) => int) {}\n}\n",
@@ -4879,7 +5673,7 @@ fn a_break_gets_past_a_do_condition_that_does_not_return() {
         [
             "goto bb1;",
             "switch copy (*c#0) [false -> bb5] otherwise bb4;",
-            "call Todo{external}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
             "_0 = ();",
             "return;",
             "goto bb3;",
@@ -4914,8 +5708,8 @@ fn a_conditional_whose_branches_do_not_return_has_no_value() {
         [
             "storage_live(_2);",
             "switch copy (*c#0) [false -> bb2] otherwise bb1;",
-            "call Todo{external}() -> !;",
-            "call Todo{external}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
+            "call Std.Todo{fn Std.Todo}() -> !;",
         ]
     );
 }

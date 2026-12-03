@@ -1,0 +1,5 @@
+// A name under `Std` that the standard library neither declares nor
+// promises is not found; the fix is the closest name it declares, if any.
+using Std.Colections; //~ ERROR MR0127
+
+Std.Consle.WriteLine(1); //~ ERROR MR0127

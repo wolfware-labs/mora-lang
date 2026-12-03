@@ -3,20 +3,38 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mora_diag::Diagnostic;
 use mora_span::{Dependency, FileId, LineIndex, Project, ProjectKind, SourceFile};
 
+use crate::library::LibraryRowId;
 use crate::{Construct, ItemId, Scope, Ty, Unsupported, item_tree, pascal_case};
 
-/// A database that records every query execution.
+/// A database for a test.
+///
+/// [`TestDb::new`] gives a database on the storage that every such
+/// database of the process shares, where the embedded standard library is
+/// loaded once: it is parsed and checked by the first test that reads it,
+/// and every other test reads what that one computed, as salsa computes a
+/// query once for every handle of one storage. Salsa has no way to copy
+/// computed results from one storage into another, so sharing them means
+/// sharing the storage. A test on it cannot tell: the standard library's
+/// files are the first files of the storage and a test's files come after
+/// them, as in a database of its own, and its inputs are its own. What it
+/// cannot do is change an input, which waits until every other handle of
+/// the storage is gone, so it panics instead; nor count the queries a
+/// change runs, which other tests run on the same storage. A test that does
+/// either builds [`TestDb::isolated`].
 #[salsa::db]
 #[derive(Clone)]
 pub struct TestDb {
     storage: salsa::Storage<Self>,
-    executed: Arc<Mutex<Vec<String>>>,
+    /// The queries executed, recorded only by an isolated database.
+    executed: Option<Arc<Mutex<Vec<String>>>>,
     next_file: Arc<Mutex<u32>>,
+    /// The embedded standard library, built the first time [`app`] needs it.
+    std: Arc<OnceLock<Project>>,
 }
 
 impl Default for TestDb {
@@ -25,9 +43,66 @@ impl Default for TestDb {
     }
 }
 
+/// The panic of a test that changes an input on the shared storage.
+const CHANGED_SHARED: &str = "a test changes an input of a shared database, which would wait \
+                              for every other test; build it with `TestDb::isolated()`";
+
+/// A storage whose embedded standard library is loaded, which the
+/// databases of [`TestDb::new`] share.
+struct SharedStd {
+    handle: salsa::StorageHandle<TestDb>,
+    std: Project,
+    /// How many files the standard library has, the id of a test's first.
+    files: u32,
+}
+
+impl SharedStd {
+    /// A storage with the embedded standard library and nothing else.
+    fn new() -> Self {
+        // Changing an input cancels the other handles and waits for them
+        // to go, which on a storage the whole process holds is forever.
+        let storage = salsa::Storage::new(Some(Box::new(|event: salsa::Event| {
+            if let salsa::EventKind::DidSetCancellationFlag = event.kind {
+                panic!("{CHANGED_SHARED}");
+            }
+        })));
+        let db = TestDb {
+            storage,
+            executed: None,
+            next_file: Arc::default(),
+            std: Arc::default(),
+        };
+        let std = db.embedded_std();
+        let files = *db.next_file.lock().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            handle: db.storage.into_zalsa_handle(),
+            std,
+            files,
+        }
+    }
+
+    /// A database on this storage, with the standard library loaded.
+    fn db(&self) -> TestDb {
+        TestDb {
+            storage: self.handle.clone().into_storage(),
+            executed: None,
+            next_file: Arc::new(Mutex::new(self.files)),
+            std: Arc::new(OnceLock::from(self.std)),
+        }
+    }
+}
+
 impl TestDb {
-    /// An empty database.
+    /// An empty database on the storage that the databases of the process
+    /// share, the embedded standard library loaded once (see [`TestDb`]).
     pub fn new() -> Self {
+        static SHARED: OnceLock<SharedStd> = OnceLock::new();
+        SHARED.get_or_init(SharedStd::new).db()
+    }
+
+    /// An empty database with a storage of its own, which records every
+    /// query execution, and whose inputs the test may change.
+    pub fn isolated() -> Self {
         let executed = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&executed);
         let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
@@ -39,14 +114,22 @@ impl TestDb {
         })));
         Self {
             storage,
-            executed,
+            executed: Some(executed),
             next_file: Arc::default(),
+            std: Arc::default(),
         }
     }
 
     /// The queries executed since the last call, as `name(id)`.
+    ///
+    /// # Panics
+    ///
+    /// On a shared database, where other tests run queries too.
     pub fn take_executed(&self) -> Vec<String> {
-        std::mem::take(&mut *self.executed.lock().unwrap_or_else(PoisonError::into_inner))
+        let Some(executed) = &self.executed else {
+            panic!("only an isolated database records executed queries: `TestDb::isolated()`");
+        };
+        std::mem::take(&mut *executed.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// A new file at `path` holding `text`.
@@ -72,6 +155,32 @@ impl TestDb {
         files: &[(&str, &str)],
         dependencies: Vec<Dependency>,
     ) -> Project {
+        self.new_project(name, kind, files, dependencies, false)
+    }
+
+    /// A standard library of the files `files`, as path and text: the
+    /// project `std`, root namespace `Std`, that a test builds by hand in
+    /// place of the embedded one.
+    pub fn std_project(&self, files: &[(&str, &str)]) -> Project {
+        self.new_project("std", ProjectKind::Lib, files, Vec::new(), true)
+    }
+
+    /// The standard library embedded in the toolchain, the same project each
+    /// time it is asked for in this database.
+    pub fn embedded_std(&self) -> Project {
+        *self
+            .std
+            .get_or_init(|| mora_std::project(self, |path, text| self.file(path, text)))
+    }
+
+    fn new_project(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        files: &[(&str, &str)],
+        dependencies: Vec<Dependency>,
+        is_std: bool,
+    ) -> Project {
         let Some(namespace) = pascal_case(name) else {
             panic!("not a project name: {name}");
         };
@@ -87,6 +196,7 @@ impl TestDb {
             kind,
             "src/Program.mr".into(),
             dependencies,
+            is_std,
         )
     }
 }
@@ -97,9 +207,16 @@ impl salsa::Database for TestDb {}
 #[salsa::db]
 impl mora_span::Db for TestDb {}
 
-/// An app of the files `files`, with no dependencies.
+/// An app of the files `files` whose dependency `Std` is the standard
+/// library embedded in the toolchain, as every compilation has it. A test
+/// that changes an input or counts the queries a change runs builds it in
+/// [`TestDb::isolated`].
 pub fn app(db: &TestDb, files: &[(&str, &str)]) -> Project {
-    db.project("users-api", ProjectKind::App, files, Vec::new())
+    let std = Dependency {
+        name: crate::STD.to_owned(),
+        project: db.embedded_std(),
+    };
+    db.project("users-api", ProjectKind::App, files, vec![std])
 }
 
 /// The file of `project` at `path`.
@@ -127,10 +244,19 @@ pub fn item_named(db: &TestDb, project: Project, file: SourceFile, name: &str) -
     Scope::file(project, file).item(idx)
 }
 
-/// `Result<ok, error>` as the checker sees it while the standard library is
-/// not loaded.
+/// `Result<ok, error>` as the checker sees it until the standard library
+/// declares it.
 pub fn result_of(ok: Ty, error: Ty) -> Ty {
-    Ty::external(vec![ok, error])
+    Ty::external(library_row_id("Std.Result"), vec![ok, error])
+}
+
+/// The id of the row of [`LIBRARY`](crate::LIBRARY) of `path`.
+///
+/// # Panics
+///
+/// When the table lists no such path.
+pub fn library_row_id(path: &str) -> LibraryRowId {
+    LibraryRowId::named(path).unwrap_or_else(|| panic!("no row of LIBRARY at {path}"))
 }
 
 /// A type a later milestone gives meaning to, made with `construct` of
@@ -226,7 +352,54 @@ pub fn apply_fixes(text: &str, diagnostics_of: impl Fn(&str) -> Vec<Diagnostic>)
 
 #[cfg(test)]
 mod tests {
+    use salsa::Setter;
+
     use super::*;
+
+    #[test]
+    fn databases_read_one_standard_library() {
+        let (a, b) = (TestDb::new(), TestDb::new());
+        let std = a.embedded_std();
+        assert_eq!(b.embedded_std(), std);
+        let file = std.files(&a)[0];
+        // The item tree the first database built is the one the second
+        // reads: the standard library is parsed once.
+        assert!(std::ptr::eq(item_tree(&a, file), item_tree(&b, file)));
+        // A file of a test comes after the standard library's files, as
+        // in a database of its own.
+        let files = u32::try_from(std.files(&a).len()).unwrap();
+        assert_eq!(a.file("src/A.mr", "").id(&a), FileId::new(files));
+        assert_eq!(b.file("src/A.mr", "").id(&b), FileId::new(files));
+    }
+
+    #[test]
+    fn an_isolated_database_has_a_standard_library_of_its_own() {
+        let (a, b) = (TestDb::isolated(), TestDb::new());
+        let std = a.embedded_std();
+        let file = std.files(&a)[0];
+        assert!(!std::ptr::eq(
+            item_tree(&a, file),
+            item_tree(&b, b.embedded_std().files(&b)[0])
+        ));
+        assert!(!a.take_executed().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "only an isolated database records")]
+    fn a_shared_database_records_no_queries() {
+        TestDb::new().take_executed();
+    }
+
+    #[test]
+    #[should_panic(expected = "changes an input of a shared database")]
+    fn changing_an_input_of_a_shared_database_panics() {
+        // A storage of its own, so the cancellation the change starts
+        // reaches no other test.
+        let shared = SharedStd::new();
+        let mut db = shared.db();
+        let file = db.file("src/A.mr", "");
+        file.set_text(&mut db).to("let x = 1;\n".into());
+    }
 
     #[test]
     fn doubling_gives_each_struct_two_of_the_one_before() {

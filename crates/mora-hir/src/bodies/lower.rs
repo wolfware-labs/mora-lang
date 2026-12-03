@@ -13,7 +13,7 @@ use super::{
     MatchArm, Pat, PatId, Path, RefDefaultRanges, ScopeData, ScopeId, Stmt, StmtId, TypeId,
     UnaryOp,
 };
-use crate::items::Written;
+use crate::items::{Written, has_no_return};
 use crate::name::{name_ref_of, token_name};
 use crate::ty::ParamMode;
 use crate::type_ref::{LowerTypes, TypeRef, is_params, param_mode, predefined, type_param_names};
@@ -158,6 +158,8 @@ impl Lower {
             && let Some(local) = self.declare(receiver.name(), LocalKind::Param, None)
         {
             self.body.params.push(local);
+            self.body.modes.push(param_mode(receiver));
+            self.body.is_params.push(false);
         }
         for (param, default) in params.iter().zip(defaults) {
             let ty = if check_types {
@@ -169,6 +171,8 @@ impl Lower {
             };
             if let Some(local) = self.declare(param.name(), LocalKind::Param, ty) {
                 self.body.params.push(local);
+                self.body.modes.push(param_mode(param));
+                self.body.is_params.push(is_params(param));
                 if let Some(default) = default {
                     self.body.defaults.push((local, default));
                     if let Some(written) = ref_default_of(param) {
@@ -281,7 +285,14 @@ impl Lower {
                 Some(function) => Stmt::Function(self.local_function(&function)),
                 None => Stmt::Missing,
             },
-            ast::Stmt::AttributedStmt(it) => return self.opt_stmt(it.stmt()),
+            ast::Stmt::AttributedStmt(it) => {
+                let id = self.opt_stmt(it.stmt());
+                // The attributes of a local function are the statement's.
+                if let Stmt::Function(function) = &mut self.body.stmts[id] {
+                    function.no_return = has_no_return(it.syntax());
+                }
+                return id;
+            }
             _ => self.scoped(|this| this.scoped_stmt(stmt)),
         };
         let id = self.alloc_stmt(lowered);
@@ -480,6 +491,9 @@ impl Lower {
                 is_async,
                 has_params,
                 is_generic,
+                // Read from the statement around it, when it has
+                // attributes.
+                no_return: false,
                 body,
             }
         })
@@ -622,9 +636,17 @@ impl Lower {
                 let callee = self.expr(it.callee(), range);
                 let list = it.arg_list();
                 let mut args = self.args(list.iter().flat_map(|list| list.args()));
-                // A list the parser recovered from without its `)` ends with
-                // a missing argument, so that no check counts its arguments.
-                if list.is_none_or(|list| list.r_paren_token().is_none())
+                // A list the parser recovered from without its `)`, or one
+                // that holds rejected text, which the parser left out so that
+                // the list may look shorter than it was written, ends with a
+                // missing argument, so that no check counts its arguments.
+                let unclosed = list.is_none_or(|list| list.r_paren_token().is_none());
+                let rejected = list.is_some_and(|list| {
+                    list.syntax()
+                        .children()
+                        .any(|child| child.kind() == SyntaxKind::Error)
+                });
+                if (unclosed || rejected)
                     && !args
                         .last()
                         .is_some_and(|arg| self.body.is_missing(arg.expr))

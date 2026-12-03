@@ -6,11 +6,11 @@ pub mod args;
 mod backtraces;
 mod coverage;
 mod entry;
+pub mod format;
 pub mod output;
 mod pal;
 pub mod panic;
 mod stack_overflow;
-pub mod standin;
 pub mod string;
 // Left out of this crate's unit tests, whose harness has its own `main`.
 #[cfg(all(feature = "start", not(test)))]

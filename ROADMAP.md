@@ -389,7 +389,7 @@ Done when:
 
 ### M1.15 Standard library bootstrap and console output
 
-Spec: [§15.1](docs/design/mora.md#151-prelude-std), [§15.6](docs/design/mora.md#156-console-environment-and-time), [§14.15](docs/design/mora.md#1415-standard-library-compilation). Crates: `std`, `mora-driver`. Blocked by: M1.9, M1.13.
+Spec: [§15.1](docs/design/mora.md#151-prelude-std), [§15.6](docs/design/mora.md#156-console-environment-and-time), [§14.15](docs/design/mora.md#1415-standard-library-compilation). Crates: `std`, `mora-std`, `mora-driver`. Blocked by: M1.9, M1.13.
 
 The `std/` source tree embedded in the toolchain, the prelude as an implicit `global using Std;`, `Console.Write` and `Console.WriteLine` for primitives and `string`, `IDisplay` for primitives, and interpolated strings lowered to `Formatter` writes, without format specifiers yet. To settle in the spec: the error for a project that takes the root namespace `Std` (§4.2, §4.4).
 
@@ -899,7 +899,7 @@ Done when:
 
 Spec: [§5.5](docs/design/mora.md#55-tuples), [§7.9](docs/design/mora.md#79-collection-expressions), [§7.13](docs/design/mora.md#713-other-expressions), [§6.9](docs/design/mora.md#69-members), [§7.6](docs/design/mora.md#76-lambdas). Crates: `mora-hir`, `mora-mir`. Blocked by: M3.9.
 
-Tuples and deconstruction, collection expressions with spreads and target types (D-20, `MR0171`) and `[]` as an empty dictionary (D-99), extension blocks with their parsing (D-98), `nameof`, `sizeof`, `default` with `MR0190`, ranges and `^` indexes, and tuple designations as lambda parameters, `((word, count)) => ...` (new in `LambdaParam`; the double parentheses are needed because `(a, b) =>` is two parameters, §7.6).
+Tuples and deconstruction, collection expressions with spreads and target types (D-20, `MR0171`) and `[]` as an empty dictionary (D-99), generic extension blocks, as `extension<T>(list: List<T>)` (D-98; M1.15 brings the blocks without type parameters), `nameof`, `sizeof`, `default` with `MR0190`, ranges and `^` indexes, and tuple designations as lambda parameters, `((word, count)) => ...` (new in `LambdaParam`; the double parentheses are needed because `(a, b) =>` is two parameters, §7.6).
 
 Done when:
 
@@ -973,7 +973,7 @@ Done when:
 
 Spec: [§7.14](docs/design/mora.md#714-interpolation-handlers), [§7.13](docs/design/mora.md#713-other-expressions), [§8.5](docs/design/mora.md#85-built-in-interfaces). Crates: `mora-hir`, `mora-mir`, `std`. Blocked by: M3.10.
 
-`IInterpolate`, `IHole<T>` and `Literal` (D-105): lowering an interpolated string whose target implements `IInterpolate` to `Begin`, `AppendLiteral`, and `AppendHole` for holes that implement `IHole<T>` or `AppendDisplay` for other `IDisplay` holes, skipping every part when `Enabled` is `false`, the hole's format and source text. Lint `skipped-hole-effects` needs the effect analysis of §6.14 and arrives with M3.18.
+`IInterpolate`, `IHole<T>` and `Literal` with its members of §15.2 (D-105): lowering an interpolated string whose target implements `IInterpolate` to `Begin`, `AppendLiteral`, and `AppendHole` for holes that implement `IHole<T>` or `AppendDisplay` for other `IDisplay` holes, skipping every part when `Enabled` is `false`, the hole's format and source text. Lint `skipped-hole-effects` needs the effect analysis of §6.14 and arrives with M3.18.
 
 Done when:
 
@@ -1196,17 +1196,18 @@ Done when:
 | [M5.11](#m511-the-json-macro) | The `@Json` macro | `std` | M5.10, M4.9, M3.21 |
 | [M5.12](#m512-testing-library-and-mora-test) | Testing library and `mora test` | `cli` | M5.7, M5.8, M5.11 |
 | [M5.13](#m513-signals-and-observable) | Signals and `@Observable` | `std` | M5.4, M2.10, M4.9 |
-| [M5.14](#m514-html-url-and-literal) | `Html`, `Url` and `Literal` | `std` | M5.2, M3.17 |
+| [M5.14](#m514-html-and-url) | `Html` and `Url` | `std` | M5.2, M3.17 |
 | [M5.15](#m515-logging-and-tracing) | Logging and tracing | `std` | M5.8, M5.10, M3.17 |
 | [M5.16](#m516-secrett) | `Secret<T>` | `std` | M5.11, M5.15, M3.18 |
 | [M5.17](#m517-report-and-context) | `Report` and `Context` | `std` | M5.2 |
 | [M5.18](#m518-standard-library-api-reference) | Standard library API reference | `docs` | M5.9, M5.12, M5.13, M5.14, M5.15, M5.16, M5.17 |
+| [M5.19](#m519-foreign-functions) | Foreign functions | `codegen` | M5.1, M2.9 |
 
 ### M5.1 Standard library internals
 
 Spec: [§13.11](docs/design/mora.md#1311-standard-library-internals). Crates: `mora-hir`, `mora-mir`, `std`. Blocked by: M3.11.
 
-The private `unsafe` dialect of §13.11 accepted only when compiling `Std` (`MR0107` elsewhere), `RawPtr<T>`, `Uninit<T>`, the intrinsics, the `RawDeref` projection, and MIR checks skipping raw places. Documented in `std/README.md`. To settle in the spec: what makes a compilation the compilation of `Std` (the standard library sources of the toolchain archive, §19.2, and nothing a project, a dependency, a manifest key or a command-line option can claim), and how the dialect computes sizes and offsets so that an overflow panics in every profile instead of wrapping (§7.12).
+The private `unsafe` dialect of §13.11 accepted only when compiling `Std` (`MR0107` elsewhere), `RawPtr<T>`, `Uninit<T>`, the intrinsics, the `RawDeref` projection, and MIR checks skipping raw places. Documented in `std/README.md`. To settle in the spec: how the dialect computes sizes and offsets so that an overflow panics in every profile instead of wrapping (§7.12).
 
 Done when:
 
@@ -1373,11 +1374,11 @@ Done when:
 - UI test: assigning an observed field outside `SetX`, inside or outside the class, is `MR0253` with a fix that calls `SetX`.
 - Run tests for each of those three cases behave as the spec then says, and none panics with `collection was modified during enumeration`.
 
-### M5.14 `Html`, `Url` and `Literal`
+### M5.14 `Html` and `Url`
 
 Spec: [§15.2](docs/design/mora.md#152-strings-and-text), [§7.14](docs/design/mora.md#714-interpolation-handlers). Crates: `std`. Blocked by: M5.2, M3.17.
 
-The `Literal` members, and the `Html` and `Url` handlers of §15.2 (D-105): escaping by context for element text and quoted attribute values, percent-encoding by URL component, the panics for holes in other positions, nested `Html` holes, `Unchecked`, and lint `unchecked-injection`. To settle in the spec (§15.2): whether `./`, `../`, `?` and `#` in the URL attribute rule are literal starts that allow a hole or text that must not follow the leading `/` (the sentence reads both ways); whether literal text that starts with `/\` is refused too, since a browser reads it as `//` (a hole cannot add the `\`, because it is percent-encoded); and what happens when a hole right after the leading `/` is empty and literal `/` or `\` follows it, as in `/{a}/x`, which an empty `a` turns into `//x`.
+The `Html` and `Url` handlers of §15.2 (D-105): escaping by context for element text and quoted attribute values, percent-encoding by URL component, the panics for holes in other positions, nested `Html` holes, `Unchecked`, and lint `unchecked-injection`. To settle in the spec (§15.2): whether `./`, `../`, `?` and `#` in the URL attribute rule are literal starts that allow a hole or text that must not follow the leading `/` (the sentence reads both ways); whether literal text that starts with `/\` is refused too, since a browser reads it as `//` (a hole cannot add the `\`, because it is percent-encoded); and what happens when a hole right after the leading `/` is empty and literal `/` or `\` follows it, as in `/{a}/x`, which an empty `a` turns into `//x`.
 
 Done when:
 
@@ -1440,6 +1441,19 @@ Done when:
 - The check fails when a member named in §15 is missing from `std/`.
 - `#Assert` and `Assert.Equal` on a `Secret<T>` print `Secret<string>(***)` in the failure message.
 - A `Report` chain that holds a `Secret<T>` prints `Secret<string>(***)`.
+
+### M5.19 Foreign functions
+
+Spec: [§13.9](docs/design/mora.md#139-foreign-functions). Crates: `mora-hir`, `mora-codegen`, `mora-link`. Blocked by: M5.1, M2.9.
+
+`extern` functions with `@Import` in any project, which lifts `MR0452`: `MR0450` for a parameter or return type that is not plain, `nint`, `ReadOnlySpan<byte>` or `Span<byte>`, `MR0451` for an `extern` function without `@Import`, `MR0453` for one with a body, `MR0454` for one declared in a type, an extension block or a body, calls through the C calling convention of the target, and linking the library each import names.
+
+Done when:
+
+- Run test in `dev` and in `release`, JIT and AOT on every Tier 1 runner: a program that declares `@Import(Lib = "c", Name = "abs") extern Abs(n: int): int;` prints `5` for `Abs(-5)`.
+- UI tests: an `extern` function with a struct parameter reports `MR0450`, one without `@Import` reports `MR0451`, and an `extern` function with `@Import` in a user project reports nothing.
+- UI tests in a user project: an `extern` function with a body reports `MR0453`, whose fix replaces the body with `;`, and a local or member `extern` function reports `MR0454`.
+- An import of a symbol the named library does not have fails the build with an error that names the symbol and the library.
 
 ## M6: Async and HTTP
 

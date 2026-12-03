@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use mora_hir::{ItemId, ParamMode, Primitive, Signature, Ty, instance_fields, signature};
+use mora_hir::{
+    ExtensionMemberId, ItemId, ParamMode, Primitive, Signature, Ty, instance_fields, signature,
+};
 use mora_span::{Db, Project, Span};
 
 use crate::eval::ConstKey;
@@ -268,8 +270,6 @@ pub enum Rvalue {
     /// on strings, parentheses included, is one of these, so that the
     /// result is built once. It always has at least two operands.
     Concat(Vec<Operand>),
-    /// A string built from text and operands.
-    Interpolate(Vec<InterpPiece>),
 }
 
 /// The kind of a conversion.
@@ -288,23 +288,6 @@ pub enum AggregateKind {
     Struct(ItemId),
     /// A tuple.
     Tuple,
-}
-
-/// A piece of an interpolated string.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InterpPiece {
-    /// Literal text.
-    Text(String),
-    /// A value to format, from a hole `{value,alignment:format}`.
-    Operand {
-        /// The value.
-        value: Operand,
-        /// The width it is padded to, an integer: right-aligned when
-        /// positive, left-aligned when negative.
-        alignment: Option<Operand>,
-        /// The format, as written after the colon.
-        format: Option<String>,
-    },
 }
 
 /// A binary operator.
@@ -480,8 +463,9 @@ pub enum Callee {
     /// The initializer of a field of a struct, by the field's position
     /// among its instance fields.
     Initializer(ItemId, u32),
-    /// A function of the standard library, by its path.
-    External(Vec<String>),
+    /// A method or a getter of an extension block (§6.9), which takes the
+    /// receiver as its first argument.
+    Extension(ExtensionMemberId),
 }
 
 impl Body {

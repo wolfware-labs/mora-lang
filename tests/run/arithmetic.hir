@@ -5,10 +5,10 @@ top-level {
     let d#3: int = 17 % 4;
     let e#4: int = -(3 + 4);
     let f#5: double = 5.0 / 2.0;
-    Console{external}.WriteLine{external}(a#0);
-    Console{external}.WriteLine{external}(b#1);
-    Console{external}.WriteLine{external}(c#2);
-    Console{external}.WriteLine{external}(d#3);
-    Console{external}.WriteLine{external}(e#4);
-    Console{external}.WriteLine{external}(f#5);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(a#0);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(b#1);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(c#2);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(d#3);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(e#4);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(f#5);
 }

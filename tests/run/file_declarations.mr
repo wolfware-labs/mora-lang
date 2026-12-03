@@ -1,0 +1,32 @@
+// Two files each declare a `file` function, an extension member of a `file`
+// block and a `file` struct, of one name and one set of parameter types.
+// Each file calls its own, which has a symbol of its own (§13.7).
+// expect: 2 12 3 1
+// expect: 3 18 2 2
+//@ file src/Program.mr
+A();
+B();
+//@ file src/A.mr
+file Helper(x: int): int => x + 1;
+file extension (v: int) {
+    public Twice(): int => v * 2;
+    public Half: int => v / 2;
+}
+file struct P {
+    public M(): int => 1;
+}
+internal A() {
+    Console.WriteLine($"{Helper(1)} {6.Twice()} {6.Half} {new P {}.M()}");
+}
+//@ file src/B.mr
+file Helper(x: int): int => x + 2;
+file extension (v: int) {
+    public Twice(): int => v * 3;
+    public Half: int => v / 3;
+}
+file struct P {
+    public M(): int => 2;
+}
+internal B() {
+    Console.WriteLine($"{Helper(1)} {6.Twice()} {6.Half} {new P {}.M()}");
+}

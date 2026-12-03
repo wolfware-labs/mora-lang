@@ -9,6 +9,17 @@
 //!   a recovered type (§14.5). `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
 //! - `edit/*` change one file of a checked project and check it again.
+//! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
+//!   and `cold/diagnostics` do, on the project with one more part per file
+//!   that uses what the standard library brings: an extension block with a
+//!   method and a getter and their calls, a branch that ends in `Todo()`,
+//!   which never returns, and an interpolated string with a hole of each of
+//!   `int`, `long`, `double`, `char`, `bool` and `string`.
+//!
+//! The project depends on the standard library embedded in the toolchain,
+//! as every compilation does, so the calls of `Console`, the interpolated
+//! strings and `Length` are checked against its declarations;
+//! `cold/diagnostics` includes reading what of it the project uses.
 //!
 //! `cargo bench -p mora-hir --bench front_end`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.
@@ -26,7 +37,7 @@ use mora_hir::{
     ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer, item_tree, parse,
     signature,
 };
-use mora_span::{FileId, Project, ProjectKind, SourceFile};
+use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile};
 use salsa::Setter;
 
 /// Folders of the generated project, each a namespace.
@@ -118,6 +129,29 @@ fn file_text(folder: usize, file: usize, edit: u32) -> String {
     text
 }
 
+/// The part per file, added to [`file_text`], that uses what the standard
+/// library brings: an extension block of the file's first struct with a
+/// method and a getter, a function that calls both after a branch that
+/// ends in `Todo()`, and one that interpolates a value of each primitive
+/// type it formats.
+fn features_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "public extension (p: Point{n}_0) {{\n\
+         \x20   public Sum(): int => p.X + p.Y;\n\
+         \x20   public Area: int => p.X * p.Y;\n\
+         }}\n\
+         public Measure{n}(p: Point{n}_0, a: int): int {{\n\
+         \x20   if (a < 0) {{\n\
+         \x20       Todo();\n\
+         \x20   }}\n\
+         \x20   return p.Length() + p.Sum() + p.Area;\n\
+         }}\n\
+         public Show{n}(i: int, l: long, d: double, c: char, f: bool, s: string): string =>\n\
+         \x20   $\"{{i}} {{l}} {{d}} {{c}} {{f}} {{s}}\";\n"
+    )
+}
+
 /// A function per file, added to [`file_text`], whose body holds each
 /// mistake that keeps a recovered type (§14.5), with the declarations its
 /// calls need. [`check_recovery`] lists the codes it reports.
@@ -163,12 +197,20 @@ fn generate() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1))
 }
 
+/// The generated project with [`features_text`] added to each file.
+fn generate_with_features() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &features_text(folder, file))
+}
+
 /// The generated project with [`mistakes_text`] added to each file.
 fn generate_with_mistakes() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &mistakes_text(folder, file))
 }
 
-/// The generated project, with `text` giving each file's text.
+/// The generated project, with `text` giving each file's text, and the
+/// standard library embedded in the toolchain as its dependency `Std`, as
+/// every compilation has it. The library's files are not among
+/// [`Generated::files`], which the layer benchmarks walk.
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
     let db = Database::default();
     let mut files = Vec::new();
@@ -189,6 +231,10 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
             files.push(add(&db, path, text(folder, file)));
         }
     }
+    let std = Dependency {
+        name: mora_hir::STD.into(),
+        project: mora_std::project(&db, |path, text| add(&db, path.into(), text.into())),
+    };
     let project = Project::new(
         &db,
         "bench-app".into(),
@@ -196,7 +242,8 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
         "BenchApp".into(),
         ProjectKind::App,
         "src/Program.mr".into(),
-        Vec::new(),
+        vec![std],
+        false,
     );
     Generated { db, project, files }
 }
@@ -401,6 +448,38 @@ fn cold(c: &mut Criterion) {
     group.finish();
 }
 
+fn std_features(c: &mut Criterion) {
+    let mut group = c.benchmark_group("std-features");
+    group
+        .sample_size(50)
+        .measurement_time(Duration::from_secs(8));
+    group.bench_function("infer", |b| {
+        b.iter_batched(
+            || resolve_bodies(lower_bodies(lower(generate_with_features()))),
+            |g| {
+                for &file in &g.files {
+                    for owner in body_owners(&g.db, file) {
+                        black_box(infer(&g.db, g.project, file, owner));
+                    }
+                }
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("diagnostics", |b| {
+        b.iter_batched(
+            generate_with_features,
+            |g| {
+                black_box(diagnostics(&g.db, g.project).len());
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.finish();
+}
+
 fn incremental(c: &mut Criterion) {
     let mut group = c.benchmark_group("edit");
     group.bench_function("body", |b| {
@@ -442,6 +521,9 @@ fn check_generated(_: &mut Criterion) {
     }
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
+    let g = generate_with_features();
+    let found = diagnostics(&g.db, g.project);
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// The project with [`mistakes_text`] added reports each mistake once in
@@ -471,5 +553,12 @@ fn check_recovery(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
-criterion_group!(benches, check_generated, check_recovery, cold, incremental);
+criterion_group!(
+    benches,
+    check_generated,
+    check_recovery,
+    cold,
+    std_features,
+    incremental
+);
 criterion_main!(benches);

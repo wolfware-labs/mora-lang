@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use mora_hir::{
-    BodyOwner, EntryPoint, ItemId, TOP_LEVEL, def_map, instance_fields, item_tree, signature,
+    BodyOwner, EntryPoint, ExtensionMemberId, ItemId, TOP_LEVEL, def_map, extension_file_scope,
+    extension_receiver, extension_signature, file_scope, instance_fields, item_tree, signature,
 };
 use mora_mir::{Body, Callee, TerminatorKind, mir};
 use mora_span::{Db, Project, SourceFile};
@@ -46,16 +47,20 @@ pub struct Function<'db> {
     pub symbol: String,
 }
 
-/// Every body reachable from the entry point.
+/// Every body reachable from the entry point, and every function a library
+/// imports that those bodies call (§13.9).
 pub struct Program<'db> {
     db: &'db dyn Db,
     functions: Vec<Function<'db>>,
     index: HashMap<BodyKey, FunctionId>,
     entry: FunctionId,
+    imports: Vec<(ItemId, String)>,
+    import_index: HashMap<ItemId, usize>,
 }
 
 impl<'db> Program<'db> {
-    /// Collects the bodies reachable from the entry point of `project`.
+    /// Collects the bodies reachable from the entry point of `project`, and
+    /// the imports they call, each once, in the order they are first met.
     ///
     /// # Errors
     ///
@@ -77,6 +82,8 @@ impl<'db> Program<'db> {
             functions: Vec::new(),
             index: HashMap::new(),
             entry: FunctionId(0),
+            imports: Vec::new(),
+            import_index: HashMap::new(),
         };
         let mut pending = vec![entry];
         program.add(entry, root);
@@ -86,12 +93,14 @@ impl<'db> Program<'db> {
                 let TerminatorKind::Call { callee, .. } = &block.terminator.kind else {
                     continue;
                 };
-                let Some(target) = target_key(db, key, callee) else {
-                    continue;
-                };
-                if !program.index.contains_key(&target) {
-                    program.add(target, root);
-                    pending.push(target);
+                match target_key(db, key, callee) {
+                    Some(Target::Body(target)) if !program.index.contains_key(&target) => {
+                        program.add(target, root);
+                        pending.push(target);
+                    }
+                    Some(Target::Import(item, name)) => program.add_import(item, name),
+                    // A body met before, or nothing to reach.
+                    Some(Target::Body(_)) | None => {}
                 }
             }
         }
@@ -119,10 +128,19 @@ impl<'db> Program<'db> {
             functions: vec![Function {
                 key,
                 body,
-                symbol: symbol_of(&body.name, project.root_namespace(db), None),
+                symbol: symbol_of(&body.name, project.root_namespace(db), None, None),
             }],
             index,
             entry: FunctionId(0),
+            imports: Vec::new(),
+            import_index: HashMap::new(),
+        }
+    }
+
+    fn add_import(&mut self, item: ItemId, name: String) {
+        if !self.import_index.contains_key(&item) {
+            self.import_index.insert(item, self.imports.len());
+            self.imports.push((item, name));
         }
     }
 
@@ -133,17 +151,23 @@ impl<'db> Program<'db> {
         };
         let id = function_id(self.functions.len());
         self.index.insert(key, id);
-        // A local function's name starts with its owner's, whose last
-        // segment the function's parameter types follow.
-        let function = function_segment(self.db, key).map(|segment| {
-            let owner = owner_mir.bodies[0].name.split('.').count() - 1;
-            (owner, segment)
-        });
-        self.functions.push(Function {
-            key,
-            body,
-            symbol: symbol_of(&body.name, root, function),
-        });
+        let owner = &owner_mir.bodies[0].name;
+        let symbol = match extension_segments(self.db, key) {
+            // A local function's name follows its owner's.
+            Some(mut segments) => {
+                let local = body.name.strip_prefix(owner.as_str()).unwrap_or_default();
+                segments.extend(local.split('.').skip(1).map(str::to_owned));
+                mangle(segments.iter().map(String::as_str))
+            }
+            // A local function's name starts with its owner's, whose last
+            // segment the function's parameter types follow.
+            None => {
+                let function = function_segment(self.db, key)
+                    .map(|segment| (owner.split('.').count() - 1, segment));
+                symbol_of(&body.name, root, function, file_segment(self.db, key))
+            }
+        };
+        self.functions.push(Function { key, body, symbol });
     }
 
     /// The database the program was collected from.
@@ -170,12 +194,28 @@ impl<'db> Program<'db> {
         self.entry
     }
 
-    /// The function `caller` reaches through `callee`; `None` for a function
-    /// of the standard library.
+    /// The function `caller` reaches through `callee`; `None` for an import.
     pub fn callee(&self, caller: FunctionId, callee: &Callee) -> Option<FunctionId> {
         let from = self.functions.get(caller.index())?.key;
-        let target = target_key(self.db, from, callee)?;
-        self.index.get(&target).copied()
+        match target_key(self.db, from, callee)? {
+            Target::Body(target) => self.index.get(&target).copied(),
+            Target::Import(..) => None,
+        }
+    }
+
+    /// The functions a library imports that the program calls, each with
+    /// the name it has in the library (§13.9).
+    pub fn imports(&self) -> &[(ItemId, String)] {
+        &self.imports
+    }
+
+    /// The position in [`Program::imports`] of the import `callee` names;
+    /// `None` for any other callee.
+    pub fn import(&self, callee: &Callee) -> Option<usize> {
+        match callee {
+            Callee::Item(item) => self.import_index.get(item).copied(),
+            Callee::Local(_) | Callee::Initializer(..) | Callee::Extension(_) => None,
+        }
     }
 }
 
@@ -200,35 +240,77 @@ fn item_key(item: ItemId) -> BodyKey {
     }
 }
 
-/// The body `callee` names when called from `from`.
-fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<BodyKey> {
-    match callee {
-        Callee::Item(item) => Some(item_key(*item)),
-        Callee::Local(local) => Some(BodyKey {
+/// What a call reaches.
+enum Target {
+    /// A body of a project.
+    Body(BodyKey),
+    /// An `extern` function, which has no body, and the name its library
+    /// gives it (§13.9).
+    Import(ItemId, String),
+}
+
+/// What `callee` names when called from `from`.
+///
+/// # Panics
+///
+/// With an internal error for an `extern` function without a recognized
+/// `@Import`, which a checked program does not have: only `Std` declares
+/// them, and one without is `MR0451` there.
+fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
+    let body = match callee {
+        Callee::Item(item) => {
+            let declared = item_tree(db, item.file).item(item.item);
+            if declared.is_extern {
+                let Some(import) = &declared.import else {
+                    panic!(
+                        "codegen: the extern function `{}` imports nothing",
+                        declared.name
+                    );
+                };
+                return Some(Target::Import(*item, import.name.clone()));
+            }
+            item_key(*item)
+        }
+        Callee::Local(local) => BodyKey {
             local: *local,
             ..from
-        }),
+        },
         Callee::Initializer(item, n) => {
             let (index, _) = instance_fields(db, *item).nth(*n as usize)?;
-            Some(BodyKey {
+            BodyKey {
                 project: item.project,
                 file: item.file,
                 owner: BodyOwner::Value(item.item, index),
                 local: 0,
-            })
+            }
         }
-        Callee::External(_) => None,
-    }
+        Callee::Extension(member) => BodyKey {
+            project: member.project,
+            file: member.file,
+            owner: member.owner(),
+            local: 0,
+        },
+    };
+    Some(Target::Body(body))
 }
 
 /// The symbol of a body named `name`. A body in the top-level statements is
 /// named below `top-level`, which stands for the root namespace. `function`
 /// replaces the segment at its position, that of a declared function, with
-/// the one that holds its parameter types.
-fn symbol_of(name: &str, root: &str, function: Option<(usize, String)>) -> String {
+/// the one that holds its parameter types; `file` goes in at its position,
+/// after the namespace, for a declaration visible only in its file.
+fn symbol_of(
+    name: &str,
+    root: &str,
+    function: Option<(usize, String)>,
+    file: Option<(usize, String)>,
+) -> String {
     let mut segments: Vec<&str> = name.split('.').collect();
     if let Some((index, segment)) = &function {
         segments[*index] = segment;
+    }
+    if let Some((index, segment)) = &file {
+        segments.insert(*index, segment);
     }
     if segments.first() == Some(&TOP_LEVEL) {
         mangle(root.split('.').chain(segments))
@@ -262,6 +344,81 @@ fn function_segment(db: &dyn Db, key: BodyKey) -> Option<String> {
     ))
 }
 
+/// The segment `file(<path>)` that the symbol of a body of a declaration
+/// visible only in its file holds (§13.7), so that two such declarations
+/// of one name in two files of a namespace get symbols of their own, with
+/// its position: after the segments of the namespace. `None` for a body of
+/// any other declaration, and for an extension member, which
+/// [`extension_segments`] names.
+fn file_segment(db: &dyn Db, key: BodyKey) -> Option<(usize, String)> {
+    let item = match key.owner {
+        BodyOwner::Item(item) | BodyOwner::Value(item, _) | BodyOwner::Member(item, _) => item,
+        BodyOwner::TopLevel | BodyOwner::Extension(..) => return None,
+    };
+    let file = file_scope(
+        db,
+        ItemId {
+            project: key.project,
+            file: key.file,
+            item,
+        },
+    )?;
+    let map = def_map(db, key.project);
+    let namespace = map.namespace_path(map.file_namespace(file)?);
+    Some((namespace.split('.').count(), file_text(db, file)))
+}
+
+/// The segment of `file` in a symbol: `file` and its path in its project
+/// between parentheses, as in `file(src/Tools.mr)` (§13.7).
+fn file_text(db: &dyn Db, file: SourceFile) -> String {
+    format!("file({})", file.path(db))
+}
+
+/// The segments that name the extension member that owns `key` (§13.7):
+/// those of its namespace, that of its file when it is visible only there
+/// ([`file_text`]), the segment of its block, [`extension_segment`], and its
+/// own, which adds its parameter types for a method, as a declared
+/// function's does, and is its name for a getter; `None` for any other body.
+fn extension_segments(db: &dyn Db, key: BodyKey) -> Option<Vec<String>> {
+    let BodyOwner::Extension(block, index @ 1..) = key.owner else {
+        return None;
+    };
+    let member = ExtensionMemberId {
+        project: key.project,
+        file: key.file,
+        block,
+        member: index,
+    };
+    let map = def_map(db, key.project);
+    let namespace = map.namespace_path(map.file_namespace(key.file)?);
+    let mut segments: Vec<String> = namespace.split('.').map(str::to_owned).collect();
+    segments.extend(extension_file_scope(db, member).map(|file| file_text(db, file)));
+    segments.push(extension_segment(db, member));
+    let declared = item_tree(db, key.file)
+        .extensions()
+        .get(block as usize)?
+        .members
+        .get(index as usize - 1)?;
+    segments.push(if declared.is_method {
+        let function = extension_signature(db, member);
+        parameter_segment(
+            &declared.name,
+            function.params.iter().map(|param| &param.ty),
+            db,
+        )
+    } else {
+        declared.name.clone()
+    });
+    Some(segments)
+}
+
+/// The segment of the block of `member`: `extension` and its receiver type
+/// between parentheses, written as a parameter type is, as in
+/// `extension(string)` (§13.7).
+fn extension_segment(db: &dyn Db, member: ExtensionMemberId) -> String {
+    parameter_segment("extension", extension_receiver(db, member).iter(), db)
+}
+
 #[cfg(test)]
 mod tests {
     use mora_hir::test_support::TestDb;
@@ -269,7 +426,7 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
-    use crate::test_util::{app_of, symbol};
+    use crate::test_util::{app_of, app_of_files, app_with_std, symbol};
 
     fn symbols(program: &Program<'_>) -> Vec<String> {
         program
@@ -355,15 +512,130 @@ mod tests {
     }
 
     #[test]
+    fn an_extension_member_is_named_after_its_namespace_and_receiver_type() {
+        let db = TestDb::default();
+        let std = "public extension (s: string) {\n    public Length: int => 3;\n}\n\
+                   public extension (v: int) {\n    public ToString(): string => \"1\";\n}\n";
+        let text = "struct P {\n    public X: int;\n}\n\
+                    extension (p: P) {\n    public Times(k: int): int {\n        \
+                    L(): int => 2;\n        return p.X * k * L();\n    }\n}\n\
+                    extension (t: (A: int, B: int)) {\n    public Sum: int => 3;\n}\n\
+                    let n = \"ab\".Length;\nlet s = 1.ToString();\n\
+                    let m = new P { X = 2 }.Times(3);\nlet u = (1, 2).Sum;\n";
+        let project = app_with_std(&db, std, text);
+        let program = Program::collect(&db, project).unwrap();
+        let symbols = symbols(&program);
+        // The spec's examples (§13.7): a getter is its name, a method its
+        // name and parameter types.
+        for expected in [
+            "_M3Std17extension(string)6LengthE",
+            "_M3Std14extension(int)10ToString()E",
+            "_M8UsersApi20extension((int,int))3SumE",
+        ] {
+            assert!(
+                symbols.iter().any(|s| s == expected),
+                "{expected} in {symbols:?}"
+            );
+        }
+        // A struct is its full name; a local function follows its owner's
+        // segments.
+        for expected in [
+            mangle(["UsersApi", "extension(UsersApi.P)", "Times(int)"]),
+            mangle(["UsersApi", "extension(UsersApi.P)", "Times(int)", "L"]),
+        ] {
+            assert!(symbols.contains(&expected), "{expected} in {symbols:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_declaration_has_its_file_in_its_symbol() {
+        // Two files declare a `file` function, a member of a `file` block
+        // and a `file` struct of one name each (§6.9, §13.7).
+        let file = |name: &str| {
+            format!(
+                "file Helper(x: int): int => x;\nfile extension (v: int) {{\n    \
+                 public Twice(): int => v;\n}}\nfile struct P {{\n    \
+                 public M(): int => 1;\n}}\ninternal {name}(): int => \
+                 Helper(1) + 6.Twice() + new P {{}}.M();\n"
+            )
+        };
+        let (a, b) = (file("A"), file("B"));
+        let db = TestDb::default();
+        let project = app_of_files(
+            &db,
+            &[
+                ("src/Program.mr", "let n = A() + B();\n"),
+                ("src/A.mr", &a),
+                ("src/B.mr", &b),
+            ],
+        );
+        let program = Program::collect(&db, project).unwrap();
+        let both = symbols(&program);
+        for path in ["src/A.mr", "src/B.mr"] {
+            let file = format!("file({path})");
+            for expected in [
+                mangle(["UsersApi", &file, "Helper(int)"]),
+                mangle(["UsersApi", &file, "extension(int)", "Twice()"]),
+                mangle(["UsersApi", &file, "P", "M()"]),
+            ] {
+                assert!(both.contains(&expected), "{expected} in {both:?}");
+            }
+        }
+        // The spec's example (§13.7).
+        let db = TestDb::default();
+        let project = app_of_files(
+            &db,
+            &[
+                ("src/Program.mr", "let n = Tools();\n"),
+                (
+                    "src/Tools.mr",
+                    "file Helper(x: int): int => x;\ninternal Tools(): int => Helper(1);\n",
+                ),
+            ],
+        );
+        let program = Program::collect(&db, project).unwrap();
+        let tools = symbols(&program);
+        let expected = "_M8UsersApi18file(src/Tools.mr)11Helper(int)E";
+        assert!(
+            tools.iter().any(|s| s == expected),
+            "{expected} in {tools:?}"
+        );
+    }
+
+    #[test]
+    fn the_members_of_two_blocks_of_one_type_get_symbols_of_their_own() {
+        // Two blocks of `int` in one namespace: different members, and
+        // overloads of one name across the blocks (§6.9, §13.7).
+        let db = TestDb::default();
+        let text = "extension (v: int) {\n    public Twice(): int => v * 2;\n    \
+                    public F(): int => v;\n}\n\
+                    extension (w: int) {\n    public Half: int => w / 2;\n    \
+                    public F(s: string): int => w;\n}\n\
+                    let a = 1.Twice();\nlet b = 1.Half;\nlet c = 1.F();\nlet d = 1.F(\"x\");\n";
+        let project = app_of(&db, text);
+        let program = Program::collect(&db, project).unwrap();
+        let symbols = symbols(&program);
+        let members: Vec<&String> = symbols
+            .iter()
+            .filter(|symbol| symbol.contains("extension(int)"))
+            .collect();
+        for expected in [
+            mangle(["UsersApi", "extension(int)", "Twice()"]),
+            mangle(["UsersApi", "extension(int)", "Half"]),
+            mangle(["UsersApi", "extension(int)", "F()"]),
+            mangle(["UsersApi", "extension(int)", "F(string)"]),
+        ] {
+            assert!(members.contains(&&expected), "{expected} in {members:?}");
+        }
+        assert_eq!(members.len(), 4, "{members:?}");
+    }
+
+    #[test]
     fn callee_maps_calls_to_collected_functions() {
         let db = TestDb::default();
         let project = app_of(&db, "F(): int => 1;\nF();\n");
         let program = Program::collect(&db, project).unwrap();
         let top = program.entry();
-        assert_eq!(
-            program.callee(top, &Callee::External(vec!["Std".into()])),
-            None
-        );
         let calls: Vec<&Callee> = program.functions()[0]
             .body
             .blocks
@@ -376,6 +648,53 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let target = program.callee(top, calls[0]).unwrap();
         assert_eq!(program.function(target).symbol, symbol("F()"));
+    }
+
+    /// A standard library whose `Length` calls the runtime's
+    /// `mora_rt_string_length` through an import, twice.
+    const LENGTH_STD: &str = "@Import(Lib = \"mora_rt\", Name = \"mora_rt_string_length\")\n\
+                              internal extern Len(s: string): int;\n\
+                              public Length(s: string): int => Len(s) + Len(s) - Len(s);\n";
+
+    #[test]
+    fn collect_records_an_import_once_instead_of_a_body() {
+        let db = TestDb::default();
+        let project = app_with_std(&db, LENGTH_STD, "Main(): int => Std.Length(\"abc\");\n");
+        let program = Program::collect(&db, project).unwrap();
+        assert_eq!(
+            symbols(&program),
+            [symbol("Main"), mangle(["Std", "Length(string)"])]
+        );
+        let imports: Vec<&str> = program
+            .imports()
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect();
+        assert_eq!(imports, ["mora_rt_string_length"]);
+        // Each call of the import reaches it, and no function.
+        let length = FunctionId(1);
+        let calls: Vec<&Callee> = program
+            .function(length)
+            .body
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.terminator.kind {
+                TerminatorKind::Call { callee, .. } => Some(callee),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 3);
+        for callee in calls {
+            assert_eq!(program.callee(length, callee), None);
+            assert_eq!(program.import(callee), Some(0));
+        }
+        // `Main` calls `Length`, a body, first.
+        let main = program.function(program.entry()).body;
+        let first = &main.blocks[0].terminator.kind;
+        assert!(
+            matches!(first, TerminatorKind::Call { callee, .. } if program.import(callee).is_none()),
+            "{first:?}"
+        );
     }
 
     #[test]
@@ -455,15 +774,15 @@ mod tests {
     #[test]
     fn symbols_prefix_a_dotted_root_namespace() {
         assert_eq!(
-            symbol_of("top-level.Helper", "Acme.Users", None),
+            symbol_of("top-level.Helper", "Acme.Users", None, None),
             mangle(["Acme", "Users", "top-level", "Helper"])
         );
         assert_eq!(
-            symbol_of("top-level", "Acme.Users", None),
+            symbol_of("top-level", "Acme.Users", None, None),
             mangle(["Acme", "Users", "top-level"])
         );
         assert_eq!(
-            symbol_of("A.B.C", "Acme.Users", None),
+            symbol_of("A.B.C", "Acme.Users", None, None),
             mangle(["A", "B", "C"])
         );
     }

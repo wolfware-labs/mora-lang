@@ -8,8 +8,8 @@ use crate::arena::arena_index;
 use crate::defs::ItemId;
 use crate::items::{ItemKind, ValueMember, Visibility, item_tree, signature_refs};
 use crate::resolve::{
-    ExprTarget, ResolveErrorKind, Resolved, Scope, effective_visibility, item_data,
-    resolve_expr_path, resolve_static_member,
+    ExprTarget, ResolveErrorKind, Resolved, Scope, effective_visibility,
+    generic_extension_declares, item_data, resolve_expr_path, resolve_static_member,
 };
 use crate::signature::{ResolveTypes, SignatureError, type_params};
 use crate::ty::Ty;
@@ -73,11 +73,11 @@ impl BodyResolution {
     }
 
     /// Whether the path `path` names something of the standard library
-    /// while the library is not loaded ([`Resolved::External`]).
+    /// that it does not declare yet ([`Resolved::External`]).
     pub fn is_external(&self, path: ExprId) -> bool {
-        self.paths
-            .get(&path)
-            .is_some_and(|resolution| matches!(resolution.target, Target::Item(Resolved::External)))
+        self.paths.get(&path).is_some_and(|resolution| {
+            matches!(resolution.target, Target::Item(Resolved::External(_)))
+        })
     }
 
     /// The value member the path `path` names, when it names one.
@@ -156,6 +156,19 @@ impl From<ExprTarget> for Target {
     }
 }
 
+/// Whether a generic extension block that the body of `owner` sees
+/// declares a member named `name` (§6.9): the lookup does not find those
+/// members until generics (§8.1), so a member of the name waits for them.
+pub fn generic_extension_member(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    owner: BodyOwner,
+    name: &str,
+) -> bool {
+    generic_extension_declares(db, body_scope(project, file, owner), name)
+}
+
 /// Where the names of `owner`'s body are looked up from.
 pub(crate) fn body_scope(project: Project, file: SourceFile, owner: BodyOwner) -> Scope {
     Scope {
@@ -166,6 +179,13 @@ pub(crate) fn body_scope(project: Project, file: SourceFile, owner: BodyOwner) -
             BodyOwner::Item(item) | BodyOwner::Value(item, _) | BodyOwner::Member(item, _) => {
                 Some(item)
             }
+        },
+        block: match owner {
+            BodyOwner::Extension(block, _) => Some(block),
+            BodyOwner::TopLevel
+            | BodyOwner::Item(_)
+            | BodyOwner::Value(..)
+            | BodyOwner::Member(..) => None,
         },
     }
 }
@@ -234,7 +254,7 @@ pub fn body_resolution(
                 // A member of a value or of a function is looked up by type
                 // checking.
                 let is_static = match within {
-                    Resolved::Namespace(_) | Resolved::External => true,
+                    Resolved::Namespace(_) | Resolved::External(_) => true,
                     Resolved::Item(item) => !matches!(
                         item_data(db, *item).kind,
                         ItemKind::Function | ItemKind::Field | ItemKind::Macro

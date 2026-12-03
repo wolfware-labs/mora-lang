@@ -1,0 +1,43 @@
+// expect: 6
+// expect: 10
+// expect: 25
+// expect: 25
+// expect: 7
+// expect: 4
+// expect: abab
+public struct Point {
+    public mut X: int;
+    public mut Y: int;
+}
+
+public extension (v: int) {
+    public Times(k: int = 2): int => v * k;
+
+    public Squared: int => v * v;
+}
+
+public extension (p: Point) {
+    public LengthSquared: int => p.X * p.X + p.Y * p.Y;
+
+    public Sum(): int => p.X + p.Y;
+}
+
+public extension (ref p: Point) {
+    public Shift(by: int) {
+        p.X += by;
+    }
+}
+
+public extension (s: string) {
+    public Twice(): string => s + s;
+}
+
+Console.WriteLine(3.Times());
+Console.WriteLine(5.Times(2));
+Console.WriteLine(5.Squared);
+var p = new Point { X = 3, Y = 4 };
+Console.WriteLine(p.LengthSquared);
+Console.WriteLine(p.Sum());
+p.Shift(1);
+Console.WriteLine(p.X);
+Console.WriteLine("ab".Twice());

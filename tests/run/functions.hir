@@ -1,8 +1,8 @@
 top-level {
-    Console{external}.WriteLine{external}(Fib{fn App.Fib}(10));
-    Console{external}.WriteLine{external}(Twice{fn App.Twice}(3));
-    Console{external}.WriteLine{external}(Factorial{fn App.Factorial}(4));
-    Console{external}.WriteLine{external}(Add{fn App.Add}(3, 4));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Fib{fn App.Fib}(10));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Twice{fn App.Twice}(3));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Factorial{fn App.Factorial}(4));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Add{fn App.Add}(3, 4));
 }
 
 fn App.Fib(n#0) {

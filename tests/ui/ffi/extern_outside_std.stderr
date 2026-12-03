@@ -1,0 +1,7 @@
+error[MR0452]: `GetPid` is an `extern` function, which only the standard library declares until M5.19
+ --> tests/ui/ffi/extern_outside_std.mr:3:8
+  |
+3 | extern GetPid(): int; //~ ERROR MR0452
+  |        ^^^^^^ declared `extern` here
+  |
+  = note: foreign functions (§13.9) come to every project with M5.19; until then, a program reaches the system through the standard library

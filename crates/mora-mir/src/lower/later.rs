@@ -13,8 +13,9 @@
 //! struct, which may declare it; or for a lambda in it, or a call that
 //! inference leaves unresolved because a generic or `async` function, or
 //! one with a `params` parameter, could take it, because a type is not
-//! known yet, or because it calls an extension member; or for an
-//! expression or a statement that a later milestone brings, as a `match`.
+//! known yet, or because it calls a member of a generic extension block;
+//! or for an expression or a statement that a later milestone brings, as
+//! a `match`.
 //! A struct type comes as late as the types of its instance fields, which
 //! its layout holds, and a struct nested in a generic type comes with
 //! generic code. When several milestones apply, the latest of them lowers
@@ -28,9 +29,10 @@ use std::fmt;
 
 use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
-    Expr, ExprId, FnSignature, Inference, Item, ItemId, ItemKind, Literal, LocalKind, ParamMode,
-    Primitive, Resolved, Signature, Stmt, Target, Ty, UnaryOp, ValueKind, ValueMember, body,
-    body_resolution, creation, enclosing_types, infer, instance_fields, instance_methods,
+    Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
+    LibraryRow, Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty,
+    UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
+    extension_signature, generic_extension_member, infer, instance_fields, instance_methods,
     is_generic_type, item_tree, local_functions, same, signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile};
@@ -59,11 +61,6 @@ impl fmt::Display for Milestone {
 const SHARED_OBJECTS: Milestone = Milestone {
     phase: 2,
     number: 3,
-};
-/// M1.15, the standard library bootstrap.
-const STD_BOOTSTRAP: Milestone = Milestone {
-    phase: 1,
-    number: 15,
 };
 /// M2.1, classes, fields, getters and constructors.
 const CLASSES: Milestone = Milestone {
@@ -177,6 +174,20 @@ const ASYNC: Milestone = Milestone {
     phase: 6,
     number: 2,
 };
+
+/// M5.3, number parsing and formatting.
+const NUMBERS: Milestone = Milestone {
+    phase: 5,
+    number: 3,
+};
+
+/// The milestone that declares `row`, a name the standard library promises
+/// and does not declare yet ([`LIBRARY`](mora_hir::LIBRARY)): the one its
+/// row names.
+pub(super) fn library_milestone(row: &LibraryRow) -> Milestone {
+    let (phase, number) = row.milestone;
+    Milestone { phase, number }
+}
 
 /// A body that is not lowered yet: what it is and the milestone of the
 /// roadmap that lowers it.
@@ -394,6 +405,7 @@ fn call_omitted_defaults(
     let count = match callee {
         Callee::Item(item) => signature(db, item).as_function().map(|f| f.params.len()),
         Callee::Local(id) => local(id).map(|function| function.params.len()),
+        Callee::Extension(member) => Some(extension_signature(db, member).params.len()),
     };
     let omitted: Vec<usize> = (0..count.unwrap_or_default())
         .filter(|index| !bound.contains(index))
@@ -409,6 +421,14 @@ fn call_omitted_defaults(
             (
                 declared,
                 declared.hir.params.as_slice(),
+                declared.hir.defaults.as_slice(),
+            )
+        }
+        Callee::Extension(member) => {
+            let declared = Declared::of(db, member.project, member.file, member.owner());
+            (
+                declared,
+                declared.bound_params(count.unwrap_or_default()),
                 declared.hir.defaults.as_slice(),
             )
         }
@@ -480,7 +500,7 @@ impl<'a> ExprRules<'a> {
         let hir = body(db, file, owner);
         let inference = infer(db, project, file, owner);
         let resolution = body_resolution(db, project, file, owner);
-        let uses = Uses::of(db, project, file, owner, hir, inference, resolution);
+        let uses = Uses::of(db, project, file, owner, hir, inference);
         Self {
             db,
             hir,
@@ -559,8 +579,9 @@ impl<'a> ExprRules<'a> {
 /// member and unions a union case; classes bring getters; closures bring a
 /// function used as a value; the standard library brings its own values,
 /// the members of built-in types and of their values, and a call of its own
-/// with an argument mode; extension blocks, with the smaller expressions,
-/// bring members a struct does not declare. Options bring `?.`, `??`,
+/// with an argument mode; generic code brings members of a generic
+/// extension block, which a struct does not declare and inference does not
+/// find. Options bring `?.`, `??`,
 /// `none` and a call that converts a value to an option type, operators an
 /// index of a number or a tuple and an element passed by `ref` or as a
 /// `mut` receiver, dynamic interface values `as` and shared objects an
@@ -572,14 +593,15 @@ impl<'a> ExprRules<'a> {
 /// ([`calls_declared_equals`]), enumeration `foreach`, expansion a quote,
 /// a splice or a macro call, and async
 /// lowering `await`. Parameter modes bring a `ref` argument, and the
-/// receiver of a `mut` method, that is not a place, which they report
-/// (§10.3). The smaller expressions bring the rest: an element of a tuple
-/// read by name, a comparison of two tuples of one shape whose element
-/// types differ, which inference leaves to the rules of tuples (§5.5), a
-/// collection expression, a range, an index from the end, `nameof`,
-/// `sizeof`, `default` and a deconstruction, declared or assigned. On a tie
-/// the expressions name it before the statements, each in the order of the
-/// arena; `None` when there is none.
+/// receiver of a `mut` method or of an extension member that takes it by
+/// `ref`, that is not a place, which they report (§10.3). The smaller
+/// expressions bring the rest: an element of a tuple read by name, a
+/// comparison of two tuples of one shape whose element types differ, which
+/// inference leaves to the rules of tuples (§5.5), a collection expression,
+/// a range, an index from the end, `nameof`, `sizeof`, `default` and a
+/// deconstruction, declared or assigned. On a tie the expressions name it
+/// before the statements, each in the order of the arena; `None` when there
+/// is none.
 fn expressions_later(
     db: &dyn Db,
     project: Project,
@@ -590,7 +612,7 @@ fn expressions_later(
     let hir = body(db, file, owner);
     let inference = infer(db, project, file, owner);
     let resolution = body_resolution(db, project, file, owner);
-    let uses = Uses::of(db, project, file, owner, hir, inference, resolution);
+    let uses = Uses::of(db, project, file, owner, hir, inference);
     let exprs = hir
         .exprs
         .iter()
@@ -647,23 +669,37 @@ fn expression_later(
         _ if uses.function_value(db, hir, inference, resolution, id) => {
             ("a function used as a value", CLOSURES)
         }
-        _ if uses.library_value(hir, inference, resolution, id) => {
-            ("a value of the standard library", STD_BOOTSTRAP)
+        _ if let Some(found) = uses.library_value(hir, inference, resolution, id) => found,
+        // A member that inference found in an extension block lowers as a
+        // call of it, whatever its receiver, before the rows of tuples and
+        // of built-in types; the read of a getter that takes its receiver
+        // by `ref` needs a place, as a call does (below).
+        Expr::Member { .. } if uses.extensions.contains(&id) => {
+            match extension_ref_receiver(db, hir, inference, id, id) {
+                Some(receiver) if !is_place(db, hir, inference, resolution, receiver) => {
+                    (EXTENSION_NOT_A_PLACE, PARAMETER_MODES)
+                }
+                _ => return None,
+            }
         }
-        // A member a struct does not declare is an extension member.
-        Expr::Member { .. } if undeclared_member(db, hir, inference, id) => {
-            ("an extension member", SMALLER_EXPRESSIONS)
-        }
-        // The members of a built-in type, and of its values, are
-        // declared in the library.
-        Expr::Type(_) => ("a member of a built-in type", STD_BOOTSTRAP),
-        Expr::Member { receiver, .. }
-            if matches!(
-                inference.expr(*receiver),
-                Some(Ty::Primitive(_) | Ty::String)
-            ) =>
+        // A member a struct does not declare and inference did not find
+        // is one of a generic block, which is not looked up; so is a member
+        // of a value of a built-in type that a generic block declares.
+        Expr::Member { .. }
+            if undeclared_member(db, hir, inference, id) || uses.generic_members.contains(&id) =>
         {
-            ("a member of a value of a built-in type", STD_BOOTSTRAP)
+            ("a generic extension member", MONOMORPHIZATION)
+        }
+        // The members of a built-in type, and of its values, are declared
+        // with what §15 puts them in.
+        Expr::Type(ty) => (
+            "a member of a built-in type",
+            built_in_members(&resolution.written(*ty)),
+        ),
+        Expr::Member { receiver, name, .. }
+            if let Some(ty @ (Ty::Primitive(_) | Ty::String)) = inference.expr(*receiver) =>
+        {
+            built_in_member(ty, name)
         }
         Expr::NewArray { .. } => ("an array creation", SHARED_OBJECTS),
         Expr::With { .. } => ("`with`", POSITIONAL_STRUCTS),
@@ -685,6 +721,30 @@ fn expression_later(
             ..
         } => ("`??`", OPTIONS),
         Expr::Literal(Literal::None) => ("`none`", OPTIONS),
+        // An interpolated string lowered to calls of `Formatter` (§7.13)
+        // writes neither a format nor an alignment yet, and only the types
+        // an overload of `Write` takes; a hole that never returns is done
+        // before any of them.
+        Expr::Interpolated(parts) if let Some(interpolation) = inference.interpolation(id) => {
+            let holes = parts.iter().filter_map(|part| match part {
+                InterpPart::Hole {
+                    value,
+                    alignment,
+                    format,
+                } => Some((*value, alignment.is_some() || format.is_some())),
+                InterpPart::Text { .. } => None,
+            });
+            let holes: Vec<_> = holes.zip(&interpolation.holes).collect();
+            if holes.iter().any(|&((_, formatted), _)| formatted) {
+                ("a hole with an alignment or a format", STRINGS)
+            } else if holes.iter().any(|&((value, _), writer)| {
+                writer.is_none() && inference.expr(value) != Some(&Ty::Never)
+            }) {
+                ("a hole of a type no `Formatter.Write` takes", INTERFACES)
+            } else {
+                return None;
+            }
+        }
         Expr::Index { base, .. } if inference.expr(*base) == Some(&Ty::String) => {
             ("an index of a string", STRINGS)
         }
@@ -755,29 +815,26 @@ fn expression_later(
         }
         Expr::Call { args, .. }
             if args.iter().any(|arg| {
-                arg.mode == Some(ArgMode::Ref) && !is_place(db, hir, resolution, arg.expr)
+                arg.mode == Some(ArgMode::Ref)
+                    && !is_place(db, hir, inference, resolution, arg.expr)
             }) =>
         {
             ("a `ref` argument that is not a place", PARAMETER_MODES)
         }
         Expr::Call { callee, .. }
             if mut_receiver(db, hir, inference, id, *callee)
-                .is_some_and(|receiver| !is_place(db, hir, resolution, receiver)) =>
+                .is_some_and(|receiver| !is_place(db, hir, inference, resolution, receiver)) =>
         {
             (
                 "a `mut` method called on a value that is not a place",
                 PARAMETER_MODES,
             )
         }
-        // A stand-in call passes its arguments as values: the modes they
-        // are written with come with the library's signatures.
-        Expr::Call { args, .. }
-            if from_library(hir, resolution, id) && args.iter().any(|arg| arg.mode.is_some()) =>
+        Expr::Call { callee, .. }
+            if extension_ref_receiver(db, hir, inference, id, *callee)
+                .is_some_and(|receiver| !is_place(db, hir, inference, resolution, receiver)) =>
         {
-            (
-                "a call of the standard library with an argument mode",
-                STD_BOOTSTRAP,
-            )
+            (EXTENSION_NOT_A_PLACE, PARAMETER_MODES)
         }
         Expr::Await(_) => ("`await`", ASYNC),
         Expr::As { .. } => ("`as`", DYNAMIC_INTERFACES),
@@ -828,19 +885,27 @@ fn expression_later(
 }
 
 /// Whether `expr` names a place, by its shape: a local, `this`, a path,
-/// an element, or a field of a place (§7.11), but not a constant or a
-/// field of one, which is a value. What a path or a member names that is
-/// not a place otherwise, as a getter, comes later for what it is.
-/// Lowering has no place for an element yet, so a borrow of one comes
-/// later too ([`borrows_element`]).
-fn is_place(db: &dyn Db, hir: &Body, resolution: &BodyResolution, expr: ExprId) -> bool {
-    !member_chain(hir, expr).any(|part| const_read(db, resolution, part).is_some())
-        && matches!(
-            member_root(hir, expr),
-            // `borrows_element` holds every element back until M3.6, so
-            // `Index` decides nothing yet.
-            Expr::Local(_) | Expr::This | Expr::Path(_) | Expr::Index { .. }
-        )
+/// an element, or a field of a place (§7.11), but not a constant, the read
+/// of an extension getter, or a field of either, which is a value. What a
+/// path or a member names that is not a place otherwise, as a struct's
+/// getter, comes later for what it is. Lowering has no place for an
+/// element yet, so a borrow of one comes later too ([`borrows_element`]).
+fn is_place(
+    db: &dyn Db,
+    hir: &Body,
+    inference: &Inference,
+    resolution: &BodyResolution,
+    expr: ExprId,
+) -> bool {
+    !member_chain(hir, expr).any(|part| {
+        const_read(db, resolution, part).is_some()
+            || matches!(inference.callee(part), Some(Callee::Extension(_)))
+    }) && matches!(
+        member_root(hir, expr),
+        // `borrows_element` holds every element back until M3.6, so
+        // `Index` decides nothing yet.
+        Expr::Local(_) | Expr::This | Expr::Path(_) | Expr::Index { .. }
+    )
 }
 
 /// Whether `expr` is an element or a field of one, by its shape.
@@ -886,6 +951,31 @@ fn mut_receiver(
         .then_some(receiver)
 }
 
+/// The receiver, as `p` in `p.Shift()`, when the call `call` of `callee`
+/// calls an extension member, or reads an extension getter, whose block
+/// takes its receiver by `ref` (§6.9). For a getter, `call` and `callee`
+/// are the member access.
+fn extension_ref_receiver(
+    db: &dyn Db,
+    hir: &Body,
+    inference: &Inference,
+    call: ExprId,
+    callee: ExprId,
+) -> Option<ExprId> {
+    let Expr::Member { receiver, .. } = hir.exprs[callee] else {
+        return None;
+    };
+    let Some(Callee::Extension(member)) = inference.callee(call) else {
+        return None;
+    };
+    (extension_signature(db, member).receiver == Some(ParamMode::Ref)).then_some(receiver)
+}
+
+/// What the row of an extension member with a `ref` receiver that is not a
+/// place says.
+const EXTENSION_NOT_A_PLACE: &str =
+    "an extension member with a `ref` receiver called on a value that is not a place";
+
 /// Whether the call `call` passes a value to a parameter whose type holds
 /// an option type, as `string?` or `(int, int?)`: an argument of another
 /// type, or a default the call leaves out, converts to the option type,
@@ -894,10 +984,11 @@ fn mut_receiver(
 /// local function with such a parameter waits for options already, and so
 /// does the body that declares it.
 fn converts_to_option(db: &dyn Db, inference: &Inference, call: ExprId) -> bool {
-    let Some(Callee::Item(item)) = inference.callee(call) else {
-        return false;
+    let function = match inference.callee(call) {
+        Some(Callee::Item(item)) => signature(db, item).as_function(),
+        Some(Callee::Extension(member)) => Some(extension_signature(db, member)),
+        Some(Callee::Local(_)) | None => None,
     };
-    let function = signature(db, item).as_function();
     function.is_some_and(|function| function.params.iter().any(|param| holds_option(&param.ty)))
 }
 
@@ -916,8 +1007,9 @@ fn holds_option(ty: &Ty) -> bool {
 
 /// Whether the call `call` of `callee` with `args` borrows an element or
 /// a field of one by `ref`, as an argument or as the receiver of a `mut`
-/// method. An element is a place (§7.11), but MIR has no place for one
-/// until indexers and their elements are lowered, with operators.
+/// method or of an extension member that takes it by `ref`. An element
+/// is a place (§7.11), but MIR has no place for one until indexers and
+/// their elements are lowered, with operators.
 fn borrows_element(
     db: &dyn Db,
     hir: &Body,
@@ -929,6 +1021,7 @@ fn borrows_element(
     args.iter()
         .any(|arg| arg.mode == Some(ArgMode::Ref) && is_element(hir, arg.expr))
         || mut_receiver(db, hir, inference, call, callee)
+            .or_else(|| extension_ref_receiver(db, hir, inference, call, callee))
             .is_some_and(|receiver| is_element(hir, receiver))
 }
 
@@ -980,16 +1073,6 @@ fn named_value_later(
     }
 }
 
-/// Adds `expr`, an expression in statement position, to `statements`,
-/// and the branches of a conditional there, which are statements too.
-fn statement_branches(hir: &Body, expr: ExprId, statements: &mut HashSet<ExprId>) {
-    statements.insert(expr);
-    if let Expr::Conditional { then, r#else, .. } = hir.exprs[expr] {
-        statement_branches(hir, then, statements);
-        statement_branches(hir, r#else, statements);
-    }
-}
-
 /// How the expressions of a body are used, for the rules of
 /// [`expressions_later`] that depend on it.
 struct Uses {
@@ -998,12 +1081,17 @@ struct Uses {
     callees: HashMap<ExprId, Option<bool>>,
     /// The receivers of members.
     receivers: HashSet<ExprId>,
+    /// The member accesses that name an extension member: a getter they
+    /// read, a method their call calls, or the members their call could
+    /// call, which leave it unchecked ([`Inference::unchecked_extensions`]).
+    extensions: HashSet<ExprId>,
     /// The operands of `nameof` and the receivers they are members of,
     /// which are named, never evaluated.
     named: HashSet<ExprId>,
-    /// The expressions whose value nothing uses: expression statements,
-    /// and the expression body of a function that returns `()`.
-    statements: HashSet<ExprId>,
+    /// The members of values of built-in types that a generic extension
+    /// block the body sees declares, which the lookup does not find until
+    /// generics.
+    generic_members: HashSet<ExprId>,
 }
 
 impl Uses {
@@ -1015,12 +1103,24 @@ impl Uses {
         owner: BodyOwner,
         hir: &Body,
         inference: &Inference,
-        resolution: &BodyResolution,
     ) -> Self {
         let mut callees = HashMap::new();
         let mut receivers = HashSet::new();
         let mut named = HashSet::new();
+        let mut extensions = HashSet::new();
+        let mut generic_members = HashSet::new();
         for (id, expr) in hir.exprs.iter() {
+            if let Some(Callee::Extension(_)) = inference.callee(id) {
+                extensions.insert(match expr {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => id,
+                });
+            }
+            if let Expr::Call { callee, .. } = expr
+                && !inference.unchecked_extensions(id).is_empty()
+            {
+                extensions.insert(*callee);
+            }
             match expr {
                 Expr::Call { callee, args } => {
                     // An argument without a type, as one that holds a `new`
@@ -1033,54 +1133,32 @@ impl Uses {
                         Some(Callee::Item(item)) => {
                             Some(item_tree(db, item.file).item(item.item).is_static)
                         }
-                        Some(Callee::Local(_)) => Some(false),
+                        Some(Callee::Local(_) | Callee::Extension(_)) => Some(false),
                         None => None,
                     };
                     callees.insert(*callee, resolved);
                 }
-                Expr::Member { receiver, .. } => {
+                Expr::Member { receiver, name, .. } => {
                     receivers.insert(*receiver);
+                    if matches!(
+                        inference.expr(*receiver),
+                        Some(Ty::Primitive(_) | Ty::String)
+                    ) && inference.callee(id).is_none()
+                        && generic_extension_member(db, project, file, owner, name)
+                    {
+                        generic_members.insert(id);
+                    }
                 }
                 Expr::Nameof(operand) => named.extend(member_chain(hir, *operand)),
                 _ => {}
             }
         }
-        let mut statements = HashSet::new();
-        for (_, stmt) in hir.stmts.iter() {
-            match stmt {
-                Stmt::Expr(expr) => statement_branches(hir, *expr, &mut statements),
-                Stmt::Function(function)
-                    if resolution.return_type(function.ret) == Ty::UNIT
-                        && let Some(root) = function.body =>
-                {
-                    statement_branches(hir, root, &mut statements);
-                }
-                _ => {}
-            }
-        }
-        let returns_unit = match owner {
-            BodyOwner::Item(item) => {
-                let item = ItemId {
-                    project,
-                    file,
-                    item,
-                };
-                signature(db, item)
-                    .as_function()
-                    .is_some_and(|function| function.ret == Ty::UNIT)
-            }
-            // The top-level statements are a block, and every other body
-            // with an expression of its own comes later for what it is.
-            _ => false,
-        };
-        if returns_unit && let Some(root) = hir.root {
-            statement_branches(hir, root, &mut statements);
-        }
         Self {
             callees,
             receivers,
+            extensions,
             named,
-            statements,
+            generic_members,
         }
     }
 
@@ -1111,33 +1189,32 @@ impl Uses {
         names_functions || method || local
     }
 
-    /// Whether `expr` is a value of the standard library that the body
-    /// uses: a path into it, or a member of one, that is neither called
-    /// nor the receiver of a member, and a call of one of its functions
-    /// whose value is used, a receiver or a callee included: in
-    /// `Console.ReadLine().Trim();` the inner call is a receiver, so the
-    /// body uses a value of the library, while `Console.WriteLine(..);`, a
-    /// statement, uses none. A call that never returns has no value.
+    /// What `expr` is when it is something of the standard library that it
+    /// does not declare yet, and the milestone of the row it waits for
+    /// ([`library_milestone`]): a call of one of its functions, wherever it
+    /// stands, or a path into it, or a member of one, that is neither called
+    /// nor the receiver of a member, which the call or the member around it
+    /// names. A call that never returns is none, since it has no value.
     fn library_value(
         &self,
         hir: &Body,
         inference: &Inference,
         resolution: &BodyResolution,
         expr: ExprId,
-    ) -> bool {
-        if !from_library(hir, resolution, expr) {
-            return false;
-        }
+    ) -> Option<(&'static str, Milestone)> {
+        let row = library_row_of(hir, resolution, expr)?;
         // A value that never exists is never used.
         if inference.expr(expr) == Some(&Ty::Never) {
-            return false;
+            return None;
         }
-        match hir.exprs[expr] {
-            // A callee or a receiver is part of a larger expression, never a
-            // statement itself.
-            Expr::Call { .. } => !self.statements.contains(&expr),
-            _ => !self.callees.contains_key(&expr) && !self.receivers.contains(&expr),
-        }
+        let what = match hir.exprs[expr] {
+            Expr::Call { .. } => "a call of the standard library",
+            _ if self.callees.contains_key(&expr) || self.receivers.contains(&expr) => {
+                return None;
+            }
+            _ => "a value of the standard library",
+        };
+        Some((what, library_milestone(row)))
     }
 }
 
@@ -1228,9 +1305,9 @@ fn lambdas_later(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> Option<Late
 /// The milestone that lowers the body of `owner` for the calls inference
 /// leaves without a callee because an overload of the called name is
 /// generic, `async` or has a `params` parameter, or because a type not
-/// known yet leaves the overloads unresolved (D-137), or that call an
-/// extension member: the latest of those that apply to each call, the
-/// first call on a tie. A call of a local function comes as late as the
+/// known yet leaves the overloads unresolved (D-137), or that call a
+/// member of a generic extension block: the latest of those that apply to
+/// each call, the first call on a tie. A call of a local function comes as late as the
 /// local function, which [`local_functions_later`] counts. `None` when
 /// every call has its callee; a static method called through a value
 /// comes with statics through its callee ([`expressions_later`]).
@@ -1266,18 +1343,32 @@ fn unresolved_call_later(
         _ => methods(db, hir, inference, *callee).collect(),
     };
     if functions.is_empty() {
+        // Extension members that leave the call unchecked come as late as
+        // they do, as functions would.
+        let members = inference.unchecked_extensions(id);
+        if !members.is_empty() {
+            return call_later(
+                members
+                    .iter()
+                    .map(|&member| Some(extension_signature(db, member))),
+            );
+        }
         return extension_call_later(db, hir, inference, *callee);
     }
     latest([
-        call_later(db, functions.iter().copied()),
+        call_later(
+            functions
+                .iter()
+                .map(|&item| signature(db, item).as_function()),
+        ),
         unresolved_later(db, hir, resolution, args, &functions),
     ])
 }
 
 /// The milestone that lowers a call of overloads that a type not known
 /// yet leaves unresolved (D-137): that of a parameter type of one of
-/// `functions`, and the standard library for an argument that is a value
-/// of the library, which has no type until the library is loaded. An
+/// `functions`, and that of the row of an argument that is a value the
+/// library does not declare yet, which has no type until it does. An
 /// argument of a type that comes later already puts the body there, as
 /// every expression's type does ([`body_types_later`]). The first of them
 /// names it on a tie; `None` when every type is known.
@@ -1294,30 +1385,121 @@ fn unresolved_later(
             .later(|what| format!("a call of an overload with {what}"))
     });
     let arguments = args.iter().map(|arg| {
-        from_library(hir, resolution, arg.expr).then(|| {
-            Later::new(
-                "a call with an argument from the standard library",
-                STD_BOOTSTRAP,
-            )
-        })
+        let row = library_row_of(hir, resolution, arg.expr)?;
+        Some(Later::new(
+            "a call with an argument from the standard library",
+            library_milestone(row),
+        ))
     });
     latest(params.chain(arguments))
 }
 
-/// Whether `expr` is a value of the standard library: a path into it, a
-/// member of one, or a call of one of its functions.
-pub(super) fn from_library(hir: &Body, resolution: &BodyResolution, expr: ExprId) -> bool {
+/// The row `expr` waits for when it is a value of the standard library
+/// that it does not declare yet: a path into it, a member of one or such a
+/// member of a type it declares, as `Console.ReadLine`, or a call of one of
+/// its functions; `None` for any other expression.
+fn library_row_of(
+    hir: &Body,
+    resolution: &BodyResolution,
+    expr: ExprId,
+) -> Option<&'static LibraryRow> {
+    let own = || match resolution.paths.get(&expr)?.target {
+        Target::Item(Resolved::External(row)) => Some(row.row()),
+        _ => None,
+    };
     match &hir.exprs[expr] {
-        Expr::Path(_) => resolution.is_external(expr),
-        Expr::Member { receiver, .. } => from_library(hir, resolution, *receiver),
-        Expr::Call { callee, .. } => from_library(hir, resolution, *callee),
-        _ => false,
+        Expr::Path(_) => own(),
+        Expr::Member { receiver, .. } => {
+            own().or_else(|| library_row_of(hir, resolution, *receiver))
+        }
+        Expr::Call { callee, .. } => library_row_of(hir, resolution, *callee),
+        _ => None,
     }
 }
 
+/// The instance members §8.5 gives a built-in type through the interfaces
+/// it implements: `IEquatable`, `IComparable`, `IHashable`, `IDisplay` and
+/// `IClone`.
+const INTERFACE_MEMBERS: &[&str] = &["Clone", "CompareTo", "Equals", "Format", "Hash", "ToString"];
+
+/// The members of `string` §15.2 lists.
+const STRING_MEMBERS: &[&str] = &[
+    "AsBytes",
+    "AsSpan",
+    "Chars",
+    "CompareTo",
+    "Concat",
+    "Contains",
+    "EndsWith",
+    "Equals",
+    "FromUtf8",
+    "IndexOf",
+    "IsEmpty",
+    "IsNullOrEmpty",
+    "Join",
+    "Length",
+    "PadLeft",
+    "PadRight",
+    "Repeat",
+    "Replace",
+    "Split",
+    "StartsWith",
+    "Substring",
+    "ToLower",
+    "ToUpper",
+    "Trim",
+    "TrimEnd",
+    "TrimStart",
+];
+
+/// The members of `char` §15.2 lists.
+const CHAR_MEMBERS: &[&str] = &[
+    "IsDigit",
+    "IsLetter",
+    "IsLower",
+    "IsUpper",
+    "IsWhiteSpace",
+    "ToLower",
+    "ToString",
+    "ToUpper",
+    "Utf8Length",
+];
+
+/// The milestone that declares the members of the built-in type `ty`: text
+/// for `string` and `char` (§15.2), numbers for the other primitive types,
+/// whose static members and parsing §15.1 lists with them, `bool`
+/// included.
+fn built_in_members(ty: &Ty) -> Milestone {
+    match ty {
+        Ty::String | Ty::Primitive(Primitive::Char) => STRINGS,
+        _ => NUMBERS,
+    }
+}
+
+/// What a member `name` of a value of the built-in type `ty` is that no
+/// extension block declares, and the milestone that declares it: a member
+/// §15.2 lists on `string` or `char` comes with text, a member of an
+/// interface §8.5 gives the type with interfaces, and any other member
+/// with the type's members ([`built_in_members`]).
+fn built_in_member(ty: &Ty, name: &str) -> (&'static str, Milestone) {
+    let listed = match ty {
+        Ty::String => STRING_MEMBERS,
+        Ty::Primitive(Primitive::Char) => CHAR_MEMBERS,
+        _ => &[],
+    };
+    if !listed.contains(&name) && INTERFACE_MEMBERS.contains(&name) {
+        return ("a member of a built-in interface", INTERFACES);
+    }
+    (
+        "a member of a value of a built-in type",
+        built_in_members(ty),
+    )
+}
+
 /// The milestone that lowers a call through a value of a struct type of a
-/// name that the struct does not declare: an extension member, which comes
-/// with extension blocks. `None` for a name the struct declares: a static
+/// name that the struct does not declare and inference did not find: a
+/// member of a generic extension block, which comes with generic code.
+/// `None` for a name the struct declares: a static
 /// method called through a value and a getter, which [`expressions_later`]
 /// defers with statics and with classes, and a field, whose type puts the
 /// body where it belongs ([`body_types_later`]); and for any other callee.
@@ -1328,7 +1510,7 @@ fn extension_call_later(
     callee: ExprId,
 ) -> Option<Later> {
     undeclared_member(db, hir, inference, callee)
-        .then(|| Later::new("a call of an extension member", SMALLER_EXPRESSIONS))
+        .then(|| Later::new("a call of a generic extension member", MONOMORPHIZATION))
 }
 
 /// Whether `==` on two values of `ty` calls an `Equals` that a struct
@@ -1369,7 +1551,7 @@ fn declares_equality(db: &dyn Db, item: ItemId) -> bool {
 }
 
 /// Whether `expr` is a member of a struct value that the struct does not
-/// declare: an extension member.
+/// declare: an extension member, which inference may have found.
 fn undeclared_member(db: &dyn Db, hir: &Body, inference: &Inference, expr: ExprId) -> bool {
     struct_member(hir, inference, expr)
         .is_some_and(|(ty, name)| declarations(db, ty, name).next().is_none())
@@ -1402,15 +1584,15 @@ fn struct_member<'a>(
     Some((item, name.as_str()))
 }
 
-/// The milestone that checks and lowers a call that one of `functions`
-/// could take, as late as [`function_later`] lowers that function: a
-/// generic one comes with generic code, an `async` one with async
-/// lowering and one with a `params` parameter with spans. The first of
-/// them names it on a tie; `None` when none of them comes later.
-fn call_later(db: &dyn Db, functions: impl IntoIterator<Item = ItemId>) -> Option<Later> {
-    latest(functions.into_iter().map(|item| {
-        let function = signature(db, item).as_function()?;
-        let later = function_later(function)?;
+/// The milestone that checks and lowers a call that one of `functions`,
+/// the signatures of functions, methods or extension members, could take,
+/// as late as [`function_later`] lowers that function: a generic one comes
+/// with generic code, an `async` one with async lowering and one with a
+/// `params` parameter with spans. The first of them names it on a tie;
+/// `None` when none of them comes later.
+fn call_later<'a>(functions: impl IntoIterator<Item = Option<&'a FnSignature>>) -> Option<Later> {
+    latest(functions.into_iter().map(|function| {
+        let later = function_later(function?)?;
         Some(Later::new(
             format!("a call of {}", later.what),
             later.milestone,
@@ -1611,6 +1793,13 @@ fn owner_later_by(
         item,
     };
     let declared = || declared_types(db, project, file, owner);
+    // The milestone of the types the body declares, when they decide.
+    let typed = |what: &str, types: &[Ty]| match types_decide {
+        DeclaredTypes::Counted => {
+            types_later(db, types).and_then(|kind| kind.later(|ty| format!("{what} with {ty}")))
+        }
+        DeclaredTypes::Skipped => None,
+    };
     let (what, own, types) = match owner {
         BodyOwner::TopLevel => return None,
         BodyOwner::Item(item) => {
@@ -1683,18 +1872,33 @@ fn owner_later_by(
             Some(SMALLER_EXPRESSIONS),
             declared(),
         ),
-        BodyOwner::Extension(..) => (
-            "an extension member".to_owned(),
-            Some(SMALLER_EXPRESSIONS),
-            declared(),
-        ),
-    };
-    let typed = match types_decide {
-        DeclaredTypes::Counted => {
-            types_later(db, &types).and_then(|kind| kind.later(|ty| format!("{what} with {ty}")))
+        // A member of a generic block waits for generic code; any other
+        // lowers as a function does.
+        BodyOwner::Extension(block, member) => {
+            let what = "an extension member";
+            let generic = tree
+                .extensions()
+                .get(block as usize)
+                .is_some_and(|decl| decl.is_generic);
+            if generic {
+                (
+                    format!("{what} of a generic block"),
+                    Some(MONOMORPHIZATION),
+                    declared(),
+                )
+            } else {
+                let id = ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                };
+                let function = extension_signature(db, id);
+                return latest([function_later(function), typed(what, &declared())]);
+            }
         }
-        DeclaredTypes::Skipped => None,
     };
+    let typed = typed(&what, &types);
     latest([own.map(|own| Later::new(what, own)), typed])
 }
 
@@ -1911,7 +2115,7 @@ impl<'a> TypeWalk<'a> {
 fn type_construct_later(construct: Construct) -> Kind {
     let milestone = match construct {
         Construct::Array => SHARED_OBJECTS,
-        Construct::External => STD_BOOTSTRAP,
+        Construct::External(row) => library_milestone(row.row()),
         Construct::Class => CLASSES,
         Construct::Weak => WEAK_REFERENCES,
         Construct::Function => CLOSURES,

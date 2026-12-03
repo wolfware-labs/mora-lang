@@ -8,14 +8,45 @@ fn top-level() -> () {
     let mut steps#5: int;
     let mut once#6: int;
     let _8: bool;
-    let _9: bool;
-    let _10: bool;
+    let _9: string;
+    let _10: in string;
     let _11: bool;
-    let _12: bool;
-    let _13: string;
-    let _14: bool;
-    let _15: bool;
+    let _12: string;
+    let _13: in string;
+    let _14: string;
+    let _15: in string;
     let _16: bool;
+    let _17: bool;
+    let _18: bool;
+    let _19: string;
+    let _20: bool;
+    let _21: int;
+    let _22: in int;
+    let _23: int;
+    let _24: in int;
+    let _25: Formatter;
+    let _26: ref Formatter;
+    let _27: in int;
+    let _28: ref Formatter;
+    let _29: int;
+    let _30: in int;
+    let _31: int;
+    let _32: in int;
+    let _33: Formatter;
+    let _34: ref Formatter;
+    let _35: in string;
+    let _36: ref Formatter;
+    let _37: string;
+    let _38: in string;
+    let _39: ref Formatter;
+    let _40: in int;
+    let _41: ref Formatter;
+    let _42: in string;
+    let _43: bool;
+    let _44: in int;
+    let _45: bool;
+    let _46: in int;
+    let _47: in int;
 
     bb0: {
         storage_live(n#0); // 6:5
@@ -27,17 +58,23 @@ fn top-level() -> () {
 
     bb1: {
         storage_dead(_8); // 7:5
-        call Console.WriteLine{external}("large") -> bb3; // 8:5
+        storage_live(_9); // 8:23
+        _9 = "large"; // 8:23
+        storage_live(_10); // 8:23
+        _10 = &in _9; // 8:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _10) -> bb3; // 8:5
     }
 
     bb2: {
         storage_dead(_8); // 7:5
-        storage_live(_9); // 9:12
-        _9 = copy n#0 > 1; // 9:12
-        switch copy _9 [false -> bb6] otherwise bb5; // 9:12
+        storage_live(_11); // 9:12
+        _11 = copy n#0 > 1; // 9:12
+        switch copy _11 [false -> bb6] otherwise bb5; // 9:12
     }
 
     bb3: {
+        storage_dead(_10); // 8:5
+        storage_dead(_9); // 8:5
         goto bb4; // 7:1
     }
 
@@ -50,16 +87,26 @@ fn top-level() -> () {
     }
 
     bb5: {
-        storage_dead(_9); // 9:12
-        call Console.WriteLine{external}("small") -> bb7; // 10:5
+        storage_dead(_11); // 9:12
+        storage_live(_12); // 10:23
+        _12 = "small"; // 10:23
+        storage_live(_13); // 10:23
+        _13 = &in _12; // 10:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _13) -> bb7; // 10:5
     }
 
     bb6: {
-        storage_dead(_9); // 9:12
-        call Console.WriteLine{external}("tiny") -> bb9; // 12:5
+        storage_dead(_11); // 9:12
+        storage_live(_14); // 12:23
+        _14 = "tiny"; // 12:23
+        storage_live(_15); // 12:23
+        _15 = &in _14; // 12:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _15) -> bb9; // 12:5
     }
 
     bb7: {
+        storage_dead(_13); // 10:5
+        storage_dead(_12); // 10:5
         goto bb8; // 9:8
     }
 
@@ -68,30 +115,34 @@ fn top-level() -> () {
     }
 
     bb9: {
+        storage_dead(_15); // 12:5
+        storage_dead(_14); // 12:5
         goto bb8; // 9:8
     }
 
     bb10: {
-        storage_live(_10); // 16:17
-        _10 = copy i#2 < 6; // 16:17
-        switch copy _10 [false -> bb12] otherwise bb11; // 16:17
+        storage_live(_16); // 16:17
+        _16 = copy i#2 < 6; // 16:17
+        switch copy _16 [false -> bb12] otherwise bb11; // 16:17
     }
 
     bb11: {
-        storage_dead(_10); // 16:17
-        storage_live(_11); // 17:9
-        _11 = copy i#2 == 3; // 17:9
-        switch copy _11 [false -> bb16] otherwise bb15; // 17:9
+        storage_dead(_16); // 16:17
+        storage_live(_17); // 17:9
+        _17 = copy i#2 == 3; // 17:9
+        switch copy _17 [false -> bb16] otherwise bb15; // 17:9
     }
 
     bb12: {
-        storage_dead(_10); // 16:17
+        storage_dead(_16); // 16:17
         goto bb13; // 16:1
     }
 
     bb13: {
         storage_dead(i#2); // 24:1
-        call Console.WriteLine{external}(copy line#1) -> bb24; // 25:1
+        storage_live(_42); // 25:19
+        _42 = &in line#1; // 25:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _42) -> bb32; // 25:1
     }
 
     bb14: {
@@ -100,137 +151,238 @@ fn top-level() -> () {
     }
 
     bb15: {
-        storage_dead(_11); // 17:9
+        storage_dead(_17); // 17:9
         goto bb14; // 18:9
     }
 
     bb16: {
-        storage_dead(_11); // 17:9
+        storage_dead(_17); // 17:9
         goto bb17; // 17:5
     }
 
     bb17: {
-        storage_live(_12); // 20:9
-        _12 = copy i#2 == 5; // 20:9
-        switch copy _12 [false -> bb19] otherwise bb18; // 20:9
+        storage_live(_18); // 20:9
+        _18 = copy i#2 == 5; // 20:9
+        switch copy _18 [false -> bb19] otherwise bb18; // 20:9
     }
 
     bb18: {
-        storage_dead(_12); // 20:9
+        storage_dead(_18); // 20:9
         goto bb13; // 21:9
     }
 
     bb19: {
-        storage_dead(_12); // 20:9
+        storage_dead(_18); // 20:9
         goto bb20; // 20:5
     }
 
     bb20: {
-        storage_live(_13); // 23:12
-        storage_live(_14); // 23:12
-        _14 = copy i#2 == 0; // 23:12
-        switch copy _14 [false -> bb22] otherwise bb21; // 23:12
+        storage_live(_19); // 23:12
+        storage_live(_20); // 23:12
+        _20 = copy i#2 == 0; // 23:12
+        switch copy _20 [false -> bb22] otherwise bb21; // 23:12
     }
 
     bb21: {
-        storage_dead(_14); // 23:12
-        _13 = $"{copy i#2}"; // 23:21
-        goto bb23; // 23:12
+        storage_dead(_20); // 23:12
+        storage_live(_21); // 23:21
+        _21 = 0; // 23:21
+        storage_live(_22); // 23:21
+        _22 = &in _21; // 23:21
+        storage_live(_23); // 23:21
+        _23 = 1; // 23:21
+        storage_live(_24); // 23:21
+        _24 = &in _23; // 23:21
+        storage_live(_25); // 23:21
+        _25 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _22, copy _24) -> bb23; // 23:21
     }
 
     bb22: {
-        storage_dead(_14); // 23:12
-        _13 = $"{copy line#1} {copy i#2}"; // 23:30
-        goto bb23; // 23:12
+        storage_dead(_20); // 23:12
+        storage_live(_29); // 23:30
+        _29 = 1; // 23:30
+        storage_live(_30); // 23:30
+        _30 = &in _29; // 23:30
+        storage_live(_31); // 23:30
+        _31 = 2; // 23:30
+        storage_live(_32); // 23:30
+        _32 = &in _31; // 23:30
+        storage_live(_33); // 23:30
+        _33 = call Std.Formatter.Begin{fn Std.Formatter.Begin}(copy _30, copy _32) -> bb27; // 23:30
     }
 
     bb23: {
-        line#1 = copy _13; // 23:12
-        storage_dead(_13); // 23:5
-        goto bb14; // 16:1
+        storage_live(_26); // 23:21
+        _26 = &ref _25; // 23:21
+        storage_live(_27); // 23:21
+        _27 = &in i#2; // 23:21
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _26, copy _27) -> bb24; // 23:21
     }
 
     bb24: {
+        storage_live(_28); // 23:21
+        _28 = &ref _25; // 23:21
+        _19 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _28) -> bb25; // 23:21
+    }
+
+    bb25: {
+        storage_dead(_28); // 23:21
+        storage_dead(_27); // 23:21
+        storage_dead(_26); // 23:21
+        storage_dead(_25); // 23:21
+        storage_dead(_24); // 23:21
+        storage_dead(_23); // 23:21
+        storage_dead(_22); // 23:21
+        storage_dead(_21); // 23:21
+        goto bb26; // 23:12
+    }
+
+    bb26: {
+        line#1 = copy _19; // 23:12
+        storage_dead(_19); // 23:5
+        goto bb14; // 16:1
+    }
+
+    bb27: {
+        storage_live(_34); // 23:30
+        _34 = &ref _33; // 23:30
+        storage_live(_35); // 23:30
+        _35 = &in line#1; // 23:30
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _34, copy _35) -> bb28; // 23:30
+    }
+
+    bb28: {
+        storage_live(_36); // 23:30
+        _36 = &ref _33; // 23:30
+        storage_live(_37); // 23:30
+        _37 = " "; // 23:30
+        storage_live(_38); // 23:30
+        _38 = &in _37; // 23:30
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _36, copy _38) -> bb29; // 23:30
+    }
+
+    bb29: {
+        storage_live(_39); // 23:30
+        _39 = &ref _33; // 23:30
+        storage_live(_40); // 23:30
+        _40 = &in i#2; // 23:30
+        call Std.Formatter.Write{fn Std.Formatter.Write}(copy _39, copy _40) -> bb30; // 23:30
+    }
+
+    bb30: {
+        storage_live(_41); // 23:30
+        _41 = &ref _33; // 23:30
+        _19 = call Std.Formatter.Finish{fn Std.Formatter.Finish}(copy _41) -> bb31; // 23:30
+    }
+
+    bb31: {
+        storage_dead(_41); // 23:30
+        storage_dead(_40); // 23:30
+        storage_dead(_39); // 23:30
+        storage_dead(_38); // 23:30
+        storage_dead(_37); // 23:30
+        storage_dead(_36); // 23:30
+        storage_dead(_35); // 23:30
+        storage_dead(_34); // 23:30
+        storage_dead(_33); // 23:30
+        storage_dead(_32); // 23:30
+        storage_dead(_31); // 23:30
+        storage_dead(_30); // 23:30
+        storage_dead(_29); // 23:30
+        goto bb26; // 23:12
+    }
+
+    bb32: {
+        storage_dead(_42); // 25:1
         storage_live(sum#3); // 27:5
         sum#3 = 0; // 27:11
         storage_live(k#4); // 28:5
         k#4 = 1; // 28:9
-        goto bb25; // 29:1
-    }
-
-    bb25: {
-        storage_live(_15); // 29:8
-        _15 = copy k#4 <= 3; // 29:8
-        switch copy _15 [false -> bb27] otherwise bb26; // 29:8
-    }
-
-    bb26: {
-        storage_dead(_15); // 29:8
-        sum#3 = copy sum#3 + copy k#4; // 30:5
-        k#4 = copy k#4 + 1; // 31:5
-        goto bb25; // 29:1
-    }
-
-    bb27: {
-        storage_dead(_15); // 29:8
-        goto bb28; // 29:1
-    }
-
-    bb28: {
-        call Console.WriteLine{external}(copy sum#3) -> bb29; // 33:1
-    }
-
-    bb29: {
-        storage_live(steps#5); // 35:5
-        steps#5 = 0; // 35:13
-        goto bb30; // 36:1
-    }
-
-    bb30: {
-        steps#5 = copy steps#5 + 1; // 37:5
-        goto bb31; // 36:1
-    }
-
-    bb31: {
-        storage_live(_16); // 38:10
-        _16 = copy steps#5 < 3; // 38:10
-        switch copy _16 [false -> bb34] otherwise bb33; // 38:10
-    }
-
-    bb32: {
-        call Console.WriteLine{external}(copy steps#5) -> bb35; // 39:1
+        goto bb33; // 29:1
     }
 
     bb33: {
-        storage_dead(_16); // 38:10
-        goto bb30; // 36:1
+        storage_live(_43); // 29:8
+        _43 = copy k#4 <= 3; // 29:8
+        switch copy _43 [false -> bb35] otherwise bb34; // 29:8
     }
 
     bb34: {
-        storage_dead(_16); // 38:10
-        goto bb32; // 36:1
+        storage_dead(_43); // 29:8
+        sum#3 = copy sum#3 + copy k#4; // 30:5
+        k#4 = copy k#4 + 1; // 31:5
+        goto bb33; // 29:1
     }
 
     bb35: {
-        storage_live(once#6); // 41:5
-        once#6 = 0; // 41:12
-        goto bb36; // 42:1
+        storage_dead(_43); // 29:8
+        goto bb36; // 29:1
     }
 
     bb36: {
-        once#6 = copy once#6 + 1; // 43:5
-        goto bb37; // 42:1
+        storage_live(_44); // 33:19
+        _44 = &in sum#3; // 33:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _44) -> bb37; // 33:1
     }
 
     bb37: {
-        goto bb38; // 42:1
+        storage_dead(_44); // 33:1
+        storage_live(steps#5); // 35:5
+        steps#5 = 0; // 35:13
+        goto bb38; // 36:1
     }
 
     bb38: {
-        call Console.WriteLine{external}(copy once#6) -> bb39; // 45:1
+        steps#5 = copy steps#5 + 1; // 37:5
+        goto bb39; // 36:1
     }
 
     bb39: {
+        storage_live(_45); // 38:10
+        _45 = copy steps#5 < 3; // 38:10
+        switch copy _45 [false -> bb42] otherwise bb41; // 38:10
+    }
+
+    bb40: {
+        storage_live(_46); // 39:19
+        _46 = &in steps#5; // 39:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _46) -> bb43; // 39:1
+    }
+
+    bb41: {
+        storage_dead(_45); // 38:10
+        goto bb38; // 36:1
+    }
+
+    bb42: {
+        storage_dead(_45); // 38:10
+        goto bb40; // 36:1
+    }
+
+    bb43: {
+        storage_dead(_46); // 39:1
+        storage_live(once#6); // 41:5
+        once#6 = 0; // 41:12
+        goto bb44; // 42:1
+    }
+
+    bb44: {
+        once#6 = copy once#6 + 1; // 43:5
+        goto bb45; // 42:1
+    }
+
+    bb45: {
+        goto bb46; // 42:1
+    }
+
+    bb46: {
+        storage_live(_47); // 45:19
+        _47 = &in once#6; // 45:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _47) -> bb47; // 45:1
+    }
+
+    bb47: {
+        storage_dead(_47); // 45:1
         _0 = (); // 45:25
         storage_dead(once#6); // 45:25
         storage_dead(steps#5); // 45:25

@@ -15,8 +15,8 @@ use rustc_hash::FxHashMap;
 
 use super::constant::Value;
 use super::{
-    Callee, Constant, Context, Conversion, ConversionKind, Inference, NewTarget, NotAField,
-    Propagated, TypeError, constant, converts, is_entry_return, is_known, numeric, same,
+    Callee, Constant, Context, Conversion, ConversionKind, Inference, Interpolation, NewTarget,
+    NotAField, Propagated, TypeError, constant, converts, is_entry_return, is_known, numeric, same,
 };
 use crate::arena::arena_index;
 use crate::bodies::{
@@ -25,8 +25,14 @@ use crate::bodies::{
     body_resolution, body_scope,
 };
 use crate::defs::ItemId;
+use crate::extensions::{ExtensionMemberId, extension_member, extension_receiver};
 use crate::items::{Item, ItemKind, ItemTree, ValueKind, ValueMember, item_tree};
-use crate::resolve::{Resolved, Scope, is_visible, member_reaches, value_visible};
+use crate::library::LibraryRowId;
+use crate::report::Declared;
+use crate::resolve::{
+    ExtensionLookup, Resolved, Scope, generic_extension_declares, is_visible, member_reaches,
+    value_visible,
+};
 use crate::signature::{
     Creation, creation_of, instance_field_named, instance_fields, instance_fields_in, signature,
     struct_field, this_type,
@@ -114,7 +120,7 @@ fn collection_element(expect: Expect<'_>) -> Expect<'_> {
     match expect {
         Expect::Target(Ty::Unsupported(ty)) => match (ty.construct, ty.parts.as_slice()) {
             (Construct::Array, [element]) => Expect::Target(element),
-            (Construct::External | Construct::Generic | Construct::Splice, _) => Expect::Later,
+            (Construct::External(_) | Construct::Generic | Construct::Splice, _) => Expect::Later,
             _ => Expect::None,
         },
         other => other.within(),
@@ -142,6 +148,8 @@ pub(super) fn infer_body(
         exprs: vec![None; body.exprs.len()],
         locals: Vec::with_capacity(body.locals.len()),
         calls: FxHashMap::default(),
+        unchecked_extensions: FxHashMap::default(),
+        interpolations: FxHashMap::default(),
         arguments: FxHashMap::default(),
         local_functions: None,
         constants: FxHashMap::default(),
@@ -169,6 +177,21 @@ pub(super) fn infer_body(
         .iter()
         .map(|(_, local)| local.ty.map(|ty| check.resolution.written(ty)))
         .collect();
+    // An extension member's receiver has the type its block declares; a
+    // block that declares none gives none.
+    if let BodyOwner::Extension(block, member @ 1..) = owner {
+        let id = ExtensionMemberId {
+            project,
+            file,
+            block,
+            member,
+        };
+        if let Some(ty) = extension_receiver(db, id)
+            && let Some(&receiver) = body.params.first()
+        {
+            check.locals[arena_index(receiver)] = Some(ty);
+        }
+    }
     // What the body's root is checked against: an initializer's type, or a
     // function's return type.
     let mut expected = None;
@@ -242,6 +265,8 @@ pub(super) fn infer_body(
         exprs: check.exprs,
         locals: check.locals,
         calls: check.calls,
+        unchecked_extensions: check.unchecked_extensions,
+        interpolations: check.interpolations,
         arguments: check.arguments,
         constants: check.constants,
         literals: check.literals,
@@ -267,6 +292,10 @@ struct Check<'a> {
     locals: Vec<Option<Ty>>,
     /// The function each checked call calls, so far.
     calls: FxHashMap<ExprId, Callee>,
+    /// The extension members each unchecked call could call, so far.
+    unchecked_extensions: FxHashMap<ExprId, Vec<ExtensionMemberId>>,
+    /// The calls of `Formatter` of each interpolated string, so far.
+    interpolations: FxHashMap<ExprId, Interpolation>,
     /// The parameter of each argument of a checked call, so far.
     arguments: FxHashMap<ExprId, Vec<usize>>,
     /// The statement of each local function, found on the first call of
@@ -661,7 +690,9 @@ impl Check<'_> {
             value
         } else {
             let error = propagate.error.clone().unwrap_or(Ty::Error);
-            Ty::external(vec![value, error])
+            // `LIBRARY` lists `Std.Result`, as its tests check.
+            LibraryRowId::named("Std.Result")
+                .map_or(Ty::Error, |row| Ty::external(row, vec![value, error]))
         });
     }
 
@@ -854,17 +885,19 @@ impl Check<'_> {
             Expr::Missing | Expr::Discard => Some(Ty::Error),
             Expr::Literal(literal) => self.literal(expr, literal, false, expect),
             Expr::Interpolated(parts) => {
+                let mut holes = Vec::new();
                 for part in parts {
                     if let InterpPart::Hole {
                         value, alignment, ..
                     } = part
                     {
-                        self.infer(*value);
+                        holes.push((*value, self.infer(*value)));
                         if let Some(alignment) = alignment {
                             self.check(*alignment, &INT);
                         }
                     }
                 }
+                self.interpolation(expr, &holes);
                 Some(Ty::String)
             }
             Expr::Local(local) => self.locals[arena_index(*local)].clone(),
@@ -904,7 +937,11 @@ impl Check<'_> {
                 if *optional {
                     return None;
                 }
-                self.field(receiver.as_ref(), name)
+                let receiver = receiver?;
+                match receiver.as_struct() {
+                    Some(item) if self.declares(item, name) => self.field(Some(&receiver), name),
+                    _ => self.extension_getter(expr, &receiver, name),
+                }
             }
             Expr::Call { callee, args } => self.call(expr, *callee, args),
             Expr::Index { base, args, .. } => {
@@ -1053,6 +1090,92 @@ impl Check<'_> {
         };
         let ty = self.exprs[arena_index(*receiver)].as_ref()?.as_struct()?;
         Some((ty, name.as_str()))
+    }
+
+    /// A member access `expr` of `name`, which the type of `receiver` does
+    /// not declare: the type of an extension getter, whose read is a call
+    /// of it. Blocks of two namespaces of one level with the name are `MR0128`; an
+    /// extension method is a function used as a value, which closures
+    /// bring.
+    fn extension_getter(&mut self, expr: ExprId, receiver: &Ty, name: &str) -> Option<Ty> {
+        let getter = |found: Vec<ExtensionMemberId>| {
+            found
+                .into_iter()
+                .find(|&member| !extension_member(self.db, member).is_method)
+        };
+        let getter = match self.extensions(receiver, name) {
+            ExtensionLookup::Found(found) => getter(found)?,
+            ExtensionLookup::Ambiguous(candidates) => {
+                self.errors.push(TypeError::AmbiguousExtension {
+                    expr,
+                    name: name.to_owned(),
+                    candidates,
+                });
+                return None;
+            }
+            // A hidden getter keeps its type, as a call of hidden methods
+            // keeps theirs (D-158); a hidden method is reported at its call.
+            ExtensionLookup::Hidden(hidden) => {
+                let getter = getter(hidden)?;
+                self.errors.push(TypeError::NotVisible {
+                    expr,
+                    declared: Declared::Extension(getter),
+                    from: self.scope,
+                });
+                return Some(self.extension_type(getter));
+            }
+            // A name that a struct does not declare and no block gives is
+            // not found, unless a generic block, which the lookup does not
+            // look in until generics, declares it (§6.9).
+            ExtensionLookup::Missing => {
+                let item = receiver.as_struct()?;
+                if generic_extension_declares(self.db, self.scope, name) {
+                    return None;
+                }
+                self.errors.push(TypeError::UnknownMember {
+                    expr,
+                    ty: item,
+                    name: name.to_owned(),
+                    suggestion: self.closest_member(item, name),
+                });
+                return Some(Ty::Error);
+            }
+        };
+        self.calls.insert(expr, Callee::Extension(getter));
+        self.arguments.insert(expr, Vec::new());
+        Some(self.extension_type(getter))
+    }
+
+    /// The visible instance member of the struct `item`, a field, a getter
+    /// or a method, whose name is closest to `name`, for a name that is not
+    /// found.
+    fn closest_member(&self, item: ItemId, name: &str) -> Option<String> {
+        let data = self.item_data(item);
+        let values = data
+            .values
+            .iter()
+            .filter(|value| {
+                !value.is_static && member_reaches(self.db, item, value.visibility, self.scope)
+            })
+            .map(|value| value.name.clone());
+        let methods = data
+            .members
+            .iter()
+            .map(|&member| ItemId {
+                item: member,
+                ..item
+            })
+            .filter(|&member| {
+                let member_data = self.item_data(member);
+                member_data.kind == ItemKind::Function
+                    && !member_data.is_static
+                    && is_visible(self.db, member, self.scope)
+            })
+            .map(|member| self.item_data(member).name.clone());
+        let mut candidates: Vec<String> = values.chain(methods).collect();
+        candidates.sort();
+        candidates.dedup();
+        closest(name, &candidates).map(str::to_owned)
     }
 
     /// The type of the field `name` of a value of type `receiver`, when it
@@ -1738,7 +1861,7 @@ impl Check<'_> {
         match ty {
             Ty::Struct(_) | Ty::Error => true,
             Ty::Unsupported(ty) => match ty.construct {
-                Construct::Class | Construct::External | Construct::Splice => true,
+                Construct::Class | Construct::External(_) | Construct::Splice => true,
                 Construct::Generic => ty.item.is_some_and(|item| {
                     matches!(
                         self.item_data(item).kind,

@@ -1,0 +1,29 @@
+error[MR0146]: `Add` is already declared in `Counter`
+ --> tests/ui/members/same_parameter_types.mr:6:19
+  |
+5 |     public Add(n: int): int => n;
+  |            --- first declared here
+6 |     public static Add(ref m: int): long => 1; //~ ERROR MR0146
+  |                   ^^^ declared again here
+  |
+  = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads
+
+error[MR0146]: `Load` is already declared in `IStore`
+  --> tests/ui/members/same_parameter_types.mr:12:5
+   |
+11 |     Load(id: int): string;
+   |     ---- first declared here
+12 |     Load(key: int): int; //~ ERROR MR0146
+   |     ^^^^ declared again here
+   |
+   = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads
+
+error[MR0146]: `Scale` is already declared in `App`
+  --> tests/ui/members/same_parameter_types.mr:17:1
+   |
+16 | Scale(x: (Width: int, Height: int)): int => 1;
+   | ----- first declared here
+17 | Scale(y: (int, int)): int => 2; //~ ERROR MR0146
+   | ^^^^^ declared again here
+   |
+   = note: the functions of a namespace may share a name only with different parameter types, as overloads

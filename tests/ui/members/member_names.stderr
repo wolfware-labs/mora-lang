@@ -7,7 +7,7 @@ error[MR0146]: `Name` is already declared in `User`
 6 |     public Name: string; //~ ERROR MR0146
   |            ^^^^ declared again here
   |
-  = note: the members of a type share one set of names; only methods may share a name, as overloads
+  = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads
 
 error[MR0146]: `Address` is already declared in `User`
  --> tests/ui/members/member_names.mr:8:12
@@ -18,7 +18,7 @@ error[MR0146]: `Address` is already declared in `User`
 8 |     struct Address { //~ ERROR MR0146
   |            ^^^^^^^ declared again here
   |
-  = note: the members of a type share one set of names; only methods may share a name, as overloads
+  = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads
 
 error[MR0146]: `Count` is already declared in `User`
   --> tests/ui/members/member_names.mr:16:12
@@ -29,7 +29,7 @@ error[MR0146]: `Count` is already declared in `User`
 16 |     public Count: int; //~ ERROR MR0146
    |            ^^^^^ declared again here
    |
-   = note: the members of a type share one set of names; only methods may share a name, as overloads
+   = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads
 
 error[MR0146]: `Load` is already declared in `Store`
   --> tests/ui/members/member_names.mr:32:11
@@ -40,4 +40,4 @@ error[MR0146]: `Load` is already declared in `Store`
 32 |     class Load { //~ ERROR MR0146
    |           ^^^^ declared again here
    |
-   = note: the members of a type share one set of names; only methods may share a name, as overloads
+   = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads

@@ -210,6 +210,7 @@ fn item_signature(
         // A function or a value has no members, so looking up from inside it
         // is looking up from the type around it.
         within: Some(item),
+        block: None,
     };
     let type_params = type_params(tree, refs, Some(item));
     let mut lower = ResolveTypes {
@@ -244,6 +245,7 @@ fn item_signature(
                 let data = tree.item(item);
                 (data.parent.is_some() && !data.is_static).then_some(*receiver)
             },
+            no_return: tree.item(item).no_return,
         }),
         SignatureRefKind::Struct(fields) => {
             let owner = lower.member;
@@ -370,7 +372,9 @@ impl ResolveTypes<'_> {
         let last = path.segments.len() - 1;
         let item = match resolved {
             Resolved::Item(item) => item,
-            Resolved::External => return self.unsupported(Construct::External, None, &path.args),
+            Resolved::External(row) => {
+                return self.unsupported(Construct::External(row), None, &path.args);
+            }
             other => {
                 return self.fail(error(last, SignatureErrorKind::NotAType(other)), &path.args);
             }
@@ -409,7 +413,8 @@ mod tests {
     use salsa::Setter;
 
     use crate::test_db::{
-        TestDb, app, codes, file_named, function, item_named, signature_of, unsupported,
+        TestDb, app, codes, file_named, function, item_named, library_row_id, signature_of,
+        unsupported,
     };
     use crate::*;
 
@@ -764,7 +769,7 @@ mod tests {
                 (Construct::Generic, 0),
                 (Construct::Generic, 1),
                 (Construct::Generic, 1),
-                (Construct::External, 0),
+                (Construct::External(library_row_id("Std.Json")), 0),
                 (Construct::Splice, 0),
             ]
         );
@@ -790,6 +795,22 @@ mod tests {
     }
 
     #[test]
+    fn types_of_the_standard_library_differ_by_the_name_they_wait_for() {
+        let types = param_types("F(a: Option<int>, b: List<int>, c: Option<int>) {}\n");
+        let construct = |ty: &Ty| unsupported(ty).0;
+        assert_eq!(
+            construct(&types[0]),
+            Construct::External(library_row_id("Std.Option"))
+        );
+        assert_eq!(
+            construct(&types[1]),
+            Construct::External(library_row_id("Std.List"))
+        );
+        assert_ne!(types[0], types[1]);
+        assert_eq!(types[0], types[2]);
+    }
+
+    #[test]
     fn type_parameters_of_the_item_and_its_types_are_in_scope() {
         let db = TestDb::new();
         let project = app(
@@ -808,7 +829,7 @@ mod tests {
                 (Construct::TypeParam, 0),
                 (Construct::TypeParam, 0),
                 (Construct::TypeParam, 0),
-                (Construct::External, 1),
+                (Construct::External(library_row_id("Std.List")), 1),
             ]
         );
         // `V` is no type parameter.
@@ -827,7 +848,8 @@ mod tests {
             &db,
             &[(
                 "src/Program.mr",
-                "F(a: , b: int[, c) {}\nstatic X = 1;\nG(a: Std.): () {}\n",
+                "F(a: , b: int[, c) {}\nstatic X = 1;\nG(a: Std.): () {}\n\
+                 H(a: UsersApi., b: int) {}\n",
             )],
         );
         let f = function(signature_of(&db, project, "src/Program.mr", "F"));
@@ -836,6 +858,15 @@ mod tests {
             signature_of(&db, project, "src/Program.mr", "X"),
             Signature::Value(Ty::Error)
         );
+        // A path that ends in `.` is one type with its last name missing,
+        // and the parameters after it are kept.
+        for name in ["G", "H"] {
+            let g = function(signature_of(&db, project, "src/Program.mr", name));
+            assert_eq!(g.params[0].ty, Ty::Error, "{name}: {g:?}");
+        }
+        let h = function(signature_of(&db, project, "src/Program.mr", "H"));
+        assert_eq!(h.params.len(), 2, "{h:?}");
+        assert_eq!(h.params[1].ty, Ty::Primitive(Primitive::Int), "{h:?}");
         // The parser reports these; the signatures add nothing. The parser
         // recovers `[, c` as a top-level statement, whose `c` does not
         // resolve.
@@ -846,7 +877,7 @@ mod tests {
 
     #[test]
     fn an_edit_inside_a_body_does_not_recompute_signatures() {
-        let mut db = TestDb::new();
+        let mut db = TestDb::isolated();
         let project = app(
             &db,
             &[

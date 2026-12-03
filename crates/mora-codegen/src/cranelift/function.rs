@@ -109,6 +109,28 @@ pub(super) fn signature(abi: &FnAbi, call_conv: CallConv, pointer: Type) -> Sign
     signature
 }
 
+/// The C signature of an import (§13.9) that passes its values as `abi`
+/// says, after `leading`, the values the compiler passes before the declared
+/// ones: as [`signature`], with every 32-bit parameter sign-extended, as
+/// riscv64's convention expects of every 32-bit value, signed or not, and the
+/// others ignore (`RuntimeFn::signature` does the same).
+pub(super) fn import_signature(
+    leading: &[Type],
+    abi: &FnAbi,
+    call_conv: CallConv,
+    pointer: Type,
+) -> Signature {
+    let mut signature = signature(abi, call_conv, pointer);
+    let leading = leading.iter().map(|&ty| AbiParam::new(ty));
+    signature.params.splice(0..0, leading);
+    for param in &mut signature.params {
+        if param.value_type == types::I32 {
+            *param = param.sext();
+        }
+    }
+    signature
+}
+
 /// How a value passed in `mode` crosses a call: nothing, a scalar, one
 /// integer for each word, or a pointer. An integer narrower than 32 bits is
 /// extended by its signedness and a `bool` is zero-extended, as the C
@@ -137,11 +159,6 @@ fn abi_params(mode: PassMode, pointer: Type) -> Vec<AbiParam> {
 /// Lowers `body` into `func`, whose signature is already set from `abi`.
 /// `env` holds what the code reaches outside the function: the function
 /// each call terminator reaches, and the runtime.
-///
-/// # Panics
-///
-/// With an internal error for MIR that is not lowered yet: an interpolated
-/// string.
 pub(super) fn lower(
     func: &mut ir::Function,
     context: &mut FunctionBuilderContext,
@@ -346,9 +363,6 @@ impl Lowering<'_, '_> {
             StatementKind::Assign(place, Rvalue::Concat(operands)) => {
                 self.concatenate(place, operands);
             }
-            StatementKind::Assign(place, Rvalue::Interpolate(pieces)) => {
-                self.interpolate(place, pieces);
-            }
             StatementKind::Assign(place, Rvalue::Binary(op, left, right)) => {
                 let value = self.binary(*op, left, right);
                 self.write(place, Some(value));
@@ -366,6 +380,7 @@ impl Lowering<'_, '_> {
 
     /// Lowers the terminator of the block at `index`.
     fn terminator(&mut self, index: usize, terminator: &Terminator) {
+        self.span = terminator.span;
         match &terminator.kind {
             TerminatorKind::Goto(target) => {
                 self.builder.ins().jump(self.blocks[target.index()], &[]);
@@ -458,13 +473,12 @@ impl Lowering<'_, '_> {
     /// Calls `target`, the function `callee` names, writes its result to
     /// `dest` once it returns, and continues in `next`; traps when the call
     /// returns although it has no `next`. Each argument is passed as its
-    /// layout says (`PassMode`).
+    /// layout says (`PassMode`), after the place of the call when the
+    /// target takes it first (`Call::site`, §13.7).
     ///
     /// # Panics
     ///
-    /// With an internal error for a function of the standard library that is
-    /// not a stand-in (standin.rs), which M1.15 brings, or a function outside
-    /// the program.
+    /// With an internal error for a function outside the program.
     fn call(
         &mut self,
         target: Option<&Call>,
@@ -474,23 +488,19 @@ impl Lowering<'_, '_> {
         next: Option<BlockId>,
     ) {
         let Some(target) = target else {
-            match callee {
-                Callee::External(path) => {
-                    self.standin_call(path, args);
-                    self.continue_after_call(next);
-                    return;
-                }
-                other => broken(
-                    self.body,
-                    &format!("the callee `{other:?}` is not in the program"),
-                ),
-            }
+            broken(
+                self.body,
+                &format!("the callee `{callee:?}` is not in the program"),
+            )
         };
         let mode = self.pass_mode(&target.result);
         let mut values = Vec::new();
         // The result of a large value is written to a slot of the caller's.
         let sret = (mode == PassMode::Indirect).then(|| self.temporary(&target.result));
         values.extend(sret);
+        if target.site {
+            values.extend(self.location_args());
+        }
         for arg in args {
             self.argument(arg, &mut values);
         }
@@ -1005,6 +1015,7 @@ pub(in crate::cranelift) mod tests {
                     Call {
                         func: import(&mut func, signature, 0),
                         result: result.clone(),
+                        site: false,
                     }
                 })
             })
@@ -1132,6 +1143,56 @@ pub(in crate::cranelift) mod tests {
             ]
         );
         assert_eq!(signature.returns[0].extension, Ext::Sext);
+    }
+
+    #[test]
+    fn an_import_extends_every_32_bit_parameter_after_the_leading_ones() {
+        let int = |bytes, signed| PassMode::Direct(Scalar::Int { bytes, signed });
+        let abi = FnAbi {
+            params: vec![
+                int(4, true),
+                int(4, false),
+                PassMode::Direct(Scalar::Char),
+                int(8, true),
+                PassMode::Direct(Scalar::Pointer),
+                int(2, false),
+                PassMode::Direct(Scalar::Bool),
+            ],
+            ret: int(4, true),
+        };
+        let p = types::I64;
+        let site = [p, p, types::I32, types::I32];
+        let signature = import_signature(&site, &abi, CallConv::SystemV, p);
+        let params: Vec<(Type, ArgumentExtension)> = signature
+            .params
+            .iter()
+            .map(|param| (param.value_type, param.extension))
+            .collect();
+        use ArgumentExtension as Ext;
+        let n = types::I32;
+        // riscv64's convention sign-extends every 32-bit value, signed or
+        // not; the other conventions ignore the upper bits.
+        assert_eq!(
+            params,
+            [
+                (p, Ext::None),
+                (p, Ext::None),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (n, Ext::Sext),
+                (types::I64, Ext::None),
+                (p, Ext::None),
+                (types::I16, Ext::Uext),
+                (types::I8, Ext::Uext),
+            ]
+        );
+        assert_eq!(
+            signature.returns,
+            [AbiParam::new(types::I32)],
+            "a result is the caller's to read"
+        );
     }
 
     #[test]
@@ -1440,14 +1501,5 @@ pub(in crate::cranelift) mod tests {
             });
         });
         assert_eq!(func::<extern "C" fn() -> i32>(&program, "F")(), 4);
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "internal error generating code for top-level: a call of `Console.Write`, \
-                    a standard library function, is not lowered until M1.15"
-    )]
-    fn external_callees_wait_for_the_standard_library() {
-        jit("Console.Write(1);\n", Profile::Debug);
     }
 }

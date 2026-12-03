@@ -3,17 +3,21 @@ fn top-level() -> () {
     let _1: int;
     let _2: in int;
     let _3: int;
-    let _4: int;
-    let _5: in int;
-    let _6: int;
+    let _4: in int;
+    let _5: int;
+    let _6: in int;
     let _7: int;
     let _8: in int;
     let _9: int;
-    let _10: int;
-    let _11: in int;
-    let _12: int;
-    let _13: in int;
-    let _14: int;
+    let _10: in int;
+    let _11: int;
+    let _12: in int;
+    let _13: int;
+    let _14: in int;
+    let _15: int;
+    let _16: in int;
+    let _17: int;
+    let _18: in int;
 
     bb0: {
         storage_live(_1); // 5:23
@@ -25,67 +29,79 @@ fn top-level() -> () {
     }
 
     bb1: {
-        call Console.WriteLine{external}(copy _3) -> bb2; // 5:1
+        storage_live(_4); // 5:19
+        _4 = &in _3; // 5:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _4) -> bb2; // 5:1
     }
 
     bb2: {
+        storage_dead(_4); // 5:1
         storage_dead(_3); // 5:1
         storage_dead(_2); // 5:1
         storage_dead(_1); // 5:1
-        storage_live(_4); // 6:25
-        _4 = 3; // 6:25
         storage_live(_5); // 6:25
-        _5 = &in _4; // 6:25
-        storage_live(_6); // 6:19
-        _6 = call App.Twice{fn App.Twice}(copy _5) -> bb3; // 6:19
+        _5 = 3; // 6:25
+        storage_live(_6); // 6:25
+        _6 = &in _5; // 6:25
+        storage_live(_7); // 6:19
+        _7 = call App.Twice{fn App.Twice}(copy _6) -> bb3; // 6:19
     }
 
     bb3: {
-        call Console.WriteLine{external}(copy _6) -> bb4; // 6:1
+        storage_live(_8); // 6:19
+        _8 = &in _7; // 6:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _8) -> bb4; // 6:1
     }
 
     bb4: {
+        storage_dead(_8); // 6:1
+        storage_dead(_7); // 6:1
         storage_dead(_6); // 6:1
         storage_dead(_5); // 6:1
-        storage_dead(_4); // 6:1
-        storage_live(_7); // 7:29
-        _7 = 4; // 7:29
-        storage_live(_8); // 7:29
-        _8 = &in _7; // 7:29
-        storage_live(_9); // 7:19
-        _9 = call App.Factorial{fn App.Factorial}(copy _8) -> bb5; // 7:19
+        storage_live(_9); // 7:29
+        _9 = 4; // 7:29
+        storage_live(_10); // 7:29
+        _10 = &in _9; // 7:29
+        storage_live(_11); // 7:19
+        _11 = call App.Factorial{fn App.Factorial}(copy _10) -> bb5; // 7:19
     }
 
     bb5: {
-        call Console.WriteLine{external}(copy _9) -> bb6; // 7:1
+        storage_live(_12); // 7:19
+        _12 = &in _11; // 7:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _12) -> bb6; // 7:1
     }
 
     bb6: {
+        storage_dead(_12); // 7:1
+        storage_dead(_11); // 7:1
+        storage_dead(_10); // 7:1
         storage_dead(_9); // 7:1
-        storage_dead(_8); // 7:1
-        storage_dead(_7); // 7:1
-        storage_live(_10); // 8:23
-        _10 = 3; // 8:23
-        storage_live(_11); // 8:23
-        _11 = &in _10; // 8:23
-        storage_live(_12); // 8:26
-        _12 = 4; // 8:26
-        storage_live(_13); // 8:26
-        _13 = &in _12; // 8:26
-        storage_live(_14); // 8:19
-        _14 = call App.Add{fn App.Add}(copy _11, copy _13) -> bb7; // 8:19
+        storage_live(_13); // 8:23
+        _13 = 3; // 8:23
+        storage_live(_14); // 8:23
+        _14 = &in _13; // 8:23
+        storage_live(_15); // 8:26
+        _15 = 4; // 8:26
+        storage_live(_16); // 8:26
+        _16 = &in _15; // 8:26
+        storage_live(_17); // 8:19
+        _17 = call App.Add{fn App.Add}(copy _14, copy _16) -> bb7; // 8:19
     }
 
     bb7: {
-        call Console.WriteLine{external}(copy _14) -> bb8; // 8:1
+        storage_live(_18); // 8:19
+        _18 = &in _17; // 8:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _18) -> bb8; // 8:1
     }
 
     bb8: {
+        storage_dead(_18); // 8:1
+        storage_dead(_17); // 8:1
+        storage_dead(_16); // 8:1
+        storage_dead(_15); // 8:1
         storage_dead(_14); // 8:1
         storage_dead(_13); // 8:1
-        storage_dead(_12); // 8:1
-        storage_dead(_11); // 8:1
-        storage_dead(_10); // 8:1
         _0 = (); // 8:30
         return; // 8:30
     }

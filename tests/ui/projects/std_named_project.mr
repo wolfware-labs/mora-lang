@@ -1,0 +1,3 @@
+// A project named `std` takes the namespace `Std` by default. //~ ERROR MR0503
+//@ project name=std
+return 0;
