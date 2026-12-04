@@ -1122,14 +1122,14 @@ impl Uses {
                 extensions.insert(*callee);
             }
             match expr {
-                Expr::Call { callee, args } => {
-                    // An argument without a type, as one that holds a `new`
-                    // left for statics by a static overload of the name
-                    // (D-152), leaves the call to the name, as an
-                    // unresolved call is (D-137).
-                    let untyped = args.iter().any(|arg| inference.expr(arg.expr).is_none());
+                Expr::Call { callee, .. } => {
+                    // A call with an argument without a type, as one that
+                    // holds a `new` left for statics (D-152), has no callee
+                    // when a static overload of the name may take it:
+                    // inference drops it (`unless_static_overload`). Without
+                    // such an overload, the name's declarations say the
+                    // member is not static, as the callee would.
                     let resolved = match inference.callee(id) {
-                        _ if untyped => None,
                         Some(Callee::Item(item)) => {
                             Some(item_tree(db, item.file).item(item.item).is_static)
                         }
