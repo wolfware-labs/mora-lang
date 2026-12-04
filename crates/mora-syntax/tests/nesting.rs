@@ -716,6 +716,19 @@ fn a_statement_past_the_limit_at_the_end_of_the_text_reports_once() {
 }
 
 #[test]
+fn a_stray_closing_bracket_past_the_limit_is_the_statement_its_error_covers() {
+    // Skipping the statement takes the bracket, which nothing else would,
+    // so `MR0018` covers it rather than the empty text before it; the
+    // statement after it gets its own.
+    let text = format!("{}) x(); {}", "{ ".repeat(256), "}".repeat(256));
+    assert_eq!(
+        coded_ranges(&text),
+        [(codes::MR0018, 512, 513), (codes::MR0018, 514, 515)]
+    );
+    assert_errors_hold_tokens(&text);
+}
+
+#[test]
 fn the_statement_after_one_past_the_limit_reports_its_own_errors() {
     // Muting ends with the statement that went past the limit, though its
     // node was left out.
