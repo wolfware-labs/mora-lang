@@ -13,6 +13,7 @@ use std::io;
 use std::path::Path;
 
 use mora_diag::expectations::{Example, Expects, extract};
+use mora_test_support::roadmap_ids;
 
 use crate::Compiler;
 use crate::harness::guarded;
@@ -234,11 +235,7 @@ pub fn load(root: &Path) -> io::Result<Repo> {
         examples.extend(extract(&format!("{PAGES}/{page}"), Some(code), &text));
     }
     let pending = Pending::parse(&fs::read_to_string(root.join(PENDING))?);
-    let deliverables = fs::read_to_string(root.join(ROADMAP))?
-        .lines()
-        .filter_map(|line| line.strip_prefix("### M")?.split(' ').next())
-        .map(|id| format!("M{id}"))
-        .collect();
+    let deliverables = roadmap_ids(&fs::read_to_string(root.join(ROADMAP))?);
     Ok(Repo {
         examples,
         pending,
