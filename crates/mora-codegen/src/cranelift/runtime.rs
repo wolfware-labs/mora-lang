@@ -80,9 +80,9 @@ impl RuntimeFn {
     /// With an internal error when the runtime does not export it.
     pub(crate) fn signature(self, pointer: Type, call_conv: CallConv) -> Signature {
         let exports = mora_rt::exports();
-        let Some(export) = exports.iter().find(|export| export.name == self.name()) else {
-            panic!("codegen: the runtime does not export `{}`", self.name());
-        };
+        let export = exports.iter().find(|export| export.name == self.name());
+        // `every_runtime_function_is_exported` checks that each one is.
+        let export = export.unwrap_or_else(|| panic!("codegen: the runtime lacks `{self:?}`"));
         export_signature(export, call_conv, pointer)
     }
 }
@@ -305,6 +305,7 @@ mod tests {
 
     use super::*;
     use crate::layout::Layouts;
+    use crate::program::Import;
     use crate::test_util::x86_64;
 
     #[test]
@@ -372,17 +373,24 @@ mod tests {
 
     /// Every function of the embedded standard library that imports one of
     /// the runtime's exports (§13.9), whether a program reaches it or not.
-    fn std_runtime_imports(db: &TestDb) -> Vec<mora_hir::ItemId> {
+    fn std_runtime_imports(db: &TestDb) -> Vec<Import<'_>> {
         let std = db.embedded_std();
         let mut imports = Vec::new();
         for &file in std.files(db) {
             for (item, declared) in mora_hir::item_tree(db, file).items() {
-                let library = declared.import.as_ref().map(|import| import.lib.as_str());
-                if declared.is_extern && library == Some(super::super::RUNTIME_LIBRARY) {
-                    imports.push(mora_hir::ItemId {
+                let Some(import) = &declared.import else {
+                    continue;
+                };
+                if declared.is_extern && import.lib == super::super::RUNTIME_LIBRARY {
+                    let item = mora_hir::ItemId {
                         project: std,
                         file,
                         item,
+                    };
+                    imports.push(Import {
+                        item,
+                        name: import.name.clone(),
+                        function: mora_hir::signature(db, item).as_function().unwrap(),
                     });
                 }
             }
@@ -403,22 +411,21 @@ mod tests {
     /// signature that differs, or `@NoReturn` on one side only.
     fn import_mismatches(
         db: &TestDb,
-        imports: &[mora_hir::ItemId],
+        imports: &[Import<'_>],
         exports: &HashMap<&str, mora_rt::Export>,
         layouts: &Layouts<'_>,
         pointer: Type,
     ) -> Vec<String> {
         let call_conv = CallConv::SystemV;
         let mut wrong = Vec::new();
-        for &item in imports {
-            let declared = mora_hir::item_tree(db, item.file).item(item.item);
-            let name = &declared.import.as_ref().unwrap().name;
+        for import in imports {
+            let name = &import.name;
             let Some(export) = exports.get(name.as_str()) else {
                 wrong.push(format!("`{name}`: the runtime exports no such function"));
                 continue;
             };
             // As `declare_imports` declares it.
-            let imported = super::super::import_abi(db, item, layouts, call_conv, pointer);
+            let imported = super::super::import_abi(db, import, layouts, call_conv, pointer);
             let exported = export_signature(export, call_conv, pointer);
             if imported.signature != exported {
                 wrong.push(format!(
@@ -427,10 +434,10 @@ mod tests {
                 ));
             }
             let never = export.returns == mora_rt::AbiReturn::Never;
-            if declared.no_return != never {
+            if import.function.no_return != never {
                 wrong.push(format!(
                     "`{name}`: `@NoReturn` is {}, the export returns {:?}",
-                    declared.no_return, export.returns
+                    import.function.no_return, export.returns
                 ));
             }
         }
@@ -517,10 +524,7 @@ mod tests {
         let db = TestDb::default();
         let mut called: Vec<String> = std_runtime_imports(&db)
             .into_iter()
-            .map(|item| {
-                let declared = mora_hir::item_tree(&db, item.file).item(item.item);
-                declared.import.as_ref().unwrap().name.clone()
-            })
+            .map(|import| import.name)
             .collect();
         called.extend(
             RuntimeFn::ALL
@@ -539,12 +543,15 @@ mod tests {
         assert_eq!(wrong, Vec::new());
     }
 
-    #[test]
-    fn every_milestone_an_export_is_kept_for_is_a_deliverable_of_the_roadmap() {
-        // The runtime cannot depend on mora-hir, so its milestones are plain
-        // pairs, checked here as the lowering's are in mora-mir.
-        let deliverables = mora_test_support::workspace_roadmap_ids();
-        let missing: Vec<String> = mora_rt::exports()
+    /// Each export of `exports` kept for a milestone that `deliverables`
+    /// does not list, as `<name>: <milestone>`. The runtime cannot depend on
+    /// mora-hir, so its milestones are plain pairs, checked here as the
+    /// lowering's are in mora-mir.
+    fn milestones_off_the_roadmap(
+        exports: &[mora_rt::Export],
+        deliverables: &[String],
+    ) -> Vec<String> {
+        exports
             .iter()
             .filter_map(|export| {
                 let (phase, number) = export.kept_for?;
@@ -555,8 +562,21 @@ mod tests {
                     Some(format!("{}: {milestone}", export.name))
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn every_milestone_an_export_is_kept_for_is_a_deliverable_of_the_roadmap() {
+        let deliverables = mora_test_support::workspace_roadmap_ids();
+        let missing = milestones_off_the_roadmap(&mora_rt::exports(), &deliverables);
         assert_eq!(missing, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_export_kept_for_a_milestone_off_the_roadmap_is_named() {
+        // `mora_rt_alloc` waits for M2.3, the console exports for M5.8.
+        let missing = milestones_off_the_roadmap(&mora_rt::exports(), &["M5.8".to_owned()]);
+        assert_eq!(missing, ["mora_rt_alloc: M2.3"]);
     }
 
     #[test]

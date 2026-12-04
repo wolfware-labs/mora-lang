@@ -356,19 +356,24 @@ mod tests {
         assert_eq!(alloc.kept_for, Some((2, 3)));
     }
 
-    /// The name of each function named `mora_rt_*` that a line of its own
-    /// marks `#[unsafe(no_mangle)]` in the sources under `dir`, as `cargo
-    /// fmt` writes the attribute.
-    ///
-    /// # Panics
-    ///
-    /// At an `export_name` attribute, which exports a symbol under a name
-    /// this scan does not read.
-    fn no_mangle_exports(dir: &Path, names: &mut Vec<String>) {
+    /// What a scan of sources finds: the name of each function named
+    /// `mora_rt_*` that a line of its own marks `#[unsafe(no_mangle)]`, as
+    /// `cargo fmt` writes the attribute, and what keeps the scan from
+    /// seeing an export.
+    #[derive(Debug, Default)]
+    struct Scan {
+        names: Vec<String>,
+        problems: Vec<String>,
+    }
+
+    /// Adds what the sources under `dir` hold to `scan`. An `export_name`
+    /// attribute is a problem, since it exports a symbol under a name this
+    /// scan does not read, and so is a `no_mangle` that no function follows.
+    fn scan_exports(dir: &Path, scan: &mut Scan) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                no_mangle_exports(&path, names);
+                scan_exports(&path, scan);
                 continue;
             }
             if path.extension().is_none_or(|extension| extension != "rs") {
@@ -378,17 +383,21 @@ mod tests {
             let mut lines = text.lines();
             while let Some(line) = lines.next() {
                 let attribute = line.trim();
-                assert!(
-                    !attribute.starts_with("#[unsafe(export_name"),
-                    "{}: `{attribute}` exports a name the table check does not see",
-                    path.display()
-                );
+                if attribute.starts_with("#[unsafe(export_name") {
+                    let at = path.display();
+                    let problem =
+                        format!("{at}: `{attribute}` exports a name the scan does not see");
+                    scan.problems.push(problem);
+                    continue;
+                }
                 if attribute != "#[unsafe(no_mangle)]" {
                     continue;
                 }
                 // The first line after the attribute that declares a function.
                 let Some(declaration) = lines.find(|line| line.contains("fn ")) else {
-                    panic!("{}: no function after `no_mangle`", path.display());
+                    let problem = format!("{}: no function after `no_mangle`", path.display());
+                    scan.problems.push(problem);
+                    break;
                 };
                 let after = &declaration[declaration.find("fn ").unwrap() + 3..];
                 let name: String = after
@@ -396,20 +405,56 @@ mod tests {
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
                 if name.starts_with("mora_rt_") {
-                    names.push(name);
+                    scan.names.push(name);
                 }
             }
         }
     }
 
     #[test]
+    fn a_scan_reads_rust_sources_and_names_what_it_cannot_see() {
+        // Unit tests have no cargo folder of their own for scratch files.
+        let dir = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-rt-scan-exports");
+        let marked = "#[unsafe(no_mangle)]\npub extern \"C\" fn";
+        fs::create_dir(dir.join("nested")).unwrap();
+        let found = format!("{marked} mora_rt_found() {{}}\n{marked} other() {{}}\n");
+        fs::write(dir.join("nested/found.rs"), found).unwrap();
+        fs::write(
+            dir.join("notes.txt"),
+            format!("{marked} mora_rt_unread() {{}}\n"),
+        )
+        .unwrap();
+        let renamed = "#[unsafe(export_name = \"mora_rt_renamed\")]\nfn renamed() {}\n";
+        fs::write(dir.join("renamed.rs"), renamed).unwrap();
+        fs::write(dir.join("last.rs"), "#[unsafe(no_mangle)]\n").unwrap();
+        let mut scan = Scan::default();
+        scan_exports(&dir, &mut scan);
+        scan.problems.sort_unstable();
+        assert_eq!(scan.names, ["mora_rt_found"]);
+        let at = |file: &str| dir.join(file).display().to_string();
+        assert_eq!(
+            scan.problems,
+            [
+                format!("{}: no function after `no_mangle`", at("last.rs")),
+                format!(
+                    "{}: `#[unsafe(export_name = \"mora_rt_renamed\")]` exports a name the scan \
+                     does not see",
+                    at("renamed.rs")
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn the_export_table_holds_every_no_mangle_runtime_function() {
         // This crate's sources, and those of the core it builds on.
         let crates = mora_test_support::repo_root().join("crates");
-        let mut defined = Vec::new();
+        let mut scan = Scan::default();
         for sources in [crates.join("mora-rt/src"), crates.join("mora-rt-core/src")] {
-            no_mangle_exports(&sources, &mut defined);
+            scan_exports(&sources, &mut scan);
         }
+        assert_eq!(scan.problems, Vec::<String>::new());
+        let mut defined = scan.names;
         defined.sort_unstable();
         let mut listed: Vec<String> = exports()
             .iter()

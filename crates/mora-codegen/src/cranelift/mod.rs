@@ -18,7 +18,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use mora_hir::{ItemId, Primitive, Ty, item_tree, signature};
+use mora_hir::{Primitive, Ty, item_tree};
 use mora_mir::{Body, LocalId, TerminatorKind};
 use mora_span::Db;
 use mora_target::{CallConv, Endian, ObjectFormat, Target};
@@ -32,7 +32,7 @@ use crate::abi::FnAbi;
 use crate::error::CodegenError;
 use crate::jit::JitProgram;
 use crate::layout::{Layout, Layouts};
-use crate::program::{FunctionId, Program};
+use crate::program::{FunctionId, Import, Program};
 use crate::{Backend, JitBackend, Profile};
 
 /// The symbol of the function the runtime's `main` calls (§13.8).
@@ -97,7 +97,8 @@ fn jit_builder(isa: OwnedTargetIsa) -> JITBuilder {
 /// which only a mistake in `Std` gives.
 fn runtime_defines_imports(program: &Program<'_>) -> Result<(), CodegenError> {
     let symbols = mora_rt::jit_symbols();
-    for (_, name) in program.imports() {
+    for import in program.imports() {
+        let name = &import.name;
         if !symbols.iter().any(|(known, _)| known == name) {
             return Err(CodegenError::Cranelift(format!(
                 "the runtime has no function `{name}`"
@@ -491,10 +492,10 @@ fn declare_imports<M: Module>(
     let call_conv = module.isa().default_call_conv();
     let pointer = module.isa().pointer_type();
     let mut imported = Vec::with_capacity(program.imports().len());
-    for (item, name) in program.imports() {
-        let abi = import_abi(db, *item, layouts, call_conv, pointer);
+    for import in program.imports() {
+        let abi = import_abi(db, import, layouts, call_conv, pointer);
         let id = module
-            .declare_function(name, Linkage::Import, &abi.signature)
+            .declare_function(&import.name, Linkage::Import, &abi.signature)
             .map_err(cranelift_error)?;
         imported.push(Imported {
             id,
@@ -515,30 +516,24 @@ struct ImportAbi {
     site: bool,
 }
 
-/// How a program calls the import `item` (§13.9), in the C convention
-/// `call_conv` of a target whose pointers have the type `pointer`: the pass
-/// modes of [`FnAbi::of_signature`], after the file, its length, the line
-/// and the column of the call for a `@NoReturn` import of `mora_rt` (§13.7).
+/// How a program calls `import` (§13.9), in the C convention `call_conv`
+/// of a target whose pointers have the type `pointer`: the pass modes of
+/// [`FnAbi::of_signature`], after the file, its length, the line and the
+/// column of the call for a `@NoReturn` import of `mora_rt` (§13.7).
 ///
 /// # Panics
 ///
-/// With an internal error for an import that is not a function, or whose
-/// values would cross in words or by a copy (`FnAbi::of_signature`).
+/// With an internal error for an import whose values would cross in words
+/// or by a copy (`FnAbi::of_signature`).
 fn import_abi(
     db: &dyn Db,
-    item: ItemId,
+    import: &Import<'_>,
     layouts: &Layouts<'_>,
     call_conv: IsaCallConv,
     pointer: types::Type,
 ) -> ImportAbi {
+    let (item, function) = (import.item, import.function);
     let declared = item_tree(db, item.file).item(item.item);
-    let Some(function) = signature(db, item).as_function() else {
-        let name = declared
-            .import
-            .as_ref()
-            .map_or(&declared.name, |import| &import.name);
-        panic!("codegen: the import `{name}` is not a function");
-    };
     let abi = FnAbi::of_signature(function, layouts);
     let library = declared.import.as_ref().map(|import| import.lib.as_str());
     let site = function.no_return && library == Some(RUNTIME_LIBRARY);
