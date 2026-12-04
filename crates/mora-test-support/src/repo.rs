@@ -8,7 +8,8 @@ use std::path::Path;
 ///
 /// # Panics
 ///
-/// Never: this crate sits at `crates/mora-test-support`.
+/// When this crate's folder has no grandparent, which the layout of the
+/// workspace rules out: the crate sits at `crates/mora-test-support`.
 pub fn repo_root() -> &'static Path {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let Some(root) = manifest_dir.ancestors().nth(2) else {

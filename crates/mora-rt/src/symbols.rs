@@ -404,11 +404,10 @@ mod tests {
 
     #[test]
     fn the_export_table_holds_every_no_mangle_runtime_function() {
-        // This crate's sources, and those of the core it builds on, which
-        // sits next to it.
-        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // This crate's sources, and those of the core it builds on.
+        let crates = mora_test_support::repo_root().join("crates");
         let mut defined = Vec::new();
-        for sources in [crate_dir.join("src"), crate_dir.join("../mora-rt-core/src")] {
+        for sources in [crates.join("mora-rt/src"), crates.join("mora-rt-core/src")] {
             no_mangle_exports(&sources, &mut defined);
         }
         defined.sort_unstable();

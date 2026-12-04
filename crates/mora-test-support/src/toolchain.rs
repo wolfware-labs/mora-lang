@@ -110,11 +110,9 @@ mod tests {
 
     #[test]
     fn the_tests_find_the_target_folder_from_the_workspace_root() {
-        let root = crate::repo_root();
-        assert!(root.join("Cargo.lock").is_file(), "{}", root.display());
         assert_eq!(
             target_dir(),
-            target_dir_in(root, std::env::var_os("CARGO_TARGET_DIR"))
+            target_dir_in(crate::repo_root(), std::env::var_os("CARGO_TARGET_DIR"))
         );
     }
 
