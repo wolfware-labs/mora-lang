@@ -20,6 +20,10 @@ impl Milestone {
     }
 }
 
+/// M5.19, foreign functions, which bring `extern` functions (§13.9) to
+/// every project; until then only the standard library declares them.
+pub const FOREIGN_FUNCTIONS: Milestone = Milestone::new(5, 19);
+
 impl fmt::Display for Milestone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "M{}.{}", self.phase, self.number)

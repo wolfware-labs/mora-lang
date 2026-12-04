@@ -551,13 +551,14 @@ type LaterCase = (&'static str, fn(&Lowered) -> BodyOwner, &'static str);
 #[test]
 fn every_milestone_named_is_a_deliverable_of_the_roadmap() {
     let deliverables = mora_test_support::workspace_roadmap_ids();
-    // The milestones of the rows the library promises, and those a body
-    // waits for: what lowering, constant evaluation and codegen's entry
-    // rules name.
+    // The milestones of the rows the library promises, those a body waits
+    // for (what lowering, constant evaluation and codegen's entry rules
+    // name), and the one `extern` functions outside `Std` wait for.
     let named = mora_hir::LIBRARY
         .iter()
         .map(|row| (row.path, row.milestone))
-        .chain(super::later::MILESTONES.iter().map(|&m| ("later.rs", m)));
+        .chain(super::later::MILESTONES.iter().map(|&m| ("later.rs", m)))
+        .chain([("MR0452", mora_hir::FOREIGN_FUNCTIONS)]);
     let missing: Vec<String> = named
         .filter(|(_, milestone)| !deliverables.contains(&milestone.to_string()))
         .map(|(by, milestone)| format!("{by}: {milestone}"))

@@ -72,7 +72,7 @@ pub use items::{
     item_source_map, item_tree, parse,
 };
 pub use library::{LIBRARY, LibraryKind, LibraryRow, LibraryRowId};
-pub use milestone::Milestone;
+pub use milestone::{FOREIGN_FUNCTIONS, Milestone};
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
 pub use resolve::{

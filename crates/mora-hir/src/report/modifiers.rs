@@ -12,6 +12,7 @@ use mora_syntax::ast::{self, AstNode};
 use mora_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxNodeChildren};
 
 use crate::items::{NO_RETURN, attribute_name, extern_name, parse};
+use crate::milestone::FOREIGN_FUNCTIONS;
 
 /// `MR0111`, `MR0112` and `MR0113`: a modifier written again in the
 /// modifiers of one declaration, parameter or lambda, one that conflicts
@@ -112,15 +113,16 @@ pub(super) fn std_only(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                 Diagnostic::error(
                     codes::MR0452,
                     format!(
-                        "`{}` is an `extern` function, which only the standard library declares until M5.19",
+                        "`{}` is an `extern` function, which only the standard library declares \
+                         until {FOREIGN_FUNCTIONS}",
                         name.text()
                     ),
                     Label::new(Span::new(id, name.text_range()), "declared `extern` here"),
                 )
-                .with_note(
-                    "foreign functions (§13.9) come to every project with M5.19; until then, \
-                     a program reaches the system through the standard library",
-                ),
+                .with_note(format!(
+                    "foreign functions (§13.9) come to every project with {FOREIGN_FUNCTIONS}; \
+                     until then, a program reaches the system through the standard library",
+                )),
             );
         }
         if let Some(attribute) = ast::Attribute::cast(node)
@@ -921,7 +923,16 @@ mod tests {
 
     use mora_diag::Diagnostic;
 
+    use crate::FOREIGN_FUNCTIONS;
     use crate::test_db::{TestDb, codes, diagnostics_of, messages};
+
+    #[test]
+    fn the_summary_of_mr0452_names_the_milestone_of_foreign_functions() {
+        let mut registry = mora_diag::registry::CODES.iter();
+        let entry = registry.find(|entry| entry.code == mora_diag::codes::MR0452);
+        let until = format!("(until {FOREIGN_FUNCTIONS})");
+        assert!(entry.unwrap().summary.ends_with(&until), "{entry:?}");
+    }
 
     #[test]
     fn a_file_without_extern_or_no_return_in_its_text_is_not_walked_for_them() {
