@@ -7,7 +7,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use mora_hir::Ty;
+use mora_hir::{Milestone, Ty};
 use mora_mir::{
     BlockId, Body, Callee, Const, LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement,
     StatementKind, Terminator, TerminatorKind,
@@ -267,7 +267,7 @@ fn in_caller_memory(abi: &FnAbi, index: usize) -> bool {
 
 /// Panics with an internal error in `body`: `what` is not lowered until
 /// `milestone`.
-pub(super) fn fail(body: &Body, what: &str, milestone: &str) -> ! {
+pub(super) fn fail(body: &Body, what: &str, milestone: Milestone) -> ! {
     internal(
         body,
         format_args!("{what} is not lowered until {milestone}"),

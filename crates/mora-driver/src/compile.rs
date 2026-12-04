@@ -372,7 +372,7 @@ mod tests {
         let root = def_map.namespace(def_map.root());
         let rows: Vec<&str> = mora_hir::LIBRARY
             .iter()
-            .filter(|row| row.milestone == (1, 15))
+            .filter(|row| row.milestone == mora_hir::Milestone::new(1, 15))
             .map(|row| row.path)
             .collect();
         assert_eq!(

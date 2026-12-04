@@ -25,13 +25,12 @@
 //! [`mir_dump`]: super::mir_dump
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 
 use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
     Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
-    LibraryRow, Literal, LocalKind, ParamMode, Primitive, Resolved, Signature, Stmt, Target, Ty,
-    UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
+    LibraryRow, Literal, LocalKind, Milestone, ParamMode, Primitive, Resolved, Signature, Stmt,
+    Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
     extension_signature, generic_extension_member, infer, instance_fields, instance_methods,
     is_generic_type, item_tree, local_functions, same, signature, struct_field,
 };
@@ -41,152 +40,73 @@ use super::calls::{Declared, default_of};
 use super::expr::constant;
 use crate::eval::{ConstKey, Evaluated, const_read, const_target, const_value};
 
-/// A milestone of the roadmap, as `M3.9`. A later milestone compares
-/// greater.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Milestone {
-    /// The phase, as `3` in `M3.9`.
-    phase: u8,
-    /// The milestone within the phase, as `9` in `M3.9`.
-    number: u8,
+/// Declares a constant for each milestone of the roadmap named, and, for
+/// the tests, `MILESTONES`, the list of them all, which the check against
+/// `ROADMAP.md` reads.
+macro_rules! milestones {
+    ($($(#[$doc:meta])* $vis:vis $name:ident = ($phase:literal, $number:literal);)*) => {
+        $($(#[$doc])* $vis const $name: Milestone = Milestone::new($phase, $number);)*
+
+        /// Every milestone that lowers a body this one does not, which
+        /// the roadmap must list.
+        #[cfg(test)]
+        pub(crate) const MILESTONES: &[Milestone] = &[$($name),*];
+    };
 }
 
-impl fmt::Display for Milestone {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "M{}.{}", self.phase, self.number)
-    }
-}
-
-/// M2.3, shared objects and reference counts in the runtime.
-const SHARED_OBJECTS: Milestone = Milestone {
-    phase: 2,
-    number: 3,
-};
-/// M2.1, classes, fields, getters and constructors.
-const CLASSES: Milestone = Milestone {
-    phase: 2,
-    number: 1,
-};
-/// M2.2, positional structs.
-const POSITIONAL_STRUCTS: Milestone = Milestone {
-    phase: 2,
-    number: 2,
-};
-/// M2.4, parameter modes and `this`, which checks that what a `ref`
-/// argument or a `mut` method's receiver names is a mutable place.
-const PARAMETER_MODES: Milestone = Milestone {
-    phase: 2,
-    number: 4,
-};
-/// M2.6, destructors and drop order.
-const DESTRUCTORS: Milestone = Milestone {
-    phase: 2,
-    number: 6,
-};
-/// M2.9, spans, views and memory slices, which collect the arguments of
-/// a `params` parameter into a span.
-const SPANS: Milestone = Milestone {
-    phase: 2,
-    number: 9,
-};
-/// M2.10, weak references.
-const WEAK_REFERENCES: Milestone = Milestone {
-    phase: 2,
-    number: 10,
-};
-/// M2.11, closures and function types.
-const CLOSURES: Milestone = Milestone {
-    phase: 2,
-    number: 11,
-};
-/// M3.1, unions.
-const UNIONS: Milestone = Milestone {
-    phase: 3,
-    number: 1,
-};
-/// M3.2, enums.
-const ENUMS: Milestone = Milestone {
-    phase: 3,
-    number: 2,
-};
-/// M3.3, patterns and `match`.
-const PATTERNS: Milestone = Milestone {
-    phase: 3,
-    number: 3,
-};
-/// M3.5, options.
-const OPTIONS: Milestone = Milestone {
-    phase: 3,
-    number: 5,
-};
-/// M3.6, operators, conversions and indexers.
-const OPERATORS: Milestone = Milestone {
-    phase: 3,
-    number: 6,
-};
-/// M3.7, results and `?` propagation.
-const RESULTS: Milestone = Milestone {
-    phase: 3,
-    number: 7,
-};
-/// M3.9, monomorphization, which lowers generic code.
-const MONOMORPHIZATION: Milestone = Milestone {
-    phase: 3,
-    number: 9,
-};
-/// M3.10, interfaces and static dispatch.
-const INTERFACES: Milestone = Milestone {
-    phase: 3,
-    number: 10,
-};
-/// M3.11, dynamic interface values.
-const DYNAMIC_INTERFACES: Milestone = Milestone {
-    phase: 3,
-    number: 11,
-};
-/// M3.12, tuples, collection expressions and smaller expressions.
-const SMALLER_EXPRESSIONS: Milestone = Milestone {
-    phase: 3,
-    number: 12,
-};
-/// M3.13, statics.
-pub(super) const STATICS: Milestone = Milestone {
-    phase: 3,
-    number: 13,
-};
-/// M4.4, macro expansion, ordering and hygiene.
-const EXPANSION: Milestone = Milestone {
-    phase: 4,
-    number: 4,
-};
-/// M5.2, strings, text and formatting.
-const STRINGS: Milestone = Milestone {
-    phase: 5,
-    number: 2,
-};
-/// M5.6, the enumeration protocol and `foreach`.
-const ENUMERATION: Milestone = Milestone {
-    phase: 5,
-    number: 6,
-};
-/// M6.2, async lowering.
-const ASYNC: Milestone = Milestone {
-    phase: 6,
-    number: 2,
-};
-
-/// M5.3, number parsing and formatting.
-const NUMBERS: Milestone = Milestone {
-    phase: 5,
-    number: 3,
-};
-
-/// The milestone that declares `row`, a name the standard library promises
-/// and does not declare yet ([`LIBRARY`](mora_hir::LIBRARY)): the one its
-/// row names.
-pub(super) fn library_milestone(row: &LibraryRow) -> Milestone {
-    let (phase, number) = row.milestone;
-    Milestone { phase, number }
+milestones! {
+    /// M2.1, classes, fields, getters and constructors.
+    CLASSES = (2, 1);
+    /// M2.2, positional structs.
+    POSITIONAL_STRUCTS = (2, 2);
+    /// M2.3, shared objects and reference counts in the runtime, which
+    /// bring arrays, and with them the `args` of an entry point.
+    pub SHARED_OBJECTS = (2, 3);
+    /// M2.4, parameter modes and `this`, which checks that what a `ref`
+    /// argument or a `mut` method's receiver names is a mutable place.
+    PARAMETER_MODES = (2, 4);
+    /// M2.6, destructors and drop order.
+    DESTRUCTORS = (2, 6);
+    /// M2.9, spans, views and memory slices, which collect the arguments of
+    /// a `params` parameter into a span.
+    SPANS = (2, 9);
+    /// M2.10, weak references.
+    WEAK_REFERENCES = (2, 10);
+    /// M2.11, closures and function types.
+    CLOSURES = (2, 11);
+    /// M3.1, unions.
+    UNIONS = (3, 1);
+    /// M3.2, enums.
+    ENUMS = (3, 2);
+    /// M3.3, patterns and `match`.
+    PATTERNS = (3, 3);
+    /// M3.5, options.
+    OPTIONS = (3, 5);
+    /// M3.6, operators, conversions and indexers.
+    OPERATORS = (3, 6);
+    /// M3.7, results and `?` propagation, which bring the exit code of an
+    /// entry point that returns a `Result`.
+    pub RESULTS = (3, 7);
+    /// M3.9, monomorphization, which lowers generic code.
+    MONOMORPHIZATION = (3, 9);
+    /// M3.10, interfaces and static dispatch.
+    INTERFACES = (3, 10);
+    /// M3.11, dynamic interface values.
+    DYNAMIC_INTERFACES = (3, 11);
+    /// M3.12, tuples, collection expressions and smaller expressions.
+    SMALLER_EXPRESSIONS = (3, 12);
+    /// M3.13, statics.
+    STATICS = (3, 13);
+    /// M4.4, macro expansion, ordering and hygiene.
+    EXPANSION = (4, 4);
+    /// M5.2, strings, text and formatting.
+    STRINGS = (5, 2);
+    /// M5.3, number parsing and formatting.
+    NUMBERS = (5, 3);
+    /// M5.6, the enumeration protocol and `foreach`.
+    ENUMERATION = (5, 6);
+    /// M6.2, async lowering.
+    ASYNC = (6, 2);
 }
 
 /// A body that is not lowered yet: what it is and the milestone of the
@@ -1191,7 +1111,7 @@ impl Uses {
 
     /// What `expr` is when it is something of the standard library that it
     /// does not declare yet, and the milestone of the row it waits for
-    /// ([`library_milestone`]): a call of one of its functions, wherever it
+    /// ([`LibraryRow::milestone`]): a call of one of its functions, wherever it
     /// stands, or a path into it, or a member of one, that is neither called
     /// nor the receiver of a member, which the call or the member around it
     /// names. A call that never returns is none, since it has no value.
@@ -1214,7 +1134,7 @@ impl Uses {
             }
             _ => "a value of the standard library",
         };
-        Some((what, library_milestone(row)))
+        Some((what, row.milestone))
     }
 }
 
@@ -1388,7 +1308,7 @@ fn unresolved_later(
         let row = library_row_of(hir, resolution, arg.expr)?;
         Some(Later::new(
             "a call with an argument from the standard library",
-            library_milestone(row),
+            row.milestone,
         ))
     });
     latest(params.chain(arguments))
@@ -2115,7 +2035,7 @@ impl<'a> TypeWalk<'a> {
 fn type_construct_later(construct: Construct) -> Kind {
     let milestone = match construct {
         Construct::Array => SHARED_OBJECTS,
-        Construct::External(row) => library_milestone(row.row()),
+        Construct::External(row) => row.row().milestone,
         Construct::Class => CLASSES,
         Construct::Weak => WEAK_REFERENCES,
         Construct::Function => CLOSURES,

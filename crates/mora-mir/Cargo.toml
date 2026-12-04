@@ -20,3 +20,5 @@ salsa.workspace = true
 
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["test-support"] }
+# Reads the deliverable ids of `ROADMAP.md`.
+mora-test-support.workspace = true

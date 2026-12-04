@@ -31,6 +31,7 @@ mod extensions;
 mod inference;
 mod items;
 mod library;
+mod milestone;
 mod name;
 mod report;
 mod resolve;
@@ -71,6 +72,7 @@ pub use items::{
     item_source_map, item_tree, parse,
 };
 pub use library::{LIBRARY, LibraryKind, LibraryRow, LibraryRowId};
+pub use milestone::Milestone;
 pub use name::pascal_case;
 pub use report::{diagnostics, item_name_span};
 pub use resolve::{

@@ -515,6 +515,28 @@ mod tests {
     }
 
     #[test]
+    fn every_milestone_an_export_is_kept_for_is_a_deliverable_of_the_roadmap() {
+        // The runtime cannot depend on mora-hir, so its milestones are plain
+        // pairs, checked here as the lowering's are in mora-mir.
+        let roadmap = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ROADMAP.md");
+        let deliverables =
+            mora_test_support::roadmap_ids(&std::fs::read_to_string(roadmap).unwrap());
+        let missing: Vec<String> = mora_rt::exports()
+            .iter()
+            .filter_map(|export| {
+                let (phase, number) = export.kept_for?;
+                let milestone = mora_hir::Milestone::new(phase, number).to_string();
+                if deliverables.contains(&milestone) {
+                    None
+                } else {
+                    Some(format!("{}: {milestone}", export.name))
+                }
+            })
+            .collect();
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
+    #[test]
     fn an_export_signature_extends_as_the_c_convention_expects() {
         use cranelift_codegen::ir::ArgumentExtension;
 

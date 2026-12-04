@@ -1,5 +1,8 @@
 //! Code that a later milestone lowers, and the milestone each one names.
 
+use std::fs;
+use std::path::Path;
+
 use super::*;
 
 #[test]
@@ -549,16 +552,21 @@ fn a_call_with_an_argument_already_of_the_option_type_waits_for_its_type() {
 type LaterCase = (&'static str, fn(&Lowered) -> BodyOwner, &'static str);
 
 #[test]
-fn every_row_the_library_promises_later_names_its_milestone() {
-    for row in mora_hir::LIBRARY {
-        let (phase, number) = row.milestone;
-        assert_eq!(
-            super::later::library_milestone(row).to_string(),
-            format!("M{phase}.{number}"),
-            "{}",
-            row.path
-        );
-    }
+fn every_milestone_named_is_a_deliverable_of_the_roadmap() {
+    let roadmap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ROADMAP.md");
+    let deliverables = mora_test_support::roadmap_ids(&fs::read_to_string(roadmap).unwrap());
+    // The milestones of the rows the library promises, and those a body
+    // waits for: what lowering, constant evaluation and codegen's entry
+    // rules name.
+    let named = mora_hir::LIBRARY
+        .iter()
+        .map(|row| (row.path, row.milestone))
+        .chain(super::later::MILESTONES.iter().map(|&m| ("later.rs", m)));
+    let missing: Vec<String> = named
+        .filter(|(_, milestone)| !deliverables.contains(&milestone.to_string()))
+        .map(|(by, milestone)| format!("{by}: {milestone}"))
+        .collect();
+    assert_eq!(missing, Vec::<String>::new());
 }
 
 #[test]

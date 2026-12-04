@@ -617,15 +617,21 @@ impl Exit {
     fn of(entry: &Body, layouts: &Layouts<'_>) -> Exit {
         let result = &entry.locals[LocalId::RETURN.index()].ty;
         if entry.params != 0 {
-            function::fail(entry, "an entry point with parameters", "M2.3")
+            function::fail(
+                entry,
+                "an entry point with parameters",
+                mora_mir::SHARED_OBJECTS,
+            )
         }
         match result.ty() {
             Ty::Primitive(Primitive::Int) => Exit::Int,
             // Until the standard library declares it, a `Result` is one of
             // its external types: those the front end takes for a `Result`.
-            ty if ty.as_external().is_some() && mora_hir::is_entry_return(ty) => {
-                function::fail(entry, "an entry point that returns a `Result`", "M3.7")
-            }
+            ty if ty.as_external().is_some() && mora_hir::is_entry_return(ty) => function::fail(
+                entry,
+                "an entry point that returns a `Result`",
+                mora_mir::RESULTS,
+            ),
             ty if !matches!(ty, Ty::Unsupported(_)) && layouts.of_local(result).size == 0 => {
                 Exit::Zero
             }
