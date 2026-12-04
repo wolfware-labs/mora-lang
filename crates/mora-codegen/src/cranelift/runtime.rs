@@ -435,58 +435,6 @@ mod tests {
         }
     }
 
-    /// The name of each `#[no_mangle]` function named `mora_rt_*` in the
-    /// sources under `dir`.
-    fn no_mangle_exports(dir: &std::path::Path, names: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                no_mangle_exports(&path, names);
-                continue;
-            }
-            if path.extension().is_none_or(|extension| extension != "rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            let mut lines = text.lines();
-            while let Some(line) = lines.next() {
-                if !line.contains("no_mangle") {
-                    continue;
-                }
-                // The first line after the attribute that declares a function.
-                let Some(declaration) = lines.find(|line| line.contains("fn ")) else {
-                    panic!("{}: no function after `no_mangle`", path.display());
-                };
-                let after = &declaration[declaration.find("fn ").unwrap() + 3..];
-                let name: String = after
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                if name.starts_with("mora_rt_") {
-                    names.push(name);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_export_table_holds_every_no_mangle_runtime_function() {
-        // The runtime crates sit next to this one.
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut defined = Vec::new();
-        for runtime in ["mora-rt", "mora-rt-core"] {
-            no_mangle_exports(&crates.join(runtime).join("src"), &mut defined);
-        }
-        defined.sort_unstable();
-        let mut listed: Vec<String> = mora_rt::exports()
-            .iter()
-            .map(|export| export.name.to_owned())
-            .collect();
-        listed.sort_unstable();
-        assert!(defined.contains(&"mora_rt_alloc".to_owned()), "{defined:?}");
-        assert_eq!(defined, listed);
-    }
-
     #[test]
     fn every_export_has_a_caller_or_the_milestone_it_waits_for() {
         let db = mora_hir::test_support::TestDb::default();
@@ -518,9 +466,7 @@ mod tests {
     fn every_milestone_an_export_is_kept_for_is_a_deliverable_of_the_roadmap() {
         // The runtime cannot depend on mora-hir, so its milestones are plain
         // pairs, checked here as the lowering's are in mora-mir.
-        let roadmap = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ROADMAP.md");
-        let deliverables =
-            mora_test_support::roadmap_ids(&std::fs::read_to_string(roadmap).unwrap());
+        let deliverables = mora_test_support::workspace_roadmap_ids();
         let missing: Vec<String> = mora_rt::exports()
             .iter()
             .filter_map(|export| {

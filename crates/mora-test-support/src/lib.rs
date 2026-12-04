@@ -14,7 +14,7 @@ mod script;
 mod toolchain;
 
 pub use child::{assert_child_passes, child_test, only_in_child};
-pub use roadmap::roadmap_ids;
+pub use roadmap::{roadmap_ids, workspace_roadmap_ids};
 pub use scratch::Scratch;
 #[cfg(unix)]
 pub use script::write_script;

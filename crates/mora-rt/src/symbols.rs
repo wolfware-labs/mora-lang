@@ -301,11 +301,19 @@ pub fn jit_symbols() -> Vec<(&'static str, *const u8)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use super::*;
 
     #[test]
-    fn jit_symbols_are_unique_and_non_null() {
+    fn jit_symbols_are_the_exports_unique_and_non_null() {
         let symbols = jit_symbols();
+        let exported: Vec<(&str, *const u8)> = exports()
+            .iter()
+            .map(|export| (export.name, export.address))
+            .collect();
+        assert_eq!(symbols, exported);
         let mut names: Vec<&str> = symbols.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
@@ -346,5 +354,70 @@ mod tests {
         let alloc = export("mora_rt_alloc");
         assert_eq!(alloc.returns, AbiReturn::Value(pointer));
         assert_eq!(alloc.kept_for, Some((2, 3)));
+    }
+
+    /// The name of each function named `mora_rt_*` that a line of its own
+    /// marks `#[unsafe(no_mangle)]` in the sources under `dir`, as `cargo
+    /// fmt` writes the attribute.
+    ///
+    /// # Panics
+    ///
+    /// At an `export_name` attribute, which exports a symbol under a name
+    /// this scan does not read.
+    fn no_mangle_exports(dir: &Path, names: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                no_mangle_exports(&path, names);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            let mut lines = text.lines();
+            while let Some(line) = lines.next() {
+                let attribute = line.trim();
+                assert!(
+                    !attribute.starts_with("#[unsafe(export_name"),
+                    "{}: `{attribute}` exports a name the table check does not see",
+                    path.display()
+                );
+                if attribute != "#[unsafe(no_mangle)]" {
+                    continue;
+                }
+                // The first line after the attribute that declares a function.
+                let Some(declaration) = lines.find(|line| line.contains("fn ")) else {
+                    panic!("{}: no function after `no_mangle`", path.display());
+                };
+                let after = &declaration[declaration.find("fn ").unwrap() + 3..];
+                let name: String = after
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if name.starts_with("mora_rt_") {
+                    names.push(name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_export_table_holds_every_no_mangle_runtime_function() {
+        // This crate's sources, and those of the core it builds on, which
+        // sits next to it.
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut defined = Vec::new();
+        for sources in [crate_dir.join("src"), crate_dir.join("../mora-rt-core/src")] {
+            no_mangle_exports(&sources, &mut defined);
+        }
+        defined.sort_unstable();
+        let mut listed: Vec<String> = exports()
+            .iter()
+            .map(|export| export.name.to_owned())
+            .collect();
+        listed.sort_unstable();
+        assert!(defined.contains(&"mora_rt_alloc".to_owned()), "{defined:?}");
+        assert_eq!(defined, listed);
     }
 }

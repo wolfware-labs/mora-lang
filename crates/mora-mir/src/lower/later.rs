@@ -40,8 +40,8 @@ use super::calls::{Declared, default_of};
 use super::expr::constant;
 use crate::eval::{ConstKey, Evaluated, const_read, const_target, const_value};
 
-/// Declares a constant for each milestone of the roadmap named, and, for
-/// the tests, `MILESTONES`, the list of them all, which the check against
+/// Declares a constant for each roadmap milestone it is given and, for the
+/// tests, `MILESTONES`, the list of them all, which the check against
 /// `ROADMAP.md` reads.
 macro_rules! milestones {
     ($($(#[$doc:meta])* $vis:vis $name:ident = ($phase:literal, $number:literal);)*) => {

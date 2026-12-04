@@ -1,8 +1,5 @@
 //! Code that a later milestone lowers, and the milestone each one names.
 
-use std::fs;
-use std::path::Path;
-
 use super::*;
 
 #[test]
@@ -553,8 +550,7 @@ type LaterCase = (&'static str, fn(&Lowered) -> BodyOwner, &'static str);
 
 #[test]
 fn every_milestone_named_is_a_deliverable_of_the_roadmap() {
-    let roadmap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ROADMAP.md");
-    let deliverables = mora_test_support::roadmap_ids(&fs::read_to_string(roadmap).unwrap());
+    let deliverables = mora_test_support::workspace_roadmap_ids();
     // The milestones of the rows the library promises, and those a body
     // waits for: what lowering, constant evaluation and codegen's entry
     // rules name.
