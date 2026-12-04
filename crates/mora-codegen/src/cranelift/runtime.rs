@@ -300,14 +300,17 @@ impl Env<'_> {
 #[cfg(test)]
 mod tests {
     use cranelift_codegen::ir::{AbiParam, types};
+    use mora_hir::test_support::TestDb;
+    use mora_target::Target;
 
     use super::*;
+    use crate::layout::Layouts;
+    use crate::test_util::x86_64;
 
     #[test]
     fn the_data_of_each_file_is_defined_in_function_order() {
         use cranelift_jit::JITModule;
-        use mora_hir::test_support::{TestDb, app};
-        use mora_target::Target;
+        use mora_hir::test_support::app;
 
         use crate::cranelift::{isa, jit_builder};
         let text = [
@@ -369,7 +372,7 @@ mod tests {
 
     /// Every function of the embedded standard library that imports one of
     /// the runtime's exports (§13.9), whether a program reaches it or not.
-    fn std_runtime_imports(db: &mora_hir::test_support::TestDb) -> Vec<mora_hir::ItemId> {
+    fn std_runtime_imports(db: &TestDb) -> Vec<mora_hir::ItemId> {
         let std = db.embedded_std();
         let mut imports = Vec::new();
         for &file in std.files(db) {
@@ -387,28 +390,35 @@ mod tests {
         imports
     }
 
-    #[test]
-    fn std_declares_each_runtime_import_as_the_runtime_exports_it() {
-        use mora_hir::test_support::TestDb;
-        use mora_target::Target;
+    /// The layouts of the 32-bit target `tests/targets/test32.toml`.
+    fn layouts_32(db: &TestDb) -> Layouts<'_> {
+        let path = mora_test_support::repo_root().join("tests/targets/test32.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        Layouts::new(db, &Target::parse(&text).unwrap())
+    }
 
-        let db = TestDb::default();
-        let target = Target::host().unwrap();
-        let layouts = crate::layout::Layouts::new(&db, &target);
-        let (pointer, call_conv) = (types::I64, CallConv::SystemV);
-        let exports = exports();
-        let imports = std_runtime_imports(&db);
-        assert!(!imports.is_empty());
+    /// How each runtime import of Std, `imports`, differs from its export in
+    /// `exports` on a target of `layouts` whose pointers have the type
+    /// `pointer`: an import of a function the runtime does not export, a C
+    /// signature that differs, or `@NoReturn` on one side only.
+    fn import_mismatches(
+        db: &TestDb,
+        imports: &[mora_hir::ItemId],
+        exports: &HashMap<&str, mora_rt::Export>,
+        layouts: &Layouts<'_>,
+        pointer: Type,
+    ) -> Vec<String> {
+        let call_conv = CallConv::SystemV;
         let mut wrong = Vec::new();
-        for item in imports {
-            let declared = mora_hir::item_tree(&db, item.file).item(item.item);
+        for &item in imports {
+            let declared = mora_hir::item_tree(db, item.file).item(item.item);
             let name = &declared.import.as_ref().unwrap().name;
             let Some(export) = exports.get(name.as_str()) else {
                 wrong.push(format!("`{name}`: the runtime exports no such function"));
                 continue;
             };
             // As `declare_imports` declares it.
-            let imported = super::super::import_abi(&db, item, &layouts, call_conv, pointer);
+            let imported = super::super::import_abi(db, item, layouts, call_conv, pointer);
             let exported = export_signature(export, call_conv, pointer);
             if imported.signature != exported {
                 wrong.push(format!(
@@ -424,7 +434,74 @@ mod tests {
                 ));
             }
         }
+        wrong
+    }
+
+    #[test]
+    fn std_declares_each_runtime_import_as_the_runtime_exports_it() {
+        let db = TestDb::default();
+        let exports = exports();
+        let imports = std_runtime_imports(&db);
+        assert!(!imports.is_empty());
+        // On a 64-bit target a `long` and an `nint` cross alike, as do an
+        // `i64` and an `isize`; on a 32-bit one they differ.
+        let widths = [
+            (Layouts::new(&db, &x86_64()), types::I64),
+            (layouts_32(&db), types::I32),
+        ];
+        for (layouts, pointer) in widths {
+            let wrong = import_mismatches(&db, &imports, &exports, &layouts, pointer);
+            assert_eq!(wrong, Vec::<String>::new(), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn a_pointer_sized_parameter_exported_as_a_64_bit_integer_differs_on_32_bits() {
+        let db = TestDb::default();
+        let imports = std_runtime_imports(&db);
+        let mut exports = exports();
+        // Std passes the handle as an `nint`.
+        const HANDLE_AS_I64: &[mora_rt::AbiKind] = &[
+            mora_rt::AbiKind::Int {
+                bytes: 8,
+                signed: true,
+            },
+            mora_rt::AbiKind::Int {
+                bytes: 4,
+                signed: true,
+            },
+        ];
+        exports.get_mut("mora_rt_format_print").unwrap().params = HANDLE_AS_I64;
+        let wide = Layouts::new(&db, &x86_64());
+        let wrong = import_mismatches(&db, &imports, &exports, &wide, types::I64);
         assert_eq!(wrong, Vec::<String>::new());
+        let narrow = layouts_32(&db);
+        assert_eq!(
+            import_mismatches(&db, &imports, &exports, &narrow, types::I32),
+            [
+                "`mora_rt_format_print`: Std declares (i32 sext, i32 sext) system_v, \
+                 the runtime exports (i64, i32 sext) system_v"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_runtime_import_with_no_export_or_another_end_is_named() {
+        let db = TestDb::default();
+        let imports = std_runtime_imports(&db);
+        let mut exports = exports();
+        exports.remove("mora_rt_string_length");
+        exports.get_mut("mora_rt_format_end").unwrap().returns = mora_rt::AbiReturn::Never;
+        let layouts = Layouts::new(&db, &x86_64());
+        let mut wrong = import_mismatches(&db, &imports, &exports, &layouts, types::I64);
+        wrong.sort_unstable();
+        assert_eq!(
+            wrong,
+            [
+                "`mora_rt_format_end`: `@NoReturn` is false, the export returns Never",
+                "`mora_rt_string_length`: the runtime exports no such function",
+            ]
+        );
     }
 
     #[test]
@@ -437,7 +514,7 @@ mod tests {
 
     #[test]
     fn every_export_has_a_caller_or_the_milestone_it_waits_for() {
-        let db = mora_hir::test_support::TestDb::default();
+        let db = TestDb::default();
         let mut called: Vec<String> = std_runtime_imports(&db)
             .into_iter()
             .map(|item| {
