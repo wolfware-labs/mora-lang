@@ -6,14 +6,17 @@
 
 use std::num::NonZeroU16;
 
+use crate::Milestone;
+use crate::resolve::STD;
+
 /// A name, namespace or member under `Std` that the spec promises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LibraryRow {
     /// The full path, `Std.Console`, `Std.Net.Http` or
     /// `Std.Console.ReadLine`.
     pub path: &'static str,
-    /// The roadmap milestone that declares it, as `(5, 8)` for M5.8.
-    pub milestone: (u8, u8),
+    /// The roadmap milestone that declares it.
+    pub milestone: Milestone,
     /// What the path names.
     pub kind: LibraryKind,
 }
@@ -29,10 +32,11 @@ pub enum LibraryKind {
     Member,
 }
 
-const fn row(path: &'static str, milestone: (u8, u8), kind: LibraryKind) -> LibraryRow {
+/// The row of `path`, which the milestone `(phase, number)` declares.
+const fn row(path: &'static str, (phase, number): (u8, u8), kind: LibraryKind) -> LibraryRow {
     LibraryRow {
         path,
-        milestone,
+        milestone: Milestone::new(phase, number),
         kind,
     }
 }
@@ -47,6 +51,26 @@ impl LibraryRowId {
     /// The id of the row of `path`, when [`LIBRARY`] lists it.
     pub(crate) fn named(path: &str) -> Option<Self> {
         let index = LIBRARY.binary_search_by(|row| row.path.cmp(path)).ok()?;
+        Self::at(index)
+    }
+
+    /// The id of the prelude row of `name`, a name with no `Std.` in front,
+    /// when [`LIBRARY`] lists `Std.<name>` as a name of the prelude: a
+    /// namespace or a member under `Std` is not one. It allocates nothing:
+    /// every path starts with `Std.`, so the rows sorted by path are sorted
+    /// by what follows it too.
+    pub(crate) fn prelude(name: &str) -> Option<Self> {
+        let index = LIBRARY
+            .binary_search_by(|row| under_std(row.path).cmp(name))
+            .ok()?;
+        if LIBRARY[index].kind != LibraryKind::Prelude {
+            return None;
+        }
+        Self::at(index)
+    }
+
+    /// The id of the row at `index` of [`LIBRARY`].
+    fn at(index: usize) -> Option<Self> {
         u16::try_from(index + 1)
             .ok()
             .and_then(NonZeroU16::new)
@@ -136,12 +160,17 @@ pub const LIBRARY: &[LibraryRow] = {
     ]
 };
 
+/// What `path`, a path of [`LIBRARY`], names under `Std`: `Console` for
+/// `Std.Console`.
+fn under_std(path: &str) -> &str {
+    path.strip_prefix(STD)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or(path)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
-    use crate::resolve::PRELUDE;
 
     /// The row of `path`, when [`LIBRARY`] lists it.
     fn library_row(path: &str) -> Option<&'static LibraryRow> {
@@ -149,24 +178,39 @@ mod tests {
     }
 
     #[test]
-    fn prelude_matches_the_table() {
-        let prelude: BTreeSet<String> = PRELUDE.iter().map(|name| format!("Std.{name}")).collect();
-        let rows: BTreeSet<String> = LIBRARY
-            .iter()
-            .filter(|row| row.kind == LibraryKind::Prelude)
-            .map(|row| row.path.to_owned())
-            .collect();
-        assert_eq!(prelude, rows);
+    fn a_prelude_row_is_found_by_its_name_alone() {
+        let found = |name| LibraryRowId::prelude(name).map(|id| id.row().path);
+        assert_eq!(found("Result"), Some("Std.Result"));
+        assert_eq!(found("Action"), Some("Std.Action"));
+        assert_eq!(found("panic"), Some("Std.panic"));
+        // A namespace or a member under `Std` is not a name of the prelude.
+        assert_eq!(found("Json"), None);
+        assert_eq!(found("Console.ReadLine"), None);
+        assert_eq!(found("ReadLine"), None);
+        assert_eq!(found("Std.Result"), None);
+        assert_eq!(found("Resul"), None);
+        for row in LIBRARY {
+            let name = under_std(row.path);
+            let prelude = LibraryRowId::prelude(name).map(LibraryRowId::row);
+            let expected = (row.kind == LibraryKind::Prelude).then_some(row);
+            assert_eq!(prelude, expected, "{}", row.path);
+        }
     }
 
     #[test]
     fn a_row_is_found_by_its_whole_path() {
         let found = |path| library_row(path).map(|row| (row.milestone, row.kind));
-        assert_eq!(found("Std.Result"), Some(((3, 7), LibraryKind::Prelude)));
-        assert_eq!(found("Std.Json"), Some(((5, 10), LibraryKind::Namespace)));
+        assert_eq!(
+            found("Std.Result"),
+            Some((Milestone::new(3, 7), LibraryKind::Prelude))
+        );
+        assert_eq!(
+            found("Std.Json"),
+            Some((Milestone::new(5, 10), LibraryKind::Namespace))
+        );
         assert_eq!(
             found("Std.Console.ReadLine"),
-            Some(((5, 8), LibraryKind::Member))
+            Some((Milestone::new(5, 8), LibraryKind::Member))
         );
         assert_eq!(found("Std.Json.JsonValue"), None);
         assert_eq!(found("Result"), None);
@@ -187,7 +231,8 @@ mod tests {
         // `row` builds `LIBRARY` at compile time; at run time it gives each
         // row back from that row's own fields.
         for entry in LIBRARY {
-            assert_eq!(row(entry.path, entry.milestone, entry.kind), *entry);
+            let milestone = (entry.milestone.phase, entry.milestone.number);
+            assert_eq!(row(entry.path, milestone, entry.kind), *entry);
         }
     }
 
@@ -199,7 +244,8 @@ mod tests {
         }
         for row in LIBRARY {
             assert!(row.path.starts_with("Std."), "{}", row.path);
-            assert!(row.milestone.0 >= 1 && row.milestone.1 >= 1, "{}", row.path);
+            assert!(row.milestone.phase >= 1, "{}", row.path);
+            assert!(row.milestone.number >= 1, "{}", row.path);
         }
     }
 }

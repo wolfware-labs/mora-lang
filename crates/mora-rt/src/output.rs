@@ -1,6 +1,9 @@
-//! Output (§13.1): the entry points compiled code and `Std` write to the
-//! standard streams through. Stdout is line buffered and stderr has no
-//! buffer, as the standard library's streams are.
+//! Output (§13.1): the writes to the standard streams. `Std` prints
+//! through `mora_rt_format_print` (`format.rs`), which writes here; the
+//! entry points of this module write bytes to stdout and stderr and flush
+//! stdout, for `Console`'s error output and flushing (M5.8). Stdout is line
+//! buffered and stderr has no buffer, as the standard library's streams
+//! are.
 
 use std::io::Write;
 

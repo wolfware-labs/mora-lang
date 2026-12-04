@@ -88,9 +88,9 @@ mod tests {
 
     #[test]
     fn files_match_the_folder() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = mora_test_support::repo_root();
         let mut found = Vec::new();
-        sources(&root, &root.join("std"), &mut found);
+        sources(root, &root.join("std"), &mut found);
         found.sort();
         let listed: Vec<&str> = FILES.iter().map(|(path, _)| *path).collect();
         assert_eq!(

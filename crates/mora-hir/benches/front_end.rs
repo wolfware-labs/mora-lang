@@ -6,7 +6,11 @@
 //!   `body_resolution` excludes lowering the bodies, and `infer` excludes
 //!   resolving them. `infer-recovery` is `infer` on the same project with
 //!   one more function per file, whose body holds each mistake that keeps
-//!   a recovered type (§14.5). `cold/diagnostics`
+//!   a recovered type (§14.5). `body_resolution-recovery` is
+//!   `body_resolution` on the project with one more function per file,
+//!   whose body refers to names of the prelude the standard library does not
+//!   declare yet, which wait for their milestone, and names nothing
+//!   declares, so both reach the lookup of the prelude. `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
@@ -186,6 +190,23 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
+/// A function per file, added to [`file_text`], whose body refers to names of
+/// the prelude that the standard library does not declare yet (`Result`,
+/// `Ok`), which wait for their milestone, and names nothing declares
+/// (`cout`, `cerr`). [`check_waits`] lists what it reports.
+fn waits_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "public Waits{n}(a: int): int {{\n\
+         \x20   let r = Result.Ok(a);\n\
+         \x20   let o = Ok(a);\n\
+         \x20   let c: int = cout;\n\
+         \x20   let e: int = cerr;\n\
+         \x20   return a + c + e;\n\
+         }}\n"
+    )
+}
+
 /// The generated project: 101 files, about 17,000 lines.
 struct Generated {
     db: Database,
@@ -205,6 +226,11 @@ fn generate_with_features() -> Generated {
 /// The generated project with [`mistakes_text`] added to each file.
 fn generate_with_mistakes() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &mistakes_text(folder, file))
+}
+
+/// The generated project with [`waits_text`] added to each file.
+fn generate_with_waits() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &waits_text(folder, file))
 }
 
 /// The generated project, with `text` giving each file's text, and the
@@ -288,6 +314,11 @@ fn lower_bodies(g: Generated) -> Generated {
 /// benchmark.
 fn bodies_resolved() -> Generated {
     resolve_bodies(bodies_lowered())
+}
+
+/// [`bodies_lowered`] for the project with [`waits_text`] added.
+fn bodies_lowered_with_waits() -> Generated {
+    lower_bodies(lower(generate_with_waits()))
 }
 
 /// [`bodies_resolved`] for the project with [`mistakes_text`] added.
@@ -396,6 +427,20 @@ fn cold(c: &mut Criterion) {
     group.bench_function("body_resolution", |b| {
         b.iter_batched(
             bodies_lowered,
+            |g| {
+                for &file in &g.files {
+                    for owner in body_owners(&g.db, file) {
+                        black_box(body_resolution(&g.db, g.project, file, owner).paths.len());
+                    }
+                }
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("body_resolution-recovery", |b| {
+        b.iter_batched(
+            bodies_lowered_with_waits,
             |g| {
                 for &file in &g.files {
                     for owner in body_owners(&g.db, file) {
@@ -553,10 +598,29 @@ fn check_recovery(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
+/// The project with [`waits_text`] added reports only the two names
+/// nothing declares, once each in every file (`MR0127`): the names of the
+/// prelude wait, so `body_resolution-recovery` measures the lookup that
+/// finds them, and not a cascade of errors.
+fn check_waits(_: &mut Criterion) {
+    let g = generate_with_waits();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    for diagnostic in diagnostics(&g.db, g.project) {
+        *found.entry(diagnostic.message.clone()).or_default() += 1;
+    }
+    let generated = FOLDERS * FILES;
+    let expected: BTreeMap<String, usize> = ["cannot find `cerr`", "cannot find `cout`"]
+        .iter()
+        .map(|message| ((*message).to_owned(), generated))
+        .collect();
+    assert_eq!(found, expected);
+}
+
 criterion_group!(
     benches,
     check_generated,
     check_recovery,
+    check_waits,
     cold,
     std_features,
     incremental

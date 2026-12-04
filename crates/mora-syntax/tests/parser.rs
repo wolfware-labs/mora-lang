@@ -87,7 +87,7 @@ fn snapshots() {
 
 #[test]
 fn every_spec_example_parses_without_panicking() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = mora_test_support::repo_root();
     let spec = std::fs::read_to_string(root.join("docs/design/mora.md")).unwrap();
     let mut block: Option<String> = None;
     let mut count = 0;
@@ -113,7 +113,7 @@ fn every_spec_example_parses_without_panicking() {
 /// parses without errors: the examples are the language as documented.
 #[test]
 fn every_runnable_example_parses_cleanly() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = mora_test_support::repo_root();
     let mut docs = vec![root.join("docs/design/mora.md")];
     for entry in std::fs::read_dir(root.join("docs/errors")).unwrap() {
         let path = entry.unwrap().path();

@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use mora_hir::{
-    BodyOwner, EntryPoint, ExtensionMemberId, ItemId, TOP_LEVEL, def_map, extension_file_scope,
-    extension_receiver, extension_signature, file_scope, instance_fields, item_tree, signature,
+    BodyOwner, EntryPoint, ExtensionMemberId, FnSignature, ItemId, TOP_LEVEL, def_map,
+    extension_file_scope, extension_receiver, extension_signature, file_scope, instance_fields,
+    item_tree, signature,
 };
 use mora_mir::{Body, Callee, TerminatorKind, mir};
 use mora_span::{Db, Project, SourceFile};
@@ -47,6 +48,16 @@ pub struct Function<'db> {
     pub symbol: String,
 }
 
+/// A function a library imports that a program calls (§13.9).
+pub struct ExternFunction<'db> {
+    /// The `extern` function.
+    pub item: ItemId,
+    /// Its name in the library.
+    pub name: String,
+    /// Its signature.
+    pub function: &'db FnSignature,
+}
+
 /// Every body reachable from the entry point, and every function a library
 /// imports that those bodies call (§13.9).
 pub struct Program<'db> {
@@ -54,7 +65,7 @@ pub struct Program<'db> {
     functions: Vec<Function<'db>>,
     index: HashMap<BodyKey, FunctionId>,
     entry: FunctionId,
-    imports: Vec<(ItemId, String)>,
+    imports: Vec<ExternFunction<'db>>,
     import_index: HashMap<ItemId, usize>,
 }
 
@@ -98,7 +109,7 @@ impl<'db> Program<'db> {
                         program.add(target, root);
                         pending.push(target);
                     }
-                    Some(Target::Import(item, name)) => program.add_import(item, name),
+                    Some(Target::Import(import)) => program.add_import(import),
                     // A body met before, or nothing to reach.
                     Some(Target::Body(_)) | None => {}
                 }
@@ -137,10 +148,10 @@ impl<'db> Program<'db> {
         }
     }
 
-    fn add_import(&mut self, item: ItemId, name: String) {
-        if !self.import_index.contains_key(&item) {
-            self.import_index.insert(item, self.imports.len());
-            self.imports.push((item, name));
+    fn add_import(&mut self, import: ExternFunction<'db>) {
+        if !self.import_index.contains_key(&import.item) {
+            self.import_index.insert(import.item, self.imports.len());
+            self.imports.push(import);
         }
     }
 
@@ -203,9 +214,8 @@ impl<'db> Program<'db> {
         }
     }
 
-    /// The functions a library imports that the program calls, each with
-    /// the name it has in the library (§13.9).
-    pub fn imports(&self) -> &[(ItemId, String)] {
+    /// The functions a library imports that the program calls (§13.9).
+    pub fn imports(&self) -> &[ExternFunction<'db>] {
         &self.imports
     }
 
@@ -241,12 +251,11 @@ fn item_key(item: ItemId) -> BodyKey {
 }
 
 /// What a call reaches.
-enum Target {
+enum Target<'db> {
     /// A body of a project.
     Body(BodyKey),
-    /// An `extern` function, which has no body, and the name its library
-    /// gives it (§13.9).
-    Import(ItemId, String),
+    /// An `extern` function, which has no body (§13.9).
+    Import(ExternFunction<'db>),
 }
 
 /// What `callee` names when called from `from`.
@@ -256,18 +265,25 @@ enum Target {
 /// With an internal error for an `extern` function without a recognized
 /// `@Import`, which a checked program does not have: only `Std` declares
 /// them, and one without is `MR0451` there.
-fn target_key(db: &dyn Db, from: BodyKey, callee: &Callee) -> Option<Target> {
+fn target_key<'db>(db: &'db dyn Db, from: BodyKey, callee: &Callee) -> Option<Target<'db>> {
     let body = match callee {
         Callee::Item(item) => {
             let declared = item_tree(db, item.file).item(item.item);
-            if declared.is_extern {
+            // Lowering calls an item only when it is a function.
+            if declared.is_extern
+                && let Some(function) = signature(db, *item).as_function()
+            {
                 let Some(import) = &declared.import else {
                     panic!(
                         "codegen: the extern function `{}` imports nothing",
                         declared.name
                     );
                 };
-                return Some(Target::Import(*item, import.name.clone()));
+                return Some(Target::Import(ExternFunction {
+                    item: *item,
+                    name: import.name.clone(),
+                    function,
+                }));
             }
             item_key(*item)
         }
@@ -668,7 +684,7 @@ mod tests {
         let imports: Vec<&str> = program
             .imports()
             .iter()
-            .map(|(_, name)| name.as_str())
+            .map(|import| import.name.as_str())
             .collect();
         assert_eq!(imports, ["mora_rt_string_length"]);
         // Each call of the import reaches it, and no function.

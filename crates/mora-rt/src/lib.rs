@@ -42,4 +42,4 @@ pub use stack_overflow::read_stack_end;
 #[cfg(unix)]
 #[doc(hidden)]
 pub use stack_overflow::enter_handler_of;
-pub use symbols::jit_symbols;
+pub use symbols::{AbiKind, AbiReturn, Export, exports, jit_symbols};

@@ -7,7 +7,7 @@ use std::path::Path;
 fn the_crate_clippy_toml_repeats_the_workspace_settings() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let [workspace, local]: [toml::Table; 2] = [
-        crate_dir.join("../../clippy.toml"),
+        mora_test_support::repo_root().join("clippy.toml"),
         crate_dir.join("clippy.toml"),
     ]
     .map(|path| std::fs::read_to_string(path).unwrap().parse().unwrap());

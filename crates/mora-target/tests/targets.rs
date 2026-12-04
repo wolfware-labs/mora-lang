@@ -4,23 +4,20 @@
 //! Built-in target descriptions, the rules every description follows, and
 //! `--target` resolution (§19.4).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use mora_target::{
     Capability, Endian, Error, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
     builtin_names, is_library_name, is_portable_file_name,
 };
-
-fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use mora_test_support::repo_root;
 
 fn test32() -> String {
-    std::fs::read_to_string(repo().join("tests/targets/test32.toml")).unwrap()
+    std::fs::read_to_string(repo_root().join("tests/targets/test32.toml")).unwrap()
 }
 
 fn x86_64_linux() -> String {
-    std::fs::read_to_string(repo().join("targets/x86_64-linux.toml")).unwrap()
+    std::fs::read_to_string(repo_root().join("targets/x86_64-linux.toml")).unwrap()
 }
 
 /// The names of the files in `dir`, sorted.
@@ -35,7 +32,7 @@ fn file_names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn every_file_in_targets_is_built_in() {
-    let files = file_names(&repo().join("targets"));
+    let files = file_names(&repo_root().join("targets"));
     let mut names: Vec<String> = builtin_names().map(|name| format!("{name}.toml")).collect();
     names.sort();
     assert_eq!(files, names);
@@ -213,7 +210,7 @@ const REJECTED: &[(&str, &str)] = &[
 
 #[test]
 fn every_rejected_description_names_its_rule() {
-    let dir = repo().join("tests/targets/rejected");
+    let dir = repo_root().join("tests/targets/rejected");
     let files = file_names(&dir);
     let listed: Vec<&str> = REJECTED.iter().map(|(file, _)| *file).collect();
     assert_eq!(files, listed);
@@ -586,7 +583,7 @@ fn resolve_takes_a_name_or_a_path() {
         Target::resolve("x86_64-linux").unwrap().triple,
         "x86_64-unknown-linux-musl"
     );
-    let path = repo().join("tests/targets/test32.toml");
+    let path = repo_root().join("tests/targets/test32.toml");
     assert_eq!(
         Target::resolve(path.to_str().unwrap()).unwrap().name,
         "test32"

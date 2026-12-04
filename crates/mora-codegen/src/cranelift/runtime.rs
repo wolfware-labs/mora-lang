@@ -7,14 +7,15 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::Endianness;
 use cranelift_codegen::ir::{
-    AbiParam, ExternalName, FuncRef, Function, GlobalValue, GlobalValueData, Signature, Type,
-    UserExternalName, types,
+    ExternalName, FuncRef, Function, GlobalValue, GlobalValueData, Signature, Type,
+    UserExternalName,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use mora_span::{Db, LineIndex, SourceFile, Span, line_index};
 
 use super::cranelift_error;
+use super::function::export_signature;
 use super::strings::{define_literal, long_literals};
 use crate::Profile;
 use crate::error::CodegenError;
@@ -71,51 +72,18 @@ impl RuntimeFn {
     }
 
     /// The Cranelift signature, in the C convention `call_conv` of a target
-    /// whose pointers have the type `pointer`. The panics never return. A
-    /// 32-bit parameter is sign-extended, as riscv64's convention expects of
-    /// every 32-bit value, signed or not, and the others ignore.
+    /// whose pointers have the type `pointer`: the signature of its export
+    /// in the runtime's table ([`mora_rt::exports`]).
+    ///
+    /// # Panics
+    ///
+    /// With an internal error when the runtime does not export it.
     pub(crate) fn signature(self, pointer: Type, call_conv: CallConv) -> Signature {
-        let mut signature = Signature::new(call_conv);
-        let (params, returns): (&[Type], &[Type]) = match self {
-            // The file, its length, the line and column, the message and
-            // its length.
-            RuntimeFn::Panic => (
-                &[pointer, pointer, types::I32, types::I32, pointer, pointer],
-                &[],
-            ),
-            // The file, its length, the line and column, the operation,
-            // whether it is signed, and the two operands.
-            RuntimeFn::PanicOverflow => (
-                &[
-                    pointer,
-                    pointer,
-                    types::I32,
-                    types::I32,
-                    types::I32,
-                    types::I32,
-                    types::I64,
-                    types::I64,
-                ],
-                &[],
-            ),
-            RuntimeFn::Fmod => (&[types::F64, types::F64], &[types::F64]),
-            RuntimeFn::Fmodf => (&[types::F32, types::F32], &[types::F32]),
-            // The address of the parts, how many there are, and the address
-            // to write the result to. Strings always cross by address, so
-            // the convention of a target for a value of 16 bytes does not
-            // matter.
-            RuntimeFn::StringConcat => (&[pointer, pointer, pointer], &[]),
-            // The addresses of the two strings, and whether they are equal.
-            RuntimeFn::StringEq => (&[pointer, pointer], &[types::I8]),
-        };
-        signature.params.extend(params.iter().map(|&ty| match ty {
-            types::I32 => AbiParam::new(ty).sext(),
-            ty => AbiParam::new(ty),
-        }));
-        signature
-            .returns
-            .extend(returns.iter().copied().map(AbiParam::new));
-        signature
+        let (exports, name) = (mora_rt::exports(), self.name());
+        let export = exports.iter().find(|export| export.name == name);
+        // `every_runtime_function_is_exported` checks that each one is.
+        let export = export.unwrap_or_else(|| panic!("codegen: the runtime lacks `{name}`"));
+        export_signature(export, call_conv, pointer)
     }
 }
 
@@ -331,13 +299,19 @@ impl Env<'_> {
 
 #[cfg(test)]
 mod tests {
+    use cranelift_codegen::ir::{AbiParam, types};
+    use mora_hir::test_support::TestDb;
+    use mora_target::Target;
+
     use super::*;
+    use crate::layout::Layouts;
+    use crate::program::ExternFunction;
+    use crate::test_util::x86_64;
 
     #[test]
     fn the_data_of_each_file_is_defined_in_function_order() {
         use cranelift_jit::JITModule;
-        use mora_hir::test_support::{TestDb, app};
-        use mora_target::Target;
+        use mora_hir::test_support::app;
 
         use crate::cranelift::{isa, jit_builder};
         let text = [
@@ -383,72 +357,265 @@ mod tests {
     }
 
     #[test]
-    fn every_runtime_function_is_in_the_jit_symbol_table() {
-        let symbols = mora_rt::jit_symbols();
-        let names: Vec<&str> = symbols.iter().map(|(name, _)| *name).collect();
-        let missing: Vec<&str> = RuntimeFn::ALL
-            .iter()
-            .map(|function| function.name())
-            .filter(|name| !names.contains(name))
-            .collect();
-        assert_eq!(missing, Vec::<&str>::new());
-    }
-
-    #[test]
     fn the_index_is_the_position() {
         for (index, function) in RuntimeFn::ALL.iter().enumerate() {
             assert_eq!(function.index(), index);
         }
     }
 
-    #[test]
-    fn signatures_follow_the_runtime() {
-        let signature = |function: RuntimeFn| {
-            let signature = function.signature(types::I64, CallConv::SystemV);
-            let types = |params: &[AbiParam]| -> Vec<Type> {
-                params.iter().map(|p| p.value_type).collect()
-            };
-            (types(&signature.params), types(&signature.returns))
-        };
-        let p = types::I64;
-        let n = types::I32;
-        assert_eq!(
-            signature(RuntimeFn::Panic),
-            (vec![p, p, n, n, p, p], vec![])
-        );
-        assert_eq!(
-            signature(RuntimeFn::PanicOverflow),
-            (vec![p, p, n, n, n, n, p, p], vec![])
-        );
-        assert_eq!(
-            signature(RuntimeFn::Fmod),
-            (vec![types::F64; 2], vec![types::F64])
-        );
-        assert_eq!(
-            signature(RuntimeFn::Fmodf),
-            (vec![types::F32; 2], vec![types::F32])
-        );
-        assert_eq!(signature(RuntimeFn::StringConcat), (vec![p, p, p], vec![]));
-        assert_eq!(
-            signature(RuntimeFn::StringEq),
-            (vec![p, p], vec![types::I8])
-        );
-        // Every 32-bit parameter is sign-extended, and nothing else is.
-        use cranelift_codegen::ir::ArgumentExtension;
-        for &function in RuntimeFn::ALL {
-            for param in function.signature(p, CallConv::SystemV).params {
-                let expected = if param.value_type == n {
-                    ArgumentExtension::Sext
-                } else {
-                    ArgumentExtension::None
+    /// The runtime's exports, by name.
+    fn exports() -> HashMap<&'static str, mora_rt::Export> {
+        mora_rt::exports()
+            .into_iter()
+            .map(|export| (export.name, export))
+            .collect()
+    }
+
+    /// Every function of the embedded standard library that imports one of
+    /// the runtime's exports (§13.9), whether a program reaches it or not.
+    fn std_runtime_imports(db: &TestDb) -> Vec<ExternFunction<'_>> {
+        let std = db.embedded_std();
+        let mut imports = Vec::new();
+        for &file in std.files(db) {
+            for (item, declared) in mora_hir::item_tree(db, file).items() {
+                let Some(import) = &declared.import else {
+                    continue;
                 };
-                assert_eq!(param.extension, expected, "{function:?}");
+                if declared.is_extern && import.lib == super::super::RUNTIME_LIBRARY {
+                    let item = mora_hir::ItemId {
+                        project: std,
+                        file,
+                        item,
+                    };
+                    imports.push(ExternFunction {
+                        item,
+                        name: import.name.clone(),
+                        function: mora_hir::signature(db, item).as_function().unwrap(),
+                    });
+                }
             }
         }
-        // A string crosses by address, which is as wide as a pointer.
-        let narrow = RuntimeFn::StringConcat.signature(types::I32, CallConv::SystemV);
+        imports
+    }
+
+    /// The layouts of the 32-bit target `tests/targets/test32.toml`.
+    fn layouts_32(db: &TestDb) -> Layouts<'_> {
+        let path = mora_test_support::repo_root().join("tests/targets/test32.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        Layouts::new(db, &Target::parse(&text).unwrap())
+    }
+
+    /// How each runtime import of Std, `imports`, differs from its export in
+    /// `exports` on a target of `layouts` whose pointers have the type
+    /// `pointer`: an import of a function the runtime does not export, a C
+    /// signature that differs, or `@NoReturn` on one side only.
+    fn import_mismatches(
+        db: &TestDb,
+        imports: &[ExternFunction<'_>],
+        exports: &HashMap<&str, mora_rt::Export>,
+        layouts: &Layouts<'_>,
+        pointer: Type,
+    ) -> Vec<String> {
+        let call_conv = CallConv::SystemV;
+        let mut wrong = Vec::new();
+        for import in imports {
+            let name = &import.name;
+            let Some(export) = exports.get(name.as_str()) else {
+                wrong.push(format!("`{name}`: the runtime exports no such function"));
+                continue;
+            };
+            // As `declare_imports` declares it.
+            let imported = super::super::import_abi(db, import, layouts, call_conv, pointer);
+            let exported = export_signature(export, call_conv, pointer);
+            if imported.signature != exported {
+                wrong.push(format!(
+                    "`{name}`: Std declares {}, the runtime exports {exported}",
+                    imported.signature
+                ));
+            }
+            let never = export.returns == mora_rt::AbiReturn::Never;
+            if import.function.no_return != never {
+                wrong.push(format!(
+                    "`{name}`: `@NoReturn` is {}, the export returns {:?}",
+                    import.function.no_return, export.returns
+                ));
+            }
+        }
+        wrong
+    }
+
+    #[test]
+    fn std_declares_each_runtime_import_as_the_runtime_exports_it() {
+        let db = TestDb::default();
+        let exports = exports();
+        let imports = std_runtime_imports(&db);
+        assert!(!imports.is_empty());
+        // On a 64-bit target a `long` and an `nint` cross alike, as do an
+        // `i64` and an `isize`; on a 32-bit one they differ.
+        let widths = [
+            (Layouts::new(&db, &x86_64()), types::I64),
+            (layouts_32(&db), types::I32),
+        ];
+        for (layouts, pointer) in widths {
+            let wrong = import_mismatches(&db, &imports, &exports, &layouts, pointer);
+            assert_eq!(wrong, Vec::<String>::new(), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn a_pointer_sized_parameter_exported_as_a_64_bit_integer_differs_on_32_bits() {
+        let db = TestDb::default();
+        let imports = std_runtime_imports(&db);
+        let mut exports = exports();
+        // Std passes the handle as an `nint`.
+        const HANDLE_AS_I64: &[mora_rt::AbiKind] = &[
+            mora_rt::AbiKind::Int {
+                bytes: 8,
+                signed: true,
+            },
+            mora_rt::AbiKind::Int {
+                bytes: 4,
+                signed: true,
+            },
+        ];
+        exports.get_mut("mora_rt_format_print").unwrap().params = HANDLE_AS_I64;
+        let wide = Layouts::new(&db, &x86_64());
+        let wrong = import_mismatches(&db, &imports, &exports, &wide, types::I64);
+        assert_eq!(wrong, Vec::<String>::new());
+        let narrow = layouts_32(&db);
+        assert_eq!(
+            import_mismatches(&db, &imports, &exports, &narrow, types::I32),
+            [
+                "`mora_rt_format_print`: Std declares (i32 sext, i32 sext) system_v, \
+                 the runtime exports (i64, i32 sext) system_v"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_runtime_import_with_no_export_or_another_end_is_named() {
+        let db = TestDb::default();
+        let imports = std_runtime_imports(&db);
+        let mut exports = exports();
+        exports.remove("mora_rt_string_length");
+        exports.get_mut("mora_rt_format_end").unwrap().returns = mora_rt::AbiReturn::Never;
+        let layouts = Layouts::new(&db, &x86_64());
+        let mut wrong = import_mismatches(&db, &imports, &exports, &layouts, types::I64);
+        wrong.sort_unstable();
+        assert_eq!(
+            wrong,
+            [
+                "`mora_rt_format_end`: `@NoReturn` is false, the export returns Never",
+                "`mora_rt_string_length`: the runtime exports no such function",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_runtime_function_is_exported() {
+        let exports = exports();
+        for &function in RuntimeFn::ALL {
+            assert!(exports.contains_key(function.name()), "{function:?}");
+        }
+    }
+
+    #[test]
+    fn every_export_has_a_caller_or_the_milestone_it_waits_for() {
+        let db = TestDb::default();
+        let mut called: Vec<String> = std_runtime_imports(&db)
+            .into_iter()
+            .map(|import| import.name)
+            .collect();
+        called.extend(
+            RuntimeFn::ALL
+                .iter()
+                .map(|function| function.name().to_owned()),
+        );
+        // An export kept for a milestone has no caller yet, and one with a
+        // caller is kept for nothing.
+        let wrong: Vec<(&str, Option<(u8, u8)>)> = mora_rt::exports()
+            .iter()
+            .filter(|export| {
+                called.iter().any(|name| name == export.name) == export.kept_for.is_some()
+            })
+            .map(|export| (export.name, export.kept_for))
+            .collect();
+        assert_eq!(wrong, Vec::new());
+    }
+
+    /// Each export of `exports` kept for a milestone that `deliverables`
+    /// does not list, as `<name>: <milestone>`. The runtime cannot depend on
+    /// mora-hir, so its milestones are plain pairs, checked here as the
+    /// lowering's are in mora-mir.
+    fn milestones_off_the_roadmap(
+        exports: &[mora_rt::Export],
+        deliverables: &[String],
+    ) -> Vec<String> {
+        exports
+            .iter()
+            .filter_map(|export| {
+                let (phase, number) = export.kept_for?;
+                let milestone = mora_hir::Milestone::new(phase, number).to_string();
+                if deliverables.contains(&milestone) {
+                    None
+                } else {
+                    Some(format!("{}: {milestone}", export.name))
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_milestone_an_export_is_kept_for_is_a_deliverable_of_the_roadmap() {
+        let deliverables = mora_test_support::workspace_roadmap_ids();
+        let missing = milestones_off_the_roadmap(&mora_rt::exports(), &deliverables);
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_export_kept_for_a_milestone_off_the_roadmap_is_named() {
+        // `mora_rt_alloc` waits for M2.3, the console exports for M5.8.
+        let missing = milestones_off_the_roadmap(&mora_rt::exports(), &["M5.8".to_owned()]);
+        assert_eq!(missing, ["mora_rt_alloc: M2.3"]);
+    }
+
+    #[test]
+    fn an_export_signature_extends_as_the_c_convention_expects() {
+        use cranelift_codegen::ir::ArgumentExtension;
+
+        let exports = exports();
+        let signature = |name: &str, pointer: Type| {
+            export_signature(&exports[name], CallConv::SystemV, pointer)
+        };
+        let param = |ty: Type, extension: ArgumentExtension| AbiParam {
+            extension,
+            ..AbiParam::new(ty)
+        };
+        let none = ArgumentExtension::None;
+        // A pointer and a `usize` are as wide as a pointer, and a 32-bit
+        // integer, signed or not, is sign-extended; a panic returns nothing.
+        let panic = signature("mora_rt_panic", types::I64);
+        let (p, n) = (
+            param(types::I64, none),
+            param(types::I32, ArgumentExtension::Sext),
+        );
+        assert_eq!(panic.params, [p, p, n, n, p, p]);
+        assert_eq!(panic.returns, []);
+        let narrow = signature("mora_rt_panic", types::I32);
         assert_eq!(narrow.params[0].value_type, types::I32);
-        let narrow = RuntimeFn::Panic.signature(types::I32, CallConv::SystemV);
-        assert_eq!(narrow.params[0].value_type, types::I32);
+        // A `bool` result is zero-extended.
+        let equal = signature("mora_rt_string_eq", types::I64);
+        assert_eq!(equal.returns, [param(types::I8, ArgumentExtension::Uext)]);
+        // An `isize` is as wide as a pointer, and floats pass as themselves.
+        let begin = signature("mora_rt_format_begin", types::I64);
+        assert_eq!(begin.params, [p]);
+        assert_eq!(begin.returns, [p]);
+        let fmodf = signature("mora_rt_fmodf", types::I64);
+        assert_eq!(fmodf.params, [param(types::F32, none); 2]);
+        assert_eq!(fmodf.returns, [param(types::F32, none)]);
+        let fmod = signature("mora_rt_fmod", types::I64);
+        assert_eq!(fmod.returns, [param(types::F64, none)]);
+        let long = signature("mora_rt_format_i64", types::I64);
+        assert_eq!(long.params[1], param(types::I64, none));
     }
 }

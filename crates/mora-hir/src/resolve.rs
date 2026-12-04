@@ -373,11 +373,7 @@ fn first_segment_in(
         // library does not declare yet waits for the milestone that
         // declares it.
         if hidden.is_none() && dependency(db, scope.project, STD).is_some() {
-            let prelude = if PRELUDE.contains(&name) {
-                LibraryRowId::named(&format!("{STD}.{name}"))
-            } else {
-                None
-            };
+            let prelude = LibraryRowId::prelude(name);
             if let Some(row) = prelude.or_else(|| imports.opened_row()) {
                 return Ok(ExprTarget::Item(Resolved::External(row)));
             }
@@ -932,61 +928,6 @@ pub fn enclosing_types(
 fn is_std(db: &dyn Db, project: Project) -> bool {
     project.is_std(db)
 }
-
-/// The names of the prelude (§15.1) that are types, functions or values:
-/// one the standard library does not declare yet waits for its row of
-/// [`LIBRARY`](crate::LIBRARY).
-pub(crate) const PRELUDE: &[&str] = &[
-    "Action",
-    "Clock",
-    "Console",
-    "Debug",
-    "Dictionary",
-    "Drop",
-    "Environment",
-    "Err",
-    "Func",
-    "Future",
-    "HashSet",
-    "Html",
-    "IClone",
-    "IComparable",
-    "IDefault",
-    "IDisplay",
-    "IEnumerable",
-    "IEnumerator",
-    "IEquatable",
-    "IError",
-    "IFrom",
-    "IFuture",
-    "IHashable",
-    "IHole",
-    "IInterpolate",
-    "INumber",
-    "IParse",
-    "Instant",
-    "List",
-    "Literal",
-    "Log",
-    "Math",
-    "MathF",
-    "MonoTime",
-    "Ok",
-    "Option",
-    "ReadOnlySpan",
-    "ReferenceEquals",
-    "Report",
-    "Result",
-    "Secret",
-    "Span",
-    "Task",
-    "TimeSpan",
-    "Todo",
-    "Trace",
-    "Unreachable",
-    "Url",
-    "panic",
-];
 
 /// The names a lookup of a first segment from `scope` could find, or, with
 /// `within`, of a later segment in what `within` names: every visible
@@ -1746,8 +1687,10 @@ mod tests {
         assert_eq!(at("Std.Consle"), Err("unresolved at 1".into()));
         assert_eq!(at("Std.Collection"), Err("unresolved at 1".into()));
         assert_eq!(at("Console.Nope"), Err("unresolved at 1".into()));
-        // A member row is a member, not a name of the prelude.
+        // A member row is a member, and a namespace row a namespace, not a
+        // name of the prelude.
         assert_eq!(at("ReadLine"), Err("unresolved at 0".into()));
+        assert_eq!(at("Json"), Err("unresolved at 0".into()));
         let usings = with_embedded_std(&db, "using Std.Collections;\nusing static Std.Math;\n");
         assert_eq!(diagnostics(&db, usings), &[]);
     }
@@ -1761,6 +1704,20 @@ mod tests {
         assert_eq!(
             messages(diagnostics(&db, project)),
             ["cannot find `Nope` in `Std.Console`"]
+        );
+    }
+
+    #[test]
+    fn in_code_only_a_name_of_the_prelude_waits_alone() {
+        let db = TestDb::new();
+        // `Result` is a name of the prelude that waits for its milestone;
+        // `Json` is a namespace and `ReadLine` a member of `Console`, which
+        // a bare name does not reach.
+        let text = "let r = Result.Ok(1);\nlet j = Json;\nlet l = ReadLine();\n";
+        let project = with_embedded_std(&db, text);
+        assert_eq!(
+            messages(diagnostics(&db, project)),
+            ["cannot find `Json`", "cannot find `ReadLine`"]
         );
     }
 
