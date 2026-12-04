@@ -8,7 +8,7 @@
 //!   one more function per file, whose body holds each mistake that keeps
 //!   a recovered type (§14.5). `body_resolution-recovery` is
 //!   `body_resolution` on the project with one more function per file,
-//!   whose body names names of the prelude the standard library does not
+//!   whose body refers to names of the prelude the standard library does not
 //!   declare yet, which wait for their milestone, and names nothing
 //!   declares, so both reach the lookup of the prelude. `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
@@ -190,7 +190,7 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
-/// A function per file, added to [`file_text`], whose body names names of
+/// A function per file, added to [`file_text`], whose body refers to names of
 /// the prelude that the standard library does not declare yet (`Result`,
 /// `Ok`), which wait for their milestone, and names nothing declares
 /// (`cout`, `cerr`). [`check_waits`] lists what it reports.
