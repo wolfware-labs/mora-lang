@@ -32,7 +32,7 @@ use crate::abi::FnAbi;
 use crate::error::CodegenError;
 use crate::jit::JitProgram;
 use crate::layout::{Layout, Layouts};
-use crate::program::{FunctionId, Import, Program};
+use crate::program::{ExternFunction, FunctionId, Program};
 use crate::{Backend, JitBackend, Profile};
 
 /// The symbol of the function the runtime's `main` calls (§13.8).
@@ -527,7 +527,7 @@ struct ImportAbi {
 /// or by a copy (`FnAbi::of_signature`).
 fn import_abi(
     db: &dyn Db,
-    import: &Import<'_>,
+    import: &ExternFunction<'_>,
     layouts: &Layouts<'_>,
     call_conv: IsaCallConv,
     pointer: types::Type,
@@ -535,7 +535,10 @@ fn import_abi(
     let (item, function) = (import.item, import.function);
     let declared = item_tree(db, item.file).item(item.item);
     let abi = FnAbi::of_signature(function, layouts);
-    let library = declared.import.as_ref().map(|import| import.lib.as_str());
+    let library = declared
+        .import
+        .as_ref()
+        .map(|attribute| attribute.lib.as_str());
     let site = function.no_return && library == Some(RUNTIME_LIBRARY);
     let place = [pointer, pointer, types::I32, types::I32];
     let leading: &[types::Type] = if site { &place } else { &[] };

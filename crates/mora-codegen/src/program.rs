@@ -49,7 +49,7 @@ pub struct Function<'db> {
 }
 
 /// A function a library imports that a program calls (§13.9).
-pub struct Import<'db> {
+pub struct ExternFunction<'db> {
     /// The `extern` function.
     pub item: ItemId,
     /// Its name in the library.
@@ -65,7 +65,7 @@ pub struct Program<'db> {
     functions: Vec<Function<'db>>,
     index: HashMap<BodyKey, FunctionId>,
     entry: FunctionId,
-    imports: Vec<Import<'db>>,
+    imports: Vec<ExternFunction<'db>>,
     import_index: HashMap<ItemId, usize>,
 }
 
@@ -148,7 +148,7 @@ impl<'db> Program<'db> {
         }
     }
 
-    fn add_import(&mut self, import: Import<'db>) {
+    fn add_import(&mut self, import: ExternFunction<'db>) {
         if !self.import_index.contains_key(&import.item) {
             self.import_index.insert(import.item, self.imports.len());
             self.imports.push(import);
@@ -215,7 +215,7 @@ impl<'db> Program<'db> {
     }
 
     /// The functions a library imports that the program calls (§13.9).
-    pub fn imports(&self) -> &[Import<'db>] {
+    pub fn imports(&self) -> &[ExternFunction<'db>] {
         &self.imports
     }
 
@@ -255,7 +255,7 @@ enum Target<'db> {
     /// A body of a project.
     Body(BodyKey),
     /// An `extern` function, which has no body (§13.9).
-    Import(Import<'db>),
+    Import(ExternFunction<'db>),
 }
 
 /// What `callee` names when called from `from`.
@@ -279,7 +279,7 @@ fn target_key<'db>(db: &'db dyn Db, from: BodyKey, callee: &Callee) -> Option<Ta
                         declared.name
                     );
                 };
-                return Some(Target::Import(Import {
+                return Some(Target::Import(ExternFunction {
                     item: *item,
                     name: import.name.clone(),
                     function,

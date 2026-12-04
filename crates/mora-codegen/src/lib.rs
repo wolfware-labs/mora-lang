@@ -24,7 +24,7 @@ pub use error::CodegenError;
 pub use jit::JitProgram;
 pub use layout::{Layout, Layouts, Scalar, Shape};
 pub use mangle::mangle;
-pub use program::{BodyKey, Function, FunctionId, Import, Program};
+pub use program::{BodyKey, ExternFunction, Function, FunctionId, Program};
 pub use size::{check_sizes, check_sizes_on_host};
 
 use mora_target::Target;

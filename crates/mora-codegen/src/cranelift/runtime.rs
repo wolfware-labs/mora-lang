@@ -79,10 +79,10 @@ impl RuntimeFn {
     ///
     /// With an internal error when the runtime does not export it.
     pub(crate) fn signature(self, pointer: Type, call_conv: CallConv) -> Signature {
-        let exports = mora_rt::exports();
-        let export = exports.iter().find(|export| export.name == self.name());
+        let (exports, name) = (mora_rt::exports(), self.name());
+        let export = exports.iter().find(|export| export.name == name);
         // `every_runtime_function_is_exported` checks that each one is.
-        let export = export.unwrap_or_else(|| panic!("codegen: the runtime lacks `{self:?}`"));
+        let export = export.unwrap_or_else(|| panic!("codegen: the runtime lacks `{name}`"));
         export_signature(export, call_conv, pointer)
     }
 }
@@ -305,7 +305,7 @@ mod tests {
 
     use super::*;
     use crate::layout::Layouts;
-    use crate::program::Import;
+    use crate::program::ExternFunction;
     use crate::test_util::x86_64;
 
     #[test]
@@ -373,7 +373,7 @@ mod tests {
 
     /// Every function of the embedded standard library that imports one of
     /// the runtime's exports (§13.9), whether a program reaches it or not.
-    fn std_runtime_imports(db: &TestDb) -> Vec<Import<'_>> {
+    fn std_runtime_imports(db: &TestDb) -> Vec<ExternFunction<'_>> {
         let std = db.embedded_std();
         let mut imports = Vec::new();
         for &file in std.files(db) {
@@ -387,7 +387,7 @@ mod tests {
                         file,
                         item,
                     };
-                    imports.push(Import {
+                    imports.push(ExternFunction {
                         item,
                         name: import.name.clone(),
                         function: mora_hir::signature(db, item).as_function().unwrap(),
@@ -411,7 +411,7 @@ mod tests {
     /// signature that differs, or `@NoReturn` on one side only.
     fn import_mismatches(
         db: &TestDb,
-        imports: &[Import<'_>],
+        imports: &[ExternFunction<'_>],
         exports: &HashMap<&str, mora_rt::Export>,
         layouts: &Layouts<'_>,
         pointer: Type,
