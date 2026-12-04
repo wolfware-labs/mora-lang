@@ -18,8 +18,9 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use mora_hir::{Primitive, Ty, item_tree, signature};
+use mora_hir::{ItemId, Primitive, Ty, item_tree, signature};
 use mora_mir::{Body, LocalId, TerminatorKind};
+use mora_span::Db;
 use mora_target::{CallConv, Endian, ObjectFormat, Target};
 use target_lexicon::{
     Aarch64Architecture, Architecture, BinaryFormat, Environment, OperatingSystem,
@@ -471,10 +472,8 @@ struct Imported {
 const RUNTIME_LIBRARY: &str = "mora_rt";
 
 /// Declares each import of `program` in `module`, in the order of
-/// [`Program::imports`], under the name its library gives it and with its C
-/// signature (§13.9): the pass modes of [`FnAbi::of_signature`], after the
-/// file, its length, the line and the column of the call for a `@NoReturn`
-/// import of `mora_rt` (§13.7).
+/// [`Program::imports`], under the name its library gives it and with the
+/// C signature of [`import_abi`].
 ///
 /// # Errors
 ///
@@ -482,8 +481,7 @@ const RUNTIME_LIBRARY: &str = "mora_rt";
 ///
 /// # Panics
 ///
-/// With an internal error for an import that is not a function, or whose
-/// values would cross in words or by a copy (`FnAbi::of_signature`).
+/// As [`import_abi`].
 fn declare_imports<M: Module>(
     module: &mut M,
     program: &Program<'_>,
@@ -492,28 +490,65 @@ fn declare_imports<M: Module>(
     let db = program.db();
     let call_conv = module.isa().default_call_conv();
     let pointer = module.isa().pointer_type();
-    let place = [pointer, pointer, types::I32, types::I32];
     let mut imported = Vec::with_capacity(program.imports().len());
     for (item, name) in program.imports() {
-        let Some(function) = signature(db, *item).as_function() else {
-            panic!("codegen: the import `{name}` is not a function");
-        };
-        let abi = FnAbi::of_signature(function, layouts);
-        let declared = item_tree(db, item.file).item(item.item);
-        let library = declared.import.as_ref().map(|import| import.lib.as_str());
-        let site = function.no_return && library == Some(RUNTIME_LIBRARY);
-        let leading: &[types::Type] = if site { &place } else { &[] };
-        let signature = function::import_signature(leading, &abi, call_conv, pointer);
+        let abi = import_abi(db, *item, layouts, call_conv, pointer);
         let id = module
-            .declare_function(name, Linkage::Import, &signature)
+            .declare_function(name, Linkage::Import, &abi.signature)
             .map_err(cranelift_error)?;
         imported.push(Imported {
             id,
-            result: layouts.of(&function.ret),
-            site,
+            result: abi.result,
+            site: abi.site,
         });
     }
     Ok(imported)
+}
+
+/// How a call of an import crosses into its library.
+struct ImportAbi {
+    /// Its C signature.
+    signature: Signature,
+    /// The layout of its result.
+    result: Layout,
+    /// Whether a call of it passes its place first (§13.7).
+    site: bool,
+}
+
+/// How a program calls the import `item` (§13.9), in the C convention
+/// `call_conv` of a target whose pointers have the type `pointer`: the pass
+/// modes of [`FnAbi::of_signature`], after the file, its length, the line
+/// and the column of the call for a `@NoReturn` import of `mora_rt` (§13.7).
+///
+/// # Panics
+///
+/// With an internal error for an import that is not a function, or whose
+/// values would cross in words or by a copy (`FnAbi::of_signature`).
+fn import_abi(
+    db: &dyn Db,
+    item: ItemId,
+    layouts: &Layouts<'_>,
+    call_conv: IsaCallConv,
+    pointer: types::Type,
+) -> ImportAbi {
+    let declared = item_tree(db, item.file).item(item.item);
+    let Some(function) = signature(db, item).as_function() else {
+        let name = declared
+            .import
+            .as_ref()
+            .map_or(&declared.name, |import| &import.name);
+        panic!("codegen: the import `{name}` is not a function");
+    };
+    let abi = FnAbi::of_signature(function, layouts);
+    let library = declared.import.as_ref().map(|import| import.lib.as_str());
+    let site = function.no_return && library == Some(RUNTIME_LIBRARY);
+    let place = [pointer, pointer, types::I32, types::I32];
+    let leading: &[types::Type] = if site { &place } else { &[] };
+    ImportAbi {
+        signature: function::import_signature(leading, &abi, call_conv, pointer),
+        result: layouts.of(&function.ret),
+        site,
+    }
 }
 
 /// The function each block of `caller`, a function of `program`, calls,

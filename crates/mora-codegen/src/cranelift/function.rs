@@ -12,6 +12,7 @@ use mora_mir::{
     BlockId, Body, Callee, Const, LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement,
     StatementKind, Terminator, TerminatorKind,
 };
+use mora_rt::{AbiKind, AbiReturn};
 use mora_span::Span;
 
 use super::aggregates::is_memory_value;
@@ -113,7 +114,7 @@ pub(super) fn signature(abi: &FnAbi, call_conv: CallConv, pointer: Type) -> Sign
 /// says, after `leading`, the values the compiler passes before the declared
 /// ones: as [`signature`], with every 32-bit parameter sign-extended, as
 /// riscv64's convention expects of every 32-bit value, signed or not, and the
-/// others ignore (`RuntimeFn::signature` does the same).
+/// others ignore.
 pub(super) fn import_signature(
     leading: &[Type],
     abi: &FnAbi,
@@ -154,6 +155,40 @@ fn abi_params(mode: PassMode, pointer: Type) -> Vec<AbiParam> {
         Scalar::Bool => param.uext(),
         _ => param,
     }]
+}
+
+/// The C signature of the runtime's export `export`, as an import of it
+/// declares it: its kinds as the scalars [`abi_params`] passes, extended as
+/// [`import_signature`] extends them.
+pub(super) fn export_signature(
+    export: &mora_rt::Export,
+    call_conv: CallConv,
+    pointer: Type,
+) -> Signature {
+    let ret = match export.returns {
+        AbiReturn::Nothing | AbiReturn::Never => PassMode::Ignore,
+        AbiReturn::Value(kind) => PassMode::Direct(export_scalar(kind)),
+    };
+    let abi = FnAbi {
+        params: export
+            .params
+            .iter()
+            .map(|&kind| PassMode::Direct(export_scalar(kind)))
+            .collect(),
+        ret,
+    };
+    import_signature(&[], &abi, call_conv, pointer)
+}
+
+/// The scalar a value of the runtime's kind `kind` crosses a call as.
+fn export_scalar(kind: AbiKind) -> Scalar {
+    match kind {
+        AbiKind::Int { bytes, signed } => Scalar::Int { bytes, signed },
+        AbiKind::Bool => Scalar::Bool,
+        AbiKind::Float => Scalar::Float,
+        AbiKind::Double => Scalar::Double,
+        AbiKind::Pointer => Scalar::Pointer,
+    }
 }
 
 /// Lowers `body` into `func`, whose signature is already set from `abi`.
