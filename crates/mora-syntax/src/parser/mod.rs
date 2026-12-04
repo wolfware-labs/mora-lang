@@ -908,11 +908,12 @@ mod tests {
     /// texts that join tokens (`>>`, `>=`, `?[`) and end in the middle of
     /// one.
     fn sample_texts() -> Vec<String> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo = mora_test_support::repo_root();
         let dirs = vec![
-            root.join("tests/parser"),
-            root.join("../../tests/ui"),
-            root.join("../../tests/run"),
+            crate_dir.join("tests/parser"),
+            repo.join("tests/ui"),
+            repo.join("tests/run"),
         ];
         let mut texts: Vec<String> = crate::test_files::mr_files(dirs)
             .into_iter()

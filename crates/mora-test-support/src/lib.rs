@@ -1,12 +1,13 @@
 //! Helpers the crates' tests share: scratch folders, the development
 //! toolchain, child test processes, running a script just written, the
-//! deliverable ids of the roadmap.
+//! deliverable ids of the roadmap, the repository root.
 //!
 //! Tests only: a crate takes this one as a dev-dependency, and the test kit
 //! as a dependency (`cargo xtask layers`). It depends on no workspace crate,
 //! so that every crate, the runtime's included, can use it.
 
 mod child;
+mod repo;
 mod roadmap;
 mod scratch;
 #[cfg(unix)]
@@ -14,6 +15,7 @@ mod script;
 mod toolchain;
 
 pub use child::{assert_child_passes, child_test, only_in_child};
+pub use repo::repo_root;
 pub use roadmap::{roadmap_ids, workspace_roadmap_ids};
 pub use scratch::Scratch;
 #[cfg(unix)]

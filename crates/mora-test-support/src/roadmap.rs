@@ -2,7 +2,6 @@
 //! against.
 
 use std::fs;
-use std::path::Path;
 
 /// The deliverable ids of a roadmap's `text`, such as `M1.15`, in the
 /// order they come: one for each heading `### M<id> <title>`.
@@ -20,7 +19,7 @@ pub fn roadmap_ids(text: &str) -> Vec<String> {
 ///
 /// When the file cannot be read.
 pub fn workspace_roadmap_ids() -> Vec<String> {
-    let roadmap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ROADMAP.md");
+    let roadmap = crate::repo_root().join("ROADMAP.md");
     let text = fs::read_to_string(&roadmap)
         .unwrap_or_else(|error| panic!("{}: {error}", roadmap.display()));
     roadmap_ids(&text)

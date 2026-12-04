@@ -496,8 +496,7 @@ F();
 
     #[test]
     fn repository_loads() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let repo = load(&root).unwrap();
+        let repo = load(mora_test_support::repo_root()).unwrap();
         assert!(repo.examples.len() > 1);
         assert!(repo.deliverables.contains(&"M1.4".to_owned()));
         // The pending list may shrink to nothing; it must stay well formed.

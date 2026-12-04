@@ -480,7 +480,7 @@ fn unknown_characters() {
 /// `// error:` first line, no `//~ ERROR` annotation) lex without errors.
 #[test]
 fn repository_sources_lex_losslessly() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = mora_test_support::repo_root();
     let mut sources = Vec::new();
     let mut docs = vec![root.join("docs/design/mora.md")];
     if let Ok(pages) = std::fs::read_dir(root.join("docs/errors")) {

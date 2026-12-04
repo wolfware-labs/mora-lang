@@ -14,7 +14,7 @@ use mora_testkit::{Aot, FrontEnd, Runners};
 
 fn main() -> ExitCode {
     let options = Options::parse(std::env::args().skip(1));
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = mora_test_support::repo_root();
     let aot = match Aot::dev(Path::new(env!("CARGO_TARGET_TMPDIR")).join("run")) {
         Ok(aot) => aot,
         Err(problem) => {
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
         }
     };
     let compiler = FrontEnd::with_runners(runners).with_aot(aot);
-    match run_suite(&compiler, &root, "tests/run", &options) {
+    match run_suite(&compiler, root, "tests/run", &options) {
         Ok(report) => report.finish("run"),
         Err(error) => {
             eprintln!("cannot read tests/run: {error}");

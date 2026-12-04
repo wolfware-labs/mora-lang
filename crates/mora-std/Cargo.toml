@@ -13,3 +13,6 @@ workspace = true
 
 [dependencies]
 mora-span.workspace = true
+
+[dev-dependencies]
+mora-test-support.workspace = true

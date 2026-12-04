@@ -11,8 +11,8 @@ use mora_testkit::spec_examples;
 use mora_testkit::{FrontEnd, Runners};
 
 fn main() -> ExitCode {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let repo = match spec_examples::load(&root) {
+    let root = mora_test_support::repo_root();
+    let repo = match spec_examples::load(root) {
         Ok(repo) => repo,
         Err(error) => {
             eprintln!("spec-examples: {error}");

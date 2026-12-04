@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 /// The cargo target folder of the workspace, from `CARGO_TARGET_DIR` as
 /// the tests run ([`target_dir_in`]).
 fn target_dir() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    target_dir_in(&root, std::env::var_os("CARGO_TARGET_DIR"))
+    target_dir_in(crate::repo_root(), std::env::var_os("CARGO_TARGET_DIR"))
 }
 
 /// The cargo target folder of the workspace at `root` when
@@ -111,11 +110,11 @@ mod tests {
 
     #[test]
     fn the_tests_find_the_target_folder_from_the_workspace_root() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let root = crate::repo_root();
         assert!(root.join("Cargo.lock").is_file(), "{}", root.display());
         assert_eq!(
             target_dir(),
-            target_dir_in(&root, std::env::var_os("CARGO_TARGET_DIR"))
+            target_dir_in(root, std::env::var_os("CARGO_TARGET_DIR"))
         );
     }
 

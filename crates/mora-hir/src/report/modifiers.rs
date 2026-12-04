@@ -1653,7 +1653,7 @@ mod tests {
 
     #[test]
     fn no_fix_in_the_ui_tests_leaves_a_member_error() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui");
+        let root = mora_test_support::repo_root().join("tests/ui");
         let mut stack = vec![root];
         let mut failures = Vec::new();
         let mut cases = 0;
