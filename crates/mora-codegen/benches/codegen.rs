@@ -187,7 +187,7 @@ fn project(db: &TestDb, features: bool) -> Project {
 fn program<'db>(db: &'db TestDb, features: bool, own: usize, std: usize) -> Program<'db> {
     let project = project(db, features);
     // Collecting runs every query the build needs.
-    let program = Program::collect(db, project).unwrap();
+    let program = Program::collect(db, project, &mora_codegen::MirSource).unwrap();
     let (found, mine): (Vec<_>, Vec<_>) = program
         .functions()
         .iter()

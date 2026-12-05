@@ -326,7 +326,7 @@ mod tests {
         for _ in 0..20 {
             let db = TestDb::default();
             let project = app(&db, &text);
-            let program = Program::collect(&db, project).unwrap();
+            let program = Program::collect(&db, project, &crate::MirSource).unwrap();
             let target = Target::host().unwrap();
             let mut module =
                 JITModule::new(jit_builder(isa(&target, Profile::Debug, false).unwrap()));

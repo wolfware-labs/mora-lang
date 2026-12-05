@@ -1277,3 +1277,39 @@ fn every_owner_lowered_later_names_its_milestone() {
         );
     }
 }
+
+#[test]
+fn waiting_names_what_waits_its_milestone_and_its_place() {
+    let text = "F(xs: int[]): int => 1;\nOne(): int => 1;\n";
+    let l = lowered(text);
+    let Some(waiting) = crate::waiting(&l.db, l.project, l.file, l.owner("F")) else {
+        panic!("`F` waits for arrays");
+    };
+    assert_eq!(waiting.milestone, later::SHARED_OBJECTS);
+    assert_eq!(
+        format!(
+            "{} is not lowered until {}",
+            waiting.what, waiting.milestone
+        ),
+        "a signature with an array type is not lowered until M2.3"
+    );
+    // A declared function is shown at its name.
+    let start = text.find('F').unwrap_or_default();
+    assert_eq!(waiting.span, l.span_of(start, "F".len()));
+    assert_eq!(
+        crate::waiting(&l.db, l.project, l.file, l.owner("One")),
+        &None
+    );
+}
+
+#[test]
+fn a_waiting_member_is_shown_at_its_code() {
+    let l = lowered(LOWERED_LATER);
+    let owner = l.initializer("P", "Get");
+    let Some(waiting) = crate::waiting(&l.db, l.project, l.file, owner) else {
+        panic!("a getter waits for classes");
+    };
+    assert_eq!(waiting.milestone.to_string(), "M2.1");
+    let start = LOWERED_LATER.find("=> X").unwrap_or_default() + "=> ".len();
+    assert_eq!(waiting.span, l.span_of(start, "X".len()));
+}

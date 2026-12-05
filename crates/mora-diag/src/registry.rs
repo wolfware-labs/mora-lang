@@ -210,6 +210,7 @@ registry! {
     MR0502 = 502: "a cycle between project dependencies",
     MR0503 = 503: "a project whose root namespace is `Std` or under it",
     MR0504 = 504: "a project name or root namespace that is not valid",
+    MR0508 = 508: "a construct this toolchain does not compile yet",
     MR0510 = 510: "an API that needs a capability the target lacks",
     MR0610 = 610: "a macro's members do not match the interfaces in its `adds` clause",
     MR0611 = 611: "a splice whose value does not fit its position",

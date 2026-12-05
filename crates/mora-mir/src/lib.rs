@@ -11,7 +11,7 @@ mod tests;
 
 pub use dump::{write_body, write_body_in, write_const, write_mir};
 pub use eval::{ConstValue, diagnostics};
-pub use lower::later::{RESULTS, SHARED_OBJECTS};
+pub use lower::later::{RESULTS, SHARED_OBJECTS, Waiting, waiting};
 pub use lower::{mir, mir_dump};
 pub use types::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstRead,

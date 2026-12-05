@@ -1,0 +1,15 @@
+error[MR0508]: an array creation is not lowered until M2.3
+ --> tests/ui/later/reached.mr:1:1
+  |
+1 | Sum(): int { //~ ERROR MR0508
+  | ^^^ the build reaches this code
+  |
+  = note: this toolchain does not compile it yet: milestone M2.3 of the roadmap brings it
+
+error[MR0508]: a lambda is not lowered until M2.11
+ --> tests/ui/later/reached.mr:6:1
+  |
+6 | Run(): int { //~ ERROR MR0508
+  | ^^^ the build reaches this code
+  |
+  = note: this toolchain does not compile it yet: milestone M2.11 of the roadmap brings it

@@ -2,15 +2,20 @@
 //! the gates between them (§14.1, §14.2): parsing (§14.4), name resolution
 //! and types (§14.5) and the HIR checks, then constant evaluation (§14.6)
 //! and the sizes of the types (§13.5) only when no earlier pass reported an
-//! error, then code generation for the JIT (§14.13, §14.16), or an object
-//! file linked into an executable (§14.14).
+//! error, then the bodies the entry point reaches, lowered to MIR (§14.7),
+//! then code generation for the JIT (§14.13, §14.16), or an object file
+//! linked into an executable (§14.14).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use mora_codegen::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
-use mora_diag::Diagnostic;
+use mora_codegen::{
+    Backend, BodySource, CodegenError, CollectError, Cranelift, JitBackend, JitProgram, MirSource,
+    Profile, Program,
+};
+use mora_diag::{Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
+use mora_mir::Waiting;
 use mora_span::{Db, Dependency, Project, SourceFile};
 use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
@@ -20,7 +25,10 @@ use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 /// of name resolution, signatures, types, control flow and entry points;
 /// when none of those is an error, the errors of constant evaluation, and
 /// when there is still none, those of the sizes of the types the project
-/// declares (`MR0156`). The project gets the standard library through its
+/// declares (`MR0156`), and when there is still none, an `MR0508` for each
+/// body the entry point reaches that a later milestone of the roadmap
+/// lowers: the bodies a build compiles, found without generating code. The
+/// project gets the standard library through its
 /// dependency `Std` ([`std_dependency`]); names under `Std`, the names of
 /// the prelude and names in a file with a `using` directive of `Std` that
 /// the embedded library does not declare yet are not checked when nothing
@@ -32,6 +40,18 @@ use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
 pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
+    analyze(db, project, &MirSource).0
+}
+
+/// The diagnostics of [`check`], and the program the entry point of
+/// `project` reaches, with the MIR `source` gives, when none of them is an
+/// error and the project has an entry point. The program is collected
+/// once, and [`check`] drops it.
+fn analyze<'db>(
+    db: &'db dyn Db,
+    project: Project,
+    source: &'db dyn BodySource,
+) -> (Vec<Diagnostic>, Option<Program<'db>>) {
     let mut diagnostics = Vec::new();
     for &file in project.files(db) {
         let id = file.id(db);
@@ -48,7 +68,31 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     {
         diagnostics.extend(error.diagnostic());
     }
-    diagnostics
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return (diagnostics, None);
+    }
+    match Program::collect(db, project, source) {
+        Ok(program) => (diagnostics, Some(program)),
+        Err(CollectError::NoEntryPoint) => (diagnostics, None),
+        Err(CollectError::Waiting(waiting)) => {
+            diagnostics.extend(waiting.iter().map(waiting_diagnostic));
+            (diagnostics, None)
+        }
+    }
+}
+
+/// `MR0508` for `waiting`, a body the build reaches that a later milestone
+/// of the roadmap lowers, naming that milestone.
+fn waiting_diagnostic(waiting: &Waiting) -> Diagnostic {
+    let milestone = waiting.milestone;
+    Diagnostic::error(
+        codes::MR0508,
+        format!("{} is not lowered until {milestone}", waiting.what),
+        Label::new(waiting.span, "the build reaches this code"),
+    )
+    .with_note(format!(
+        "this toolchain does not compile it yet: milestone {milestone} of the roadmap brings it"
+    ))
 }
 
 /// The standard library as the dependency `Std` of a project (§4.4), built
@@ -181,11 +225,11 @@ fn runtime_build(profile: Profile) -> RuntimeBuild {
 /// The diagnostics of [`check`] and the program to generate code for, when
 /// none of them is an error.
 fn collect(db: &dyn Db, project: Project) -> Result<(Vec<Diagnostic>, Program<'_>), BuildError> {
-    let diagnostics = check(db, project);
+    let (diagnostics, program) = analyze(db, project, &MirSource);
     if diagnostics.iter().any(Diagnostic::is_error) {
         return Err(BuildError::Program(diagnostics));
     }
-    let program = Program::collect(db, project).map_err(BuildError::Internal)?;
+    let program = program.ok_or(BuildError::Internal(CodegenError::NoEntryPoint))?;
     Ok((diagnostics, program))
 }
 
@@ -565,6 +609,116 @@ mod tests {
         for name in ["con", "nul", "com1", "lpt9", over.as_str()] {
             assert!(!is_project_name(name), "{name}");
         }
+    }
+
+    /// The messages of the `MR0508` diagnostics among `diagnostics`.
+    fn waiting_messages(diagnostics: &[Diagnostic]) -> Vec<String> {
+        diagnostics
+            .iter()
+            .filter(|d| d.code == mora_diag::codes::MR0508)
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    /// A function whose array parameter waits for M2.3, called from the
+    /// top-level statements.
+    const ARRAY_PARAMETER: &str = "F(xs: int[]): int => 1;\nlet n = F(new int[2]);\nreturn 0;\n";
+
+    #[test]
+    fn an_array_parameter_names_m2_3() {
+        let db = TestDb::new();
+        let project = program(&db, ARRAY_PARAMETER);
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            jit(&db, project, Profile::Debug).err()
+        }));
+        let Ok(Some(BuildError::Program(diagnostics))) = error else {
+            panic!("not the program's error: {error:?}");
+        };
+        assert_eq!(codes(&diagnostics), ["MR0508"]);
+        let message = &diagnostics[0].message;
+        assert!(message.contains("not lowered until M2.3"), "{message}");
+    }
+
+    #[test]
+    fn check_reports_a_reached_waiting_body() {
+        let db = TestDb::new();
+        let project = program(&db, ARRAY_PARAMETER);
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        assert!(waiting_messages(&found)[0].contains("M2.3"), "{found:?}");
+    }
+
+    #[test]
+    fn each_reached_waiting_body_is_reported_once() {
+        let db = TestDb::new();
+        let project = program(
+            &db,
+            "A(): int {\n    let xs = new int[2];\n    return 1;\n}\n\
+             B(): int {\n    let f = (x: int) => x;\n    return 2;\n}\n\
+             let n = A() + A() + B();\nreturn 0;\n",
+        );
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508", "MR0508"]);
+        let messages = waiting_messages(&found);
+        assert!(messages[0].contains("M2.3"), "{messages:?}");
+        assert!(messages[1].contains("M2.11"), "{messages:?}");
+    }
+
+    #[test]
+    fn an_unreached_waiting_body_builds() {
+        let db = TestDb::new();
+        let project = program(&db, "F(xs: int[]): int => 1;\nreturn 3;\n");
+        assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
+        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        assert_eq!(jit.run_main(), 3);
+    }
+
+    #[test]
+    fn an_entry_point_with_arguments_names_m2_3() {
+        let db = TestDb::new();
+        let project = program(&db, "Main(args: string[]): int {\n    return 0;\n}\n");
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        assert!(waiting_messages(&found)[0].contains("M2.3"), "{found:?}");
+    }
+
+    #[test]
+    fn an_entry_point_returning_a_result_names_the_milestone_of_its_row() {
+        let db = TestDb::new();
+        let project = program(&db, "Main(): Result<(), int> {\n    return Ok(());\n}\n");
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        let row = mora_hir::LIBRARY
+            .iter()
+            .find(|row| row.path == "Std.Result")
+            .expect("a row for `Std.Result`");
+        // Code generation's exit code of a `Result` comes with the same
+        // milestone as the row.
+        assert_eq!(row.milestone, mora_mir::RESULTS);
+        let milestone = row.milestone.to_string();
+        assert!(
+            waiting_messages(&found)[0].contains(&milestone),
+            "{milestone} in {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_build_collects_the_program_once() {
+        let db = TestDb::isolated();
+        let project = program(&db, "F(): int => 1;\nreturn F();\n");
+        db.take_executed();
+        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        assert_eq!(jit.run_main(), 1);
+        let lowered: Vec<String> = db
+            .take_executed()
+            .into_iter()
+            .filter(|query| query.starts_with("mir("))
+            .collect();
+        let mut distinct = lowered.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert!(lowered.len() >= 2, "{lowered:?}");
+        assert_eq!(lowered.len(), distinct.len(), "{lowered:?}");
     }
 
     #[test]

@@ -14,6 +14,11 @@
 //!   passes of `cold/check`, then code generation of the object file that
 //!   `mora_driver::build` links. The link runs an external program and is not
 //!   measured.
+//! - `cold/jit-later` runs [`mora_driver::jit`] on a fresh database on the
+//!   same project plus a function, called from the top-level statements,
+//!   that creates an array, which a later milestone lowers: the same passes,
+//!   then the walk from the entry point, which meets that function and
+//!   reports it (`MR0508`) instead of generating code.
 //! - `cold/hello` runs [`mora_driver::jit`] on a fresh database on the
 //!   program of §2.1, one line that calls `Console.WriteLine`: the passes
 //!   of `cold/check` and code generation, nearly all of them spent on the
@@ -153,17 +158,33 @@ fn file_text(file: usize) -> String {
     text
 }
 
+/// What the generated project holds beside its files.
+#[derive(Clone, Copy)]
+enum Extra {
+    /// Nothing: the project builds.
+    Nothing,
+    /// The file of [`too_large_text`].
+    TooLarge,
+    /// The file of [`LATER`].
+    Later,
+}
+
+/// A function that creates an array, which a later milestone lowers.
+const LATER: &str = "public Later(): int {\n    let xs = new int[3];\n    return 0;\n}\n";
+
 /// The top-level statements: a call of every helper of every file, so that
-/// code generation reaches all of them, and of `TooLarge` when `too_large`.
-fn entry_text(too_large: bool) -> String {
+/// code generation reaches all of them, and of the function of `extra`.
+fn entry_text(extra: Extra) -> String {
     let mut text = "var total = 0;\n".to_owned();
     for file in 0..FILES {
         for f in 0..FUNCTIONS {
             writeln!(text, "total = total + Helper{file}_{f}({f}, true);").unwrap();
         }
     }
-    if too_large {
-        text.push_str("total = total + TooLarge();\n");
+    match extra {
+        Extra::Nothing => {}
+        Extra::TooLarge => text.push_str("total = total + TooLarge();\n"),
+        Extra::Later => text.push_str("total = total + Later();\n"),
     }
     text.push_str("return total % 100;\n");
     text
@@ -191,21 +212,23 @@ fn too_large_text() -> String {
 }
 
 /// The paths and texts of the generated project: an entry point and
-/// `FILES` files, plus the file of [`too_large_text`] when `too_large`.
-fn texts(too_large: bool) -> Vec<(String, String)> {
-    let mut texts = vec![("src/Program.mr".to_owned(), entry_text(too_large))];
+/// `FILES` files, plus the file of `extra`.
+fn texts(extra: Extra) -> Vec<(String, String)> {
+    let mut texts = vec![("src/Program.mr".to_owned(), entry_text(extra))];
     for file in 0..FILES {
         texts.push((format!("src/File{file}.mr"), file_text(file)));
     }
-    if too_large {
-        texts.push(("src/TooLarge.mr".to_owned(), too_large_text()));
+    match extra {
+        Extra::Nothing => {}
+        Extra::TooLarge => texts.push(("src/TooLarge.mr".to_owned(), too_large_text())),
+        Extra::Later => texts.push(("src/Later.mr".to_owned(), LATER.to_owned())),
     }
     texts
 }
 
 /// The project of [`texts`] in a fresh database.
-fn generate(too_large: bool) -> (TestDb, Project) {
-    let texts = texts(too_large);
+fn generate(extra: Extra) -> (TestDb, Project) {
+    let texts = texts(extra);
     let files: Vec<(&str, &str)> = texts
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
@@ -219,7 +242,7 @@ fn cold(c: &mut Criterion) {
     let mut group = c.benchmark_group("cold");
     group.bench_function("check", |b| {
         b.iter_batched(
-            || generate(false),
+            || generate(Extra::Nothing),
             |(db, project)| {
                 black_box(mora_driver::check(&db, black_box(project)).len());
                 (db, project)
@@ -229,7 +252,7 @@ fn cold(c: &mut Criterion) {
     });
     group.bench_function("jit-debug", |b| {
         b.iter_batched(
-            || generate(false),
+            || generate(Extra::Nothing),
             |(db, project)| {
                 black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_ok());
                 (db, project)
@@ -244,7 +267,7 @@ fn cold(c: &mut Criterion) {
     ] {
         group.bench_function(name, |b| {
             b.iter_batched(
-                || generate(false),
+                || generate(Extra::Nothing),
                 |(db, project)| {
                     let object = mora_driver::object(&db, black_box(project), &target, profile);
                     black_box(object.map(|bytes| bytes.len()).is_ok());
@@ -264,9 +287,19 @@ fn cold(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+    group.bench_function("jit-later", |b| {
+        b.iter_batched(
+            || generate(Extra::Later),
+            |(db, project)| {
+                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_err());
+                (db, project)
+            },
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("jit-error", |b| {
         b.iter_batched(
-            || generate(true),
+            || generate(Extra::TooLarge),
             |(db, project)| {
                 black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_err());
                 (db, project)
@@ -353,7 +386,7 @@ fn input(files: Vec<(String, Vec<u8>)>) -> ProjectInput {
 
 /// The generated project as [`mora_driver::load()`] reads it.
 fn generated_input() -> ProjectInput {
-    let files = texts(false)
+    let files = texts(Extra::Nothing)
         .into_iter()
         .map(|(path, text)| (path, text.into_bytes()))
         .collect();
@@ -393,7 +426,7 @@ fn load(c: &mut Criterion) {
 /// The generated project must be valid and build, or the benchmarks
 /// measure error recovery instead of the common path.
 fn check_generated(_: &mut Criterion) {
-    let (db, project) = generate(false);
+    let (db, project) = generate(Extra::Nothing);
     let found = mora_driver::check(&db, project);
     assert!(found.is_empty(), "{found:#?}");
     if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
@@ -426,11 +459,17 @@ fn check_generated(_: &mut Criterion) {
     assert_eq!(project.root_namespace(&db), "App");
     let found = mora_driver::load(&mut Database::new(), not_utf8_input()).unwrap_err();
     assert_eq!(codes(&found), ["MR0001"]);
-    let (db, project) = generate(true);
+    let (db, project) = generate(Extra::TooLarge);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
     assert!(
         matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0156"]),
         "the project with a frame too large must fail in code generation: {error:?}"
+    );
+    let (db, project) = generate(Extra::Later);
+    let error = mora_driver::jit(&db, project, Profile::Debug).err();
+    assert!(
+        matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0508"]),
+        "the project with a waiting function must stop at it: {error:?}"
     );
 }
 

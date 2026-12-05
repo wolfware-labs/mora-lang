@@ -109,7 +109,7 @@ pub(crate) fn symbol(name: &str) -> String {
 pub(crate) fn jit(text: &str, profile: Profile) -> JitProgram {
     let db = TestDb::default();
     let project = app_of(&db, text);
-    let program = Program::collect(&db, project).unwrap();
+    let program = Program::collect(&db, project, &crate::MirSource).unwrap();
     Cranelift.jit(&program, profile).unwrap()
 }
 
@@ -122,7 +122,7 @@ pub(crate) fn jit_with_std(
 ) -> Result<JitProgram, CodegenError> {
     let db = TestDb::default();
     let project = app_with_std(&db, std, text);
-    let program = Program::collect(&db, project).unwrap();
+    let program = Program::collect(&db, project, &crate::MirSource).unwrap();
     Cranelift.jit(&program, profile)
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn build_object(
 ) -> Result<Vec<u8>, CodegenError> {
     let db = TestDb::default();
     let project = app_of(&db, text);
-    let program = Program::collect(&db, project).unwrap();
+    let program = Program::collect(&db, project, &crate::MirSource).unwrap();
     Cranelift.object(&program, target, profile)
 }
 

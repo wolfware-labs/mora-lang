@@ -318,7 +318,7 @@ mod tests {
     fn code_generation_stops_at_a_type_too_large() {
         let db = TestDb::default();
         let project = app_of(&db, &format!("{}return 0;\n", doubling(29)));
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         assert!(matches!(
             Cranelift.jit(&program, Profile::Debug),
             Err(CodegenError::TypeTooLarge { .. })
@@ -333,7 +333,7 @@ mod tests {
             doubling(28)
         );
         let project = app_of(&db, &text);
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let file = project.files(&db)[0];
         let item = mora_hir::test_support::item_named(&db, project, file, "F");
         let mir = mora_mir::mir(&db, project, file, mora_hir::BodyOwner::Item(item.item));
@@ -400,7 +400,7 @@ mod tests {
     fn build_within(text: &str, limit: u64) -> Result<(), CodegenError> {
         let db = TestDb::default();
         let project = app_of(&db, text);
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         with_temporary_limit(limit, || {
             Cranelift
                 .object(&program, &x86_64(), Profile::Debug)
@@ -443,7 +443,7 @@ mod tests {
             let text = format!("{}{functions}{calls}", doubling(27));
             let db = TestDb::default();
             let project = app_of(&db, &text);
-            let program = Program::collect(&db, project).unwrap();
+            let program = Program::collect(&db, project, &crate::MirSource).unwrap();
             let order: Vec<_> = program
                 .functions()
                 .iter()

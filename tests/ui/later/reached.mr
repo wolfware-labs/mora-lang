@@ -1,0 +1,17 @@
+Sum(): int { //~ ERROR MR0508
+    let xs = new int[3];
+    return 0;
+}
+
+Run(): int { //~ ERROR MR0508
+    let f = (x: int) => x;
+    return 1;
+}
+
+// Nothing calls it, so the build never compiles it.
+Unused(): int {
+    let ys = new string[2];
+    return 0;
+}
+
+Console.WriteLine(Sum() + Sum() + Run());

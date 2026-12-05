@@ -65,6 +65,14 @@ impl Lowered {
         BodyOwner::Item(self.item(name).item)
     }
 
+    /// The span of the `len` bytes at `start` in the file.
+    fn span_of(&self, start: usize, len: usize) -> mora_span::Span {
+        let start = u32::try_from(start).unwrap_or(u32::MAX);
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        let range = mora_span::TextRange::at(start.into(), len.into());
+        mora_span::Span::new(self.file.id(&self.db), range)
+    }
+
     /// The item `name` declared in the file.
     fn item(&self, name: &str) -> ItemId {
         item_named(&self.db, self.project, self.file, name)
