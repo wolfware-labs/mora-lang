@@ -2,7 +2,9 @@
 //! order of the passes that check and compile a project (§14.1).
 
 mod compile;
+mod db;
 mod stack;
 
 pub use compile::{BuildError, build, check, is_project_name, jit, object, std_dependency};
+pub use db::Database;
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};

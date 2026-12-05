@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mora_diag::Diagnostic;
 use mora_span::{Dependency, FileId, LineIndex, Project, ProjectKind, SourceFile, SourceText};
+use mora_std::SharedStd;
 
 use crate::library::LibraryRowId;
 use crate::{Construct, ItemId, Scope, Ty, Unsupported, item_tree, pascal_case};
@@ -14,18 +15,15 @@ use crate::{Construct, ItemId, Scope, Ty, Unsupported, item_tree, pascal_case};
 /// A database for a test.
 ///
 /// [`TestDb::new`] gives a database on the storage that every such
-/// database of the process shares, where the embedded standard library is
-/// loaded once: it is parsed and checked by the first test that reads it,
-/// and every other test reads what that one computed, as salsa computes a
-/// query once for every handle of one storage. Salsa has no way to copy
-/// computed results from one storage into another, so sharing them means
-/// sharing the storage. A test on it cannot tell: the standard library's
-/// files are the first files of the storage and a test's files come after
-/// them, as in a database of its own, and its inputs are its own. What it
-/// cannot do is change an input, which waits until every other handle of
-/// the storage is gone, so it panics instead; nor count the queries a
-/// change runs, which other tests run on the same storage. A test that does
-/// either builds [`TestDb::isolated`].
+/// database of the process shares, a [`SharedStd`], where the embedded
+/// standard library is loaded once: it is parsed and checked by the first
+/// test that reads it, and every other test reads what that one computed.
+/// A test on it cannot tell: the standard library's files are the first
+/// files of the storage and a test's files come after them, as in a
+/// database of its own, and its inputs are its own. What it cannot do is
+/// change an input, which panics; nor count the queries a change runs,
+/// which other tests run on the same storage. A test that does either
+/// builds [`TestDb::isolated`].
 #[salsa::db]
 #[derive(Clone)]
 pub struct TestDb {
@@ -43,61 +41,36 @@ impl Default for TestDb {
     }
 }
 
-/// The panic of a test that changes an input on the shared storage.
-const CHANGED_SHARED: &str = "a test changes an input of a shared database, which would wait \
-                              for every other test; build it with `TestDb::isolated()`";
-
-/// A storage whose embedded standard library is loaded, which the
-/// databases of [`TestDb::new`] share.
-struct SharedStd {
-    handle: salsa::StorageHandle<TestDb>,
-    std: Project,
-    /// How many files the standard library has, the id of a test's first.
-    files: u32,
-}
-
-impl SharedStd {
-    /// A storage with the embedded standard library and nothing else.
-    fn new() -> Self {
-        // Changing an input cancels the other handles and waits for them
-        // to go, which on a storage the whole process holds is forever.
-        let storage = salsa::Storage::new(Some(Box::new(|event: salsa::Event| {
-            if let salsa::EventKind::DidSetCancellationFlag = event.kind {
-                panic!("{CHANGED_SHARED}");
-            }
-        })));
-        let db = TestDb {
-            storage,
-            executed: None,
-            next_file: Arc::default(),
-            std: Arc::default(),
-        };
-        let std = db.embedded_std();
-        let files = *db.next_file.lock().unwrap_or_else(PoisonError::into_inner);
-        Self {
-            handle: db.storage.into_zalsa_handle(),
-            std,
-            files,
-        }
-    }
-
-    /// A database on this storage, with the standard library loaded.
-    fn db(&self) -> TestDb {
-        TestDb {
-            storage: self.handle.clone().into_storage(),
-            executed: None,
-            next_file: Arc::new(Mutex::new(self.files)),
-            std: Arc::new(OnceLock::from(self.std)),
-        }
-    }
-}
-
 impl TestDb {
     /// An empty database on the storage that the databases of the process
     /// share, the embedded standard library loaded once (see [`TestDb`]).
     pub fn new() -> Self {
-        static SHARED: OnceLock<SharedStd> = OnceLock::new();
-        SHARED.get_or_init(SharedStd::new).db()
+        static SHARED: OnceLock<SharedStd<TestDb>> = OnceLock::new();
+        Self::on_shared(SHARED.get_or_init(Self::shared_std))
+    }
+
+    /// A storage with the embedded standard library and nothing else.
+    fn shared_std() -> SharedStd<TestDb> {
+        SharedStd::new(Self::on, |db, path, text| db.file(path, text))
+    }
+
+    /// A database on `shared`, with the standard library loaded.
+    fn on_shared(shared: &SharedStd<TestDb>) -> Self {
+        Self {
+            next_file: Arc::new(Mutex::new(shared.files())),
+            std: Arc::new(OnceLock::from(shared.std())),
+            ..shared.db()
+        }
+    }
+
+    /// An empty database around `storage`, recording no query.
+    fn on(storage: salsa::Storage<Self>) -> Self {
+        Self {
+            storage,
+            executed: None,
+            next_file: Arc::default(),
+            std: Arc::default(),
+        }
     }
 
     /// An empty database with a storage of its own, which records every
@@ -113,10 +86,8 @@ impl TestDb {
             }
         })));
         Self {
-            storage,
             executed: Some(executed),
-            next_file: Arc::default(),
-            std: Arc::default(),
+            ..Self::on(storage)
         }
     }
 
@@ -419,12 +390,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "changes an input of a shared database")]
+    #[should_panic(expected = "an input changed on a shared database")]
     fn changing_an_input_of_a_shared_database_panics() {
         // A storage of its own, so the cancellation the change starts
         // reaches no other test.
-        let shared = SharedStd::new();
-        let mut db = shared.db();
+        let mut db = TestDb::on_shared(&TestDb::shared_std());
         let file = db.file("src/A.mr", "");
         file.set_text(&mut db).to(source_text("let x = 1;\n"));
     }

@@ -1044,6 +1044,7 @@ dependencies = [
  "mora-target",
  "mora-test-support",
  "object",
+ "salsa",
 ]
 
 [[package]]
@@ -1138,8 +1139,10 @@ dependencies = [
 name = "mora-std"
 version = "0.0.0"
 dependencies = [
+ "codspeed-criterion-compat",
  "mora-span",
  "mora-test-support",
+ "salsa",
 ]
 
 [[package]]

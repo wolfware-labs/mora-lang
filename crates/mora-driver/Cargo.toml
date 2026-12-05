@@ -21,6 +21,7 @@ mora-mir.workspace = true
 mora-span.workspace = true
 mora-std.workspace = true
 mora-target.workspace = true
+salsa.workspace = true
 
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["test-support"] }

@@ -24,6 +24,16 @@
 //!   on a short valid name, on a valid name of 64 bytes, the longest a
 //!   project name may be, and on a refused one that reaches out of the
 //!   output folder, `../x`.
+//! - `database/new` runs `mora_driver::Database::new`: a storage of its own
+//!   with the inputs of the standard library's files, none of them parsed
+//!   yet, as each build makes once.
+//! - `database/shared` runs `mora_driver::Database::shared`: a handle of the
+//!   storage the test kit's cases share, where the standard library is
+//!   already loaded and checked, and the paths its diagnostics show.
+//! - `sources/db-lookup` looks up a file's path, text and line index
+//!   through the database's `mora_diag::Sources`, as rendering a diagnostic
+//!   does for each label: a file of the standard library and one of the
+//!   project, both indexed before the timing.
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -49,9 +59,10 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_codegen::Profile;
-use mora_driver::BuildError;
+use mora_diag::Sources;
+use mora_driver::{BuildError, Database};
 use mora_hir::test_support::{TestDb, app, codes, doubling};
-use mora_span::Project;
+use mora_span::{FileId, Project, SourceText};
 use mora_target::Target;
 
 /// The program of §2.1.
@@ -270,6 +281,42 @@ fn project_name(c: &mut Criterion) {
     group.finish();
 }
 
+fn database(c: &mut Criterion) {
+    let mut group = c.benchmark_group("database");
+    group.bench_function("new", |b| b.iter(|| black_box(Database::new())));
+    group.bench_function("shared", |b| b.iter(|| black_box(Database::shared())));
+    group.finish();
+}
+
+/// A shared database holding the first file of the generated project, and
+/// the ids of a file of the standard library and of that file.
+fn sources_db() -> (Database, [FileId; 2]) {
+    let mut db = Database::shared();
+    let text = SourceText::new(file_text(0)).unwrap();
+    let file = db.file("src/File0.mr", "src/File0.mr", text);
+    let ids = [FileId::new(0), file.id(&db)];
+    for id in ids {
+        db.line_index(id);
+    }
+    (db, ids)
+}
+
+fn sources(c: &mut Criterion) {
+    let (db, ids) = sources_db();
+    c.bench_function("sources/db-lookup", |b| {
+        b.iter(|| {
+            for &id in &ids {
+                let id = black_box(id);
+                black_box((
+                    db.path(id).len(),
+                    db.text(id).len(),
+                    db.line_index(id).len(),
+                ));
+            }
+        });
+    });
+}
+
 /// The generated project must be valid and build, or the benchmarks
 /// measure error recovery instead of the common path.
 fn check_generated(_: &mut Criterion) {
@@ -291,6 +338,11 @@ fn check_generated(_: &mut Criterion) {
     if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
         panic!("hello does not build: {error:?}");
     }
+    // The lookups find both files, not the placeholder of an unknown one.
+    let (db, ids) = sources_db();
+    assert_eq!(db.path(ids[0]), mora_std::FILES[0].0);
+    assert_eq!(db.path(ids[1]), "src/File0.mr");
+    assert!(!db.text(ids[1]).is_empty());
     let (db, project) = generate(true);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
     assert!(
@@ -304,6 +356,6 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .measurement_time(Duration::from_secs(10));
-    targets = check_generated, cold, project_name
+    targets = check_generated, cold, project_name, database, sources
 }
 criterion_main!(benches);
