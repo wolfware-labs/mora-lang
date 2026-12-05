@@ -154,7 +154,7 @@ pub fn ident_name(text: &str) -> Cow<'_, str> {
 /// show is the text that could not be read; the message gives the offset
 /// of the first byte that is not UTF-8.
 pub fn text_diagnostic(file: FileId, error: TextError) -> Diagnostic {
-    let start = Label::unlabeled(Span::new(file, TextRange::empty(0.into())));
+    let start = Label::unlabeled(Span::file_start(file));
     match error {
         TextError::NotUtf8 { valid_up_to } => Diagnostic::error(
             codes::MR0001,

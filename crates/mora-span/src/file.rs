@@ -1,6 +1,6 @@
 use std::fmt;
 
-use text_size::TextRange;
+use text_size::{TextRange, TextSize};
 
 /// Identifies one source file for the lifetime of an analysis database.
 ///
@@ -38,6 +38,12 @@ impl Span {
         Self { file, range }
     }
 
+    /// The empty span at the start of `file`: where a diagnostic about the
+    /// file as a whole points.
+    pub const fn file_start(file: FileId) -> Self {
+        Self::new(file, TextRange::empty(TextSize::new(0)))
+    }
+
     /// The smallest span covering both, or `None` when they are in different files.
     pub fn cover(self, other: Span) -> Option<Span> {
         (self.file == other.file).then(|| Span::new(self.file, self.range.cover(other.range)))
@@ -46,8 +52,6 @@ impl Span {
 
 #[cfg(test)]
 mod tests {
-    use text_size::TextSize;
-
     use super::*;
 
     fn span(file: u32, start: u32, end: u32) -> Span {
@@ -60,6 +64,11 @@ mod tests {
     #[test]
     fn cover_joins_ranges_in_one_file() {
         assert_eq!(span(1, 4, 6).cover(span(1, 10, 12)), Some(span(1, 4, 12)));
+    }
+
+    #[test]
+    fn file_start_is_empty_at_offset_zero_of_its_file() {
+        assert_eq!(Span::file_start(FileId::new(3)), span(3, 0, 0));
     }
 
     #[test]

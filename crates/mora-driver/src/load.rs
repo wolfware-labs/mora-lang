@@ -3,7 +3,7 @@
 //! (§17.2, §4.4), and the standard library as its dependency `Std`.
 
 use mora_diag::{Diagnostic, Label, codes};
-use mora_span::{FileId, Project, ProjectKind, SourceFile, SourceText, Span, TextRange, TextSize};
+use mora_span::{Project, ProjectKind, SourceFile, SourceText, Span};
 
 use crate::Database;
 
@@ -44,6 +44,7 @@ pub struct ProjectFile {
 /// not stop the passes after it.
 #[derive(Debug)]
 pub struct Loaded {
+    /// The project, with its files and its dependency `Std`.
     pub project: Project,
     /// `MR0503` when the root namespace is `Std` or under it: an error, but
     /// the namespace is still one to check the project with.
@@ -68,17 +69,18 @@ pub struct Loaded {
 /// when it is not written and the name in PascalCase is not an identifier,
 /// or else `MR0503` as above; then for each file whose bytes are not a
 /// source text, `MR0001` or `MR0003` ([`mora_syntax::text_diagnostic`]),
-/// shown under its path with no text. A diagnostic about the namespace points at the `namespace` value, or at
-/// the `name` value when the namespace is the default; without that span
-/// it points at the start of the entry file, or of the first file when
-/// none is the entry. A project with neither has nowhere to point, and its
-/// `Std` namespace is not reported.
+/// shown under its path with no text. A diagnostic about the namespace
+/// points at the `namespace` value, or at the `name` value when the
+/// namespace is the default; without that span it points at the start of
+/// the entry file, or of the first file when none is the entry. A project
+/// with neither has nowhere to point, and its `Std` namespace is not
+/// reported.
 ///
 /// # Panics
 ///
-/// As [`Database::file`]; and for a project with no file and no `name`
-/// span whose name gives no namespace, which only a caller that read no
-/// manifest can make.
+/// As [`Database::file`]; and for a project with no file and no span whose
+/// namespace, written or the default, is not one, which only a caller that
+/// read no manifest can make.
 pub fn load(db: &mut Database, input: ProjectInput) -> Result<Loaded, Vec<Diagnostic>> {
     let ProjectInput {
         name,
@@ -178,7 +180,7 @@ fn load_files(db: &mut Database, files: Vec<ProjectFile>, entry: &str) -> Loaded
             entry_id.get_or_insert(id);
         }
     }
-    loaded.start = entry_id.or(first).map(file_start);
+    loaded.start = entry_id.or(first).map(Span::file_start);
     loaded
 }
 
@@ -190,8 +192,11 @@ struct Written {
 }
 
 /// `MR0504` when `written` is not identifiers joined by `.` (§17.2), at
-/// `written`'s span, or else at `start`; `None` when it is, or when there is
-/// nowhere to point.
+/// `written`'s span, or else at `start`; `None` when it is.
+///
+/// # Panics
+///
+/// When it is not and there is nowhere to point, as [`load()`] says.
 fn not_a_namespace(written: &Written, start: Option<Span>) -> Option<Diagnostic> {
     let namespace = &written.value;
     let part = namespace
@@ -202,11 +207,14 @@ fn not_a_namespace(written: &Written, start: Option<Span>) -> Option<Diagnostic>
     } else {
         format!("`{part}` is not an identifier")
     };
+    let Some(label) = place(written.span, label, start) else {
+        panic!("`{namespace}` is not a namespace, and no file or span to say so");
+    };
     Some(
         Diagnostic::error(
             codes::MR0504,
             format!("`{namespace}` is not a namespace"),
-            place(written.span, label, start)?,
+            label,
         )
         .with_note("a namespace is identifiers joined by `.`, such as `Acme.Users`"),
     )
@@ -259,11 +267,6 @@ fn place(span: Option<Span>, text: impl Into<String>, start: Option<Span>) -> Op
         Some(span) => Some(Label::new(span, text)),
         None => start.map(|start| Label::new(start, "in this project")),
     }
-}
-
-/// An empty span at the start of `file`.
-fn file_start(file: FileId) -> Span {
-    Span::new(file, TextRange::empty(TextSize::new(0)))
 }
 
 #[cfg(test)]
@@ -510,6 +513,15 @@ mod tests {
         let mut found = input("2d", None, &[]);
         found.kind = ProjectKind::Lib;
         found.name_span = None;
+        let _ = load(&mut Database::shared(), found);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not a namespace, and no file or span to say so")]
+    fn a_bad_namespace_with_nowhere_to_say_so_panics_instead_of_loading() {
+        let mut found = input("users-api", Some("Acme..Users"), &[]);
+        found.kind = ProjectKind::Lib;
+        found.namespace_span = None;
         let _ = load(&mut Database::shared(), found);
     }
 

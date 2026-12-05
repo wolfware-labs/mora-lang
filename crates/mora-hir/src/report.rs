@@ -90,7 +90,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
 
 /// The start of a file: where a diagnostic about the file as a whole points.
 fn file_start(db: &dyn Db, file: SourceFile) -> Span {
-    Span::new(file.id(db), TextRange::empty(TextSize::new(0)))
+    Span::file_start(file.id(db))
 }
 
 fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {

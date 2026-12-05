@@ -133,13 +133,22 @@ std::thread_local! {
 
 /// Runs `f` with `limit` bytes in place of [`LineIndex::MAX_LEN`] for every
 /// text check on this thread, for tests of what a text of 4 GiB or more
-/// does.
+/// does. The limit before it comes back when `f` returns or panics, so a
+/// harness that catches a case's panic runs its next case on the thread
+/// with the real limit.
 #[cfg(any(test, feature = "test-support"))]
 pub fn with_text_limit<T>(limit: u64, f: impl FnOnce() -> T) -> T {
-    TEXT_LIMIT.set(Some(limit));
-    let result = f();
-    TEXT_LIMIT.set(None);
-    result
+    /// Puts back the limit it holds when dropped.
+    struct Restore(Option<u64>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEXT_LIMIT.set(self.0);
+        }
+    }
+
+    let _restore = Restore(TEXT_LIMIT.replace(Some(limit)));
+    f()
 }
 
 #[cfg(test)]
@@ -187,6 +196,21 @@ mod tests {
             assert!(SourceText::new("abc".to_owned()).is_ok());
         });
         assert!(SourceText::new("abcd".to_owned()).is_ok());
+    }
+
+    #[test]
+    fn a_panic_inside_the_lowered_limit_puts_the_real_limit_back() {
+        let caught = std::panic::catch_unwind(|| with_text_limit(3, || panic!("in the case")));
+        assert!(caught.is_err());
+        assert!(SourceText::new("abcd".to_owned()).is_ok());
+    }
+
+    #[test]
+    fn a_nested_limit_puts_the_outer_one_back() {
+        with_text_limit(3, || {
+            with_text_limit(10, || assert!(SourceText::new("abcd".to_owned()).is_ok()));
+            assert!(SourceText::new("abcd".to_owned()).is_err());
+        });
     }
 
     #[test]

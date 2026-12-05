@@ -6,6 +6,7 @@
 //! then code generation for the JIT (§14.13, §14.16), or an object file
 //! linked into an executable (§14.14).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -13,10 +14,10 @@ use mora_codegen::{
     Backend, BodySource, CodegenError, CollectError, Cranelift, JitBackend, JitProgram, MirSource,
     Profile, Program,
 };
-use mora_diag::{Diagnostic, Label, codes};
+use mora_diag::{Code, Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_mir::Waiting;
-use mora_span::{Db, Dependency, Project, SourceFile};
+use mora_span::{Db, Dependency, Project, SourceFile, Span};
 use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
 /// The diagnostics of `project` and of the projects it depends on, directly
@@ -58,12 +59,19 @@ fn analyze<'db>(
     source: &'db dyn BodySource,
 ) -> (Vec<Diagnostic>, Option<Program<'db>>) {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    // The diagnostics kept so far, by code and primary span, so that a file
+    // with many errors is not compared with every one of them.
+    let mut kept: HashMap<(Code, Span), Vec<usize>> = HashMap::new();
     let dependencies = mora_span::transitive_dependencies(db, project)
         .into_iter()
         .filter(|dependency| !dependency.is_std(db));
     for checked in std::iter::once(project).chain(dependencies) {
         for diagnostic in passes(db, checked) {
-            if !diagnostics.contains(&diagnostic) {
+            let same = kept
+                .entry((diagnostic.code, diagnostic.primary.span))
+                .or_default();
+            if !same.iter().any(|&index| diagnostics[index] == diagnostic) {
+                same.push(diagnostics.len());
                 diagnostics.push(diagnostic);
             }
         }
