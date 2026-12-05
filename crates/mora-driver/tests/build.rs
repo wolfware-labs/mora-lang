@@ -6,6 +6,7 @@
 //! have installed the toolchain for the host's target.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -45,16 +46,49 @@ fn scratch(name: &str) -> Scratch {
     )
 }
 
-/// The folder `<CARGO_TARGET_TMPDIR>/mora-driver/<name>`, emptied, which
-/// stays after the test so that CI can read what it holds.
+/// The variable that names a file to copy the ELF test's executable to, so
+/// that CI can read it after the test; CI sets it, a local run need not.
 #[cfg(target_os = "linux")]
-fn kept_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("mora-driver")
-        .join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+const KEEP_EXECUTABLE: &str = "MORA_KEEP_EXECUTABLE";
+
+/// Copies `executable` to `to`, which must not exist: the copy is made by
+/// an exclusive create, so it never replaces, removes or writes through
+/// anything already there, a link included.
+fn keep_executable(executable: &Path, to: &Path) -> io::Result<()> {
+    let mut kept = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    io::copy(&mut fs::File::open(executable)?, &mut kept)?;
+    Ok(())
+}
+
+#[test]
+fn a_kept_executable_never_replaces_what_is_there() {
+    let dir = scratch("kept-executable");
+    let executable = dir.join("program");
+    fs::write(&executable, "first").unwrap();
+    let kept = dir.join("kept");
+    keep_executable(&executable, &kept).unwrap();
+    assert_eq!(fs::read(&kept).unwrap(), b"first");
+    fs::write(&executable, "second").unwrap();
+    let error = keep_executable(&executable, &kept).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&kept).unwrap(), b"first");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_executable_never_writes_through_a_link() {
+    let dir = scratch("kept-executable-link");
+    let executable = dir.join("program");
+    fs::write(&executable, "program").unwrap();
+    let elsewhere = dir.join("elsewhere");
+    let link = dir.join("kept");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let error = keep_executable(&executable, &link).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert!(!elsewhere.exists(), "the copy went through the link");
 }
 
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
@@ -224,17 +258,21 @@ fn an_object_file_that_cannot_be_written_is_reported() {
 /// The executable is a static position-independent ELF file with no
 /// interpreter and no shared library, a stack that is not executable,
 /// relocations made read-only and bound at start, and an index of its
-/// unwind tables for backtraces (§14.14). The executable stays in
-/// `<CARGO_TARGET_TMPDIR>/mora-driver/static-pie/`, where CI also shows
-/// what `file` makes of it.
+/// unwind tables for backtraces (§14.14). When `MORA_KEEP_EXECUTABLE`
+/// names a file, the executable is copied there, where CI also shows what
+/// `file` makes of it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_linux_executable_is_static_pie_and_hardened() {
     use object::elf;
     use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader};
 
-    let dir = kept_dir("static-pie");
+    let dir = scratch("static-pie");
     let executable = build(HELLO, Profile::Release, &dir).unwrap();
+    if let Some(to) = std::env::var_os(KEEP_EXECUTABLE) {
+        keep_executable(&executable, Path::new(&to))
+            .unwrap_or_else(|error| panic!("{KEEP_EXECUTABLE}={}: {error}", to.display()));
+    }
     let data = fs::read(&executable).unwrap();
     let file = ElfFile64::<object::Endianness>::parse(&*data).unwrap();
     let endian = file.endian();

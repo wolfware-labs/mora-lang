@@ -94,15 +94,19 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           cargo xtask sysroot
           cargo xtask runtime
+      # mora-driver's ELF test copies the executable it linked to
+      # MORA_KEEP_EXECUTABLE, a new file, for the next step to read.
       - name: test
         if: ${{ !cancelled() }}
+        env:
+          MORA_KEEP_EXECUTABLE: ${{ runner.temp }}/static-pie
         run: cargo test --workspace --locked
       # The executable mora-driver's ELF test linked and kept, as `file`
       # reads it: a static position-independent executable (§14.14).
       - name: file of a linked executable
         if: ${{ !cancelled() }}
         run: |
-          out=$(file target/tmp/mora-driver/static-pie/users-api)
+          out=$(file "$RUNNER_TEMP/static-pie")
           echo "$out"
           case "$out" in
             *"static-pie linked"*) ;;
