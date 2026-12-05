@@ -40,6 +40,16 @@ pub struct ProjectFile {
     pub bytes: Vec<u8>,
 }
 
+/// A project [`load()`] loaded, and what it reported about it that does
+/// not stop the passes after it.
+#[derive(Debug)]
+pub struct Loaded {
+    pub project: Project,
+    /// `MR0503` when the root namespace is `Std` or under it: an error, but
+    /// the namespace is still one to check the project with.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
 /// Loads `input` into `db` as a project whose dependency `Std` is the
 /// standard library of `db` (§4.4).
 ///
@@ -47,15 +57,18 @@ pub struct ProjectFile {
 /// a project's ids follow the standard library's. Its bytes become a
 /// [`SourceText`] once, before anything lexes them (§3.1).
 ///
+/// A root namespace that is `Std` or starts with `Std.` is `MR0503`, in
+/// [`Loaded::diagnostics`]: the project still loads, so that the passes
+/// after it check it with that namespace.
+///
 /// # Errors
 ///
-/// Every problem of the project at once: first `MR0504` when the
-/// `namespace` is not identifiers joined by `.`, or when it is not written
-/// and the name in PascalCase is not an identifier, or else `MR0503` when
-/// the root namespace is `Std` or starts with `Std.`; then for each file
-/// whose bytes are not a source text, `MR0001` or `MR0003`
-/// ([`mora_syntax::text_diagnostic`]), shown under its path with no text.
-/// A diagnostic about the namespace points at the `namespace` value, or at
+/// Every problem of the project at once, when one leaves nothing to check:
+/// first `MR0504` when the `namespace` is not identifiers joined by `.`, or
+/// when it is not written and the name in PascalCase is not an identifier,
+/// or else `MR0503` as above; then for each file whose bytes are not a
+/// source text, `MR0001` or `MR0003` ([`mora_syntax::text_diagnostic`]),
+/// shown under its path with no text. A diagnostic about the namespace points at the `namespace` value, or at
 /// the `name` value when the namespace is the default; without that span
 /// it points at the start of the entry file, or of the first file when
 /// none is the entry. A project with neither has nowhere to point, and its
@@ -66,7 +79,7 @@ pub struct ProjectFile {
 /// As [`Database::file`]; and for a project with no file and no `name`
 /// span whose name gives no namespace, which only a caller that read no
 /// manifest can make.
-pub fn load(db: &mut Database, input: ProjectInput) -> Result<Project, Vec<Diagnostic>> {
+pub fn load(db: &mut Database, input: ProjectInput) -> Result<Loaded, Vec<Diagnostic>> {
     let ProjectInput {
         name,
         namespace,
@@ -76,7 +89,7 @@ pub fn load(db: &mut Database, input: ProjectInput) -> Result<Project, Vec<Diagn
         name_span,
         namespace_span,
     } = input;
-    let loaded = load_files(db, files, &entry);
+    let files = load_files(db, files, &entry);
     let written = match namespace {
         Some(value) => Some(Written {
             value,
@@ -88,28 +101,45 @@ pub fn load(db: &mut Database, input: ProjectInput) -> Result<Project, Vec<Diagn
         }),
     };
     let mut diagnostics = Vec::new();
-    match &written {
-        Some(written) => diagnostics.extend(namespace_diagnostic(written, loaded.start)),
-        None => diagnostics.push(no_default_namespace(&name, name_span, loaded.start)),
-    }
-    diagnostics.extend(loaded.errors);
-    match written {
-        Some(written) if diagnostics.is_empty() => Ok(Project::new(
-            db,
-            name,
-            loaded.inputs,
-            written.value,
-            kind,
-            entry,
-            db.unlisted().to_vec(),
-            false,
-        )),
+    // `None` when there is no namespace to check the project with.
+    let namespace = match written {
+        Some(written) => match not_a_namespace(&written, files.start) {
+            Some(diagnostic) => {
+                diagnostics.push(diagnostic);
+                None
+            }
+            None => {
+                diagnostics.extend(under_std(&written, files.start));
+                Some(written.value)
+            }
+        },
+        None => {
+            diagnostics.push(no_default_namespace(&name, name_span, files.start));
+            None
+        }
+    };
+    let text_refused = !files.errors.is_empty();
+    diagnostics.extend(files.errors);
+    match namespace {
+        Some(namespace) if !text_refused => Ok(Loaded {
+            project: Project::new(
+                db,
+                name,
+                files.inputs,
+                namespace,
+                kind,
+                entry,
+                db.unlisted().to_vec(),
+                false,
+            ),
+            diagnostics,
+        }),
         _ => Err(diagnostics),
     }
 }
 
 /// The files of a project, loaded into a database.
-struct Loaded {
+struct LoadedFiles {
     /// The inputs of the files whose bytes are a source text.
     inputs: Vec<SourceFile>,
     /// `MR0001` or `MR0003` for each file whose bytes are not.
@@ -121,8 +151,8 @@ struct Loaded {
 
 /// Loads `files` into `db`, each under the next id, with `entry` the path
 /// of the entry file.
-fn load_files(db: &mut Database, files: Vec<ProjectFile>, entry: &str) -> Loaded {
-    let mut loaded = Loaded {
+fn load_files(db: &mut Database, files: Vec<ProjectFile>, entry: &str) -> LoadedFiles {
+    let mut loaded = LoadedFiles {
         inputs: Vec::new(),
         errors: Vec::new(),
         start: None,
@@ -159,30 +189,34 @@ struct Written {
     span: Option<Span>,
 }
 
-/// `MR0504` when `written` is not identifiers joined by `.` (§17.2), else
-/// `MR0503` when its first part is `Std` (§4.4); at `written`'s span, or
-/// else at `start`. `None` when it is a namespace of its own, or when
-/// there is nowhere to point.
-fn namespace_diagnostic(written: &Written, start: Option<Span>) -> Option<Diagnostic> {
+/// `MR0504` when `written` is not identifiers joined by `.` (§17.2), at
+/// `written`'s span, or else at `start`; `None` when it is, or when there is
+/// nowhere to point.
+fn not_a_namespace(written: &Written, start: Option<Span>) -> Option<Diagnostic> {
     let namespace = &written.value;
-    if let Some(part) = namespace
+    let part = namespace
         .split('.')
-        .find(|part| !mora_hir::is_identifier(part))
-    {
-        let label = if part.is_empty() {
-            "an empty part between dots".to_owned()
-        } else {
-            format!("`{part}` is not an identifier")
-        };
-        return Some(
-            Diagnostic::error(
-                codes::MR0504,
-                format!("`{namespace}` is not a namespace"),
-                place(written.span, label, start)?,
-            )
-            .with_note("a namespace is identifiers joined by `.`, such as `Acme.Users`"),
-        );
-    }
+        .find(|part| !mora_hir::is_identifier(part))?;
+    let label = if part.is_empty() {
+        "an empty part between dots".to_owned()
+    } else {
+        format!("`{part}` is not an identifier")
+    };
+    Some(
+        Diagnostic::error(
+            codes::MR0504,
+            format!("`{namespace}` is not a namespace"),
+            place(written.span, label, start)?,
+        )
+        .with_note("a namespace is identifiers joined by `.`, such as `Acme.Users`"),
+    )
+}
+
+/// `MR0503` when the namespace `written` is `Std` or under it (§4.4), at
+/// `written`'s span, or else at `start`; `None` when it is not, or when
+/// there is nowhere to point.
+fn under_std(written: &Written, start: Option<Span>) -> Option<Diagnostic> {
+    let namespace = &written.value;
     if namespace.split('.').next() != Some(mora_hir::STD) {
         return None;
     }
@@ -288,7 +322,17 @@ mod tests {
         input(name, namespace, &[("src/Program.mr", b"return 0;\n")])
     }
 
-    /// What loading `input` into a fresh shared database reports.
+    /// What loading `input` into a fresh shared database reports when the
+    /// project loads.
+    fn loaded(input: ProjectInput) -> Vec<Diagnostic> {
+        match load(&mut Database::shared(), input) {
+            Ok(loaded) => loaded.diagnostics,
+            Err(diagnostics) => panic!("the project did not load: {diagnostics:?}"),
+        }
+    }
+
+    /// What loading `input` into a fresh shared database reports when the
+    /// project does not load.
     fn refused(input: ProjectInput) -> Vec<Diagnostic> {
         match load(&mut Database::shared(), input) {
             Ok(_) => panic!("the project loaded"),
@@ -301,7 +345,9 @@ mod tests {
         for mut db in [Database::new(), Database::shared()] {
             let text = b"Console.WriteLine(1);\nreturn 0;\n";
             let found = input("users-api", None, &[("src/Program.mr", text)]);
-            let project = load(&mut db, found).expect("the project loads");
+            let loaded = load(&mut db, found).expect("the project loads");
+            assert_eq!(loaded.diagnostics, Vec::new());
+            let project = loaded.project;
             assert_eq!(project.name(&db), "users-api");
             assert_eq!(project.root_namespace(&db), "UsersApi");
             assert_eq!(project.kind(&db), ProjectKind::App);
@@ -320,7 +366,9 @@ mod tests {
     fn an_explicit_namespace_is_the_root_namespace() {
         for namespace in ["UsersApi", "Acme.Users", "A.B.C"] {
             let mut db = Database::shared();
-            let project = load(&mut db, program("users-api", Some(namespace))).unwrap();
+            let project = load(&mut db, program("users-api", Some(namespace)))
+                .unwrap()
+                .project;
             assert_eq!(project.root_namespace(&db), namespace);
         }
     }
@@ -366,7 +414,7 @@ mod tests {
     #[test]
     fn a_std_namespace_is_mr0503_at_the_namespace_span() {
         for namespace in ["Std", "Std.Collections", "Std.X.Y"] {
-            let found = refused(program("users-api", Some(namespace)));
+            let found = loaded(program("users-api", Some(namespace)));
             assert_eq!(codes(&found), ["MR0503"], "{namespace}");
             assert_eq!(
                 messages(&found),
@@ -380,13 +428,25 @@ mod tests {
 
     #[test]
     fn a_std_default_namespace_is_mr0503_at_the_name_span() {
-        let found = refused(program("std", None));
+        let found = loaded(program("std", None));
         assert_eq!(codes(&found), ["MR0503"]);
         assert_eq!(
             messages(&found),
             ["the root namespace `Std` belongs to the standard library"]
         );
         assert_eq!(found[0].primary.span, at(NAME.0, NAME.1));
+    }
+
+    #[test]
+    fn the_check_goes_on_after_mr0503() {
+        let mut db = Database::shared();
+        let text = b"let x: int = \"one\";\nreturn 0;\n";
+        let found = input("users-api", Some("Std"), &[("src/Program.mr", text)]);
+        let loaded = load(&mut db, found).expect("MR0503 does not stop loading");
+        assert_eq!(codes(&loaded.diagnostics), ["MR0503"]);
+        let project = loaded.project;
+        let found = crate::on_compiler_stack(move || codes(&check(&db, project))).unwrap();
+        assert_eq!(found, ["MR0203"]);
     }
 
     #[test]
@@ -399,11 +459,8 @@ mod tests {
             "MyApp.Std",
             "\u{405}td",
         ] {
-            let loaded = load(
-                &mut Database::shared(),
-                program("users-api", Some(namespace)),
-            );
-            assert!(loaded.is_ok(), "{namespace}: {loaded:?}");
+            let found = loaded(program("users-api", Some(namespace)));
+            assert_eq!(codes(&found), Vec::<String>::new(), "{namespace}");
         }
     }
 
@@ -416,7 +473,7 @@ mod tests {
         );
         found.name_span = None;
         found.namespace_span = None;
-        let found = refused(found);
+        let found = loaded(found);
         assert_eq!(codes(&found), ["MR0503"]);
         let entry = FileId::new(first_id() + 1);
         assert_eq!(
@@ -444,7 +501,7 @@ mod tests {
         found.kind = ProjectKind::Lib;
         found.name_span = None;
         found.namespace_span = None;
-        assert!(load(&mut Database::shared(), found).is_ok());
+        assert_eq!(loaded(found), Vec::new());
     }
 
     #[test]
@@ -465,7 +522,7 @@ mod tests {
             &[("src/Program.mr", b"return 0;\n"), ("src/Store/A.mr", b"")],
         );
         found.files[0].shown = "tests/ui/a.mr".to_owned();
-        let project = load(&mut db, found).unwrap();
+        let project = load(&mut db, found).unwrap().project;
         let ids: Vec<FileId> = project.files(&db).iter().map(|file| file.id(&db)).collect();
         assert_eq!(ids, [FileId::new(first_id()), FileId::new(first_id() + 1)]);
         let paths: Vec<&str> = project

@@ -78,7 +78,8 @@ impl Compiler for Unbuilt {
 
 /// The test kit's compiler, on the driver's pipeline: checking a case loads
 /// its files into a project with [`mora_driver::load()`] and reports what
-/// loading refused, or else what [`mora_driver::check`] reports for it. A
+/// loading reported, then, when it loaded the project, what
+/// [`mora_driver::check`] reports for it. A
 /// case may describe several files (see [`crate::case`]). It
 /// has no backend, unless it was given the runner of each profile with
 /// [`FrontEnd::with_runners`], to run programs through the JIT in a child
@@ -199,8 +200,11 @@ impl FrontEnd {
             diagnostics,
         };
         match loaded {
-            Ok(project) => {
-                let checked = checked(mora_driver::check(&db, project));
+            Ok(loaded) => {
+                let project = loaded.project;
+                let mut diagnostics = loaded.diagnostics;
+                diagnostics.extend(mora_driver::check(&db, project));
+                let checked = checked(diagnostics);
                 Ok(Analysis {
                     db,
                     project,
@@ -484,6 +488,18 @@ mod tests {
         // Its label is at the start of the case, which shows its path.
         assert_eq!(checked.files.path(checked.sources[0]), "a.mr");
         assert_eq!(checked.diagnostics[0].primary.span.file, checked.sources[0]);
+    }
+
+    #[test]
+    fn a_case_under_std_is_checked_after_mr0503() {
+        let text = "//@ project namespace=Std\nlet x: int = \"one\";\nreturn 0;\n";
+        let checked = FrontEnd::new().check("a.mr", text);
+        let codes: Vec<String> = checked
+            .diagnostics
+            .iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        assert_eq!(codes, ["MR0503", "MR0203"]);
     }
 
     #[test]

@@ -419,7 +419,9 @@ fn check_generated(_: &mut Criterion) {
     // The loads take the paths they measure: one loads every file, the
     // other refuses its one file.
     let mut db = Database::new();
-    let project = mora_driver::load(&mut db, generated_input()).unwrap();
+    let loaded = mora_driver::load(&mut db, generated_input()).unwrap();
+    assert_eq!(loaded.diagnostics, Vec::new());
+    let project = loaded.project;
     assert_eq!(project.files(&db).len(), FILES + 1);
     assert_eq!(project.root_namespace(&db), "App");
     let found = mora_driver::load(&mut Database::new(), not_utf8_input()).unwrap_err();
