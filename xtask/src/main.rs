@@ -70,7 +70,12 @@ fn run_layers() -> CommandResult {
 
 fn run_error_codes() -> CommandResult {
     let repo = error_codes::load(&root()).map_err(|err| err.to_string())?;
-    let problems = error_codes::check(&repo, registry::RANGES, registry::CODES);
+    let problems = error_codes::check(
+        &repo,
+        registry::RANGES,
+        registry::CODES,
+        error_codes::NOT_TEXT,
+    );
     for problem in &problems {
         eprintln!("{problem}");
     }

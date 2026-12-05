@@ -190,3 +190,19 @@ fn unknown_file_renders_the_header() {
         "{rendered}"
     );
 }
+
+#[test]
+fn a_text_too_large_to_index_shows_its_path_and_no_source_line() {
+    let mut files = Files::new();
+    let file = mora_span::with_text_limit(3, || files.add("src/Huge.mr", "let x = 1;\n"));
+    let start = Span::new(file, TextRange::empty(0.into()));
+    let diagnostic = Diagnostic::error(Code::new(3), "too large", Label::unlabeled(start));
+
+    let rendered = render(&diagnostic, &files, false);
+    assert!(rendered.contains("--> src/Huge.mr"), "{rendered}");
+    assert!(!rendered.contains("let x"), "{rendered}");
+
+    let line = to_json_line(&diagnostic, &files);
+    assert!(line.contains(r#""file":"src/Huge.mr""#), "{line}");
+    assert!(!line.contains("let x"), "{line}");
+}

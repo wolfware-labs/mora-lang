@@ -25,7 +25,7 @@ use std::borrow::Cow;
 
 use logos::Logos;
 use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
-use mora_span::{FileId, Span, TextRange, to_text_size};
+use mora_span::{FileId, Span, TextError, TextRange, to_text_size};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::SyntaxKind;
@@ -148,9 +148,34 @@ pub fn ident_name(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// The diagnostic for a file whose bytes are not a source text (§3.1):
+/// `MR0001` when they are not UTF-8, `MR0003` when there are 4 GiB or more
+/// of them. It points at the start of the file, since the text it would
+/// show is the text that could not be read; the message gives the offset
+/// of the first byte that is not UTF-8.
+pub fn text_diagnostic(file: FileId, error: TextError) -> Diagnostic {
+    let start = Label::unlabeled(Span::new(file, TextRange::empty(0.into())));
+    match error {
+        TextError::NotUtf8 { valid_up_to } => Diagnostic::error(
+            codes::MR0001,
+            format!(
+                "this file is not UTF-8: the byte at offset {valid_up_to} does not start a valid character"
+            ),
+            start,
+        )
+        .with_note("save the file as UTF-8"),
+        TextError::TooLarge { len } => Diagnostic::error(
+            codes::MR0003,
+            format!("this file is {len} bytes long; a source file must be smaller than 4 GiB"),
+            start,
+        )
+        .with_note("split it into several files"),
+    }
+}
+
 /// Lexes `text`. Every byte belongs to exactly one token, in order. The
-/// text must be smaller than 4 GiB; the driver rejects larger files
-/// (`MR0003`, §3.1).
+/// text must be smaller than 4 GiB: a [`mora_span::SourceText`] is, and
+/// [`text_diagnostic`] reports a file that is not (`MR0003`, §3.1).
 pub fn lex(text: &str) -> Lexed {
     let mut lexer = Lexer {
         text,

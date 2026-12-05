@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mora_diag::Diagnostic;
-use mora_span::{Dependency, FileId, LineIndex, Project, ProjectKind, SourceFile};
+use mora_span::{Dependency, FileId, LineIndex, Project, ProjectKind, SourceFile, SourceText};
 
 use crate::library::LibraryRowId;
 use crate::{Construct, ItemId, Scope, Ty, Unsupported, item_tree, pascal_case};
@@ -133,6 +133,10 @@ impl TestDb {
     }
 
     /// A new file at `path` holding `text`.
+    ///
+    /// # Panics
+    ///
+    /// When `text` is 4 GiB or more, which no test text is.
     pub fn file(&self, path: &str, text: &str) -> SourceFile {
         let mut next = self
             .next_file
@@ -140,7 +144,7 @@ impl TestDb {
             .unwrap_or_else(PoisonError::into_inner);
         let id = FileId::new(*next);
         *next += 1;
-        SourceFile::new(self, id, path.into(), text.into())
+        SourceFile::new(self, id, path.into(), source_text(text))
     }
 
     /// A project named `name` of the files `files`, as path and text.
@@ -330,12 +334,12 @@ pub fn apply_fixes(text: &str, diagnostics_of: impl Fn(&str) -> Vec<Diagnostic>)
         );
     }
     let line_of = |index: &LineIndex, offset| index.line_col(offset).map(|at| at.line);
-    let before = LineIndex::new(text);
+    let before = line_index(text);
     let fixed_lines: BTreeSet<_> = edits
         .iter()
         .map(|edit| line_of(&before, edit.span.range.start()))
         .collect();
-    let after = LineIndex::new(&fixed);
+    let after = line_index(&fixed);
     let lines: Vec<_> = fixed.lines().collect();
     let remaining = diagnostics_of(&fixed)
         .iter()
@@ -348,6 +352,30 @@ pub fn apply_fixes(text: &str, diagnostics_of: impl Fn(&str) -> Vec<Diagnostic>)
         text: fixed,
         remaining,
     }
+}
+
+/// `text` as the checked text of a file, for the tests that set one.
+///
+/// # Panics
+///
+/// When `text` is 4 GiB or more, which no test text is.
+pub fn source_text(text: impl Into<String>) -> SourceText {
+    let Ok(text) = SourceText::new(text.into()) else {
+        panic!("a test text of 4 GiB or more");
+    };
+    text
+}
+
+/// The line index of `text`.
+///
+/// # Panics
+///
+/// When `text` is 4 GiB or more, which no test text is.
+fn line_index(text: &str) -> LineIndex {
+    let Ok(index) = LineIndex::new(text) else {
+        panic!("a test text of 4 GiB or more");
+    };
+    index
 }
 
 #[cfg(test)]
@@ -398,7 +426,7 @@ mod tests {
         let shared = SharedStd::new();
         let mut db = shared.db();
         let file = db.file("src/A.mr", "");
-        file.set_text(&mut db).to("let x = 1;\n".into());
+        file.set_text(&mut db).to(source_text("let x = 1;\n"));
     }
 
     #[test]

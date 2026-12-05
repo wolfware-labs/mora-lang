@@ -1022,6 +1022,7 @@ name = "mora-diag"
 version = "0.0.0"
 dependencies = [
  "annotate-snippets",
+ "codspeed-criterion-compat",
  "mora-span",
  "serde",
  "serde_json",
@@ -1077,6 +1078,12 @@ dependencies = [
 [[package]]
 name = "mora-lsp"
 version = "0.0.0"
+dependencies = [
+ "codspeed-criterion-compat",
+ "mora-diag",
+ "mora-span",
+ "mora-syntax",
+]
 
 [[package]]
 name = "mora-macro"
@@ -1122,6 +1129,7 @@ version = "0.0.0"
 name = "mora-span"
 version = "0.0.0"
 dependencies = [
+ "codspeed-criterion-compat",
  "salsa",
  "text-size",
 ]

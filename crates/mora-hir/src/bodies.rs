@@ -942,7 +942,7 @@ pub fn body_owners(db: &dyn Db, file: SourceFile) -> Vec<BodyOwner> {
 mod tests {
     use salsa::Setter;
 
-    use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages};
+    use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages, source_text};
     use crate::*;
 
     #[test]
@@ -1620,7 +1620,7 @@ mod tests {
         let file = file_named(&db, project, "src/Program.mr");
         assert_eq!(diagnostics(&db, project), &[]);
         db.take_executed();
-        file.set_text(&mut db).to(text(12345));
+        file.set_text(&mut db).to(source_text(text(12345)));
         assert_eq!(diagnostics(&db, project), &[]);
         let resolved = db
             .take_executed()

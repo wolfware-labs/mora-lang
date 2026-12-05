@@ -11,9 +11,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use mora_diag::Code;
 use mora_diag::expectations::{self, Expects};
 use mora_diag::registry::{CodeRange, Entry};
+use mora_diag::{Code, codes};
 
 use crate::paths::{self, PAGE_TEMPLATE, PAGES, SPEC};
 
@@ -130,8 +130,20 @@ impl fmt::Display for Problem {
     }
 }
 
-/// Checks a repository against a registry.
-pub fn check(repo: &Repo, ranges: &[CodeRange], codes: &[Entry]) -> Vec<Problem> {
+/// The codes whose failing input cannot be written as Mora source: bytes
+/// that are not UTF-8 (`MR0001`) and a file of 4 GiB or more (`MR0003`).
+/// Their pages show the input in a `text` block instead of a `mora`
+/// example (§20.4).
+pub const NOT_TEXT: &[Code] = &[codes::MR0001, codes::MR0003];
+
+/// Checks a repository against a registry; `not_text` lists the codes whose
+/// failing example is a `text` block ([`NOT_TEXT`]).
+pub fn check(
+    repo: &Repo,
+    ranges: &[CodeRange],
+    codes: &[Entry],
+    not_text: &[Code],
+) -> Vec<Problem> {
     let mut problems = Vec::new();
     let registered = |code: Code| codes.iter().any(|entry| entry.code == code);
     let in_range = |code: Code| ranges.iter().any(|range| range.contains(code));
@@ -210,7 +222,7 @@ pub fn check(repo: &Repo, ranges: &[CodeRange], codes: &[Entry]) -> Vec<Problem>
     for (file, text) in repo.code_pages() {
         match page_code(file) {
             Some(code) if registered(code) => {
-                if let Err(reason) = check_page(code, text) {
+                if let Err(reason) = check_page(code, text, not_text.contains(&code)) {
                     problems.push(Problem::BadPage {
                         file: file.clone(),
                         reason,
@@ -315,8 +327,10 @@ fn examples(path: &str, text: &str) -> Vec<Use> {
 const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 
 /// A page has a title naming its code, the sections of [`SECTIONS`] in
-/// order, and an executable example in each example section.
-fn check_page(code: Code, text: &str) -> Result<(), String> {
+/// order, and an executable example in each example section, except that
+/// the failing example of a code whose input is `not_text` is a `text`
+/// block and no `mora` one.
+fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let title = format!("# {code}: ");
     if !text
         .lines()
@@ -337,11 +351,26 @@ fn check_page(code: Code, text: &str) -> Result<(), String> {
         let block = body.split("```mora\n").nth(1)?;
         block.lines().next().map(str::to_owned)
     };
-    let failing = first_line(&sections[0].1);
-    if !matches!(
-        failing.as_deref().and_then(expectations::expects),
-        Some(Expects::Diagnostic(_, found)) if found == code
-    ) {
+    let failing_section = &sections[0].1;
+    let shown_as_text = failing_section.contains("```text\n");
+    if not_text {
+        if !shown_as_text || failing_section.contains("```mora\n") {
+            return Err(format!(
+                "{code}'s input cannot be text: the failing example must be a `text` block showing it, and no `mora` block"
+            ));
+        }
+    } else if shown_as_text && !failing_section.contains("```mora\n") {
+        return Err(format!(
+            "only the codes of `NOT_TEXT` in xtask/src/error_codes.rs show the failing example as a `text` block; {code} needs a `mora` one"
+        ));
+    }
+    let failing = first_line(failing_section);
+    if !not_text
+        && !matches!(
+            failing.as_deref().and_then(expectations::expects),
+            Some(Expects::Diagnostic(_, found)) if found == code
+        )
+    {
         return Err(format!(
             "the failing example must be a `mora` block whose first line is `// error: {code}` or `// warning: {code}`"
         ));
@@ -540,7 +569,7 @@ A file that is not UTF-8 is error `MR0001`.
     #[test]
     fn fixture_with_an_unregistered_code_fails() {
         let repo = load(&fixture()).unwrap();
-        let problems: Vec<String> = check(&repo, LEXICAL, &[MR0001])
+        let problems: Vec<String> = check(&repo, LEXICAL, &[MR0001], &[])
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -610,14 +639,14 @@ A file that is not UTF-8 is error `MR0001`.
     #[test]
     fn clean_repo_passes() {
         let repo = repo(SPEC_TEXT, &[("MR0001.md", PAGE)], &[(1, "src/lib.rs:3")]);
-        assert_eq!(check(&repo, LEXICAL, &[MR0001]), []);
+        assert_eq!(check(&repo, LEXICAL, &[MR0001], &[]), []);
     }
 
     #[test]
     fn used_code_without_a_page_fails() {
         let repo = repo(SPEC_TEXT, &[], &[(1, "src/lib.rs:3")]);
         assert_eq!(
-            check(&repo, LEXICAL, &[MR0001]),
+            check(&repo, LEXICAL, &[MR0001], &[]),
             [Problem::MissingPage {
                 code: Code::new(1),
                 at: "src/lib.rs:3".into()
@@ -628,7 +657,7 @@ A file that is not UTF-8 is error `MR0001`.
     #[test]
     fn example_in_the_spec_counts_as_a_use() {
         let spec = format!("{SPEC_TEXT}\n```mora\n// error: MR0001\nlet x = 1;\n```\n");
-        let problems = check(&repo(&spec, &[], &[]), LEXICAL, &[MR0001]);
+        let problems = check(&repo(&spec, &[], &[]), LEXICAL, &[MR0001], &[]);
         assert_eq!(
             problems,
             [Problem::MissingPage {
@@ -651,7 +680,7 @@ A file that is not UTF-8 is error `MR0001`.
             &[],
         );
         assert_eq!(
-            check(&repo, LEXICAL, &[MR0001]),
+            check(&repo, LEXICAL, &[MR0001], &[]),
             [
                 Problem::StrayPage {
                     file: "MR0002.md".into()
@@ -670,7 +699,7 @@ A file that is not UTF-8 is error `MR0001`.
             code: Code::new(150),
             summary: "x",
         };
-        let problems = check(&repo(&spec, &[], &[]), LEXICAL, &[MR0001, stray]);
+        let problems = check(&repo(&spec, &[], &[]), LEXICAL, &[MR0001, stray], &[]);
         assert_eq!(
             problems,
             [
@@ -700,6 +729,7 @@ A file that is not UTF-8 is error `MR0001`.
             &repo("| `MR0001`-`MR0050` | Lexical |\n", &[], &[]),
             LEXICAL,
             &unsorted,
+            &[],
         );
         assert!(
             matches!(problems[0], Problem::RangeTable { .. }),
@@ -725,12 +755,51 @@ A file that is not UTF-8 is error `MR0001`.
                 &repo(SPEC_TEXT, &[("MR0001.md", &page)], &[]),
                 LEXICAL,
                 &[MR0001],
+                &[],
             );
             let [Problem::BadPage { reason, .. }] = problems.as_slice() else {
                 panic!("{expected}: {problems:?}");
             };
             assert!(reason.contains(expected), "{reason}");
         }
+    }
+
+    /// [`PAGE`] with its failing example given as bytes, as a page of a
+    /// code whose input cannot be text shows it.
+    fn not_text_page() -> String {
+        let failing = PAGE.find("## Failing example").unwrap();
+        let fixed = PAGE.find("## Fixed example").unwrap();
+        format!(
+            "{}## Failing example\n\nThe bytes of `src/Program.mr`:\n\n```text\n6C 65 74 20 FF\n```\n\n{}",
+            &PAGE[..failing],
+            &PAGE[fixed..]
+        )
+    }
+
+    #[test]
+    fn a_listed_code_shows_its_failing_input_as_text() {
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", &not_text_page())], &[]);
+        assert_eq!(check(&repo, LEXICAL, &[MR0001], &[MR0001.code]), []);
+    }
+
+    #[test]
+    fn a_listed_code_has_no_mora_failing_example() {
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", PAGE)], &[]);
+        let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
+        let [Problem::BadPage { reason, .. }] = problems.as_slice() else {
+            panic!("{problems:?}");
+        };
+        assert!(reason.contains("`text` block"), "{reason}");
+    }
+
+    #[test]
+    fn only_a_listed_code_shows_its_failing_input_as_text() {
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", &not_text_page())], &[]);
+        let problems = check(&repo, LEXICAL, &[MR0001], &[]);
+        let [Problem::BadPage { reason, .. }] = problems.as_slice() else {
+            panic!("{problems:?}");
+        };
+        assert!(reason.contains("only the codes of `NOT_TEXT`"), "{reason}");
     }
 
     #[test]
@@ -741,7 +810,7 @@ A file that is not UTF-8 is error `MR0001`.
             &[("MR0001.md", PAGE), ("README.md", template)],
             &[],
         );
-        assert_eq!(check(&repo, LEXICAL, &[MR0001]), []);
+        assert_eq!(check(&repo, LEXICAL, &[MR0001], &[]), []);
     }
 
     #[test]
@@ -756,7 +825,7 @@ A file that is not UTF-8 is error `MR0001`.
     #[test]
     fn repository_passes() {
         let repo = load(&paths::root()).unwrap();
-        let problems = check(&repo, RANGES, CODES);
+        let problems = check(&repo, RANGES, CODES, NOT_TEXT);
         assert!(problems.is_empty(), "{problems:#?}");
     }
 }

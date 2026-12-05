@@ -358,7 +358,7 @@ fn a_call_reads_the_body_of_its_callee_only_for_a_default() {
     mir(&db, project, file, f);
     mir(&db, project, file, h);
     db.take_executed();
-    other.set_text(&mut db).to(callee(12345));
+    other.set_text(&mut db).to(source_text(callee(12345)));
     mir(&db, project, file, f);
     mir(&db, project, file, h);
     let lowered: Vec<String> = db

@@ -1002,6 +1002,7 @@ mod tests {
 
     use crate::test_db::{
         TestDb, app, codes, diagnostics_of, file_named, function, messages, resolve, signature_of,
+        source_text,
     };
     use crate::*;
 
@@ -1026,7 +1027,7 @@ mod tests {
         // `A.mr` and of its namespace are not checked again.
         file_named(&db, project, "src/Text/B.mr")
             .set_text(&mut db)
-            .to(b("Half", "long"));
+            .to(source_text(b("Half", "long")));
         assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
         let executed = db.take_executed();
         let ran = |query: &str| {

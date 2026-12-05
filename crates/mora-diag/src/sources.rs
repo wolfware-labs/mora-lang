@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use mora_span::{FileId, LineIndex, Span};
+use mora_span::{FileId, LineIndex, SourceText, Span};
 
 /// The file paths and texts that diagnostics point into. The driver and the
 /// LSP implement it over the analysis database; [`Files`] is a standalone
@@ -34,6 +34,10 @@ impl Files {
         Self::default()
     }
 
+    /// Adds a file. A text of 4 GiB or more, which no line index can cover,
+    /// is kept as an empty text, so its diagnostics show the path and no
+    /// source line (§3.1).
+    ///
     /// # Panics
     ///
     /// Panics after `u32::MAX` files.
@@ -42,7 +46,10 @@ impl Files {
             panic!("too many files");
         };
         let text = text.into();
-        let lines = LineIndex::new(&text);
+        let (text, lines) = match LineIndex::new(&text) {
+            Ok(lines) => (text, lines),
+            Err(_) => (String::new(), LineIndex::of(&SourceText::default())),
+        };
         self.files.push(File {
             path: path.into(),
             text,
@@ -68,7 +75,7 @@ impl Sources for Files {
     fn line_index(&self, file: FileId) -> &LineIndex {
         static EMPTY: OnceLock<LineIndex> = OnceLock::new();
         self.get(file).map_or_else(
-            || EMPTY.get_or_init(|| LineIndex::new("")),
+            || EMPTY.get_or_init(|| LineIndex::of(&SourceText::default())),
             |file| &file.lines,
         )
     }

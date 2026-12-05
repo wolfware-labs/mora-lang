@@ -4,7 +4,7 @@ use mora_span::Project;
 
 use crate::resolve::item_data;
 pub(crate) use crate::test_support::{
-    TestDb, app, codes, file_named, item_named, library_row_id, messages, result_of,
+    TestDb, app, codes, file_named, item_named, library_row_id, messages, result_of, source_text,
 };
 use crate::*;
 

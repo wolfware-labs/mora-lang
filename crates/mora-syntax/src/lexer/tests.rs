@@ -665,3 +665,34 @@ fn raw_string_line_errors_after_a_whitespace_opening_line_point_at_the_line() {
 fn raw_string_checks_a_short_last_line() {
     assert_eq!(errors("`\n  a\nb\n  `"), [(codes::MR0016, "b")]);
 }
+
+#[test]
+fn text_that_is_not_utf8_is_mr0001_at_the_start_of_the_file() {
+    let file = FileId::new(4);
+    let error = mora_span::SourceText::from_bytes(b"let \xFF;".to_vec()).unwrap_err();
+    let diagnostic = text_diagnostic(file, error);
+    assert_eq!(diagnostic.code, codes::MR0001);
+    assert_eq!(
+        diagnostic.primary.span,
+        Span::new(file, TextRange::empty(0.into()))
+    );
+    assert_eq!(
+        diagnostic.message,
+        "this file is not UTF-8: the byte at offset 4 does not start a valid character"
+    );
+}
+
+#[test]
+fn text_of_four_gib_or_more_is_mr0003_at_the_start_of_the_file() {
+    let file = FileId::new(4);
+    let diagnostic = text_diagnostic(file, mora_span::TextError::TooLarge { len: 1 << 32 });
+    assert_eq!(diagnostic.code, codes::MR0003);
+    assert_eq!(
+        diagnostic.primary.span,
+        Span::new(file, TextRange::empty(0.into()))
+    );
+    assert_eq!(
+        diagnostic.message,
+        "this file is 4294967296 bytes long; a source file must be smaller than 4 GiB"
+    );
+}

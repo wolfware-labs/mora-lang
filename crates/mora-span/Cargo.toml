@@ -14,3 +14,15 @@ workspace = true
 [dependencies]
 salsa.workspace = true
 text-size.workspace = true
+
+[features]
+# `with_text_limit`, which lowers the 4 GiB text limit on one thread, for the
+# tests of the crates above this one.
+test-support = []
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "text"
+harness = false

@@ -364,7 +364,7 @@ mod tests {
     use mora_span::{Project, ProjectKind};
     use salsa::Setter;
 
-    use crate::test_db::{TestDb, app, codes, file_named, resolve};
+    use crate::test_db::{TestDb, app, codes, file_named, resolve, source_text};
     use crate::*;
 
     #[test]
@@ -387,7 +387,7 @@ mod tests {
         let store = file_named(&db, project, "src/Store/UserStore.mr");
         let text = "internal class UserStore {\n    public Count(): int {\n        let n = 40 + 2;\n        \
                     return n;\n    }\n}\n";
-        store.set_text(&mut db).to(text.into());
+        store.set_text(&mut db).to(source_text(text));
         assert_eq!(diagnostics(&db, project), &[]);
         let executed = db.take_executed();
         let ran = |query: &str| {
@@ -401,9 +401,9 @@ mod tests {
         assert!(!ran("imports"), "{executed:?}");
 
         // A new declaration changes the item tree, so the def map is rebuilt.
-        store
-            .set_text(&mut db)
-            .to("internal class UserStore {}\ninternal class Cache {}\n".into());
+        store.set_text(&mut db).to(source_text(
+            "internal class UserStore {}\ninternal class Cache {}\n",
+        ));
         def_map(&db, project);
         let executed = db.take_executed();
         assert!(

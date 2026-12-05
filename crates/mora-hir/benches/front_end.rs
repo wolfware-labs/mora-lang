@@ -41,7 +41,7 @@ use mora_hir::{
     ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer, item_tree, parse,
     signature,
 };
-use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile};
+use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
 
 /// Folders of the generated project, each a namespace.
@@ -242,7 +242,7 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
     let mut files = Vec::new();
     let mut next = 0;
     let mut add = |db: &Database, path: String, text: String| {
-        let file = SourceFile::new(db, FileId::new(next), path, text);
+        let file = SourceFile::new(db, FileId::new(next), path, SourceText::new(text).unwrap());
         next += 1;
         file
     };
@@ -530,7 +530,8 @@ fn incremental(c: &mut Criterion) {
     group.bench_function("body", |b| {
         let mut g = generate();
         let file = g.files[1];
-        let texts = [file_text(0, 0, 1), file_text(0, 0, 2)];
+        let texts =
+            [file_text(0, 0, 1), file_text(0, 0, 2)].map(|text| SourceText::new(text).unwrap());
         black_box(diagnostics(&g.db, g.project).len());
         let mut edit = 0;
         b.iter(|| {
@@ -543,7 +544,9 @@ fn incremental(c: &mut Criterion) {
         let mut g = generate();
         let file = g.files[1];
         let original = file_text(0, 0, 1);
-        let changed = original.replace("Helper0_0_0(a: int", "Helper0_0_0(a: long");
+        let changed =
+            SourceText::new(original.replace("Helper0_0_0(a: int", "Helper0_0_0(a: long")).unwrap();
+        let original = SourceText::new(original).unwrap();
         black_box(diagnostics(&g.db, g.project).len());
         let mut flip = false;
         b.iter(|| {

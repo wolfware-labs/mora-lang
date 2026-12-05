@@ -414,7 +414,7 @@ mod tests {
 
     use crate::test_db::{
         TestDb, app, codes, file_named, function, item_named, library_row_id, signature_of,
-        unsupported,
+        source_text, unsupported,
     };
     use crate::*;
 
@@ -899,7 +899,7 @@ mod tests {
         let text = "internal struct User {\n    public Id: int;\n}\n\
                     internal Find(id: int): User {\n    let user = new User { Id = id + 1 };\n    \
                     return user;\n}\n";
-        store.set_text(&mut db).to(text.into());
+        store.set_text(&mut db).to(source_text(text));
         assert_eq!(diagnostics(&db, project), &[]);
         assert_eq!(signature(&db, find), &before);
         let executed = db.take_executed();
@@ -912,11 +912,10 @@ mod tests {
         assert!(!ran("item_signature"), "{executed:?}");
 
         // A change to the signature computes it again.
-        store
-            .set_text(&mut db)
-            .to("internal struct User {\n    public Id: int;\n}\n\
-         internal Find(id: long): User {\n    return new User { Id = 0 };\n}\n"
-                .into());
+        store.set_text(&mut db).to(source_text(
+            "internal struct User {\n    public Id: int;\n}\n\
+         internal Find(id: long): User {\n    return new User { Id = 0 };\n}\n",
+        ));
         let after = function(signature(&db, find).clone());
         assert_eq!(after.params[0].ty, Ty::Primitive(Primitive::Long));
         let executed = db.take_executed();

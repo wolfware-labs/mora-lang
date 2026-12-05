@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use mora_diag::{Diagnostic, Files};
-use mora_span::{Dependency, FileId, Project, SourceFile};
+use mora_span::{Dependency, FileId, Project, SourceFile, SourceText};
 
 use crate::case;
 use crate::{Aot, Profile, Runners};
@@ -139,7 +139,9 @@ impl Database {
                 let id =
                     u32::try_from(files.len()).expect("too many files in the standard library");
                 files.push((path.to_owned(), text.to_owned()));
-                SourceFile::new(&db, FileId::new(id), path.to_owned(), text.to_owned())
+                let text =
+                    SourceText::new(text.to_owned()).expect("a standard library file under 4 GiB");
+                SourceFile::new(&db, FileId::new(id), path.to_owned(), text)
             });
             SharedStd {
                 handle: db.storage.into_zalsa_handle(),
@@ -245,7 +247,8 @@ impl FrontEnd {
         let mut shown = Vec::new();
         for file in case.files {
             let id = files.add(&file.shown, &file.text);
-            let input = SourceFile::new(&db, id, file.path, file.text);
+            let text = SourceText::new(file.text).expect("a case file under 4 GiB");
+            let input = SourceFile::new(&db, id, file.path, text);
             sources.push(id);
             inputs.push(input);
             shown.push(file.shown);

@@ -16,3 +16,11 @@ annotate-snippets.workspace = true
 mora-span.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+mora-span = { workspace = true, features = ["test-support"] }
+
+[[bench]]
+name = "render"
+harness = false

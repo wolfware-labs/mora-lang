@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn columns_count_characters_and_lines_start_at_one() {
         let text = "ab\n\u{e9}\u{1F600}x\n";
-        let lines = LineIndex::new(text);
+        let lines = LineIndex::new(text).unwrap();
         let at = |needle: &str| line_column(text, &lines, text.find(needle).unwrap());
         assert_eq!(line_column(text, &lines, 0), Some((1, 1)));
         assert_eq!(at("b"), Some((1, 2)));
