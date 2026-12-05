@@ -13,7 +13,9 @@ mod file;
 mod lines;
 mod text;
 
-pub use db::{Db, Dependency, Project, ProjectKind, SourceFile, line_index};
+pub use db::{
+    Db, Dependency, Project, ProjectKind, SourceFile, line_index, transitive_dependencies,
+};
 pub use file::{FileId, Span};
 pub use lines::{LineCol, LineIndex, Utf16LineCol, to_text_size};
 #[cfg(feature = "test-support")]

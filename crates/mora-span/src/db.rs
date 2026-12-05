@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::{FileId, LineIndex, SourceText};
 
 /// The analysis database (§14.3). Later crates add their queries as tracked
@@ -65,6 +67,33 @@ pub struct Dependency {
     pub name: String,
     /// The dependency itself.
     pub project: Project,
+}
+
+/// The projects that `project` depends on, directly or through others,
+/// each once: depth first, each project's dependencies in their order
+/// after it.
+pub fn transitive_dependencies(db: &dyn Db, project: Project) -> Vec<Project> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut walk: Vec<Project> = project
+        .dependencies(db)
+        .iter()
+        .rev()
+        .map(|dependency| dependency.project)
+        .collect();
+    while let Some(next) = walk.pop() {
+        if !seen.insert(next) {
+            continue;
+        }
+        found.push(next);
+        walk.extend(
+            next.dependencies(db)
+                .iter()
+                .rev()
+                .map(|dependency| dependency.project),
+        );
+    }
+    found
 }
 
 /// The line index of a file, recomputed only when the file's text changes.
@@ -160,5 +189,48 @@ mod tests {
         assert_eq!(project.files(&db), &vec![a, b]);
         assert_eq!(a.path(&db), "src/A.mr");
         assert_eq!(b.id(&db), FileId::new(1));
+    }
+
+    /// A library named `name`, with no files, that depends on
+    /// `dependencies`.
+    fn library(db: &TestDb, name: &str, dependencies: &[Project]) -> Project {
+        let dependencies = dependencies
+            .iter()
+            .map(|&project| Dependency {
+                name: project.root_namespace(db).clone(),
+                project,
+            })
+            .collect();
+        Project::new(
+            db,
+            name.into(),
+            Vec::new(),
+            name.to_uppercase(),
+            ProjectKind::Lib,
+            "src/Program.mr".into(),
+            dependencies,
+            false,
+        )
+    }
+
+    #[test]
+    fn transitive_dependencies_lists_each_project_once_in_pre_order() {
+        let db = TestDb::new();
+        let util = library(&db, "util", &[]);
+        let base = library(&db, "base", &[]);
+        let middle = library(&db, "middle", &[util, base]);
+        let top = library(&db, "top", &[util]);
+        let app = library(&db, "app", &[middle, top]);
+        // Depth first, each project's dependencies in their order after
+        // it: `util` is reached twice and listed once.
+        assert_eq!(transitive_dependencies(&db, app), [middle, util, base, top]);
+        assert_eq!(transitive_dependencies(&db, top), [util]);
+    }
+
+    #[test]
+    fn transitive_dependencies_leaves_the_project_out() {
+        let db = TestDb::new();
+        let util = library(&db, "util", &[]);
+        assert_eq!(transitive_dependencies(&db, util), Vec::<Project>::new());
     }
 }

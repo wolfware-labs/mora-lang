@@ -19,20 +19,25 @@ use mora_mir::Waiting;
 use mora_span::{Db, Dependency, Project, SourceFile};
 use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
-/// The diagnostics of `project`, in the order the passes report them.
+/// The diagnostics of `project` and of the projects it depends on, directly
+/// or not, but the standard library, in the order the passes report them.
 ///
-/// The lexical and syntax errors of each file come first, then the errors
-/// of name resolution, signatures, types, control flow and entry points;
-/// when none of those is an error, the errors of constant evaluation, and
-/// when there is still none, those of the sizes of the types the project
-/// declares (`MR0156`), and when there is still none, an `MR0508` for each
-/// body the entry point reaches that a later milestone of the roadmap
-/// lowers: the bodies a build compiles, found without generating code. The
-/// project gets the standard library through its
-/// dependency `Std` ([`std_dependency`]); names under `Std`, the names of
-/// the prelude and names in a file with a `using` directive of `Std` that
-/// the embedded library does not declare yet are not checked when nothing
-/// else declares them.
+/// Each project is checked on its own: the lexical and syntax errors of
+/// each file come first, then the errors of name resolution, signatures,
+/// types, control flow and entry points; when none of those is an error,
+/// the errors of constant evaluation, and when there is still none, those
+/// of the sizes of the types the project declares (`MR0156`). The project
+/// comes first, then its dependencies depth first
+/// ([`mora_span::transitive_dependencies`]), and a diagnostic equal to one
+/// an earlier project reported is left out, so a field initializer of a
+/// library that two projects run is reported once (§14.6). When none of
+/// them is an error, an `MR0508` follows for each body the entry point
+/// reaches that a later milestone of the roadmap lowers: the bodies a
+/// build compiles, found without generating code. The project gets the
+/// standard library through its dependency `Std` ([`std_dependency`]);
+/// names under `Std`, the names of the prelude and names in a file with a
+/// `using` directive of `Std` that the embedded library does not declare
+/// yet are not checked when nothing else declares them.
 ///
 /// The project's root namespace and the text of its files are checked
 /// when it is loaded ([`crate::load()`]), before any of these passes.
@@ -52,6 +57,34 @@ fn analyze<'db>(
     project: Project,
     source: &'db dyn BodySource,
 ) -> (Vec<Diagnostic>, Option<Program<'db>>) {
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let dependencies = mora_span::transitive_dependencies(db, project)
+        .into_iter()
+        .filter(|dependency| !dependency.is_std(db));
+    for checked in std::iter::once(project).chain(dependencies) {
+        for diagnostic in passes(db, checked) {
+            if !diagnostics.contains(&diagnostic) {
+                diagnostics.push(diagnostic);
+            }
+        }
+    }
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return (diagnostics, None);
+    }
+    match Program::collect(db, project, source) {
+        Ok(program) => (diagnostics, Some(program)),
+        Err(CollectError::NoEntryPoint) => (diagnostics, None),
+        Err(CollectError::Waiting(waiting)) => {
+            diagnostics.extend(waiting.iter().map(waiting_diagnostic));
+            (diagnostics, None)
+        }
+    }
+}
+
+/// The diagnostics of `project` alone, in the order the passes report
+/// them, each pass after the first only when no earlier one reported an
+/// error ([`check`]).
+fn passes(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for &file in project.files(db) {
         let id = file.id(db);
@@ -68,17 +101,7 @@ fn analyze<'db>(
     {
         diagnostics.extend(error.diagnostic());
     }
-    if diagnostics.iter().any(Diagnostic::is_error) {
-        return (diagnostics, None);
-    }
-    match Program::collect(db, project, source) {
-        Ok(program) => (diagnostics, Some(program)),
-        Err(CollectError::NoEntryPoint) => (diagnostics, None),
-        Err(CollectError::Waiting(waiting)) => {
-            diagnostics.extend(waiting.iter().map(waiting_diagnostic));
-            (diagnostics, None)
-        }
-    }
+    diagnostics
 }
 
 /// `MR0508` for `waiting`, a body the build reaches that a later milestone
@@ -719,6 +742,130 @@ mod tests {
         distinct.dedup();
         assert!(lowered.len() >= 2, "{lowered:?}");
         assert_eq!(lowered.len(), distinct.len(), "{lowered:?}");
+    }
+
+    /// `name` bound to `project`, as a dependency.
+    fn on(name: &str, project: Project) -> Dependency {
+        Dependency {
+            name: name.to_owned(),
+            project,
+        }
+    }
+
+    /// The library `util`, whose field initializer `P.X` calls a function,
+    /// which constant evaluation cannot run (`MR0460`).
+    fn util(db: &TestDb) -> Project {
+        db.project(
+            "util",
+            ProjectKind::Lib,
+            &[(
+                "src/Lib.mr",
+                "public Zero(): int => 0;\npublic struct P {\n    public X: int = Zero();\n}\n",
+            )],
+            Vec::new(),
+        )
+    }
+
+    /// A library named `name` on `util` whose constant creates a `P` at
+    /// compile time, which runs the initializer of `P.X`.
+    fn runs_the_initializer(db: &TestDb, name: &str, util: Project) -> Project {
+        let file = format!("src/{}.mr", name.to_uppercase());
+        db.project(
+            name,
+            ProjectKind::Lib,
+            &[(&file, "public const D: Util.P = new Util.P {};\n")],
+            vec![on("Util", util)],
+        )
+    }
+
+    /// An app of `text` that depends on `dependencies` and the standard
+    /// library.
+    fn app_on(db: &TestDb, text: &str, mut dependencies: Vec<Dependency>) -> Project {
+        dependencies.push(std(db));
+        db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", text)],
+            dependencies,
+        )
+    }
+
+    #[test]
+    fn siblings_that_run_one_initializer_report_it_once() {
+        // `middle` and `top` both run the initializer of `util`'s `P.X`,
+        // and neither depends on the other, so each reports it; the app
+        // that depends on both reports it once.
+        let db = TestDb::new();
+        let util = util(&db);
+        let middle = runs_the_initializer(&db, "middle", util);
+        let top = runs_the_initializer(&db, "top", util);
+        assert_eq!(codes(&check(&db, middle)), ["MR0460"]);
+        assert_eq!(check(&db, middle), check(&db, top));
+        let app = app_on(
+            &db,
+            "return 0;\n",
+            vec![on("Middle", middle), on("Top", top)],
+        );
+        let found = check(&db, app);
+        assert_eq!(codes(&found), ["MR0460"]);
+        let lib = util.files(&db)[0].id(&db);
+        assert_eq!(found[0].primary.span.file, lib, "{found:?}");
+        let error = jit(&db, app, Profile::Debug).err();
+        assert!(
+            matches!(&error, Some(BuildError::Program(d)) if *d == found),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn distinct_diagnostics_are_all_kept() {
+        // One message at two places is two diagnostics.
+        let db = TestDb::new();
+        let broken = |name: &str| {
+            let file = format!("src/{}.mr", name.to_uppercase());
+            db.project(
+                name,
+                ProjectKind::Lib,
+                &[(&file, "public F(a: Missing) {}\n")],
+                Vec::new(),
+            )
+        };
+        let middle = broken("middle");
+        let top = broken("top");
+        let app = app_on(
+            &db,
+            "let x: int = \"one\";\nreturn 0;\n",
+            vec![on("Middle", middle), on("Top", top)],
+        );
+        let found = check(&db, app);
+        assert_eq!(codes(&found), ["MR0203", "MR0127", "MR0127"], "{found:?}");
+        assert_eq!(found[1].message, found[2].message);
+        assert_ne!(found[1], found[2]);
+    }
+
+    #[test]
+    fn order_is_first_report() {
+        // The project first, then its dependencies depth first: `middle`,
+        // `util`, `side`, `top`. The report of `top` that equals the one of
+        // `middle` is dropped, and the one of `middle` keeps its place
+        // before the error of `side`.
+        let db = TestDb::new();
+        let util = util(&db);
+        let middle = runs_the_initializer(&db, "middle", util);
+        let side = db.project(
+            "side",
+            ProjectKind::Lib,
+            &[("src/Side.mr", "public F(a: Missing) {}\n")],
+            Vec::new(),
+        );
+        let top = runs_the_initializer(&db, "top", util);
+        let app = app_on(
+            &db,
+            "let x: int = \"one\";\nreturn 0;\n",
+            vec![on("Middle", middle), on("Side", side), on("Top", top)],
+        );
+        let found = check(&db, app);
+        assert_eq!(codes(&found), ["MR0203", "MR0460", "MR0127"], "{found:?}");
     }
 
     #[test]

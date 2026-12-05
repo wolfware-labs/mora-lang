@@ -19,6 +19,12 @@
 //!   that creates an array, which a later milestone lowers: the same passes,
 //!   then the walk from the entry point, which meets that function and
 //!   reports it (`MR0508`) instead of generating code.
+//! - `cold/check-siblings` runs [`mora_driver::check`] on a fresh database
+//!   on the generated project, made to depend on [`SIBLINGS`] libraries
+//!   that each hold one generated file and a constant that runs the same
+//!   failing field initializer of one more library, `util`: the passes of
+//!   `cold/check` for the app and for each library, and the merge that
+//!   reports the initializer's `MR0460` once (§14.6).
 //! - `cold/hello` runs [`mora_driver::jit`] on a fresh database on the
 //!   program of §2.1, one line that calls `Console.WriteLine`: the passes
 //!   of `cold/check` and code generation, nearly all of them spent on the
@@ -74,7 +80,7 @@ use mora_codegen::Profile;
 use mora_diag::Sources;
 use mora_driver::{BuildError, Database, ProjectFile, ProjectInput};
 use mora_hir::test_support::{TestDb, app, codes, doubling};
-use mora_span::{FileId, Project, ProjectKind, SourceText};
+use mora_span::{Dependency, FileId, Project, ProjectKind, SourceText};
 use mora_target::Target;
 
 /// The program of §2.1.
@@ -226,6 +232,48 @@ fn texts(extra: Extra) -> Vec<(String, String)> {
     texts
 }
 
+/// The libraries of [`siblings`] beside `util`.
+const SIBLINGS: usize = 8;
+
+/// The generated project in a fresh database, depending on `util`, whose
+/// field initializer `P.X` calls a function, and on [`SIBLINGS`] libraries
+/// that each hold one generated file and a constant that runs that
+/// initializer: each library reports the same `MR0460`.
+fn siblings() -> (TestDb, Project) {
+    let db = TestDb::isolated();
+    let on = |name: String, project| Dependency { name, project };
+    let util = db.project(
+        "util",
+        ProjectKind::Lib,
+        &[(
+            "src/Lib.mr",
+            "public Zero(): int => 0;\npublic struct P {\n    public X: int = Zero();\n}\n",
+        )],
+        Vec::new(),
+    );
+    let mut dependencies = vec![on(mora_hir::STD.to_owned(), db.embedded_std())];
+    for sibling in 0..SIBLINGS {
+        let text = format!(
+            "{}public const D: Util.P = new Util.P {{}};\n",
+            file_text(sibling)
+        );
+        let library = db.project(
+            &format!("sibling{sibling}"),
+            ProjectKind::Lib,
+            &[("src/Sibling.mr", &text)],
+            vec![on("Util".to_owned(), util)],
+        );
+        dependencies.push(on(format!("Sibling{sibling}"), library));
+    }
+    let texts = texts(Extra::Nothing);
+    let files: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let project = db.project("users-api", ProjectKind::App, &files, dependencies);
+    (db, project)
+}
+
 /// The project of [`texts`] in a fresh database.
 fn generate(extra: Extra) -> (TestDb, Project) {
     let texts = texts(extra);
@@ -277,6 +325,16 @@ fn cold(c: &mut Criterion) {
             );
         });
     }
+    group.bench_function("check-siblings", |b| {
+        b.iter_batched(
+            siblings,
+            |(db, project)| {
+                black_box(mora_driver::check(&db, black_box(project)).len());
+                (db, project)
+            },
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("hello", |b| {
         b.iter_batched(
             hello,
@@ -438,6 +496,16 @@ fn check_generated(_: &mut Criterion) {
             panic!("the generated project has no {profile:?} object file: {error:?}");
         }
     }
+    // Every library reports the initializer's error, and the check of the
+    // graph reports it once.
+    let (db, project) = siblings();
+    assert_eq!(project.dependencies(&db).len(), SIBLINGS + 1);
+    for dependency in &project.dependencies(&db)[1..] {
+        let found = mora_driver::check(&db, dependency.project);
+        assert_eq!(codes(&found), ["MR0460"], "{}", dependency.name);
+    }
+    let found = mora_driver::check(&db, project);
+    assert_eq!(codes(&found), ["MR0460"], "{found:#?}");
     let (db, project) = hello();
     let found = mora_driver::check(&db, project);
     assert!(found.is_empty(), "{found:#?}");
