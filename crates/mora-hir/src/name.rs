@@ -23,7 +23,7 @@ pub fn pascal_case(name: &str) -> Option<String> {
 
 /// Whether `text` lexes as exactly one identifier, which rules out keywords,
 /// leading digits and characters an identifier cannot hold.
-pub(crate) fn is_identifier(text: &str) -> bool {
+pub fn is_identifier(text: &str) -> bool {
     let lexed = lex(text);
     lexed.errors.is_empty()
         && matches!(lexed.tokens.as_slice(), [token] if token.kind == SyntaxKind::Ident)

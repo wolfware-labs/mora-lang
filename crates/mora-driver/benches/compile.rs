@@ -34,6 +34,13 @@
 //!   through the database's `mora_diag::Sources`, as rendering a diagnostic
 //!   does for each label: a file of the standard library and one of the
 //!   project, both indexed before the timing.
+//! - `load/project` runs [`mora_driver::load()`] on the generated project's
+//!   files as bytes, into a database with a storage of its own (made before
+//!   the timing): each file's text checked and made an input, the default
+//!   namespace derived and checked, and the project bound to `Std`.
+//! - `load/not-utf8` runs [`mora_driver::load()`] on the program of §2.1 with
+//!   a byte that is not UTF-8 in it: the check that refuses it and the
+//!   `MR0001` diagnostic (`mora_syntax::text_diagnostic`).
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -60,9 +67,9 @@ use std::time::Duration;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_codegen::Profile;
 use mora_diag::Sources;
-use mora_driver::{BuildError, Database};
+use mora_driver::{BuildError, Database, ProjectFile, ProjectInput};
 use mora_hir::test_support::{TestDb, app, codes, doubling};
-use mora_span::{FileId, Project, SourceText};
+use mora_span::{FileId, Project, ProjectKind, SourceText};
 use mora_target::Target;
 
 /// The program of §2.1.
@@ -183,9 +190,9 @@ fn too_large_text() -> String {
     text
 }
 
-/// The project in a fresh database: an entry point and `FILES` files, plus
-/// the file of [`too_large_text`] when `too_large`.
-fn generate(too_large: bool) -> (TestDb, Project) {
+/// The paths and texts of the generated project: an entry point and
+/// `FILES` files, plus the file of [`too_large_text`] when `too_large`.
+fn texts(too_large: bool) -> Vec<(String, String)> {
     let mut texts = vec![("src/Program.mr".to_owned(), entry_text(too_large))];
     for file in 0..FILES {
         texts.push((format!("src/File{file}.mr"), file_text(file)));
@@ -193,6 +200,12 @@ fn generate(too_large: bool) -> (TestDb, Project) {
     if too_large {
         texts.push(("src/TooLarge.mr".to_owned(), too_large_text()));
     }
+    texts
+}
+
+/// The project of [`texts`] in a fresh database.
+fn generate(too_large: bool) -> (TestDb, Project) {
+    let texts = texts(too_large);
     let files: Vec<(&str, &str)> = texts
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
@@ -317,6 +330,66 @@ fn sources(c: &mut Criterion) {
     });
 }
 
+/// The app `app` whose files are `files`, as path and bytes, read with no
+/// manifest.
+fn input(files: Vec<(String, Vec<u8>)>) -> ProjectInput {
+    ProjectInput {
+        name: "app".to_owned(),
+        namespace: None,
+        kind: ProjectKind::App,
+        entry: "src/Program.mr".to_owned(),
+        files: files
+            .into_iter()
+            .map(|(path, bytes)| ProjectFile {
+                shown: path.clone(),
+                path,
+                bytes,
+            })
+            .collect(),
+        name_span: None,
+        namespace_span: None,
+    }
+}
+
+/// The generated project as [`mora_driver::load()`] reads it.
+fn generated_input() -> ProjectInput {
+    let files = texts(false)
+        .into_iter()
+        .map(|(path, text)| (path, text.into_bytes()))
+        .collect();
+    input(files)
+}
+
+/// The program of §2.1 with the byte `0xFF`, which no UTF-8 text holds,
+/// in its string.
+fn not_utf8_input() -> ProjectInput {
+    let mut bytes = HELLO.as_bytes().to_vec();
+    bytes.insert(HELLO.find('!').unwrap(), 0xFF);
+    input(vec![("src/Program.mr".to_owned(), bytes)])
+}
+
+fn load(c: &mut Criterion) {
+    let mut group = c.benchmark_group("load");
+    // A database of its own per run: the inputs a load makes stay in its
+    // storage, so on the shared one they would pile up run after run.
+    for (case, input, loads) in [
+        ("project", generated_input(), true),
+        ("not-utf8", not_utf8_input(), false),
+    ] {
+        group.bench_function(case, |b| {
+            b.iter_batched(
+                || (Database::new(), input.clone()),
+                |(mut db, input)| {
+                    black_box(mora_driver::load(&mut db, black_box(input)).is_ok() == loads);
+                    db
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 /// The generated project must be valid and build, or the benchmarks
 /// measure error recovery instead of the common path.
 fn check_generated(_: &mut Criterion) {
@@ -343,6 +416,14 @@ fn check_generated(_: &mut Criterion) {
     assert_eq!(db.path(ids[0]), mora_std::FILES[0].0);
     assert_eq!(db.path(ids[1]), "src/File0.mr");
     assert!(!db.text(ids[1]).is_empty());
+    // The loads take the paths they measure: one loads every file, the
+    // other refuses its one file.
+    let mut db = Database::new();
+    let project = mora_driver::load(&mut db, generated_input()).unwrap();
+    assert_eq!(project.files(&db).len(), FILES + 1);
+    assert_eq!(project.root_namespace(&db), "App");
+    let found = mora_driver::load(&mut Database::new(), not_utf8_input()).unwrap_err();
+    assert_eq!(codes(&found), ["MR0001"]);
     let (db, project) = generate(true);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
     assert!(
@@ -356,6 +437,6 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .measurement_time(Duration::from_secs(10));
-    targets = check_generated, cold, project_name, database, sources
+    targets = check_generated, cold, project_name, database, sources, load
 }
 criterion_main!(benches);

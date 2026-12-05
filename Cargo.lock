@@ -1041,6 +1041,7 @@ dependencies = [
  "mora-mir",
  "mora-span",
  "mora-std",
+ "mora-syntax",
  "mora-target",
  "mora-test-support",
  "object",
@@ -1191,7 +1192,6 @@ dependencies = [
  "mora-std",
  "mora-target",
  "mora-test-support",
- "salsa",
 ]
 
 [[package]]

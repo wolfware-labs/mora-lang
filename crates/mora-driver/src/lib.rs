@@ -3,8 +3,10 @@
 
 mod compile;
 mod db;
+mod load;
 mod stack;
 
 pub use compile::{BuildError, build, check, is_project_name, jit, object, std_dependency};
 pub use db::Database;
+pub use load::{ProjectFile, ProjectInput, load};
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};

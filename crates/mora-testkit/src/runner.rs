@@ -246,7 +246,11 @@ pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgr
 /// [`mora_driver::jit`], on the compiler's thread and in the analysis'
 /// database, where the queries the analysis ran keep their results; only
 /// the size check, which is not a query, runs again.
-fn compile(analysis: Analysis, profile: Profile) -> Result<JitProgram, BuildError> {
+fn compile(
+    analysis: Result<Analysis, Checked>,
+    profile: Profile,
+) -> Result<JitProgram, BuildError> {
+    let analysis = analysis.map_err(BuildError::Program)?;
     mora_driver::jit(&analysis.db, analysis.project, profile)
         .map_err(|error| from_driver(error, analysis.checked))
 }
@@ -263,6 +267,7 @@ pub(crate) fn build_executable(
 ) -> Result<PathBuf, BuildError> {
     caught(|| {
         FrontEnd::new().analyzed(path, text, |analysis| {
+            let analysis = analysis.map_err(BuildError::Program)?;
             mora_driver::build(
                 &analysis.db,
                 analysis.project,

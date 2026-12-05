@@ -4,8 +4,10 @@
 use std::sync::OnceLock;
 
 use mora_diag::Sources;
-use mora_span::{FileId, LineIndex, Project, SourceFile, SourceText, line_index};
+use mora_span::{Dependency, FileId, LineIndex, Project, SourceFile, SourceText, line_index};
 use mora_std::{SharedStd, repository_path};
+
+use crate::compile::bound_as_std;
 
 /// The analysis database of a build (§14.3): a salsa storage where the
 /// standard library embedded in the toolchain is loaded first, and every
@@ -18,6 +20,10 @@ pub struct Database {
     /// Every file, at the index of its id: the standard library's first,
     /// then those added after it.
     files: Vec<FileEntry>,
+    /// The dependencies every project has without listing them (§4.4): the
+    /// standard library, as `Std`. Empty only while the standard library
+    /// itself loads.
+    unlisted: Vec<Dependency>,
 }
 
 /// A file of a [`Database`]: the path its diagnostics show, and its input,
@@ -40,7 +46,7 @@ impl Database {
         let db = Self::on(salsa::Storage::default());
         let mut file = std_files();
         let std = mora_std::project(&db, |path, text| file(&db, path, text));
-        db.showing(std)
+        db.with_std(std)
     }
 
     /// A database on the storage that the databases of the process made by
@@ -51,7 +57,7 @@ impl Database {
     pub fn shared() -> Self {
         static SHARED: OnceLock<SharedStd<Database>> = OnceLock::new();
         let shared = SHARED.get_or_init(|| SharedStd::new(Self::on, std_files()));
-        shared.db().showing(shared.std())
+        shared.db().with_std(shared.std())
     }
 
     /// A new file at `path` in its project, holding `text`, whose
@@ -90,18 +96,26 @@ impl Database {
         id
     }
 
+    /// The dependencies every project loaded into this database has
+    /// without listing them (§4.4): the standard library, as `Std`.
+    pub(crate) fn unlisted(&self) -> &[Dependency] {
+        &self.unlisted
+    }
+
     /// An empty database around `storage`.
     fn on(storage: salsa::Storage<Self>) -> Self {
         Self {
             storage,
             files: Vec::new(),
+            unlisted: Vec::new(),
         }
     }
 
-    /// This database showing the files of `std`, the standard library, which
-    /// were made first and numbered from 0, under their paths in the
-    /// repository.
-    fn showing(mut self, std: Project) -> Self {
+    /// This database with `std`, the standard library, as the dependency
+    /// `Std` of every project, showing its files, which were made first and
+    /// numbered from 0, under their paths in the repository.
+    fn with_std(mut self, std: Project) -> Self {
+        self.unlisted = vec![bound_as_std(std)];
         self.files = std
             .files(&self)
             .iter()

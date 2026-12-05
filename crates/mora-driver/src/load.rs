@@ -1,0 +1,521 @@
+//! Loading a project into the driver's database: the text of each of its
+//! files, checked once before anything lexes it (§3.1), its root namespace
+//! (§17.2, §4.4), and the standard library as its dependency `Std`.
+
+use mora_diag::{Diagnostic, Label, codes};
+use mora_span::{FileId, Project, ProjectKind, SourceFile, SourceText, Span, TextRange, TextSize};
+
+use crate::Database;
+
+/// A project as its manifest (§17.2) and its source tree (§17.3) give it,
+/// before [`load()`] checks it.
+#[derive(Clone, Debug)]
+pub struct ProjectInput {
+    /// The `[project] name`.
+    pub name: String,
+    /// The `[project] namespace`, `None` when the manifest leaves the root
+    /// namespace to its default, the name in PascalCase.
+    pub namespace: Option<String>,
+    /// The `[project] kind`.
+    pub kind: ProjectKind,
+    /// The `[project] entry`, relative to the project folder.
+    pub entry: String,
+    /// The source files, in the order their ids follow.
+    pub files: Vec<ProjectFile>,
+    /// Where the manifest writes the name, which a diagnostic about the
+    /// default namespace points at; `None` when no manifest was read.
+    pub name_span: Option<Span>,
+    /// Where the manifest writes the namespace; `None` when it does not.
+    pub namespace_span: Option<Span>,
+}
+
+/// A source file of a [`ProjectInput`], as read from disk.
+#[derive(Clone, Debug)]
+pub struct ProjectFile {
+    /// The path relative to the project folder, such as `src/Program.mr`.
+    pub path: String,
+    /// The path its diagnostics show.
+    pub shown: String,
+    /// Its bytes, not checked yet.
+    pub bytes: Vec<u8>,
+}
+
+/// Loads `input` into `db` as a project whose dependency `Std` is the
+/// standard library of `db` (§4.4).
+///
+/// Each file takes the next id of `db`, in the order of `input.files`, so
+/// a project's ids follow the standard library's. Its bytes become a
+/// [`SourceText`] once, before anything lexes them (§3.1).
+///
+/// # Errors
+///
+/// Every problem of the project at once: first `MR0504` when the
+/// `namespace` is not identifiers joined by `.`, or when it is not written
+/// and the name in PascalCase is not an identifier, or else `MR0503` when
+/// the root namespace is `Std` or starts with `Std.`; then for each file
+/// whose bytes are not a source text, `MR0001` or `MR0003`
+/// ([`mora_syntax::text_diagnostic`]), shown under its path with no text.
+/// A diagnostic about the namespace points at the `namespace` value, or at
+/// the `name` value when the namespace is the default; without that span
+/// it points at the start of the entry file, or of the first file when
+/// none is the entry. A project with neither has nowhere to point, and its
+/// `Std` namespace is not reported.
+///
+/// # Panics
+///
+/// As [`Database::file`]; and for a project with no file and no `name`
+/// span whose name gives no namespace, which only a caller that read no
+/// manifest can make.
+pub fn load(db: &mut Database, input: ProjectInput) -> Result<Project, Vec<Diagnostic>> {
+    let ProjectInput {
+        name,
+        namespace,
+        kind,
+        entry,
+        files,
+        name_span,
+        namespace_span,
+    } = input;
+    let loaded = load_files(db, files, &entry);
+    let written = match namespace {
+        Some(value) => Some(Written {
+            value,
+            span: namespace_span,
+        }),
+        None => mora_hir::pascal_case(&name).map(|value| Written {
+            value,
+            span: name_span,
+        }),
+    };
+    let mut diagnostics = Vec::new();
+    match &written {
+        Some(written) => diagnostics.extend(namespace_diagnostic(written, loaded.start)),
+        None => diagnostics.push(no_default_namespace(&name, name_span, loaded.start)),
+    }
+    diagnostics.extend(loaded.errors);
+    match written {
+        Some(written) if diagnostics.is_empty() => Ok(Project::new(
+            db,
+            name,
+            loaded.inputs,
+            written.value,
+            kind,
+            entry,
+            db.unlisted().to_vec(),
+            false,
+        )),
+        _ => Err(diagnostics),
+    }
+}
+
+/// The files of a project, loaded into a database.
+struct Loaded {
+    /// The inputs of the files whose bytes are a source text.
+    inputs: Vec<SourceFile>,
+    /// `MR0001` or `MR0003` for each file whose bytes are not.
+    errors: Vec<Diagnostic>,
+    /// The start of the entry file, or of the first file when none is the
+    /// entry; `None` for a project with no file.
+    start: Option<Span>,
+}
+
+/// Loads `files` into `db`, each under the next id, with `entry` the path
+/// of the entry file.
+fn load_files(db: &mut Database, files: Vec<ProjectFile>, entry: &str) -> Loaded {
+    let mut loaded = Loaded {
+        inputs: Vec::new(),
+        errors: Vec::new(),
+        start: None,
+    };
+    let mut first = None;
+    let mut entry_id = None;
+    for file in files {
+        let is_entry = file.path == entry;
+        let id = match SourceText::from_bytes(file.bytes) {
+            Ok(text) => {
+                let input = db.file(file.path, file.shown, text);
+                loaded.inputs.push(input);
+                input.id(db)
+            }
+            Err(error) => {
+                let id = db.rejected_file(file.shown);
+                loaded.errors.push(mora_syntax::text_diagnostic(id, error));
+                id
+            }
+        };
+        first.get_or_insert(id);
+        if is_entry {
+            entry_id.get_or_insert(id);
+        }
+    }
+    loaded.start = entry_id.or(first).map(file_start);
+    loaded
+}
+
+/// A root namespace and where the manifest writes it: the `namespace`
+/// value, or the `name` value for the default.
+struct Written {
+    value: String,
+    span: Option<Span>,
+}
+
+/// `MR0504` when `written` is not identifiers joined by `.` (§17.2), else
+/// `MR0503` when its first part is `Std` (§4.4); at `written`'s span, or
+/// else at `start`. `None` when it is a namespace of its own, or when
+/// there is nowhere to point.
+fn namespace_diagnostic(written: &Written, start: Option<Span>) -> Option<Diagnostic> {
+    let namespace = &written.value;
+    if let Some(part) = namespace
+        .split('.')
+        .find(|part| !mora_hir::is_identifier(part))
+    {
+        let label = if part.is_empty() {
+            "an empty part between dots".to_owned()
+        } else {
+            format!("`{part}` is not an identifier")
+        };
+        return Some(
+            Diagnostic::error(
+                codes::MR0504,
+                format!("`{namespace}` is not a namespace"),
+                place(written.span, label, start)?,
+            )
+            .with_note("a namespace is identifiers joined by `.`, such as `Acme.Users`"),
+        );
+    }
+    if namespace.split('.').next() != Some(mora_hir::STD) {
+        return None;
+    }
+    Some(
+        Diagnostic::error(
+            codes::MR0503,
+            format!("the root namespace `{namespace}` belongs to the standard library"),
+            place(written.span, "reserved for the standard library", start)?,
+        )
+        .with_note(
+            "rename the project or set `[project] namespace` to a name whose first segment is not `Std`",
+        ),
+    )
+}
+
+/// `MR0504` for the project name `name`, whose PascalCase form, the
+/// default namespace, is not an identifier: at `span`, where the manifest
+/// writes the name, or else at `start`.
+///
+/// # Panics
+///
+/// When there is neither, as [`load()`] says.
+fn no_default_namespace(name: &str, span: Option<Span>, start: Option<Span>) -> Diagnostic {
+    let Some(label) = place(span, "its PascalCase form is not an identifier", start) else {
+        panic!("the project name `{name}` gives no namespace, and no file or span to say so");
+    };
+    Diagnostic::error(
+        codes::MR0504,
+        format!("the project name `{name}` gives no namespace"),
+        label,
+    )
+    .with_note("set `[project] namespace` to identifiers joined by `.`, such as `Acme.Users`")
+}
+
+/// The label of a diagnostic about the manifest: `text` at `span`, the
+/// value the manifest writes, or without it at `start`, the start of the
+/// project's entry file; `None` when there is neither.
+fn place(span: Option<Span>, text: impl Into<String>, start: Option<Span>) -> Option<Label> {
+    match span {
+        Some(span) => Some(Label::new(span, text)),
+        None => start.map(|start| Label::new(start, "in this project")),
+    }
+}
+
+/// An empty span at the start of `file`.
+fn file_start(file: FileId) -> Span {
+    Span::new(file, TextRange::empty(TextSize::new(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use mora_diag::{Diagnostic, Sources};
+    use mora_hir::test_support::{codes, messages};
+    use mora_span::{FileId, Span, TextRange, TextSize};
+    use mora_std::FILES;
+
+    use super::*;
+    use crate::check;
+
+    /// The id of the first file a database adds after the standard
+    /// library's.
+    fn first_id() -> u32 {
+        u32::try_from(FILES.len()).unwrap()
+    }
+
+    /// A span in `mora.toml`, which the manifest's values point at.
+    fn at(start: u32, end: u32) -> Span {
+        Span::new(
+            FileId::new(9_999),
+            TextRange::new(TextSize::new(start), TextSize::new(end)),
+        )
+    }
+
+    /// The span of the `name` value.
+    const NAME: (u32, u32) = (17, 28);
+
+    /// The span of the `namespace` value.
+    const NAMESPACE: (u32, u32) = (41, 50);
+
+    /// An app named `name` with the namespace `namespace`, the spans of
+    /// both, and `files` as path and bytes, shown under their path.
+    fn input(name: &str, namespace: Option<&str>, files: &[(&str, &[u8])]) -> ProjectInput {
+        ProjectInput {
+            name: name.to_owned(),
+            namespace: namespace.map(str::to_owned),
+            kind: ProjectKind::App,
+            entry: "src/Program.mr".to_owned(),
+            files: files
+                .iter()
+                .map(|&(path, bytes)| ProjectFile {
+                    path: path.to_owned(),
+                    shown: path.to_owned(),
+                    bytes: bytes.to_vec(),
+                })
+                .collect(),
+            name_span: Some(at(NAME.0, NAME.1)),
+            namespace_span: namespace.map(|_| at(NAMESPACE.0, NAMESPACE.1)),
+        }
+    }
+
+    /// `input` with one entry file that returns 0.
+    fn program(name: &str, namespace: Option<&str>) -> ProjectInput {
+        input(name, namespace, &[("src/Program.mr", b"return 0;\n")])
+    }
+
+    /// What loading `input` into a fresh shared database reports.
+    fn refused(input: ProjectInput) -> Vec<Diagnostic> {
+        match load(&mut Database::shared(), input) {
+            Ok(_) => panic!("the project loaded"),
+            Err(diagnostics) => diagnostics,
+        }
+    }
+
+    #[test]
+    fn load_binds_std_and_defaults_the_namespace() {
+        for mut db in [Database::new(), Database::shared()] {
+            let text = b"Console.WriteLine(1);\nreturn 0;\n";
+            let found = input("users-api", None, &[("src/Program.mr", text)]);
+            let project = load(&mut db, found).expect("the project loads");
+            assert_eq!(project.name(&db), "users-api");
+            assert_eq!(project.root_namespace(&db), "UsersApi");
+            assert_eq!(project.kind(&db), ProjectKind::App);
+            assert_eq!(project.entry(&db), "src/Program.mr");
+            assert!(!project.is_std(&db));
+            let dependencies = project.dependencies(&db);
+            assert_eq!(dependencies.len(), 1);
+            assert_eq!(dependencies[0].name, mora_hir::STD);
+            assert!(dependencies[0].project.is_std(&db));
+            let found = crate::on_compiler_stack(move || codes(&check(&db, project))).unwrap();
+            assert_eq!(found, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn an_explicit_namespace_is_the_root_namespace() {
+        for namespace in ["UsersApi", "Acme.Users", "A.B.C"] {
+            let mut db = Database::shared();
+            let project = load(&mut db, program("users-api", Some(namespace))).unwrap();
+            assert_eq!(project.root_namespace(&db), namespace);
+        }
+    }
+
+    #[test]
+    fn a_name_without_a_namespace_is_mr0504() {
+        for name in ["2d", "3-in-1"] {
+            let found = refused(program(name, None));
+            assert_eq!(codes(&found), ["MR0504"], "{name}");
+            assert_eq!(
+                messages(&found),
+                [format!("the project name `{name}` gives no namespace")]
+            );
+            assert_eq!(found[0].primary.span, at(NAME.0, NAME.1));
+            let note = found[0].note.as_deref().unwrap_or_default();
+            assert!(note.contains("[project] namespace"), "{note}");
+        }
+    }
+
+    #[test]
+    fn a_namespace_that_is_not_identifiers_joined_by_dots_is_mr0504() {
+        for namespace in [
+            "",
+            "a..b",
+            ".a",
+            "a.",
+            "class",
+            "Users Api",
+            "2d",
+            "Acme.class",
+            "Acme-Users",
+        ] {
+            let found = refused(program("users-api", Some(namespace)));
+            assert_eq!(codes(&found), ["MR0504"], "{namespace:?}");
+            assert_eq!(
+                messages(&found),
+                [format!("`{namespace}` is not a namespace")],
+            );
+            assert_eq!(found[0].primary.span, at(NAMESPACE.0, NAMESPACE.1));
+        }
+    }
+
+    #[test]
+    fn a_std_namespace_is_mr0503_at_the_namespace_span() {
+        for namespace in ["Std", "Std.Collections", "Std.X.Y"] {
+            let found = refused(program("users-api", Some(namespace)));
+            assert_eq!(codes(&found), ["MR0503"], "{namespace}");
+            assert_eq!(
+                messages(&found),
+                [format!(
+                    "the root namespace `{namespace}` belongs to the standard library"
+                )],
+            );
+            assert_eq!(found[0].primary.span, at(NAMESPACE.0, NAMESPACE.1));
+        }
+    }
+
+    #[test]
+    fn a_std_default_namespace_is_mr0503_at_the_name_span() {
+        let found = refused(program("std", None));
+        assert_eq!(codes(&found), ["MR0503"]);
+        assert_eq!(
+            messages(&found),
+            ["the root namespace `Std` belongs to the standard library"]
+        );
+        assert_eq!(found[0].primary.span, at(NAME.0, NAME.1));
+    }
+
+    #[test]
+    fn std_like_namespaces_are_accepted() {
+        for namespace in [
+            "StdLib",
+            "Standard",
+            "STD",
+            "Stdx",
+            "MyApp.Std",
+            "\u{405}td",
+        ] {
+            let loaded = load(
+                &mut Database::shared(),
+                program("users-api", Some(namespace)),
+            );
+            assert!(loaded.is_ok(), "{namespace}: {loaded:?}");
+        }
+    }
+
+    #[test]
+    fn without_spans_mr0503_points_at_the_entry_file() {
+        let mut found = input(
+            "users-api",
+            Some("Std"),
+            &[("src/Other.mr", b""), ("src/Program.mr", b"return 0;\n")],
+        );
+        found.name_span = None;
+        found.namespace_span = None;
+        let found = refused(found);
+        assert_eq!(codes(&found), ["MR0503"]);
+        let entry = FileId::new(first_id() + 1);
+        assert_eq!(
+            found[0].primary.span,
+            Span::new(entry, TextRange::empty(TextSize::new(0)))
+        );
+    }
+
+    #[test]
+    fn without_spans_mr0504_points_at_the_first_file_when_no_file_is_the_entry() {
+        let mut found = input("2d", None, &[("src/A.mr", b""), ("src/B.mr", b"")]);
+        found.name_span = None;
+        let found = refused(found);
+        assert_eq!(codes(&found), ["MR0504"]);
+        let first = FileId::new(first_id());
+        assert_eq!(
+            found[0].primary.span,
+            Span::new(first, TextRange::empty(TextSize::new(0)))
+        );
+    }
+
+    #[test]
+    fn without_spans_or_files_a_std_namespace_has_nowhere_to_point() {
+        let mut found = input("users-api", Some("Std"), &[]);
+        found.kind = ProjectKind::Lib;
+        found.name_span = None;
+        found.namespace_span = None;
+        assert!(load(&mut Database::shared(), found).is_ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "gives no namespace, and no file or span to say so")]
+    fn a_name_without_a_namespace_and_nowhere_to_say_so_panics() {
+        let mut found = input("2d", None, &[]);
+        found.kind = ProjectKind::Lib;
+        found.name_span = None;
+        let _ = load(&mut Database::shared(), found);
+    }
+
+    #[test]
+    fn files_follow_std_ids() {
+        let mut db = Database::shared();
+        let mut found = input(
+            "users-api",
+            None,
+            &[("src/Program.mr", b"return 0;\n"), ("src/Store/A.mr", b"")],
+        );
+        found.files[0].shown = "tests/ui/a.mr".to_owned();
+        let project = load(&mut db, found).unwrap();
+        let ids: Vec<FileId> = project.files(&db).iter().map(|file| file.id(&db)).collect();
+        assert_eq!(ids, [FileId::new(first_id()), FileId::new(first_id() + 1)]);
+        let paths: Vec<&str> = project
+            .files(&db)
+            .iter()
+            .map(|f| f.path(&db).as_str())
+            .collect();
+        assert_eq!(paths, ["src/Program.mr", "src/Store/A.mr"]);
+        assert_eq!(db.path(ids[0]), "tests/ui/a.mr");
+        assert_eq!(db.text(ids[0]), "return 0;\n");
+        assert_eq!(db.path(ids[1]), "src/Store/A.mr");
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_mr0001_before_lexing() {
+        let mut db = Database::shared();
+        let found = input(
+            "users-api",
+            None,
+            &[
+                ("src/Program.mr", b"return 0;\n"),
+                ("src/Bad.mr", b"F() {}\n\xff\n"),
+            ],
+        );
+        let Err(found) = load(&mut db, found) else {
+            panic!("a file that is not UTF-8 loaded");
+        };
+        assert_eq!(codes(&found), ["MR0001"]);
+        let bad = FileId::new(first_id() + 1);
+        assert_eq!(
+            found[0].primary.span,
+            Span::new(bad, TextRange::empty(TextSize::new(0)))
+        );
+        assert!(
+            found[0].message.contains("offset 7"),
+            "{}",
+            found[0].message
+        );
+        // The file is shown under its path, with no source line.
+        assert_eq!(db.path(bad), "src/Bad.mr");
+        assert_eq!(db.text(bad), "");
+    }
+
+    #[test]
+    fn every_problem_of_loading_is_reported_at_once() {
+        let found = refused(input(
+            "users-api",
+            Some("Std"),
+            &[("src/Program.mr", b"\xff"), ("src/Bad.mr", b"\xc3")],
+        ));
+        assert_eq!(codes(&found), ["MR0503", "MR0001", "MR0001"]);
+    }
+}

@@ -3,7 +3,7 @@
 //! `.stderr` snapshot of the rendered output.
 
 use mora_diag::expectations::line_annotations;
-use mora_diag::{Code, Severity, Sources, render};
+use mora_diag::{Code, Severity, render};
 use mora_span::FileId;
 
 use crate::compiler::{Checked, Compiler};
@@ -89,7 +89,7 @@ pub fn rendered(checked: &Checked) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(&render(diagnostic, &checked.files, false));
+        out.push_str(&render(diagnostic, &*checked.files, false));
         out.push('\n');
     }
     out
@@ -174,7 +174,7 @@ mod tests {
 
     // Parsed, not `codes::MRnnnn`: `cargo xtask error-codes` counts those in
     // `src` as reported codes, which need a page.
-    use mora_diag::Files;
+    use mora_diag::{Files, Sources};
 
     fn code(text: &str) -> Code {
         text.parse().unwrap()
@@ -221,7 +221,7 @@ mod tests {
             })
             .collect();
         Checked {
-            files,
+            files: Box::new(files),
             sources,
             diagnostics,
         }
@@ -258,7 +258,7 @@ mod tests {
         let mut files = Files::new();
         let sources = vec![files.add("tests/ui/a.mr", "a //~ NOTE MR0300\n")];
         let checked = Checked {
-            files,
+            files: Box::new(files),
             sources,
             diagnostics: Vec::new(),
         };

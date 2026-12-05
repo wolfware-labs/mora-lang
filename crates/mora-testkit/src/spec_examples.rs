@@ -338,7 +338,7 @@ F();
                 _ => Vec::new(),
             };
             Checked {
-                files,
+                files: Box::new(files),
                 sources: vec![file],
                 diagnostics,
             }

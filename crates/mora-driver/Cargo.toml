@@ -20,6 +20,7 @@ mora-link.workspace = true
 mora-mir.workspace = true
 mora-span.workspace = true
 mora-std.workspace = true
+mora-syntax.workspace = true
 mora-target.workspace = true
 salsa.workspace = true
 

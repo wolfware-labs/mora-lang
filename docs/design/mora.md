@@ -2967,7 +2967,7 @@ boxing = "allow"            # "allow", "warn", "deny"
 prefer-let = "warn"
 ```
 
-The project's `name` names the files the build writes (`users-api.o` and the executable), so it starts with a letter or a digit, never reading as an option, and, like a target's `name` (§19.4 rule 1), is no device name Windows reserves (`con`, `prn`, `aux`, `nul`, and `com` or `lpt` followed by a digit `1` to `9` or a superscript `¹`, `²` or `³`) and is at most 64 bytes, on every host. Unknown keys are error `MR0500` so that typos fail loudly. `mora.lock` is written in the MVP with path dependencies only, so that its format exists before packages need it (§18.5).
+The project's `name` names the files the build writes (`users-api.o` and the executable), so it starts with a letter or a digit, never reading as an option, and, like a target's `name` (§19.4 rule 1), is no device name Windows reserves (`con`, `prn`, `aux`, `nul`, and `com` or `lpt` followed by a digit `1` to `9` or a superscript `¹`, `²` or `³`) and is at most 64 bytes, on every host. The root namespace is `namespace`, or by default the name in PascalCase, split at `-` and `_` with the first letter of each part made upper case (`users-api` gives `UsersApi`); it is identifiers (§3.3) joined by `.`, such as `Acme.Users`. A `namespace` that is not is error `MR0504` at its value, and so is a name whose PascalCase form is not an identifier (`2d`) when no `namespace` is written, at the name; a root namespace under `Std` is `MR0503` (§4.4) at the same place. Unknown keys are error `MR0500` so that typos fail loudly. `mora.lock` is written in the MVP with path dependencies only, so that its format exists before packages need it (§18.5).
 
 `@Cfg` conditions (§6.11) know `Os` (`linux`, `macos`, `windows`), `Arch` (`x86_64`, `aarch64`, `riscv64`, `wasm32`), both taken from the target description (§19.4), `Debug` (`true` in the dev profile), `Test` (`true` under `mora test`) and `Feature`.
 
@@ -3264,7 +3264,7 @@ The domain is `moralang.org` (D-130).
 | Acceptance | §20.2 | `examples/users-api` |
 | Fuzz | Lexer and parser (no panics, lossless round trip), programs generated from the ungrammar (§14.4), type checker on generated programs | `fuzz/`, nightly job |
 
-The UI and run harnesses live in `mora-testkit` and run under `cargo test`. Each finds the `.mr` files below its directory, runs them in parallel and reports every failure with a diff; a panic fails only its case.
+The UI and run harnesses live in `mora-testkit` and run under `cargo test`. Each finds the `.mr` files below its directory, runs them in parallel and reports every failure with a diff; a panic fails only its case. A case is loaded into a project by the driver's own loading, which checks the text of its files (§3.1) and its root namespace (§17.2), and is then checked by the same passes as a project `mora check` reads.
 
 - **UI annotations** go after the code on the line where the primary label starts: `//~ ERROR MRnnnn` or `//~ WARNING MRnnnn`, several per line if needed, with any text after the code as a comment. A diagnostic without an annotation fails the case, and so does an annotation nothing reported.
 - **UI snapshots** are the diagnostics rendered without color as in §17.6, in the `.stderr` file beside the case; a case that reports nothing has none. `cargo test -p mora-testkit --test ui -- --bless` rewrites them.

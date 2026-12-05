@@ -77,7 +77,7 @@ impl Compiler for Fake {
             }
         }
         Checked {
-            files,
+            files: Box::new(files),
             sources: vec![file],
             diagnostics,
         }
