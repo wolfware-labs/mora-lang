@@ -1,0 +1,24 @@
+# In `linker.args` for lld-link: a module-definition file, which lld-link reads in place of a linker script.
+name = "args-lld-link-script"
+triple = "x86_64-pc-windows-gnullvm"
+os = "windows"
+arch = "x86_64"
+pointer-width = 64
+endian = "little"
+object-format = "coff"
+call-conv = "win64"
+backend = "cranelift"
+runtime = "hosted"
+capabilities = ["heap", "threads", "fs", "net", "stdio", "clock", "random", "process", "env"]
+
+[align]
+i16 = 2
+i32 = 4
+i64 = 8
+f32 = 4
+f64 = 8
+pointer = 8
+
+[linker]
+flavor = "lld-link"
+args = ["/def:exports.def"]

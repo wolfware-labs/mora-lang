@@ -4,8 +4,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::builtin;
 use crate::error::Error;
+use crate::{builtin, linker_args};
 
 /// One target description, as written in its TOML file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,7 +273,8 @@ pub struct Align {
 pub struct Linker {
     /// Which linker, by the name of the program.
     pub flavor: LinkerFlavor,
-    /// Arguments passed before the objects and libraries.
+    /// Arguments passed before the objects and libraries: only those the
+    /// flavor may take from a description (§19.4 rule 1).
     pub args: Vec<String>,
 }
 
@@ -296,7 +297,7 @@ pub enum LinkerFlavor {
 
 impl LinkerFlavor {
     /// The value's spelling in a description file.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             LinkerFlavor::LdLld => "ld.lld",
             LinkerFlavor::Ld64 => "ld64",
@@ -454,7 +455,7 @@ impl Target {
                 self.object_format.name()
             ));
         }
-        Ok(())
+        linker_args::check(self.linker.flavor, &self.linker.args)
     }
 }
 

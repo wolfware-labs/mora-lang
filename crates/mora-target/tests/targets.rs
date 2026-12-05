@@ -172,6 +172,102 @@ const REJECTED: &[(&str, &str)] = &[
         "`call-conv` aapcs is not a convention of `arch` `riscv32`",
     ),
     (
+        "args-ld-lld-library.toml",
+        r#"`linker.args` may not hold "-L/tmp" for ld.lld"#,
+    ),
+    (
+        "args-ld-lld-output.toml",
+        r#"`linker.args` may not hold "-o" for ld.lld"#,
+    ),
+    (
+        "args-ld-lld-plugin.toml",
+        r#"`linker.args` may not hold "--load-pass-plugin=pass.so" for ld.lld"#,
+    ),
+    (
+        "args-ld-lld-positional.toml",
+        r#"`linker.args` may not hold "extra.o" for ld.lld"#,
+    ),
+    (
+        "args-ld-lld-response-file.toml",
+        r#"`linker.args` may not hold "@link.rsp" for ld.lld"#,
+    ),
+    (
+        "args-ld-lld-script.toml",
+        r#"`linker.args` may not hold "--script=link.ld" for ld.lld"#,
+    ),
+    (
+        "args-ld64-library.toml",
+        r#"`linker.args` may not hold "-L/tmp" for ld64"#,
+    ),
+    (
+        "args-ld64-output.toml",
+        r#"`linker.args` may not hold "-o" for ld64"#,
+    ),
+    (
+        "args-ld64-plugin.toml",
+        r#"`linker.args` may not hold "-lto_library" for ld64"#,
+    ),
+    (
+        "args-ld64-positional.toml",
+        r#"`linker.args` may not hold "extra.o" for ld64"#,
+    ),
+    (
+        "args-ld64-response-file.toml",
+        r#"`linker.args` may not hold "@link.rsp" for ld64"#,
+    ),
+    (
+        "args-ld64-script.toml",
+        r#"`linker.args` may not hold "-exported_symbols_list" for ld64"#,
+    ),
+    (
+        "args-lld-link-library.toml",
+        r#"`linker.args` may not hold "-DEFAULTLIB:extra.lib" for lld-link"#,
+    ),
+    (
+        "args-lld-link-output.toml",
+        r#"`linker.args` may not hold "/OUT:program.exe" for lld-link"#,
+    ),
+    (
+        "args-lld-link-plugin.toml",
+        r#"`linker.args` may not hold "-lldltocache:cache" for lld-link"#,
+    ),
+    (
+        "args-lld-link-positional.toml",
+        r#"`linker.args` may not hold "extra.obj" for lld-link"#,
+    ),
+    (
+        "args-lld-link-response-file.toml",
+        r#"`linker.args` may not hold "@link.rsp" for lld-link"#,
+    ),
+    (
+        "args-lld-link-script.toml",
+        r#"`linker.args` may not hold "/def:exports.def" for lld-link"#,
+    ),
+    (
+        "args-wasm-ld-library.toml",
+        r#"`linker.args` may not hold "-L/tmp" for wasm-ld"#,
+    ),
+    (
+        "args-wasm-ld-output.toml",
+        r#"`linker.args` may not hold "-o" for wasm-ld"#,
+    ),
+    (
+        "args-wasm-ld-plugin.toml",
+        r#"`linker.args` may not hold "--mllvm=-load=pass.so" for wasm-ld"#,
+    ),
+    (
+        "args-wasm-ld-positional.toml",
+        r#"`linker.args` may not hold "extra.o" for wasm-ld"#,
+    ),
+    (
+        "args-wasm-ld-response-file.toml",
+        r#"`linker.args` may not hold "@link.rsp" for wasm-ld"#,
+    ),
+    (
+        "args-wasm-ld-script.toml",
+        r#"`linker.args` may not hold "--allow-undefined-file=symbols.txt" for wasm-ld"#,
+    ),
+    (
         "call-conv-arch.toml",
         "`call-conv` sysv64 is not a convention of `arch` `aarch64`",
     ),
@@ -219,6 +315,243 @@ fn every_rejected_description_names_its_rule() {
         assert!(matches!(err, Error::Invalid { .. }), "{file}: {err}");
         let message = err.to_string();
         assert!(message.contains(expected), "{file}: {message}");
+    }
+}
+
+/// `x86_64-linux` linked by `flavor`, with the `object-format` it reads and
+/// `linker.args` set to `args`.
+fn with_linker(flavor: &str, args: &[&str]) -> String {
+    let format = match flavor {
+        "ld.lld" => "elf",
+        "lld-link" => "coff",
+        "ld64" => "macho",
+        "wasm-ld" => "wasm",
+        _ => panic!("no linker flavor {flavor}"),
+    };
+    let args = toml::Value::Array(
+        args.iter()
+            .map(|arg| toml::Value::String((*arg).to_owned()))
+            .collect(),
+    );
+    x86_64_linux()
+        .replacen(
+            "object-format = \"elf\"",
+            &format!("object-format = \"{format}\""),
+            1,
+        )
+        .replacen("flavor = \"ld.lld\"", &format!("flavor = \"{flavor}\""), 1)
+        .replacen("args = [\"-static\"]", &format!("args = {args}"), 1)
+}
+
+#[test]
+fn a_description_passes_its_linker_the_listed_arguments() {
+    let allowed: &[(&str, &[&str])] = &[
+        ("ld.lld", &[]),
+        ("ld.lld", &["-static", "--gc-sections", "-O0", "-O1", "-O2"]),
+        (
+            "ld.lld",
+            &[
+                "-z",
+                "noexecstack",
+                "-z",
+                "relro",
+                "-z",
+                "now",
+                "-z",
+                "text",
+                "-z",
+                "separate-code",
+            ],
+        ),
+        ("lld-link", &[]),
+        (
+            "lld-link",
+            &[
+                "-subsystem:console",
+                "-subsystem:windows",
+                "/SUBSYSTEM:Console,6.2",
+                "-Subsystem:WINDOWS,10.0",
+                "/subsystem:console,10.0",
+            ],
+        ),
+        (
+            "lld-link",
+            &[
+                "-stack:8388608",
+                "/STACK:8388608,4096",
+                "-Stack:1",
+                "/stack:0",
+            ],
+        ),
+        ("ld64", &[]),
+        ("ld64", &["-dead_strip"]),
+        ("wasm-ld", &[]),
+        ("wasm-ld", &["--gc-sections", "--strip-debug"]),
+    ];
+    for (flavor, args) in allowed {
+        let target = Target::parse(&with_linker(flavor, args))
+            .unwrap_or_else(|message| panic!("{flavor} {args:?}: {message}"));
+        assert_eq!(target.linker.args, *args, "{flavor}");
+    }
+}
+
+#[test]
+fn every_other_linker_argument_is_refused() {
+    // Each case: the flavor, its `linker.args`, and the argument refused.
+    let refused: &[(&str, &[&str], &str)] = &[
+        ("ld.lld", &["-o", "out"], "-o"),
+        ("ld.lld", &["-oout"], "-oout"),
+        ("ld.lld", &["--output=out"], "--output=out"),
+        ("ld.lld", &["-static", "@link.rsp"], "@link.rsp"),
+        ("ld.lld", &["--plugin", "x.so"], "--plugin"),
+        ("ld.lld", &["-plugin-opt=O3"], "-plugin-opt=O3"),
+        ("ld.lld", &["--plugin-opt=O3"], "--plugin-opt=O3"),
+        (
+            "ld.lld",
+            &["--load-pass-plugin=x.so"],
+            "--load-pass-plugin=x.so",
+        ),
+        ("ld.lld", &["-T", "link.ld"], "-T"),
+        ("ld.lld", &["--script", "link.ld"], "--script"),
+        ("ld.lld", &["-L", "/tmp"], "-L"),
+        ("ld.lld", &["-lc"], "-lc"),
+        ("ld.lld", &["-Map", "out.map"], "-Map"),
+        ("ld.lld", &["--reproduce", "out.tar"], "--reproduce"),
+        ("ld.lld", &["extra.o"], "extra.o"),
+        ("ld.lld", &["-O3"], "-O3"),
+        ("ld.lld", &["-STATIC"], "-STATIC"),
+        ("ld.lld", &["--static"], "--static"),
+        ("ld.lld", &["-zrelro"], "-zrelro"),
+        ("ld.lld", &[" -static"], " -static"),
+        ("ld.lld", &["-static\n"], "-static\n"),
+        ("ld.lld", &[""], ""),
+        ("ld.lld", &["-dead_strip"], "-dead_strip"),
+        ("lld-link", &["-out:program.exe"], "-out:program.exe"),
+        ("lld-link", &["/OUT:program.exe"], "/OUT:program.exe"),
+        ("lld-link", &["@link.rsp"], "@link.rsp"),
+        ("lld-link", &["/lldltocache:cache"], "/lldltocache:cache"),
+        ("lld-link", &["/libpath:C:\\lib"], "/libpath:C:\\lib"),
+        (
+            "lld-link",
+            &["/defaultlib:extra.lib"],
+            "/defaultlib:extra.lib",
+        ),
+        (
+            "lld-link",
+            &["-subsystem:console", "extra.obj"],
+            "extra.obj",
+        ),
+        ("lld-link", &["-subsystem:native"], "-subsystem:native"),
+        (
+            "lld-link",
+            &["-subsystem:console,6"],
+            "-subsystem:console,6",
+        ),
+        (
+            "lld-link",
+            &["-subsystem:console,6."],
+            "-subsystem:console,6.",
+        ),
+        (
+            "lld-link",
+            &["-subsystem:console,.2"],
+            "-subsystem:console,.2",
+        ),
+        (
+            "lld-link",
+            &["-subsystem:console,6.2,1"],
+            "-subsystem:console,6.2,1",
+        ),
+        ("lld-link", &["-subsystem:"], "-subsystem:"),
+        ("lld-link", &["-subsystem"], "-subsystem"),
+        ("lld-link", &["-stack:"], "-stack:"),
+        ("lld-link", &["-stack:0x100"], "-stack:0x100"),
+        ("lld-link", &["-stack:1,"], "-stack:1,"),
+        ("lld-link", &["-stack:1,2,3"], "-stack:1,2,3"),
+        ("lld-link", &["-stack:-1"], "-stack:-1"),
+        ("lld-link", &["--subsystem:console"], "--subsystem:console"),
+        ("lld-link", &["subsystem:console"], "subsystem:console"),
+        ("lld-link", &["\\subsystem:console"], "\\subsystem:console"),
+        ("lld-link", &["-subsystem:console "], "-subsystem:console "),
+        ("lld-link", &["-static"], "-static"),
+        ("ld64", &["-o", "out"], "-o"),
+        ("ld64", &["@link.rsp"], "@link.rsp"),
+        ("ld64", &["-lto_library", "libLTO.dylib"], "-lto_library"),
+        ("ld64", &["-filelist", "inputs.txt"], "-filelist"),
+        ("ld64", &["-L/tmp"], "-L/tmp"),
+        ("ld64", &["-lSystem"], "-lSystem"),
+        ("ld64", &["-dead_strip", "extra.o"], "extra.o"),
+        ("ld64", &["-DEAD_STRIP"], "-DEAD_STRIP"),
+        ("ld64", &["-static"], "-static"),
+        ("wasm-ld", &["-o", "out"], "-o"),
+        ("wasm-ld", &["@link.rsp"], "@link.rsp"),
+        (
+            "wasm-ld",
+            &["--mllvm=-load=pass.so"],
+            "--mllvm=-load=pass.so",
+        ),
+        ("wasm-ld", &["-L/tmp"], "-L/tmp"),
+        ("wasm-ld", &["--gc-sections", "extra.o"], "extra.o"),
+        ("wasm-ld", &["--GC-SECTIONS"], "--GC-SECTIONS"),
+        ("wasm-ld", &["-S"], "-S"),
+        ("wasm-ld", &["-static"], "-static"),
+    ];
+    for (flavor, args, arg) in refused {
+        let message = Target::parse(&with_linker(flavor, args)).unwrap_err();
+        assert!(
+            message.contains(&format!(
+                "`linker.args` may not hold {arg:?} for {flavor}, which a description may \
+                 pass only "
+            )),
+            "{flavor} {args:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn z_takes_one_listed_keyword_as_the_next_argument() {
+    for (args, refused) in [
+        (&["-z", "execstack"][..], r#""-z" followed by "execstack""#),
+        (&["-z", "-static"][..], r#""-z" followed by "-static""#),
+        (&["-z", "NOW"][..], r#""-z" followed by "NOW""#),
+        (&["-static", "-z"][..], r#""-z" with nothing after it"#),
+    ] {
+        let message = Target::parse(&with_linker("ld.lld", args)).unwrap_err();
+        assert!(
+            message.contains(&format!("`linker.args` may not hold {refused} for ld.lld")),
+            "{args:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_linker_argument_names_what_the_linker_may_take() {
+    let cases = [
+        (
+            "ld.lld",
+            "-o",
+            "`-static`, `--gc-sections`, `-O0`, `-O1`, `-O2`, and `-z` followed by \
+             `noexecstack`, `relro`, `now`, `text` or `separate-code`",
+        ),
+        (
+            "lld-link",
+            "-out:x",
+            "`-subsystem:console` and `-subsystem:windows`, each optionally followed by \
+             `,<major>.<minor>`, and `-stack:<reserve>`, optionally followed by `,<commit>`, \
+             with decimal numbers, each spelled with `-` or `/` and in any letter case",
+        ),
+        ("ld64", "-o", "`-dead_strip`"),
+        ("wasm-ld", "-o", "`--gc-sections` and `--strip-debug`"),
+    ];
+    for (flavor, arg, allowed) in cases {
+        let message = Target::parse(&with_linker(flavor, &[arg])).unwrap_err();
+        assert_eq!(
+            message,
+            format!(
+                "`linker.args` may not hold {arg:?} for {flavor}, which a description may pass \
+                 only {allowed}"
+            )
+        );
     }
 }
 

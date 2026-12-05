@@ -1,0 +1,24 @@
+# In `linker.args` for ld64: a response file, whose words the linker would read as more arguments.
+name = "args-ld64-response-file"
+triple = "x86_64-apple-darwin"
+os = "macos"
+arch = "x86_64"
+pointer-width = 64
+endian = "little"
+object-format = "macho"
+call-conv = "sysv64"
+backend = "cranelift"
+runtime = "hosted"
+capabilities = ["heap", "threads", "fs", "net", "stdio", "clock", "random", "process", "env"]
+
+[align]
+i16 = 2
+i32 = 4
+i64 = 8
+f32 = 4
+f64 = 8
+pointer = 8
+
+[linker]
+flavor = "ld64"
+args = ["@link.rsp"]
