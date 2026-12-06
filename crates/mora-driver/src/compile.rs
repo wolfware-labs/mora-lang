@@ -58,24 +58,14 @@ fn analyze<'db>(
     project: Project,
     source: &'db dyn BodySource,
 ) -> (Vec<Diagnostic>, Option<Program<'db>>) {
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    // The diagnostics kept so far, by code and primary span, so that a file
-    // with many errors is not compared with every one of them.
-    let mut kept: HashMap<(Code, Span), Vec<usize>> = HashMap::new();
     let dependencies = mora_span::transitive_dependencies(db, project)
         .into_iter()
         .filter(|dependency| !dependency.is_std(db));
-    for checked in std::iter::once(project).chain(dependencies) {
-        for diagnostic in passes(db, checked) {
-            let same = kept
-                .entry((diagnostic.code, diagnostic.primary.span))
-                .or_default();
-            if !same.iter().any(|&index| diagnostics[index] == diagnostic) {
-                same.push(diagnostics.len());
-                diagnostics.push(diagnostic);
-            }
-        }
-    }
+    let mut diagnostics = merge_projects(
+        std::iter::once(project)
+            .chain(dependencies)
+            .map(|checked| passes(db, checked)),
+    );
     if diagnostics.iter().any(Diagnostic::is_error) {
         return (diagnostics, None);
     }
@@ -87,6 +77,34 @@ fn analyze<'db>(
             (diagnostics, None)
         }
     }
+}
+
+/// The diagnostics of each project in turn, without the ones an earlier
+/// project already reported (§14.6): a diagnostic equal to one kept from an
+/// earlier project is left out, and the ones of a single project are all
+/// kept, repeats included.
+fn merge_projects(lists: impl IntoIterator<Item = Vec<Diagnostic>>) -> Vec<Diagnostic> {
+    let mut merged: Vec<Diagnostic> = Vec::new();
+    // The diagnostics kept so far, by code and primary span, so that a file
+    // with many errors is not compared with every one of them.
+    let mut kept: HashMap<(Code, Span), Vec<usize>> = HashMap::new();
+    for list in lists {
+        let earlier = merged.len();
+        for diagnostic in list {
+            let repeated = kept
+                .get(&(diagnostic.code, diagnostic.primary.span))
+                .is_some_and(|same| same.iter().any(|&index| merged[index] == diagnostic));
+            if !repeated {
+                merged.push(diagnostic);
+            }
+        }
+        for (index, diagnostic) in merged.iter().enumerate().skip(earlier) {
+            kept.entry((diagnostic.code, diagnostic.primary.span))
+                .or_default()
+                .push(index);
+        }
+    }
+    merged
 }
 
 /// The diagnostics of `project` alone, in the order the passes report
@@ -345,6 +363,21 @@ mod tests {
     /// The standard library as the dependency `Std`.
     fn std(db: &TestDb) -> Dependency {
         std_dependency(db, |path, text| db.file(path, text))
+    }
+
+    /// An error `MR0203` at the start of file `file`, saying `message`.
+    fn error(file: u32, message: &str) -> Diagnostic {
+        let span = Span::file_start(mora_span::FileId::new(file));
+        Diagnostic::error(codes::MR0203, message, Label::new(span, "here"))
+    }
+
+    #[test]
+    fn a_repeat_inside_one_project_is_kept_and_one_in_a_later_project_is_dropped() {
+        let first = vec![error(1, "a"), error(1, "a"), error(2, "b")];
+        let second = vec![error(1, "a"), error(2, "b"), error(3, "c"), error(3, "c")];
+        let merged = merge_projects([first, second]);
+        let messages: Vec<&str> = merged.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["a", "a", "b", "c", "c"]);
     }
 
     #[test]
