@@ -2,6 +2,8 @@
 //! files, checked once before anything lexes it (§3.1), its root namespace
 //! (§17.2, §4.4), and the standard library as its dependency `Std`.
 
+use std::borrow::Cow;
+
 use mora_diag::{Diagnostic, Label, codes};
 use mora_span::{Project, ProjectKind, SourceFile, SourceText, Span};
 
@@ -58,6 +60,9 @@ pub struct Loaded {
 /// a project's ids follow the standard library's. Its bytes become a
 /// [`SourceText`] once, before anything lexes them (§3.1).
 ///
+/// The root namespace is kept in Unicode normalization form C, as code
+/// names compare (§3.1).
+///
 /// A root namespace that is `Std` or starts with `Std.` is `MR0503`, in
 /// [`Loaded::diagnostics`]: the project still loads, so that the passes
 /// after it check it with that namespace.
@@ -112,7 +117,7 @@ pub fn load(db: &mut Database, input: ProjectInput) -> Result<Loaded, Vec<Diagno
             }
             None => {
                 diagnostics.extend(under_std(&written, files.start));
-                Some(written.value)
+                Some(mora_syntax::lexer::ident_name(&written.value).into_owned())
             }
         },
         None => {
@@ -205,7 +210,7 @@ fn not_a_namespace(written: &Written, start: Option<Span>) -> Option<Diagnostic>
     let label = if part.is_empty() {
         "an empty part between dots".to_owned()
     } else {
-        format!("`{part}` is not an identifier")
+        format!("`{}` is not an identifier", shortened(part))
     };
     let Some(label) = place(written.span, label, start) else {
         panic!("`{namespace}` is not a namespace, and no file or span to say so");
@@ -213,11 +218,24 @@ fn not_a_namespace(written: &Written, start: Option<Span>) -> Option<Diagnostic>
     Some(
         Diagnostic::error(
             codes::MR0504,
-            format!("`{namespace}` is not a namespace"),
+            format!("`{}` is not a namespace", shortened(namespace)),
             label,
         )
         .with_note("a namespace is identifiers joined by `.`, such as `Acme.Users`"),
     )
+}
+
+/// The most bytes of a manifest value a message quotes.
+const QUOTED_MAX: usize = 64;
+
+/// `value` as a message quotes it: whole when it is at most [`QUOTED_MAX`]
+/// bytes, else its first bytes, cut on a character boundary, and `…`.
+fn shortened(value: &str) -> Cow<'_, str> {
+    if value.len() <= QUOTED_MAX {
+        return Cow::Borrowed(value);
+    }
+    let end = value.floor_char_boundary(QUOTED_MAX);
+    Cow::Owned(format!("{}\u{2026}", &value[..end]))
 }
 
 /// `MR0503` when the namespace `written` is `Std` or under it (§4.4), at
@@ -373,6 +391,26 @@ mod tests {
     }
 
     #[test]
+    fn a_namespace_not_in_nfc_is_the_root_namespace_in_nfc() {
+        // `Cafe` and a combining acute accent, which code names as `Caf\u{e9}`.
+        let mut db = Database::shared();
+        let files: &[(&str, &[u8])] = &[
+            (
+                "src/Program.mr",
+                "using Caf\u{e9}.Store;\nConsole.WriteLine(Caf\u{e9}.Store.One());\nreturn 0;\n"
+                    .as_bytes(),
+            ),
+            ("src/Store/One.mr", b"public One(): int => 1;\n"),
+        ];
+        let found = input("users-api", Some("Cafe\u{301}"), files);
+        let loaded = load(&mut db, found).expect("the project loads");
+        let project = loaded.project;
+        assert_eq!(project.root_namespace(&db), "Caf\u{e9}");
+        let found = crate::on_compiler_stack(move || codes(&check(&db, project))).unwrap();
+        assert_eq!(found, Vec::<String>::new());
+    }
+
+    #[test]
     fn a_name_without_a_namespace_is_mr0504() {
         for name in ["2d", "3-in-1"] {
             let found = refused(program(name, None));
@@ -389,16 +427,17 @@ mod tests {
 
     #[test]
     fn a_namespace_that_is_not_identifiers_joined_by_dots_is_mr0504() {
-        for namespace in [
-            "",
-            "a..b",
-            ".a",
-            "a.",
-            "class",
-            "Users Api",
-            "2d",
-            "Acme.class",
-            "Acme-Users",
+        let empty = "an empty part between dots";
+        for (namespace, label) in [
+            ("", empty),
+            ("a..b", empty),
+            (".a", empty),
+            ("a.", empty),
+            ("class", "`class` is not an identifier"),
+            ("Users Api", "`Users Api` is not an identifier"),
+            ("2d", "`2d` is not an identifier"),
+            ("Acme.class", "`class` is not an identifier"),
+            ("Acme-Users", "`Acme-Users` is not an identifier"),
         ] {
             let found = refused(program("users-api", Some(namespace)));
             assert_eq!(codes(&found), ["MR0504"], "{namespace:?}");
@@ -407,7 +446,36 @@ mod tests {
                 [format!("`{namespace}` is not a namespace")],
             );
             assert_eq!(found[0].primary.span, at(NAMESPACE.0, NAMESPACE.1));
+            assert_eq!(
+                found[0].primary.message.as_deref(),
+                Some(label),
+                "{namespace:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_long_bad_namespace_is_quoted_cut() {
+        // 81 bytes: the 64th is inside an `\u{e9}`, so the cut is at 63.
+        let long = format!("a{}..", "\u{e9}".repeat(40));
+        let found = refused(program("users-api", Some(&long)));
+        let kept = format!("a{}", "\u{e9}".repeat(31));
+        assert_eq!(
+            messages(&found),
+            [format!("`{kept}\u{2026}` is not a namespace")]
+        );
+        // A bad part is cut the same way in the label.
+        let long = "\u{e9}".repeat(50) + " x";
+        let found = refused(program("users-api", Some(&long)));
+        let kept = "\u{e9}".repeat(32);
+        assert_eq!(
+            found[0].primary.message.as_deref(),
+            Some(format!("`{kept}\u{2026}` is not an identifier").as_str())
+        );
+        // One of 64 bytes is quoted whole.
+        let edge = format!("{}..", "a".repeat(62));
+        let found = refused(program("users-api", Some(&edge)));
+        assert_eq!(messages(&found), [format!("`{edge}` is not a namespace")]);
     }
 
     #[test]
@@ -422,6 +490,10 @@ mod tests {
                 )],
             );
             assert_eq!(found[0].primary.span, at(NAMESPACE.0, NAMESPACE.1));
+            assert_eq!(
+                found[0].primary.message.as_deref(),
+                Some("reserved for the standard library")
+            );
         }
     }
 
