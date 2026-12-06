@@ -782,6 +782,35 @@ A file that is not UTF-8 is error `MR0001`.
         assert_eq!(check(&repo, LEXICAL, &[MR0001], &[MR0001.code]), []);
     }
 
+    /// [`PAGE`] with a `text` block added to its failing example, which
+    /// keeps its `mora` block.
+    fn both_blocks_page() -> String {
+        let heading = "## Failing example\n\n";
+        let at = PAGE.find(heading).unwrap() + heading.len();
+        format!(
+            "{}The bytes of `src/Program.mr`:\n\n```text\n6C 65 74 20 FF\n```\n\n{}",
+            &PAGE[..at],
+            &PAGE[at..]
+        )
+    }
+
+    #[test]
+    fn a_listed_code_with_a_text_and_a_mora_failing_example_fails() {
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", &both_blocks_page())], &[]);
+        let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
+        assert!(
+            matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
+                if reason.contains("`text` block")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn an_unlisted_code_with_a_text_and_a_mora_failing_example_passes() {
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", &both_blocks_page())], &[]);
+        assert_eq!(check(&repo, LEXICAL, &[MR0001], &[]), []);
+    }
+
     #[test]
     fn a_listed_code_has_no_mora_failing_example() {
         let repo = repo(SPEC_TEXT, &[("MR0001.md", PAGE)], &[]);
