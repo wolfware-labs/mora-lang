@@ -328,19 +328,15 @@ mod tests {
     /// What loading `input` into a fresh shared database reports when the
     /// project loads.
     fn loaded(input: ProjectInput) -> Vec<Diagnostic> {
-        match load(&mut Database::shared(), input) {
-            Ok(loaded) => loaded.diagnostics,
-            Err(diagnostics) => panic!("the project did not load: {diagnostics:?}"),
-        }
+        load(&mut Database::shared(), input)
+            .expect("the project did not load")
+            .diagnostics
     }
 
     /// What loading `input` into a fresh shared database reports when the
     /// project does not load.
     fn refused(input: ProjectInput) -> Vec<Diagnostic> {
-        match load(&mut Database::shared(), input) {
-            Ok(_) => panic!("the project loaded"),
-            Err(diagnostics) => diagnostics,
-        }
+        load(&mut Database::shared(), input).expect_err("the project loaded")
     }
 
     #[test]
@@ -559,20 +555,15 @@ mod tests {
                 ("src/Bad.mr", b"F() {}\n\xff\n"),
             ],
         );
-        let Err(found) = load(&mut db, found) else {
-            panic!("a file that is not UTF-8 loaded");
-        };
+        let found = load(&mut db, found).expect_err("a file that is not UTF-8 loaded");
         assert_eq!(codes(&found), ["MR0001"]);
         let bad = FileId::new(first_id() + 1);
         assert_eq!(
             found[0].primary.span,
             Span::new(bad, TextRange::empty(TextSize::new(0)))
         );
-        assert!(
-            found[0].message.contains("offset 7"),
-            "{}",
-            found[0].message
-        );
+        let message = &found[0].message;
+        assert!(message.contains("offset 7"), "{message}");
         // The file is shown under its path, with no source line.
         assert_eq!(db.path(bad), "src/Bad.mr");
         assert_eq!(db.text(bad), "");

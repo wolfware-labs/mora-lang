@@ -129,10 +129,7 @@ impl Database {
 
     /// The id of the next file.
     fn next_id(&self) -> FileId {
-        let Ok(raw) = u32::try_from(self.files.len()) else {
-            panic!("too many files");
-        };
-        FileId::new(raw)
+        FileId::new(u32::try_from(self.files.len()).unwrap_or_else(|_| panic!("too many files")))
     }
 
     fn input(&self, file: FileId) -> Option<SourceFile> {
@@ -200,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_std_file_shows_its_repository_path() {
-        for db in [Database::new(), Database::shared()] {
+        for db in [Database::new(), Database::default(), Database::shared()] {
             for (id, (path, source)) in (0..).zip(FILES) {
                 let id = FileId::new(id);
                 assert_eq!(db.path(id), *path);

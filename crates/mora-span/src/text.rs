@@ -63,10 +63,6 @@ impl SourceText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    pub fn into_string(self) -> String {
-        self.0
-    }
 }
 
 impl Deref for SourceText {
@@ -80,12 +76,6 @@ impl Deref for SourceText {
 impl fmt::Display for SourceText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for SourceText {
-    fn as_ref(&self) -> &str {
-        &self.0
     }
 }
 

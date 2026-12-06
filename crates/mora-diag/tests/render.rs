@@ -1,7 +1,7 @@
 // Helpers outside `#[test]` functions are not covered by `allow-unwrap-in-tests`.
 #![allow(clippy::unwrap_used)]
 
-use mora_diag::{Code, Diagnostic, Files, Fix, Label, TextEdit, render, to_json_line};
+use mora_diag::{Code, Diagnostic, Files, Fix, Label, Sources, TextEdit, render, to_json_line};
 use mora_span::{FileId, Span, TextRange, TextSize};
 
 const POOL: &str = "\
@@ -189,6 +189,15 @@ fn unknown_file_renders_the_header() {
         rendered.starts_with("error[MR9001]: lost file"),
         "{rendered}"
     );
+}
+
+#[test]
+fn an_unknown_file_has_a_placeholder_path_no_text_and_no_lines() {
+    let files = Files::new();
+    let unknown = FileId::new(7);
+    assert_eq!(files.path(unknown), "<unknown>");
+    assert_eq!(files.text(unknown), "");
+    assert!(files.line_index(unknown).is_empty());
 }
 
 #[test]

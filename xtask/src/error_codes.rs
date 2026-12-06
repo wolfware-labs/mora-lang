@@ -786,20 +786,22 @@ A file that is not UTF-8 is error `MR0001`.
     fn a_listed_code_has_no_mora_failing_example() {
         let repo = repo(SPEC_TEXT, &[("MR0001.md", PAGE)], &[]);
         let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
-        let [Problem::BadPage { reason, .. }] = problems.as_slice() else {
-            panic!("{problems:?}");
-        };
-        assert!(reason.contains("`text` block"), "{reason}");
+        assert!(
+            matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
+                if reason.contains("`text` block")),
+            "{problems:?}"
+        );
     }
 
     #[test]
     fn only_a_listed_code_shows_its_failing_input_as_text() {
         let repo = repo(SPEC_TEXT, &[("MR0001.md", &not_text_page())], &[]);
         let problems = check(&repo, LEXICAL, &[MR0001], &[]);
-        let [Problem::BadPage { reason, .. }] = problems.as_slice() else {
-            panic!("{problems:?}");
-        };
-        assert!(reason.contains("only the codes of `NOT_TEXT`"), "{reason}");
+        assert!(
+            matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
+                if reason.contains("only the codes of `NOT_TEXT`")),
+            "{problems:?}"
+        );
     }
 
     #[test]

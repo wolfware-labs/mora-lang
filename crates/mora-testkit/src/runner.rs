@@ -806,20 +806,15 @@ mod tests {
         // program's error, never an internal one.
         for text in ["let x = F()?;\n", "let x = F()?;\nreturn x;\n"] {
             let text = format!("F(): Result<int, string> => Ok(1);\n{text}");
-            let Err(BuildError::Program(checked)) = build_and_run("a.mr", &text) else {
-                panic!("not the program's error");
-            };
-            let found: Vec<(String, &str)> = checked
-                .diagnostics
-                .iter()
-                .map(|d| (d.code.to_string(), d.message.as_str()))
-                .collect();
-            assert_eq!(
-                found,
-                [(
-                    "MR0508".to_owned(),
-                    "an expression with a type of the standard library is not lowered until M3.7"
-                )]
+            let built = build_and_run("a.mr", &text);
+            let expected = (
+                mora_diag::codes::MR0508,
+                "an expression with a type of the standard library is not lowered until M3.7",
+            );
+            assert!(
+                matches!(&built, Err(BuildError::Program(checked))
+                    if checked.diagnostics.iter().map(|d| (d.code, d.message.as_str())).eq([expected])),
+                "not the program's error"
             );
         }
     }

@@ -673,12 +673,11 @@ mod tests {
         let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             jit(&db, project, Profile::Debug).err()
         }));
-        let Ok(Some(BuildError::Program(diagnostics))) = error else {
-            panic!("not the program's error: {error:?}");
-        };
-        assert_eq!(codes(&diagnostics), ["MR0508"]);
-        let message = &diagnostics[0].message;
-        assert!(message.contains("not lowered until M2.3"), "{message}");
+        assert!(
+            matches!(&error, Ok(Some(BuildError::Program(d)))
+                if codes(d) == ["MR0508"] && d[0].message.contains("not lowered until M2.3")),
+            "not the program's error: {error:?}"
+        );
     }
 
     #[test]

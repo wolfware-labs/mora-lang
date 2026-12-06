@@ -529,6 +529,15 @@ mod tests {
     }
 
     #[test]
+    fn checked_shows_the_paths_of_its_sources_and_its_diagnostics() {
+        let checked = FrontEnd::new().check("a.mr", "return 0;\n");
+        assert_eq!(
+            format!("{checked:?}"),
+            "Checked { sources: [\"a.mr\"], diagnostics: [], .. }"
+        );
+    }
+
+    #[test]
     fn the_default_front_end_has_no_backend() {
         assert_eq!(FrontEnd::default().backends(), []);
     }

@@ -331,10 +331,7 @@ pub fn apply_fixes(text: &str, diagnostics_of: impl Fn(&str) -> Vec<Diagnostic>)
 ///
 /// When `text` is 4 GiB or more, which no test text is.
 pub fn source_text(text: impl Into<String>) -> SourceText {
-    let Ok(text) = SourceText::new(text.into()) else {
-        panic!("a test text of 4 GiB or more");
-    };
-    text
+    SourceText::new(text.into()).unwrap_or_else(|_| panic!("a test text of 4 GiB or more"))
 }
 
 /// The line index of `text`.
@@ -343,10 +340,7 @@ pub fn source_text(text: impl Into<String>) -> SourceText {
 ///
 /// When `text` is 4 GiB or more, which no test text is.
 fn line_index(text: &str) -> LineIndex {
-    let Ok(index) = LineIndex::new(text) else {
-        panic!("a test text of 4 GiB or more");
-    };
-    index
+    LineIndex::new(text).unwrap_or_else(|_| panic!("a test text of 4 GiB or more"))
 }
 
 #[cfg(test)]

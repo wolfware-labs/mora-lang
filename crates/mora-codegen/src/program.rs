@@ -899,14 +899,18 @@ mod tests {
              Unused(): int {\n    let ys = new int[1];\n    return 2;\n}\n\
              let n = A() + A();\n",
         );
-        let Err(CollectError::Waiting(waiting)) = Program::collect(&db, project, &MirSource) else {
-            panic!("`A` waits for arrays");
+        let collected = Program::collect(&db, project, &MirSource);
+        let described = |waiting: &[Waiting]| -> Vec<String> {
+            waiting
+                .iter()
+                .map(|w| format!("{} until {}", w.what, w.milestone))
+                .collect()
         };
-        let found: Vec<String> = waiting
-            .iter()
-            .map(|w| format!("{} until {}", w.what, w.milestone))
-            .collect();
-        assert_eq!(found, ["an array creation until M2.3"]);
+        assert!(
+            matches!(&collected, Err(CollectError::Waiting(waiting))
+                if described(waiting) == ["an array creation until M2.3"]),
+            "`A` waits for arrays"
+        );
     }
 
     /// A source that answers every body with what it waits for.
@@ -926,13 +930,13 @@ mod tests {
     fn collect_asks_its_source_for_each_body() {
         let db = TestDb::default();
         let project = app_of(&db, "F(): int => 1;\nF();\n");
-        let Err(CollectError::Waiting(waiting)) = Program::collect(&db, project, &AllWaiting)
-        else {
-            panic!("the source answers that every body waits");
-        };
+        let collected = Program::collect(&db, project, &AllWaiting);
         // The entry point waits, so nothing it calls is reached.
-        assert_eq!(waiting.len(), 1);
-        assert_eq!(waiting[0].what, "everything");
+        assert!(
+            matches!(&collected, Err(CollectError::Waiting(waiting))
+                if waiting.iter().map(|w| w.what.as_str()).eq(["everything"])),
+            "the source answers that every body waits"
+        );
     }
 
     #[test]
