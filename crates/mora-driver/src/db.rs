@@ -65,7 +65,7 @@ impl Database {
     ///
     /// # Panics
     ///
-    /// When the database already holds `u32::MAX` files.
+    /// When the database already holds more than `u32::MAX` files.
     pub fn file(
         &mut self,
         path: impl Into<String>,

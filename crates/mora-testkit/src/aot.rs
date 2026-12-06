@@ -84,18 +84,17 @@ impl Aot {
     }
 }
 
+/// An AOT backend for the host's target whose builds go under `dir`, for
+/// the tests that never link: its toolchain is a folder `lib` that holds
+/// nothing.
+#[cfg(test)]
+pub(crate) fn aot_in(dir: PathBuf) -> Aot {
+    Aot::new(Toolchain::at("lib"), Target::host().unwrap(), dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// An AOT backend whose builds go under `dir`.
-    fn aot_in(dir: &Scratch) -> Aot {
-        Aot::new(
-            Toolchain::at("lib"),
-            Target::host().unwrap(),
-            dir.to_path_buf(),
-        )
-    }
 
     /// The name of `build`'s folder.
     fn name(build: &Scratch) -> String {
@@ -107,7 +106,7 @@ mod tests {
     #[test]
     fn builds_at_once_get_numbered_folders_of_their_own() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds");
-        let aot = aot_in(&dir);
+        let aot = aot_in(dir.to_path_buf());
         let first = aot.build_dir(Profile::Debug);
         let second = aot.build_dir(Profile::Debug);
         let release = aot.build_dir(Profile::Release);
@@ -129,7 +128,7 @@ mod tests {
     #[test]
     fn builds_from_several_threads_get_different_folders() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds-threads");
-        let aot = aot_in(&dir);
+        let aot = aot_in(dir.to_path_buf());
         let mut names: Vec<String> = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..8)
                 .map(|_| scope.spawn(|| name(&aot.build_dir(Profile::Debug))))

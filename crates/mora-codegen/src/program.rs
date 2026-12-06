@@ -909,7 +909,8 @@ mod tests {
         assert!(
             matches!(&collected, Err(CollectError::Waiting(waiting))
                 if described(waiting) == ["an array creation until M2.3"]),
-            "`A` waits for arrays"
+            "`A` waits for arrays: {:?}",
+            collected.as_ref().err()
         );
     }
 
@@ -935,7 +936,8 @@ mod tests {
         assert!(
             matches!(&collected, Err(CollectError::Waiting(waiting))
                 if waiting.iter().map(|w| w.what.as_str()).eq(["everything"])),
-            "the source answers that every body waits"
+            "the source answers that every body waits: {:?}",
+            collected.as_ref().err()
         );
     }
 

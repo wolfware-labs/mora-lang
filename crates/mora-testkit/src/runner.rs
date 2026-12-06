@@ -473,6 +473,7 @@ pub(crate) fn finished(ended: Ended) -> Output {
 mod tests {
     use super::*;
     use crate::Compiler;
+    use crate::aot::aot_in;
     use crate::compiler::PROFILES;
     use crate::harness::{HOOK_MARK, assert_gives_the_hook_back};
 
@@ -813,7 +814,9 @@ mod tests {
             );
             assert!(
                 matches!(&built, Err(BuildError::Program(checked))
-                    if checked.diagnostics.iter().map(|d| (d.code, d.message.as_str())).eq([expected])),
+                    if checked.diagnostics.iter()
+                        .map(|d| (d.code, d.message.as_str()))
+                        .eq([expected])),
                 "not the program's error"
             );
         }
@@ -851,11 +854,7 @@ mod tests {
     #[test]
     fn a_project_under_std_is_not_built_ahead_of_time() {
         let dir = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-under-std");
-        let aot = Aot::new(
-            mora_link::Toolchain::at("lib"),
-            mora_target::Target::host().unwrap(),
-            dir.to_path_buf(),
-        );
+        let aot = aot_in(dir.to_path_buf());
         let out_dir = aot.build_dir(Profile::Debug);
         let built = build_executable("a.mr", UNDER_STD, Profile::Debug, &aot, &out_dir);
         assert!(refused_under_std(&built), "not refused with MR0503");

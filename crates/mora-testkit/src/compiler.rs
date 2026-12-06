@@ -424,10 +424,8 @@ pub struct Output {
 
 #[cfg(test)]
 mod tests {
-    use mora_link::Toolchain;
-    use mora_target::Target;
-
     use super::*;
+    use crate::aot::aot_in;
 
     fn runners() -> Runners {
         Runners {
@@ -444,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_front_end_with_a_toolchain_also_builds_ahead_of_time() {
-        let aot = || Aot::new(Toolchain::at("lib"), Target::host().unwrap(), "run".into());
+        let aot = || aot_in("run".into());
         let both = FrontEnd::with_runners(runners()).with_aot(aot());
         assert_eq!(both.backends(), [Backend::Jit, Backend::Aot]);
         assert_eq!(FrontEnd::new().with_aot(aot()).backends(), [Backend::Aot]);
