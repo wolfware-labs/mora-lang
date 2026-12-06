@@ -267,10 +267,8 @@ impl FrontEnd {
         let Some(runners) = &self.runners else {
             unimplemented!("this front end has no runner");
         };
-        let checked = self.analyzed(path, text, checked);
-        if checked.diagnostics.iter().any(Diagnostic::is_error) {
-            return Err(checked);
-        }
+        // The analysis is dropped on the compiler's thread.
+        self.analyzed(path, text, |analysis| error_free(analysis).map(drop))?;
         match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
             Ok(output) => Ok(output),
             // The program has errors only code generation finds. The build
@@ -314,15 +312,7 @@ impl FrontEnd {
         dump: fn(&dyn mora_span::Db, Project, SourceFile) -> String,
     ) -> Result<String, Checked> {
         self.analyzed(path, text, |analysis| {
-            let analysis = analysis?;
-            if analysis
-                .checked
-                .diagnostics
-                .iter()
-                .any(Diagnostic::is_error)
-            {
-                return Err(analysis.checked);
-            }
+            let analysis = error_free(analysis)?;
             let db = &analysis.db;
             let files = analysis.project.files(db);
             let mut out = String::new();
@@ -336,6 +326,24 @@ impl FrontEnd {
             Ok(out)
         })
     }
+}
+
+/// The analysis, when neither loading nor checking the case reported an
+/// error, or what they reported. Loading's errors, such as a root namespace
+/// under `Std` (MR0503), are in [`Analysis::checked`] only: the driver's
+/// [`mora_driver::jit`], [`mora_driver::object`] and [`mora_driver::build`]
+/// never see them, so every build refuses through here first.
+pub(crate) fn error_free(analysis: Result<Analysis, Checked>) -> Result<Analysis, Checked> {
+    let analysis = analysis?;
+    if analysis
+        .checked
+        .diagnostics
+        .iter()
+        .any(Diagnostic::is_error)
+    {
+        return Err(analysis.checked);
+    }
+    Ok(analysis)
 }
 
 /// What the case of `analysis` reported, whether or not it loaded.

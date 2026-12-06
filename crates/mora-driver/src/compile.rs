@@ -146,6 +146,11 @@ pub(crate) fn bound_as_std(std: Project) -> Dependency {
 /// [`check`] reports no error. Run it on the compiler's stack, as
 /// [`check`].
 ///
+/// The errors [`load()`](crate::load()) reported in
+/// [`Loaded::diagnostics`](crate::Loaded::diagnostics), such as a root
+/// namespace under `Std`, are the caller's to refuse before it calls this:
+/// it does not see them.
+///
 /// # Errors
 ///
 /// [`BuildError::Program`] with every diagnostic of [`check`] when one of
@@ -161,6 +166,9 @@ pub fn jit(db: &dyn Db, project: Project, profile: Profile) -> Result<JitProgram
 
 /// The object file of `project` for `target` in `profile`, when [`check`]
 /// reports no error. Run it on the compiler's stack, as [`check`].
+///
+/// The errors in [`Loaded::diagnostics`](crate::Loaded::diagnostics) are
+/// the caller's to refuse, as for [`jit`]: this does not see them.
 ///
 /// # Errors
 ///
@@ -184,6 +192,9 @@ pub fn object(
 /// for a COFF target. The debug profile links the debug runtime and the
 /// release profile the release runtime (§13.2). Run it on the compiler's
 /// stack, as [`check`].
+///
+/// The errors in [`Loaded::diagnostics`](crate::Loaded::diagnostics) are
+/// the caller's to refuse, as for [`jit`]: this does not see them.
 ///
 /// # Errors
 ///

@@ -28,7 +28,9 @@ use cargo_metadata::Message;
 use mora_codegen::{JitProgram, Profile};
 
 use crate::Aot;
-use crate::compiler::{Analysis, Checked, FrontEnd, Output, profile_name, profile_named};
+use crate::compiler::{
+    Analysis, Checked, FrontEnd, Output, error_free, profile_name, profile_named,
+};
 use crate::harness::{panic_text, without_panic_output};
 use crate::ui::rendered;
 
@@ -245,12 +247,13 @@ pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgr
 /// Compiles the analysis of [`build`] in `profile` with
 /// [`mora_driver::jit`], on the compiler's thread and in the analysis'
 /// database, where the queries the analysis ran keep their results; only
-/// the size check, which is not a query, runs again.
+/// the size check, which is not a query, runs again. An analysis with an
+/// error, loading's included, is not compiled.
 fn compile(
     analysis: Result<Analysis, Checked>,
     profile: Profile,
 ) -> Result<JitProgram, BuildError> {
-    let analysis = analysis.map_err(BuildError::Program)?;
+    let analysis = error_free(analysis).map_err(BuildError::Program)?;
     mora_driver::jit(&analysis.db, analysis.project, profile)
         .map_err(|error| from_driver(error, analysis.checked))
 }
@@ -267,7 +270,7 @@ pub(crate) fn build_executable(
 ) -> Result<PathBuf, BuildError> {
     caught(|| {
         FrontEnd::new().analyzed(path, text, |analysis| {
-            let analysis = analysis.map_err(BuildError::Program)?;
+            let analysis = error_free(analysis).map_err(BuildError::Program)?;
             mora_driver::build(
                 &analysis.db,
                 analysis.project,
@@ -827,6 +830,42 @@ mod tests {
             panic!("not the program's errors");
         };
         assert_eq!(checked.diagnostics.len(), 1);
+    }
+
+    /// A case whose root namespace is `Std`, which only loading reports
+    /// (MR0503): code generation never sees that error.
+    const UNDER_STD: &str = "//@ project namespace=Std\nreturn 0;\n";
+
+    /// Whether `built` is the program's error with MR0503 alone.
+    fn refused_under_std<T>(built: &Result<T, BuildError>) -> bool {
+        matches!(built, Err(BuildError::Program(checked))
+            if checked.diagnostics.iter().map(|d| d.code).eq([mora_diag::codes::MR0503]))
+    }
+
+    #[test]
+    fn a_project_under_std_is_not_compiled() {
+        // The runner's build, which `jit-runner` runs.
+        for profile in PROFILES {
+            assert!(
+                refused_under_std(&build("a.mr", UNDER_STD, profile)),
+                "{profile:?}: not refused with MR0503"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_under_std_is_not_built_ahead_of_time() {
+        let dir = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-under-std");
+        let aot = Aot::new(
+            mora_link::Toolchain::at("lib"),
+            mora_target::Target::host().unwrap(),
+            dir.to_path_buf(),
+        );
+        let out_dir = aot.build_dir(Profile::Debug);
+        let built = build_executable("a.mr", UNDER_STD, Profile::Debug, &aot, &out_dir);
+        assert!(refused_under_std(&built), "not refused with MR0503");
+        // No object file was written, so nothing was generated.
+        assert_eq!(std::fs::read_dir(&*out_dir).unwrap().count(), 0);
     }
 
     #[test]
