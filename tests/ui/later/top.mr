@@ -1,0 +1,4 @@
+// The top-level statements wait: the label starts at the first statement.
+let first = 1; //~ ERROR MR0508
+let xs = new int[3];
+Console.WriteLine(first);

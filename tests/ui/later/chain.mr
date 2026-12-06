@@ -1,0 +1,15 @@
+// The walk stops at a waiting body: `F` waits, so `G`, which only `F`
+// calls, is reported once `F` is fixed.
+G(): int {
+    let f = (x: int) => x;
+    return 1;
+}
+
+F(): int { //~ ERROR MR0508
+    let xs = new int[2];
+    return G();
+}
+
+H(): int => F();
+
+Console.WriteLine(H());

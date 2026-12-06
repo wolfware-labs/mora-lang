@@ -739,6 +739,17 @@ mod tests {
     }
 
     #[test]
+    fn waiting_top_level_statements_are_reported_at_the_first_statement() {
+        let db = TestDb::new();
+        let text = "// start\nlet first = 1;\nlet xs = new int[3];\nreturn 0;\n";
+        let project = program(&db, text);
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        let range = std::ops::Range::<usize>::from(found[0].primary.span.range);
+        assert_eq!(&text[range], "let first = 1;");
+    }
+
+    #[test]
     fn an_unreached_waiting_body_builds() {
         let db = TestDb::new();
         let project = program(&db, "F(xs: int[]): int => 1;\nreturn 3;\n");

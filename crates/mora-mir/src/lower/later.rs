@@ -32,8 +32,8 @@ use mora_hir::{
     LibraryRow, Literal, LocalKind, Milestone, ParamMode, Primitive, Resolved, Signature, Stmt,
     Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, body_source_map, creation,
     enclosing_types, extension_signature, generic_extension_member, infer, instance_fields,
-    instance_methods, is_generic_type, item_name_span, item_tree, local_functions, same, signature,
-    struct_field,
+    instance_methods, is_generic_type, item_name_span, item_source_map, item_tree, local_functions,
+    same, signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
@@ -210,7 +210,8 @@ pub struct Waiting {
     pub what: String,
     /// The milestone that lowers it, as `M2.3`.
     pub milestone: Milestone,
-    /// The name of a declared function, or the code of any other body.
+    /// The name of a declared function, the first of the top-level
+    /// statements, or the code of any other body.
     pub span: Span,
 }
 
@@ -235,10 +236,12 @@ pub fn waiting(
                 item,
             },
         ),
-        BodyOwner::TopLevel
-        | BodyOwner::Value(..)
-        | BodyOwner::Member(..)
-        | BodyOwner::Extension(..) => {
+        // The statements are no one node: the label starts the first one.
+        BodyOwner::TopLevel => {
+            let first = item_source_map(db, file).first_statement();
+            Span::new(file.id(db), first.unwrap_or_default())
+        }
+        BodyOwner::Value(..) | BodyOwner::Member(..) | BodyOwner::Extension(..) => {
             let root = body(db, file, owner).root;
             let range = root.map(|root| body_source_map(db, file, owner).expr(root));
             Span::new(file.id(db), range.unwrap_or_default())
