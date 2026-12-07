@@ -1,4 +1,4 @@
-// A folder named with a combining accent is the namespace in NFC (§17.2), so
+// A folder named with a combining accent is the namespace in NFC (§3.1), so
 // code that writes the precomposed letter finds it.
 //@ project name=users-api
 //@ file src/Program.mr

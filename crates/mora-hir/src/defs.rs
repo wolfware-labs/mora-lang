@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use la_arena::{Arena, Idx};
 use mora_span::{Db, Project, ProjectKind, SourceFile};
+use mora_syntax::lexer::ident_name;
 
 use crate::items::{ItemIdx, ItemKind, item_tree};
 use crate::name::pascal_case;
@@ -297,10 +298,8 @@ impl Builder {
             }
             // A folder that gives no name still gets a namespace, under a name
             // no code can write, so its files are checked like any other.
-            // Namespace names compare in NFC (§17.2), a folder's too.
-            let segment =
-                mora_syntax::lexer::ident_name(&pascal.unwrap_or_else(|| name.to_owned()))
-                    .into_owned();
+            // Its name compares in NFC, as every identifier does (§3.1).
+            let segment = ident_name(&pascal.unwrap_or_else(|| name.to_owned())).into_owned();
             let existing = self.namespaces[namespace].children.get(&segment).copied();
             let id = match existing {
                 Some(id) => {
