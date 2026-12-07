@@ -849,6 +849,16 @@ pub fn item_name_span(db: &dyn Db, item: ItemId) -> Span {
     )
 }
 
+/// Where the first top-level statement of `file` is, as a diagnostic about
+/// the top-level statements points at them; the start of `file` when it has
+/// none.
+pub fn first_statement_span(db: &dyn Db, file: SourceFile) -> Span {
+    let range = item_source_map(db, file)
+        .first_statement()
+        .unwrap_or_default();
+    Span::new(file.id(db), range)
+}
+
 /// What kind of declaration a path resolved to, for messages.
 pub(crate) fn kind_name(db: &dyn Db, resolved: &Resolved) -> &'static str {
     let kind = match resolved {
@@ -900,12 +910,6 @@ fn file_namespace(db: &dyn Db, project: Project, file: SourceFile) -> Option<Str
 /// `MR0124` and `MR0125` (§4.6), and `MR0120` for each `Main`.
 fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagnostic>) {
     let entry = project.entry(db);
-    let first_statement = |file: SourceFile| {
-        let range = item_source_map(db, file)
-            .first_statement()
-            .unwrap_or_default();
-        Span::new(file.id(db), range)
-    };
     for &file in map.statement_files() {
         let message = match project.kind(db) {
             ProjectKind::Lib => "a library cannot have top-level statements".to_owned(),
@@ -917,7 +921,7 @@ fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagno
         out.push(Diagnostic::error(
             codes::MR0125,
             message,
-            Label::new(first_statement(file), "a top-level statement"),
+            Label::new(first_statement_span(db, file), "a top-level statement"),
         ));
     }
     if project.kind(db) == ProjectKind::Lib {
@@ -933,7 +937,10 @@ fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagno
     let (rest, first) = match statements {
         Some(file) => (
             mains,
-            Label::new(first_statement(file), "the top-level statements start here"),
+            Label::new(
+                first_statement_span(db, file),
+                "the top-level statements start here",
+            ),
         ),
         None => match mains.split_first() {
             Some((&first, rest)) => (

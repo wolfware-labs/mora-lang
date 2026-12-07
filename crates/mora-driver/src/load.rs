@@ -249,7 +249,10 @@ fn under_std(written: &Written, start: Option<Span>) -> Option<Diagnostic> {
     Some(
         Diagnostic::error(
             codes::MR0503,
-            format!("the root namespace `{namespace}` belongs to the standard library"),
+            format!(
+                "the root namespace `{}` belongs to the standard library",
+                shortened(namespace)
+            ),
             place(written.span, "reserved for the standard library", start)?,
         )
         .with_note(
@@ -456,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_long_bad_namespace_is_quoted_cut() {
-        // 81 bytes: the 64th is inside an `\u{e9}`, so the cut is at 63.
+        // 83 bytes: offset 64 falls inside an `\u{e9}`, so the cut is at 63.
         let long = format!("a{}..", "\u{e9}".repeat(40));
         let found = refused(program("users-api", Some(&long)));
         let kept = format!("a{}", "\u{e9}".repeat(31));
@@ -495,6 +498,19 @@ mod tests {
                 Some("reserved for the standard library")
             );
         }
+    }
+
+    #[test]
+    fn a_long_std_namespace_is_quoted_cut() {
+        let long = format!("Std.{}", "A".repeat(80));
+        let found = loaded(program("users-api", Some(&long)));
+        assert_eq!(
+            messages(&found),
+            [format!(
+                "the root namespace `{}\u{2026}` belongs to the standard library",
+                &long[..64]
+            )],
+        );
     }
 
     #[test]

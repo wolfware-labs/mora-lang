@@ -764,13 +764,16 @@ A file that is not UTF-8 is error `MR0001`.
         }
     }
 
-    /// [`PAGE`] with its failing example given as bytes, as a page of a
-    /// code whose input cannot be text shows it.
+    /// A failing input given as bytes, as a page of a code whose input
+    /// cannot be text shows it.
+    const BYTES: &str = "The bytes of `src/Program.mr`:\n\n```text\n6C 65 74 20 FF\n```\n\n";
+
+    /// [`PAGE`] with its failing example given as [`BYTES`].
     fn not_text_page() -> String {
         let failing = PAGE.find("## Failing example").unwrap();
         let fixed = PAGE.find("## Fixed example").unwrap();
         format!(
-            "{}## Failing example\n\nThe bytes of `src/Program.mr`:\n\n```text\n6C 65 74 20 FF\n```\n\n{}",
+            "{}## Failing example\n\n{BYTES}{}",
             &PAGE[..failing],
             &PAGE[fixed..]
         )
@@ -782,16 +785,12 @@ A file that is not UTF-8 is error `MR0001`.
         assert_eq!(check(&repo, LEXICAL, &[MR0001], &[MR0001.code]), []);
     }
 
-    /// [`PAGE`] with a `text` block added to its failing example, which
-    /// keeps its `mora` block.
+    /// [`PAGE`] with [`BYTES`] added to its failing example, which keeps
+    /// its `mora` block.
     fn both_blocks_page() -> String {
         let heading = "## Failing example\n\n";
         let at = PAGE.find(heading).unwrap() + heading.len();
-        format!(
-            "{}The bytes of `src/Program.mr`:\n\n```text\n6C 65 74 20 FF\n```\n\n{}",
-            &PAGE[..at],
-            &PAGE[at..]
-        )
+        format!("{}{BYTES}{}", &PAGE[..at], &PAGE[at..])
     }
 
     #[test]

@@ -31,8 +31,8 @@ use mora_hir::{
     Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
     LibraryRow, Literal, LocalKind, Milestone, ParamMode, Primitive, Resolved, Signature, Stmt,
     Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, body_source_map, creation,
-    enclosing_types, extension_signature, generic_extension_member, infer, instance_fields,
-    instance_methods, is_generic_type, item_name_span, item_source_map, item_tree, local_functions,
+    enclosing_types, extension_signature, first_statement_span, generic_extension_member, infer,
+    instance_fields, instance_methods, is_generic_type, item_name_span, item_tree, local_functions,
     same, signature, struct_field,
 };
 use mora_span::{Db, Project, SourceFile, Span};
@@ -236,11 +236,7 @@ pub fn waiting(
                 item,
             },
         ),
-        // The statements are no one node: the label starts the first one.
-        BodyOwner::TopLevel => {
-            let first = item_source_map(db, file).first_statement();
-            Span::new(file.id(db), first.unwrap_or_default())
-        }
+        BodyOwner::TopLevel => first_statement_span(db, file),
         BodyOwner::Value(..) | BodyOwner::Member(..) | BodyOwner::Extension(..) => {
             let root = body(db, file, owner).root;
             let range = root.map(|root| body_source_map(db, file, owner).expr(root));
