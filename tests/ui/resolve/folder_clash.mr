@@ -1,0 +1,8 @@
+// Two folders whose names differ only in NFC versus NFD give one namespace (§4.2).
+//@ project name=users-api kind=lib
+//@ file src/Café/One.mr
+internal class One { //~ ERROR MR0121
+}
+//@ file src/Café/Two.mr
+internal class Two {
+}

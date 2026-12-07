@@ -1,0 +1,10 @@
+error[MR0121]: the folders `src/Café` and `src/Café` both give the namespace `UsersApi.Café`
+ --> src/Café/One.mr:1:1
+  |
+1 | internal class One { //~ ERROR MR0121
+  | ^ this file is in `src/Café`
+  |
+ ::: src/Café/Two.mr:1:1
+  |
+1 | internal class Two {
+  | - this file is in `src/Café`

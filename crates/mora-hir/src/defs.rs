@@ -297,7 +297,10 @@ impl Builder {
             }
             // A folder that gives no name still gets a namespace, under a name
             // no code can write, so its files are checked like any other.
-            let segment = pascal.unwrap_or_else(|| name.to_owned());
+            // Namespace names compare in NFC (§17.2), a folder's too.
+            let segment =
+                mora_syntax::lexer::ident_name(&pascal.unwrap_or_else(|| name.to_owned()))
+                    .into_owned();
             let existing = self.namespaces[namespace].children.get(&segment).copied();
             let id = match existing {
                 Some(id) => {
