@@ -200,26 +200,29 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
     for segment in segments {
         root = add_child(&mut namespaces, root, segment.to_owned());
     }
-    let mut builder = Builder {
-        namespaces,
-        folders: BTreeMap::new(),
-        named: BTreeMap::new(),
-        folder_problems: Vec::new(),
-    };
 
     let mut files: Vec<SourceFile> = project.files(db).clone();
     files.sort_by(|a, b| a.path(db).cmp(b.path(db)));
+    let paths: Vec<(SourceFile, &str)> = files
+        .iter()
+        .map(|&file| (file, file.path(db).as_str()))
+        .collect();
+    let folders = place_folders(&mut namespaces, root, &paths);
     let mut map_files = Vec::new();
     let mut mains = Vec::new();
     let mut statement_files = Vec::new();
-    for file in files {
-        let path = file.path(db);
-        let namespace = builder.namespace_of(root, path, file);
+    for (file, path) in paths {
+        // Every folder of a file is in `folders`, and the empty one is the root.
+        let namespace = folders
+            .namespaces
+            .get(&folders_of(path))
+            .copied()
+            .unwrap_or(root);
         map_files.push((file, namespace));
         let tree = item_tree(db, file);
         for &idx in tree.top_level() {
             let item = tree.item(idx);
-            builder.namespaces[namespace]
+            namespaces[namespace]
                 .items
                 .entry(item.name.clone())
                 .or_default()
@@ -255,11 +258,11 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
         .map(|&(file, _)| file)
         .find(|file| file.path(db) == entry);
     DefMap {
-        namespaces: builder.namespaces,
+        namespaces,
         outermost,
         root,
         files: map_files,
-        folder_problems: builder.folder_problems,
+        folder_problems: folders.problems,
         mains,
         statement_files,
         kind: project.kind(db),
@@ -267,91 +270,113 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
     }
 }
 
-/// The parts of a [`DefMap`] that the folders of its files build.
-struct Builder {
-    /// The namespaces so far.
-    namespaces: Arena<Namespace>,
-    /// The namespace and first file of each folder seen, by its path.
-    folders: BTreeMap<String, (NamespaceId, SourceFile)>,
-    /// The first folder that gave each namespace name inside a parent folder,
-    /// by the parent's path and the name. Two folders clash when they have
-    /// the same parent folder and give the same name (§4.2).
-    named: BTreeMap<(String, String), String>,
-    /// The problems found so far.
-    folder_problems: Vec<FolderProblem>,
+/// The namespaces the folders of the files give, and the problems with them.
+struct Folders<'a> {
+    /// The namespace of each folder, by its segments under `src/`. The empty
+    /// path is the root namespace.
+    namespaces: BTreeMap<Vec<&'a str>, NamespaceId>,
+    /// The folders `MR0121` reports, in the order of the folders' paths.
+    problems: Vec<FolderProblem>,
 }
 
-impl Builder {
-    /// The namespace of the file at `path`, creating the namespaces of its
-    /// folders on first sight. Files come by path, so the first file seen
-    /// in a folder is its first file.
-    fn namespace_of(&mut self, root: NamespaceId, path: &str, file: SourceFile) -> NamespaceId {
-        let relative = path.strip_prefix("src/").unwrap_or(path);
-        let mut folders: Vec<&str> = relative.split('/').collect();
-        folders.pop();
-        let mut namespace = root;
-        let mut folder = String::from("src");
-        for name in folders {
-            let parent_len = folder.len();
-            folder.push('/');
-            folder.push_str(name);
-            if let Some(&(id, _)) = self.folders.get(&folder) {
-                namespace = id;
-                continue;
-            }
-            let id = match folder_namespace_name(name) {
-                Some(segment) => {
-                    let sibling = (folder[..parent_len].to_owned(), segment.clone());
-                    match self.named.get(&sibling).cloned() {
-                        Some(other) => self.report_clash(&folder, other, file),
-                        None => {
-                            self.named.insert(sibling, folder.clone());
-                        }
-                    }
-                    // Folders that clash still share one namespace.
-                    match self.namespaces[namespace].children.get(&segment) {
-                        Some(&id) => id,
-                        None => add_child(&mut self.namespaces, namespace, segment),
-                    }
-                }
-                None => {
-                    self.folder_problems.push(FolderProblem::Invalid {
-                        folder: folder.clone(),
-                        file,
-                    });
-                    // A folder that gives no name still gets a namespace, so
-                    // its files are checked like any other. Nothing finds it
-                    // by name, and it clashes with no sibling (§4.2).
-                    self.namespaces
-                        .alloc(Namespace::new(name.to_owned(), Some(namespace)))
-                }
-            };
-            self.folders.insert(folder.clone(), (id, file));
-            namespace = id;
-        }
-        namespace
-    }
+/// A folder under `src/`: its last segment and the first file in it.
+struct Folder<'a> {
+    /// The folder's name.
+    name: &'a str,
+    /// The first file in it, where a diagnostic points.
+    file: SourceFile,
+}
 
-    /// Records that `folder` gives the namespace name that its sibling
-    /// `other`, which came first, already gave (§4.2).
-    ///
-    /// # Panics
-    ///
-    /// When `other` is not a folder seen so far: `named` holds only folders
-    /// that `folders` holds too.
-    fn report_clash(&mut self, folder: &str, other: String, file: SourceFile) {
-        let (id, other_file) = self.folders[&other];
-        let name = folder.rsplit('/').next().unwrap_or(folder);
-        let other_name = other.rsplit('/').next().unwrap_or(&other);
-        self.folder_problems.push(FolderProblem::Clash {
-            folder: folder.to_owned(),
-            namespace: path_of(&self.namespaces, id),
-            file,
-            other_file,
-            normalization_only: ident_name(name) == ident_name(other_name),
-            other,
-        });
+/// The folders of one parent that give one name: each one's path and itself.
+type Group<'f, 'a> = Vec<(&'f Vec<&'a str>, &'f Folder<'a>)>;
+
+/// The folders of the file at `path`, outermost first.
+fn folders_of(path: &str) -> Vec<&str> {
+    let relative = path.strip_prefix("src/").unwrap_or(path);
+    let mut folders: Vec<&str> = relative.split('/').collect();
+    folders.pop();
+    folders
+}
+
+/// Gives every folder of `files`, which come by path, its namespace under
+/// `root`, and reports the folders that give no name or the name of a
+/// sibling (§4.2). Folders are taken in the order of their paths, segment by
+/// segment, so a folder comes after its parent and `http` before `http-`.
+/// Among the folders of one parent that give the same name, the first makes
+/// the namespace and each later one is a clash naming it; they all share the
+/// namespace. A folder that gives no name has a namespace nothing finds by
+/// name, so its files are checked like any other, and it clashes with no
+/// sibling.
+fn place_folders<'a>(
+    namespaces: &mut Arena<Namespace>,
+    root: NamespaceId,
+    files: &[(SourceFile, &'a str)],
+) -> Folders<'a> {
+    // The first file of each folder: files come by path.
+    let mut folders: BTreeMap<Vec<&str>, Folder<'_>> = BTreeMap::new();
+    for &(file, path) in files {
+        let segments = folders_of(path);
+        for depth in 1..=segments.len() {
+            folders.entry(segments[..depth].to_vec()).or_insert(Folder {
+                name: segments[depth - 1],
+                file,
+            });
+        }
     }
+    // The folders of each parent that give each name, in order.
+    let mut groups: BTreeMap<(&[&str], String), Group<'_, '_>> = BTreeMap::new();
+    for (path, folder) in &folders {
+        if let Some(segment) = folder_namespace_name(folder.name) {
+            groups
+                .entry((&path[..path.len() - 1], segment))
+                .or_default()
+                .push((path, folder));
+        }
+    }
+    let mut placed = Folders {
+        namespaces: BTreeMap::from([(Vec::new(), root)]),
+        problems: Vec::new(),
+    };
+    for (path, folder) in &folders {
+        let parent = &path[..path.len() - 1];
+        // A folder comes after its parent.
+        let inside = placed.namespaces.get(parent).copied().unwrap_or(root);
+        let joined = path.join("/");
+        let id = match folder_namespace_name(folder.name) {
+            Some(segment) => {
+                let id = match namespaces[inside].children.get(&segment) {
+                    Some(&id) => id,
+                    None => add_child(namespaces, inside, segment.clone()),
+                };
+                // The folder gave a name, so it is in its group.
+                let group = &groups[&(parent, segment)];
+                let (first, first_folder) = group[0];
+                if first != path {
+                    placed.problems.push(FolderProblem::Clash {
+                        folder: format!("src/{joined}"),
+                        other: format!("src/{}", first.join("/")),
+                        namespace: path_of(namespaces, id),
+                        file: folder.file,
+                        other_file: first_folder.file,
+                        normalization_only: group.iter().any(|&(other, other_folder)| {
+                            other != path
+                                && ident_name(other_folder.name) == ident_name(folder.name)
+                        }),
+                    });
+                }
+                id
+            }
+            None => {
+                placed.problems.push(FolderProblem::Invalid {
+                    folder: format!("src/{joined}"),
+                    file: folder.file,
+                });
+                namespaces.alloc(Namespace::new(folder.name.to_owned(), Some(inside)))
+            }
+        };
+        placed.namespaces.insert(path.clone(), id);
+    }
+    placed
 }
 
 /// The name a folder gives its namespace: its name in PascalCase, in NFC as
@@ -530,61 +555,55 @@ mod tests {
     type Expected = (&'static str, String, String, bool);
 
     /// The problems the rule of §4.2 gives for these file paths, read from
-    /// the paths alone: folders are grouped by their parent folder, a folder
-    /// whose name gives no identifier is invalid, and a valid one clashes
-    /// with an earlier sibling that gives the same identifier in NFC. It
-    /// calls none of the code under test that turns a folder into a name.
+    /// the paths alone, in the order of the folders' paths: folders are
+    /// ordered by their segments and grouped by their parent folder and
+    /// their name in PascalCase in NFC. A folder whose name gives no
+    /// identifier is invalid; a later folder of a group clashes with the
+    /// first, and its note applies when its name is NFC-equal to that of
+    /// another folder of the group. It calls none of the code under test
+    /// that turns a folder into a name.
     fn expected_problems(paths: &[String]) -> Vec<Expected> {
+        use std::collections::BTreeSet;
+
         use unicode_normalization::UnicodeNormalization;
 
-        let mut sorted: Vec<&String> = paths.iter().collect();
-        sorted.sort();
-        let mut seen: Vec<String> = Vec::new();
-        let mut firsts: BTreeMap<(String, String), String> = BTreeMap::new();
-        let mut expected = Vec::new();
-        for path in sorted {
-            let mut parts: Vec<&str> = path.split('/').collect();
+        let mut folders: BTreeSet<Vec<&str>> = BTreeSet::new();
+        for path in paths {
+            let mut parts: Vec<&str> = path.split('/').skip(1).collect();
             parts.pop();
-            let mut parent = String::new();
-            for name in parts {
-                let folder = if parent.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{parent}/{name}")
-                };
-                if !seen.contains(&folder) {
-                    seen.push(folder.clone());
-                    match pascal_case(name) {
-                        None => expected.push(("invalid", folder.clone(), String::new(), false)),
-                        Some(pascal) => {
-                            let key = (parent.clone(), pascal.nfc().collect::<String>());
-                            match firsts.get(&key) {
-                                Some(other) => {
-                                    let other_name = other.rsplit('/').next().unwrap_or(other);
-                                    expected.push((
-                                        "clash",
-                                        folder.clone(),
-                                        other.clone(),
-                                        name.nfc().eq(other_name.nfc()),
-                                    ));
-                                }
-                                None => {
-                                    firsts.insert(key, folder.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                parent = folder;
+            for depth in 1..=parts.len() {
+                folders.insert(parts[..depth].to_vec());
             }
         }
-        expected.sort();
+        let join = |folder: &[&str]| format!("src/{}", folder.join("/"));
+        let mut groups: BTreeMap<(Vec<&str>, String), Vec<&Vec<&str>>> = BTreeMap::new();
+        for folder in &folders {
+            let name = folder[folder.len() - 1];
+            if let Some(pascal) = pascal_case(name) {
+                let key = (folder[..folder.len() - 1].to_vec(), pascal.nfc().collect());
+                groups.entry(key).or_default().push(folder);
+            }
+        }
+        let mut expected = Vec::new();
+        for folder in &folders {
+            let name = folder[folder.len() - 1];
+            let Some(pascal) = pascal_case(name) else {
+                expected.push(("invalid", join(folder), String::new(), false));
+                continue;
+            };
+            let group = &groups[&(folder[..folder.len() - 1].to_vec(), pascal.nfc().collect())];
+            if group[0] != folder {
+                let normalization_only = group
+                    .iter()
+                    .any(|other| *other != folder && other[other.len() - 1].nfc().eq(name.nfc()));
+                expected.push(("clash", join(folder), join(group[0]), normalization_only));
+            }
+        }
         expected
     }
 
     fn found_problems(map: &DefMap) -> Vec<Expected> {
-        let mut found: Vec<Expected> = map
-            .folder_problems()
+        map.folder_problems()
             .iter()
             .map(|problem| match problem {
                 FolderProblem::Invalid { folder, .. } => {
@@ -597,15 +616,17 @@ mod tests {
                     ..
                 } => ("clash", folder.clone(), other.clone(), *normalization_only),
             })
-            .collect();
-        found.sort();
-        found
+            .collect()
     }
 
-    const FOLDER_POOL: [&str; 9] = [
+    const FOLDER_POOL: [&str; 13] = [
         "HttpClient",
         "http-client",
+        "http",
+        "http-",
         "Sub",
+        "sub",
+        "sub-",
         "Caf\u{e9}",
         "Cafe\u{301}",
         "caf\u{e9}",
@@ -614,12 +635,13 @@ mod tests {
         "my cafe\u{301}",
     ];
 
-    /// Projects whose files sit one to three folders under `src/`, drawn
+    /// Projects whose files sit up to four folders under `src/`, drawn
     /// from a fixed seed, and the cascade shapes (`src/<a>/Sub/X.mr` with
     /// `src/<b>/Sub/Y.mr`) for every pair of names, each checked against
     /// the rule read from the paths alone (§4.2): a folder that gives the
-    /// name of an earlier sibling is reported once, naming the first, and a
-    /// subfolder of one never clashes with a subfolder of the other.
+    /// name of an earlier sibling is reported once, naming the first, the
+    /// problems come in the order of the folders' paths, and a subfolder of
+    /// one never clashes with a subfolder of the other.
     #[test]
     fn folder_problems_follow_the_paths_alone() {
         let db = TestDb::new();
@@ -647,15 +669,18 @@ mod tests {
             state ^= state << 17;
             usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
         };
-        for _ in 0..1500 {
+        for _ in 0..3000 {
             let files = 1 + next(5);
             let mut paths = Vec::new();
             for n in 0..files {
-                let depth = 1 + next(3);
-                let folders: Vec<&str> = (0..depth)
-                    .map(|_| FOLDER_POOL[next(FOLDER_POOL.len())])
-                    .collect();
-                paths.push(format!("src/{}/F{n}.mr", folders.join("/")));
+                let depth = next(5);
+                let mut path = String::from("src/");
+                for _ in 0..depth {
+                    path.push_str(FOLDER_POOL[next(FOLDER_POOL.len())]);
+                    path.push('/');
+                }
+                path.push_str(&format!("F{n}.mr"));
+                paths.push(path);
             }
             shapes.push(paths);
         }
@@ -668,6 +693,65 @@ mod tests {
                 "{paths:?}"
             );
         }
+    }
+
+    /// The clashes of these files, as `(folder, other, normalization_only)`.
+    fn clashes(files: &[(&str, &str)]) -> Vec<(String, String, bool)> {
+        let db = TestDb::new();
+        let project = app(&db, files);
+        def_map(&db, project)
+            .folder_problems()
+            .iter()
+            .map(|problem| match problem {
+                FolderProblem::Clash {
+                    folder,
+                    other,
+                    normalization_only,
+                    ..
+                } => (folder.clone(), other.clone(), *normalization_only),
+                other => panic!("not a clash: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_folder_that_sorts_later_by_path_is_the_one_reported() {
+        // `-` sorts before `/` in a file path, so `src/http-/B.mr` comes
+        // before `src/http/A.mr`, but the folder `src/http` comes first.
+        assert_eq!(
+            clashes(&[("src/http/A.mr", ""), ("src/http-/B.mr", "")]),
+            [("src/http-".to_owned(), "src/http".to_owned(), false)]
+        );
+        assert_eq!(
+            clashes(&[("src/Store/sub/A.mr", ""), ("src/Store/sub-/B.mr", "")]),
+            [(
+                "src/Store/sub-".to_owned(),
+                "src/Store/sub".to_owned(),
+                false
+            )]
+        );
+    }
+
+    #[test]
+    fn every_clash_of_a_group_knows_the_other_names_in_it() {
+        // `Café` is first, and neither accented spelling is NFC-equal to it
+        // (the case differs); the two accented ones are NFC-equal to each
+        // other, so both clashes carry the note.
+        assert_eq!(
+            clashes(&[
+                ("src/Caf\u{e9}/A.mr", ""),
+                ("src/cafe\u{301}/B.mr", ""),
+                ("src/caf\u{e9}/C.mr", ""),
+            ]),
+            [
+                (
+                    "src/cafe\u{301}".to_owned(),
+                    "src/Caf\u{e9}".to_owned(),
+                    true
+                ),
+                ("src/caf\u{e9}".to_owned(), "src/Caf\u{e9}".to_owned(), true),
+            ]
+        );
     }
 
     #[test]

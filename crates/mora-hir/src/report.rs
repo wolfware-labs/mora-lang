@@ -127,7 +127,7 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             ));
             if *normalization_only {
                 diagnostic.with_note(
-                    "the two folder names differ only in how their accented letters are encoded (Unicode normalization); rename one",
+                    "two of these folder names differ only in how their accented letters are encoded (Unicode normalization); rename one",
                 )
             } else {
                 diagnostic

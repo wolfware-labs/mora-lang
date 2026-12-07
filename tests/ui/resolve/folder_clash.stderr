@@ -9,4 +9,4 @@ error[MR0121]: the folders `src/Café` and `src/Café` both give the namespace 
 1 | internal class Two {
   | - this file is in `src/Café`
   |
-  = note: the two folder names differ only in how their accented letters are encoded (Unicode normalization); rename one
+  = note: two of these folder names differ only in how their accented letters are encoded (Unicode normalization); rename one
