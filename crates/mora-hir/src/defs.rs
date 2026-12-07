@@ -91,8 +91,9 @@ pub enum FolderProblem {
         file: SourceFile,
         /// The first file in `other`.
         other_file: SourceFile,
-        /// Whether the two folder names differ only in Unicode
-        /// normalization, so they read the same on screen (§3.1).
+        /// Whether the folder's name differs only in Unicode normalization
+        /// from that of a sibling that gives this namespace, which need not
+        /// be `other`, so the two read the same on screen (§3.1).
         normalization_only: bool,
     },
 }
@@ -211,13 +212,7 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
     let mut map_files = Vec::new();
     let mut mains = Vec::new();
     let mut statement_files = Vec::new();
-    for (file, path) in paths {
-        // Every folder of a file is in `folders`, and the empty one is the root.
-        let namespace = folders
-            .namespaces
-            .get(&folders_of(path))
-            .copied()
-            .unwrap_or(root);
+    for (file, namespace) in files.into_iter().zip(folders.files) {
         map_files.push((file, namespace));
         let tree = item_tree(db, file);
         for &idx in tree.top_level() {
@@ -271,18 +266,20 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
 }
 
 /// The namespaces the folders of the files give, and the problems with them.
-struct Folders<'a> {
-    /// The namespace of each folder, by its segments under `src/`. The empty
-    /// path is the root namespace.
-    namespaces: BTreeMap<Vec<&'a str>, NamespaceId>,
+struct Folders {
+    /// The namespace of each file, in the order of the files.
+    files: Vec<NamespaceId>,
     /// The folders `MR0121` reports, in the order of the folders' paths.
     problems: Vec<FolderProblem>,
 }
 
-/// A folder under `src/`: its last segment and the first file in it.
+/// A folder under `src/`: its last segment, the name it gives and the first
+/// file in it.
 struct Folder<'a> {
     /// The folder's name.
     name: &'a str,
+    /// The namespace name it gives, or `None` when it gives none.
+    gives: Option<String>,
     /// The first file in it, where a diagnostic points.
     file: SourceFile,
 }
@@ -307,53 +304,56 @@ fn folders_of(path: &str) -> Vec<&str> {
 /// namespace. A folder that gives no name has a namespace nothing finds by
 /// name, so its files are checked like any other, and it clashes with no
 /// sibling.
-fn place_folders<'a>(
+///
+/// # Panics
+///
+/// When a folder that gives a name is missing from its group: the groups
+/// are built from the same folders and the same names.
+fn place_folders(
     namespaces: &mut Arena<Namespace>,
     root: NamespaceId,
-    files: &[(SourceFile, &'a str)],
-) -> Folders<'a> {
+    files: &[(SourceFile, &str)],
+) -> Folders {
+    let file_folders: Vec<Vec<&str>> = files.iter().map(|&(_, path)| folders_of(path)).collect();
     // The first file of each folder: files come by path.
     let mut folders: BTreeMap<Vec<&str>, Folder<'_>> = BTreeMap::new();
-    for &(file, path) in files {
-        let segments = folders_of(path);
+    for (&(file, _), segments) in files.iter().zip(&file_folders) {
         for depth in 1..=segments.len() {
-            folders.entry(segments[..depth].to_vec()).or_insert(Folder {
-                name: segments[depth - 1],
-                file,
-            });
+            let path = &segments[..depth];
+            if !folders.contains_key(path) {
+                let name = segments[depth - 1];
+                let gives = folder_namespace_name(name);
+                folders.insert(path.to_vec(), Folder { name, gives, file });
+            }
         }
     }
     // The folders of each parent that give each name, in order.
-    let mut groups: BTreeMap<(&[&str], String), Group<'_, '_>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&[&str], &str), Group<'_, '_>> = BTreeMap::new();
     for (path, folder) in &folders {
-        if let Some(segment) = folder_namespace_name(folder.name) {
+        if let Some(segment) = &folder.gives {
             groups
                 .entry((&path[..path.len() - 1], segment))
                 .or_default()
                 .push((path, folder));
         }
     }
-    let mut placed = Folders {
-        namespaces: BTreeMap::from([(Vec::new(), root)]),
-        problems: Vec::new(),
-    };
+    let mut placed: BTreeMap<&[&str], NamespaceId> = BTreeMap::from([(&[][..], root)]);
+    let mut problems = Vec::new();
     for (path, folder) in &folders {
         let parent = &path[..path.len() - 1];
         // A folder comes after its parent.
-        let inside = placed.namespaces.get(parent).copied().unwrap_or(root);
-        let joined = path.join("/");
-        let id = match folder_namespace_name(folder.name) {
+        let inside = placed.get(parent).copied().unwrap_or(root);
+        let id = match &folder.gives {
             Some(segment) => {
-                let id = match namespaces[inside].children.get(&segment) {
+                let id = match namespaces[inside].children.get(segment) {
                     Some(&id) => id,
                     None => add_child(namespaces, inside, segment.clone()),
                 };
-                // The folder gave a name, so it is in its group.
-                let group = &groups[&(parent, segment)];
+                let group = &groups[&(parent, segment.as_str())];
                 let (first, first_folder) = group[0];
                 if first != path {
-                    placed.problems.push(FolderProblem::Clash {
-                        folder: format!("src/{joined}"),
+                    problems.push(FolderProblem::Clash {
+                        folder: format!("src/{}", path.join("/")),
                         other: format!("src/{}", first.join("/")),
                         namespace: path_of(namespaces, id),
                         file: folder.file,
@@ -367,16 +367,21 @@ fn place_folders<'a>(
                 id
             }
             None => {
-                placed.problems.push(FolderProblem::Invalid {
-                    folder: format!("src/{joined}"),
+                problems.push(FolderProblem::Invalid {
+                    folder: format!("src/{}", path.join("/")),
                     file: folder.file,
                 });
                 namespaces.alloc(Namespace::new(folder.name.to_owned(), Some(inside)))
             }
         };
-        placed.namespaces.insert(path.clone(), id);
+        placed.insert(path, id);
     }
-    placed
+    // Every folder of a file is placed, and the empty one is the root.
+    let files = file_folders
+        .iter()
+        .map(|segments| placed.get(segments.as_slice()).copied().unwrap_or(root))
+        .collect();
+    Folders { files, problems }
 }
 
 /// The name a folder gives its namespace: its name in PascalCase, in NFC as
@@ -674,13 +679,12 @@ mod tests {
             let mut paths = Vec::new();
             for n in 0..files {
                 let depth = next(5);
-                let mut path = String::from("src/");
+                let mut folders = String::new();
                 for _ in 0..depth {
-                    path.push_str(FOLDER_POOL[next(FOLDER_POOL.len())]);
-                    path.push('/');
+                    folders.push_str(FOLDER_POOL[next(FOLDER_POOL.len())]);
+                    folders.push('/');
                 }
-                path.push_str(&format!("F{n}.mr"));
-                paths.push(path);
+                paths.push(format!("src/{folders}F{n}.mr"));
             }
             shapes.push(paths);
         }
