@@ -423,6 +423,11 @@ mod tests {
                 [format!("the project name `{name}` gives no namespace")]
             );
             assert_eq!(found[0].primary.span, at(NAME.0, NAME.1));
+            assert_eq!(
+                found[0].primary.message.as_deref(),
+                Some("its PascalCase form is not an identifier"),
+                "{name}"
+            );
             let note = found[0].note.as_deref().unwrap_or_default();
             assert!(note.contains("[project] namespace"), "{note}");
         }
