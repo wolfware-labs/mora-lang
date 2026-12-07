@@ -61,7 +61,8 @@ pub struct Namespace {
     pub name: String,
     /// The namespace it is in; `None` for the first segment of the root namespace.
     pub parent: Option<NamespaceId>,
-    /// The namespaces of its subfolders, by name.
+    /// The namespaces of its subfolders, by name. A subfolder that gives no
+    /// name has a namespace that is not here, so nothing finds it (§4.2).
     pub children: BTreeMap<String, NamespaceId>,
     /// The items its files declare at namespace level, by name. Several
     /// items with one name are overloads or a conflict.
@@ -295,7 +296,7 @@ impl Builder {
             let id = match folder_namespace_name(name) {
                 Some(segment) => match self.namespaces[namespace].children.get(&segment) {
                     Some(&id) => {
-                        self.report_clash(&folder, id, file);
+                        self.report_clash(&folder, name, id, file);
                         id
                     }
                     None => add_child(&mut self.namespaces, namespace, segment),
@@ -318,22 +319,27 @@ impl Builder {
         namespace
     }
 
-    /// Records that `folder` gives the namespace `id`, which an earlier
-    /// sibling already gave (§4.2).
-    fn report_clash(&mut self, folder: &str, id: NamespaceId, file: SourceFile) {
-        let Some((other, &(_, other_file))) = self.folders.iter().find(|(_, (it, _))| *it == id)
-        else {
-            return;
-        };
-        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-        let (name, other_name) = (last(folder), last(other));
+    /// Records that `folder`, named `name`, gives the namespace `id`, which
+    /// an earlier sibling already gave (§4.2).
+    ///
+    /// # Panics
+    ///
+    /// When no folder gave `id`: a namespace among a folder's siblings was
+    /// added for an earlier folder.
+    fn report_clash(&mut self, folder: &str, name: &str, id: NamespaceId, file: SourceFile) {
+        let (other, &(_, other_file)) = self
+            .folders
+            .iter()
+            .find(|(_, (it, _))| *it == id)
+            .unwrap_or_else(|| panic!("a sibling namespace that no folder gave"));
+        let other_name = other.rsplit('/').next().unwrap_or(other);
         self.folder_problems.push(FolderProblem::Clash {
             folder: folder.to_owned(),
             other: other.clone(),
             namespace: path_of(&self.namespaces, id),
             file,
             other_file,
-            normalization_only: name != other_name && ident_name(&name) == ident_name(&other_name),
+            normalization_only: name != other_name && ident_name(name) == ident_name(other_name),
         });
     }
 }
