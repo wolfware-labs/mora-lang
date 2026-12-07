@@ -91,9 +91,10 @@ pub enum FolderProblem {
         file: SourceFile,
         /// The first file in `other`.
         other_file: SourceFile,
-        /// The first sibling in the group, in folder-path order, whose name
-        /// differs from the folder's only in Unicode normalization, so the
-        /// two read the same on screen (§3.1). It need not be `other`.
+        /// The first other folder of the same parent, in the order of the
+        /// folders' paths, whose name differs from this folder's only in
+        /// Unicode normalization, so the two read the same on screen (§3.1),
+        /// such as `src/Café`. It need not be `other`.
         same_in_nfc: Option<String>,
     },
 }
@@ -287,6 +288,11 @@ struct Folder<'a> {
 /// The folders of one parent that give one name: each one's path and itself.
 type Group<'f, 'a> = Vec<(&'f Vec<&'a str>, &'f Folder<'a>)>;
 
+/// The folder at these segments, as a diagnostic names it: `src/http/v2`.
+fn folder_path(segments: &[&str]) -> String {
+    format!("src/{}", segments.join("/"))
+}
+
 /// The folders of the file at `path`, outermost first.
 fn folders_of(path: &str) -> Vec<&str> {
     let relative = path.strip_prefix("src/").unwrap_or(path);
@@ -353,8 +359,8 @@ fn place_folders(
                 let (first, first_folder) = group[0];
                 if first != path {
                     problems.push(FolderProblem::Clash {
-                        folder: format!("src/{}", path.join("/")),
-                        other: format!("src/{}", first.join("/")),
+                        folder: folder_path(path),
+                        other: folder_path(first),
                         namespace: path_of(namespaces, id),
                         file: folder.file,
                         other_file: first_folder.file,
@@ -364,14 +370,14 @@ fn place_folders(
                                 other != path
                                     && ident_name(other_folder.name) == ident_name(folder.name)
                             })
-                            .map(|&(other, _)| format!("src/{}", other.join("/"))),
+                            .map(|&(other, _)| folder_path(other)),
                     });
                 }
                 id
             }
             None => {
                 problems.push(FolderProblem::Invalid {
-                    folder: format!("src/{}", path.join("/")),
+                    folder: folder_path(path),
                     file: folder.file,
                 });
                 namespaces.alloc(Namespace::new(folder.name.to_owned(), Some(inside)))
@@ -559,7 +565,7 @@ mod tests {
     }
 
     /// A folder the oracle expects `MR0121` for: its kind, folder, the
-    /// sibling it clashes with, and whether only normalization differs.
+    /// sibling it clashes with, and the sibling its note names, if any.
     type Expected = (&'static str, String, String, Option<String>);
 
     /// The problems the rule of §4.2 gives for these file paths, read from
@@ -567,8 +573,8 @@ mod tests {
     /// ordered by their segments and grouped by their parent folder and
     /// their name in PascalCase in NFC. A folder whose name gives no
     /// identifier is invalid; a later folder of a group clashes with the
-    /// first, and its note applies when its name is NFC-equal to that of
-    /// another folder of the group. It calls none of the code under test
+    /// first, and its note names the first other folder of the group whose
+    /// name is NFC-equal to its own. It calls none of the code under test
     /// that turns a folder into a name.
     fn expected_problems(paths: &[String]) -> Vec<Expected> {
         use std::collections::BTreeSet;
@@ -628,7 +634,11 @@ mod tests {
             .collect()
     }
 
-    const FOLDER_POOL: [&str; 13] = [
+    /// Folder names that differ in case, separators or normalization, so
+    /// one parent's folders form groups of up to four, and an NFC-equal
+    /// pair can leave out the group's first folder (`cafe\u{301}` and
+    /// `caf\u{e9}` after `Cafe\u{301}`).
+    const FOLDER_POOL: [&str; 14] = [
         "HttpClient",
         "http-client",
         "http",
@@ -639,6 +649,7 @@ mod tests {
         "Caf\u{e9}",
         "Cafe\u{301}",
         "caf\u{e9}",
+        "cafe\u{301}",
         "2d",
         "my caf\u{e9}",
         "my cafe\u{301}",
