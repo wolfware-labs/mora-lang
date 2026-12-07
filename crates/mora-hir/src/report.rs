@@ -112,7 +112,7 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             namespace,
             file,
             other_file,
-            normalization_only,
+            same_in_nfc,
         } => {
             let diagnostic = Diagnostic::error(
                 codes::MR0121,
@@ -125,12 +125,11 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
                 file_start(db, *other_file),
                 format!("this file is in `{other}`"),
             ));
-            if *normalization_only {
-                diagnostic.with_note(
-                    "two of these folder names differ only in how their accented letters are encoded (Unicode normalization); rename one",
-                )
-            } else {
-                diagnostic
+            match same_in_nfc {
+                Some(same) => diagnostic.with_note(format!(
+                    "`{same}` and `{folder}` differ only in how their accented letters are encoded (Unicode normalization); rename one"
+                )),
+                None => diagnostic,
             }
         }
     }

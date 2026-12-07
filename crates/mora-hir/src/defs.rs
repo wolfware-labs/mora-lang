@@ -91,10 +91,10 @@ pub enum FolderProblem {
         file: SourceFile,
         /// The first file in `other`.
         other_file: SourceFile,
-        /// Whether the folder's name differs only in Unicode normalization
-        /// from that of a sibling that gives this namespace, which need not
-        /// be `other`, so the two read the same on screen (§3.1).
-        normalization_only: bool,
+        /// The first sibling in the group, in folder-path order, whose name
+        /// differs from the folder's only in Unicode normalization, so the
+        /// two read the same on screen (§3.1). It need not be `other`.
+        same_in_nfc: Option<String>,
     },
 }
 
@@ -358,10 +358,13 @@ fn place_folders(
                         namespace: path_of(namespaces, id),
                         file: folder.file,
                         other_file: first_folder.file,
-                        normalization_only: group.iter().any(|&(other, other_folder)| {
-                            other != path
-                                && ident_name(other_folder.name) == ident_name(folder.name)
-                        }),
+                        same_in_nfc: group
+                            .iter()
+                            .find(|&&(other, other_folder)| {
+                                other != path
+                                    && ident_name(other_folder.name) == ident_name(folder.name)
+                            })
+                            .map(|&(other, _)| format!("src/{}", other.join("/"))),
                     });
                 }
                 id
@@ -557,7 +560,7 @@ mod tests {
 
     /// A folder the oracle expects `MR0121` for: its kind, folder, the
     /// sibling it clashes with, and whether only normalization differs.
-    type Expected = (&'static str, String, String, bool);
+    type Expected = (&'static str, String, String, Option<String>);
 
     /// The problems the rule of §4.2 gives for these file paths, read from
     /// the paths alone, in the order of the folders' paths: folders are
@@ -593,15 +596,16 @@ mod tests {
         for folder in &folders {
             let name = folder[folder.len() - 1];
             let Some(pascal) = pascal_case(name) else {
-                expected.push(("invalid", join(folder), String::new(), false));
+                expected.push(("invalid", join(folder), String::new(), None));
                 continue;
             };
             let group = &groups[&(folder[..folder.len() - 1].to_vec(), pascal.nfc().collect())];
             if group[0] != folder {
-                let normalization_only = group
+                let same_in_nfc = group
                     .iter()
-                    .any(|other| *other != folder && other[other.len() - 1].nfc().eq(name.nfc()));
-                expected.push(("clash", join(folder), join(group[0]), normalization_only));
+                    .find(|other| **other != folder && other[other.len() - 1].nfc().eq(name.nfc()))
+                    .map(|other| join(other));
+                expected.push(("clash", join(folder), join(group[0]), same_in_nfc));
             }
         }
         expected
@@ -612,14 +616,14 @@ mod tests {
             .iter()
             .map(|problem| match problem {
                 FolderProblem::Invalid { folder, .. } => {
-                    ("invalid", folder.clone(), String::new(), false)
+                    ("invalid", folder.clone(), String::new(), None)
                 }
                 FolderProblem::Clash {
                     folder,
                     other,
-                    normalization_only,
+                    same_in_nfc,
                     ..
-                } => ("clash", folder.clone(), other.clone(), *normalization_only),
+                } => ("clash", folder.clone(), other.clone(), same_in_nfc.clone()),
             })
             .collect()
     }
@@ -699,8 +703,8 @@ mod tests {
         }
     }
 
-    /// The clashes of these files, as `(folder, other, normalization_only)`.
-    fn clashes(files: &[(&str, &str)]) -> Vec<(String, String, bool)> {
+    /// The clashes of these files, as `(folder, other, same_in_nfc)`.
+    fn clashes(files: &[(&str, &str)]) -> Vec<(String, String, Option<String>)> {
         let db = TestDb::new();
         let project = app(&db, files);
         def_map(&db, project)
@@ -710,9 +714,9 @@ mod tests {
                 FolderProblem::Clash {
                     folder,
                     other,
-                    normalization_only,
+                    same_in_nfc,
                     ..
-                } => (folder.clone(), other.clone(), *normalization_only),
+                } => (folder.clone(), other.clone(), same_in_nfc.clone()),
                 other => panic!("not a clash: {other:?}"),
             })
             .collect()
@@ -724,14 +728,14 @@ mod tests {
         // before `src/http/A.mr`, but the folder `src/http` comes first.
         assert_eq!(
             clashes(&[("src/http/A.mr", ""), ("src/http-/B.mr", "")]),
-            [("src/http-".to_owned(), "src/http".to_owned(), false)]
+            [("src/http-".to_owned(), "src/http".to_owned(), None)]
         );
         assert_eq!(
             clashes(&[("src/Store/sub/A.mr", ""), ("src/Store/sub-/B.mr", "")]),
             [(
                 "src/Store/sub-".to_owned(),
                 "src/Store/sub".to_owned(),
-                false
+                None
             )]
         );
     }
@@ -740,7 +744,8 @@ mod tests {
     fn every_clash_of_a_group_knows_the_other_names_in_it() {
         // `Café` is first, and neither accented spelling is NFC-equal to it
         // (the case differs); the two accented ones are NFC-equal to each
-        // other, so both clashes carry the note.
+        // other, so each clash names the other one in its note, not `Café`
+        // the message names.
         assert_eq!(
             clashes(&[
                 ("src/Caf\u{e9}/A.mr", ""),
@@ -751,9 +756,13 @@ mod tests {
                 (
                     "src/cafe\u{301}".to_owned(),
                     "src/Caf\u{e9}".to_owned(),
-                    true
+                    Some("src/caf\u{e9}".to_owned())
                 ),
-                ("src/caf\u{e9}".to_owned(), "src/Caf\u{e9}".to_owned(), true),
+                (
+                    "src/caf\u{e9}".to_owned(),
+                    "src/Caf\u{e9}".to_owned(),
+                    Some("src/cafe\u{301}".to_owned())
+                ),
             ]
         );
     }
