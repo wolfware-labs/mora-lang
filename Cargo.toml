@@ -78,8 +78,8 @@ cranelift-frontend = "0.137.0"
 cranelift-jit = "0.137.0"
 cranelift-module = "0.137.0"
 cranelift-object = "0.137.0"
-# Benchmarks (`crates/*/benches/`) and the results `cargo xtask bench-compare` reads;
-# no plots, no rayon.
+# Benchmarks (`crates/*/benches/`) and the results `cargo xtask bench-compare`
+# reads; no plots, no rayon.
 criterion = { version = "0.8.2", default-features = false }
 gimli = "0.34.0"
 httparse = "1.10.1"
