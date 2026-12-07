@@ -292,7 +292,7 @@ impl Builder {
         let mut namespace = root;
         let mut folder = String::from("src");
         for name in folders {
-            let parent = folder.clone();
+            let parent_len = folder.len();
             folder.push('/');
             folder.push_str(name);
             if let Some(&(id, _)) = self.folders.get(&folder) {
@@ -301,10 +301,12 @@ impl Builder {
             }
             let id = match folder_namespace_name(name) {
                 Some(segment) => {
-                    if let Some(other) = self.named.get(&(parent.clone(), segment.clone())) {
-                        self.report_clash(&folder, other.clone(), file);
-                    } else {
-                        self.named.insert((parent, segment.clone()), folder.clone());
+                    let sibling = (folder[..parent_len].to_owned(), segment.clone());
+                    match self.named.get(&sibling).cloned() {
+                        Some(other) => self.report_clash(&folder, other, file),
+                        None => {
+                            self.named.insert(sibling, folder.clone());
+                        }
                     }
                     // Folders that clash still share one namespace.
                     match self.namespaces[namespace].children.get(&segment) {
@@ -332,6 +334,11 @@ impl Builder {
 
     /// Records that `folder` gives the namespace name that its sibling
     /// `other`, which came first, already gave (§4.2).
+    ///
+    /// # Panics
+    ///
+    /// When `other` is not a folder seen so far: `named` holds only folders
+    /// that `folders` holds too.
     fn report_clash(&mut self, folder: &str, other: String, file: SourceFile) {
         let (id, other_file) = self.folders[&other];
         let name = folder.rsplit('/').next().unwrap_or(folder);
@@ -610,9 +617,9 @@ mod tests {
     /// Projects whose files sit one to three folders under `src/`, drawn
     /// from a fixed seed, and the cascade shapes (`src/<a>/Sub/X.mr` with
     /// `src/<b>/Sub/Y.mr`) for every pair of names, each checked against
-    /// the rule read from the paths alone (§4.2): each clash is reported
-    /// once, at the folder that comes second, and the subfolders of two
-    /// clashing folders are not reported again.
+    /// the rule read from the paths alone (§4.2): a folder that gives the
+    /// name of an earlier sibling is reported once, naming the first, and a
+    /// subfolder of one never clashes with a subfolder of the other.
     #[test]
     fn folder_problems_follow_the_paths_alone() {
         let db = TestDb::new();
@@ -664,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn clashing_folders_report_their_shared_subfolder_once() {
+    fn a_subfolder_both_clashing_folders_hold_is_not_reported() {
         let db = TestDb::new();
         let project = app(
             &db,
