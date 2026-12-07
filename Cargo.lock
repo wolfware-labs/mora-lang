@@ -1065,6 +1065,7 @@ dependencies = [
  "mora-test-support",
  "rustc-hash 2.1.3",
  "salsa",
+ "unicode-normalization",
 ]
 
 [[package]]

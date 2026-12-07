@@ -112,15 +112,27 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             namespace,
             file,
             other_file,
-        } => Diagnostic::error(
-            codes::MR0121,
-            format!("the folders `{other}` and `{folder}` both give the namespace `{namespace}`"),
-            Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
-        )
-        .with_secondary(Label::new(
-            file_start(db, *other_file),
-            format!("this file is in `{other}`"),
-        )),
+            normalization_only,
+        } => {
+            let diagnostic = Diagnostic::error(
+                codes::MR0121,
+                format!(
+                    "the folders `{other}` and `{folder}` both give the namespace `{namespace}`"
+                ),
+                Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
+            )
+            .with_secondary(Label::new(
+                file_start(db, *other_file),
+                format!("this file is in `{other}`"),
+            ));
+            if *normalization_only {
+                diagnostic.with_note(
+                    "the two folder names differ only in how their accented letters are encoded (Unicode normalization); rename one",
+                )
+            } else {
+                diagnostic
+            }
+        }
     }
 }
 

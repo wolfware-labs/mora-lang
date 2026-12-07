@@ -90,6 +90,9 @@ pub enum FolderProblem {
         file: SourceFile,
         /// The first file in `other`.
         other_file: SourceFile,
+        /// Whether the two folder names differ only in Unicode
+        /// normalization, so they read the same on screen (§3.1).
+        normalization_only: bool,
     },
 }
 
@@ -289,40 +292,57 @@ impl Builder {
                 namespace = id;
                 continue;
             }
-            let pascal = pascal_case(name);
-            if pascal.is_none() {
-                self.folder_problems.push(FolderProblem::Invalid {
-                    folder: folder.clone(),
-                    file,
-                });
-            }
-            // A folder that gives no name still gets a namespace, under a name
-            // no code can write, so its files are checked like any other.
-            // Its name compares in NFC, as every identifier does (§3.1).
-            let segment = ident_name(&pascal.unwrap_or_else(|| name.to_owned())).into_owned();
-            let existing = self.namespaces[namespace].children.get(&segment).copied();
-            let id = match existing {
-                Some(id) => {
-                    if let Some((other, &(_, other_file))) =
-                        self.folders.iter().find(|(_, (it, _))| *it == id)
-                    {
-                        self.folder_problems.push(FolderProblem::Clash {
-                            folder: folder.clone(),
-                            other: other.clone(),
-                            namespace: path_of(&self.namespaces, id),
-                            file,
-                            other_file,
-                        });
+            let id = match folder_namespace_name(name) {
+                Some(segment) => match self.namespaces[namespace].children.get(&segment) {
+                    Some(&id) => {
+                        self.report_clash(&folder, id, file);
+                        id
                     }
-                    id
+                    None => add_child(&mut self.namespaces, namespace, segment),
+                },
+                None => {
+                    self.folder_problems.push(FolderProblem::Invalid {
+                        folder: folder.clone(),
+                        file,
+                    });
+                    // A folder that gives no name still gets a namespace, so
+                    // its files are checked like any other. Nothing finds it
+                    // by name, and it clashes with no sibling (§4.2).
+                    self.namespaces
+                        .alloc(Namespace::new(name.to_owned(), Some(namespace)))
                 }
-                None => add_child(&mut self.namespaces, namespace, segment),
             };
             self.folders.insert(folder.clone(), (id, file));
             namespace = id;
         }
         namespace
     }
+
+    /// Records that `folder` gives the namespace `id`, which an earlier
+    /// sibling already gave (§4.2).
+    fn report_clash(&mut self, folder: &str, id: NamespaceId, file: SourceFile) {
+        let Some((other, &(_, other_file))) = self.folders.iter().find(|(_, (it, _))| *it == id)
+        else {
+            return;
+        };
+        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        let (name, other_name) = (last(folder), last(other));
+        self.folder_problems.push(FolderProblem::Clash {
+            folder: folder.to_owned(),
+            other: other.clone(),
+            namespace: path_of(&self.namespaces, id),
+            file,
+            other_file,
+            normalization_only: name != other_name && ident_name(&name) == ident_name(&other_name),
+        });
+    }
+}
+
+/// The name a folder gives its namespace: its name in PascalCase, in NFC as
+/// every identifier is (§3.1), or `None` when the folder gives no identifier
+/// (§4.2). The only place a folder name becomes a namespace name.
+fn folder_namespace_name(name: &str) -> Option<String> {
+    pascal_case(name).map(|pascal| ident_name(&pascal).into_owned())
 }
 
 impl Namespace {
@@ -465,6 +485,91 @@ mod tests {
                     && namespace == "UsersApi.HttpClient"
         ));
         assert_eq!(codes(diagnostics(&db, project)), ["MR0121", "MR0121"]);
+    }
+
+    #[test]
+    fn invalid_folders_that_differ_only_in_normalization_do_not_clash() {
+        let db = TestDb::new();
+        let project = app(
+            &db,
+            &[
+                ("src/my caf\u{e9}/A.mr", ""),
+                ("src/my cafe\u{301}/B.mr", ""),
+            ],
+        );
+        let problems = def_map(&db, project).folder_problems();
+        assert!(
+            problems
+                .iter()
+                .all(|problem| matches!(problem, FolderProblem::Invalid { .. })),
+            "{problems:?}"
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    /// Every ordered pair of these folder names, checked against an oracle
+    /// that does not call the code under test (§3.1, §4.2): two sibling
+    /// folders clash exactly when both give an identifier and the two
+    /// identifiers are equal in NFC; a folder that gives none is invalid and
+    /// never clashes.
+    #[test]
+    fn folder_pairs_clash_exactly_when_their_valid_names_are_equal_in_nfc() {
+        use unicode_normalization::UnicodeNormalization;
+
+        let names = [
+            "HttpClient",
+            "http-client",
+            "Http",
+            "Caf\u{e9}",
+            "Cafe\u{301}",
+            "caf\u{e9}",
+            "\u{e9}tude",
+            "e\u{301}tude",
+            "2d",
+            "my caf\u{e9}",
+            "my cafe\u{301}",
+            "-",
+        ];
+        let oracle = |name: &str| pascal_case(name).map(|pascal| pascal.nfc().collect::<String>());
+        let db = TestDb::new();
+        for a in names {
+            for b in names.into_iter().filter(|b| *b != a) {
+                let (path_a, path_b) = (format!("src/{a}/A.mr"), format!("src/{b}/B.mr"));
+                let project = app(&db, &[(&path_a, ""), (&path_b, "")]);
+                let problems = def_map(&db, project).folder_problems();
+                let clashes = problems
+                    .iter()
+                    .filter(|problem| matches!(problem, FolderProblem::Clash { .. }))
+                    .count();
+                let invalid = |name: &str| {
+                    let folder = format!("src/{name}");
+                    problems.iter().any(|problem| {
+                        matches!(problem, FolderProblem::Invalid { folder: f, .. } if *f == folder)
+                    })
+                };
+                let (name_a, name_b) = (oracle(a), oracle(b));
+                let expected = usize::from(name_a.is_some() && name_a == name_b);
+                assert_eq!(clashes, expected, "{a:?} and {b:?}: {problems:?}");
+                let normalization_only = a.nfc().eq(b.nfc());
+                assert!(
+                    problems.iter().all(|problem| match problem {
+                        FolderProblem::Clash {
+                            normalization_only: flag,
+                            ..
+                        } => *flag == normalization_only,
+                        FolderProblem::Invalid { .. } => true,
+                    }),
+                    "{a:?} and {b:?}: {problems:?}"
+                );
+                assert_eq!(invalid(a), name_a.is_none(), "{a:?} and {b:?}");
+                assert_eq!(invalid(b), name_b.is_none(), "{a:?} and {b:?}");
+                assert_eq!(
+                    problems.len(),
+                    clashes + usize::from(name_a.is_none()) + usize::from(name_b.is_none()),
+                    "{a:?} and {b:?}: {problems:?}"
+                );
+            }
+        }
     }
 
     #[test]
