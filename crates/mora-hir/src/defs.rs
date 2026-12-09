@@ -419,9 +419,9 @@ fn place_folders(
     Folders { files, problems }
 }
 
-/// The name a folder gives its namespace: its name in PascalCase, in NFC as
-/// every identifier is (§3.1), or `None` when the folder gives no identifier
-/// (§4.2). The only place a folder name becomes a namespace name.
+/// The name a folder gives its namespace. PascalCase uses the folder's
+/// NFC spelling, and the resulting identifier is stored in NFC (§3.1).
+/// A folder whose name gives no identifier (§4.2) gives `None`.
 fn folder_namespace_name(name: &str) -> Option<String> {
     pascal_case(name).map(|pascal| ident_name(&pascal).into_owned())
 }
@@ -600,8 +600,8 @@ mod tests {
     /// their name in PascalCase in NFC. A folder whose name gives no
     /// identifier is invalid; a later folder of a group clashes with the
     /// first, and its note names the first other folder of the group whose
-    /// name is NFC-equal to its own. It calls none of the code under test
-    /// that turns a folder into a name.
+    /// name is NFC-equal to its own. It uses the PascalCase conversion
+    /// after independently normalizing the name.
     fn expected_problems(paths: &[String]) -> Vec<Expected> {
         use std::collections::BTreeSet;
 
@@ -616,22 +616,26 @@ mod tests {
             }
         }
         let join = |folder: &[&str]| format!("src/{}", folder.join("/"));
+        let namespace = |name: &str| {
+            pascal_case(&name.nfc().collect::<String>())
+                .map(|value| value.nfc().collect::<String>())
+        };
         let mut groups: BTreeMap<(Vec<&str>, String), Vec<&Vec<&str>>> = BTreeMap::new();
         for folder in &folders {
             let name = folder[folder.len() - 1];
-            if let Some(pascal) = pascal_case(name) {
-                let key = (folder[..folder.len() - 1].to_vec(), pascal.nfc().collect());
+            if let Some(name) = namespace(name) {
+                let key = (folder[..folder.len() - 1].to_vec(), name);
                 groups.entry(key).or_default().push(folder);
             }
         }
         let mut expected = Vec::new();
         for folder in &folders {
             let name = folder[folder.len() - 1];
-            let Some(pascal) = pascal_case(name) else {
+            let Some(namespace) = namespace(name) else {
                 expected.push(("invalid", join(folder), String::new(), None));
                 continue;
             };
-            let group = &groups[&(folder[..folder.len() - 1].to_vec(), pascal.nfc().collect())];
+            let group = &groups[&(folder[..folder.len() - 1].to_vec(), namespace)];
             if group[0] != folder {
                 let same_in_nfc = group
                     .iter()
@@ -664,7 +668,7 @@ mod tests {
     /// one parent's folders form groups of up to four, and an NFC-equal
     /// pair can leave out the group's first folder (`cafe\u{301}` and
     /// `caf\u{e9}` after `Cafe\u{301}`).
-    const FOLDER_POOL: [&str; 14] = [
+    const FOLDER_POOL: [&str; 16] = [
         "HttpClient",
         "http-client",
         "http",
@@ -676,6 +680,8 @@ mod tests {
         "Cafe\u{301}",
         "caf\u{e9}",
         "cafe\u{301}",
+        "\u{3b1}\u{345}",
+        "\u{1fb3}",
         "2d",
         "my caf\u{e9}",
         "my cafe\u{301}",
@@ -775,6 +781,33 @@ mod tests {
                 None
             )]
         );
+    }
+
+    #[test]
+    fn canonically_equivalent_folder_names_share_the_namespace_after_casing() {
+        let db = TestDb::new();
+        let decomposed = "src/\u{3b1}\u{345}/One.mr";
+        let composed = "src/\u{1fb3}/Two.mr";
+        let project = app(&db, &[(composed, ""), (decomposed, "")]);
+        let map = def_map(&db, project);
+        let root = map.namespace(map.root());
+        let name = "\u{391}\u{399}";
+        let namespace = root.children[name];
+        assert_eq!(map.namespace_path(namespace), format!("UsersApi.{name}"));
+        for path in [decomposed, composed] {
+            assert_eq!(
+                map.file_namespace(file_named(&db, project, path)),
+                Some(namespace),
+                "{path}"
+            );
+        }
+        assert!(matches!(
+            map.folder_problems(),
+            [FolderProblem::Clash { folder, other, same_in_nfc, .. }]
+                if folder == "src/\u{1fb3}"
+                    && other == "src/\u{3b1}\u{345}"
+                    && same_in_nfc.as_deref() == Some("src/\u{3b1}\u{345}")
+        ));
     }
 
     #[test]

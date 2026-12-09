@@ -49,6 +49,14 @@
 //!   files as bytes, into a database with a storage of its own (made before
 //!   the timing): each file's text checked and made an input, the default
 //!   namespace derived and checked, and the project bound to `Std`.
+//! - `load/namespace-nfc` loads a dotted namespace with a decomposed letter
+//!   and stores it in NFC.
+//! - `load/namespace-std` loads with a reserved root namespace and retains
+//!   `MR0503`.
+//! - `load/invalid-namespace` refuses an explicit namespace with an empty
+//!   segment. `load/invalid-default-namespace` refuses an invalid derived
+//!   namespace and quotes the project name up to the diagnostic limit.
+//!   Both report `MR0504`.
 //! - `load/not-utf8` runs [`mora_driver::load()`] on the program of §2.1 with
 //!   a byte that is not UTF-8 in it: the check that refuses it and the
 //!   `MR0001` diagnostic (`mora_syntax::text_diagnostic`).
@@ -460,18 +468,63 @@ fn not_utf8_input() -> ProjectInput {
 }
 
 fn load(c: &mut Criterion) {
+    let program = input(vec![(
+        "src/Program.mr".to_owned(),
+        HELLO.as_bytes().to_vec(),
+    )]);
+    let written = |namespace: &str| ProjectInput {
+        namespace: Some(namespace.to_owned()),
+        ..program.clone()
+    };
+    let derived = ProjectInput {
+        name: format!("2{}", "\u{e9}".repeat(40)),
+        ..program.clone()
+    };
     let mut group = c.benchmark_group("load");
     // A database of its own per run: the inputs a load makes stay in its
     // storage, so on the shared one they would pile up run after run.
-    for (case, input, loads) in [
-        ("project", generated_input(), true),
-        ("not-utf8", not_utf8_input(), false),
+    for (case, input, expected_namespace, expected_codes) in [
+        ("project", generated_input(), Some("App"), &[][..]),
+        ("not-utf8", not_utf8_input(), None, &["MR0001"]),
+        (
+            "namespace-nfc",
+            written("Acme.Cafe\u{301}"),
+            Some("Acme.Caf\u{e9}"),
+            &[],
+        ),
+        (
+            "namespace-std",
+            written("Std.Collections"),
+            Some("Std.Collections"),
+            &["MR0503"],
+        ),
+        (
+            "invalid-namespace",
+            written("Acme..Users"),
+            None,
+            &["MR0504"],
+        ),
+        ("invalid-default-namespace", derived, None, &["MR0504"]),
     ] {
+        let mut db = Database::new();
+        let (namespace, diagnostics) = match mora_driver::load(&mut db, input.clone()) {
+            Ok(loaded) => {
+                let project = loaded.project;
+                assert_eq!(project.files(&db).len(), input.files.len(), "{case}");
+                (
+                    Some(project.root_namespace(&db).as_str()),
+                    loaded.diagnostics,
+                )
+            }
+            Err(diagnostics) => (None, diagnostics),
+        };
+        assert_eq!(namespace, expected_namespace, "{case}");
+        assert_eq!(codes(&diagnostics), expected_codes, "{case}");
         group.bench_function(case, |b| {
             b.iter_batched(
                 || (Database::new(), input.clone()),
                 |(mut db, input)| {
-                    black_box(mora_driver::load(&mut db, black_box(input)).is_ok() == loads);
+                    black_box(mora_driver::load(&mut db, black_box(input)).is_ok());
                     db
                 },
                 BatchSize::SmallInput,
@@ -517,16 +570,6 @@ fn check_generated(_: &mut Criterion) {
     assert_eq!(db.path(ids[0]), mora_std::FILES[0].0);
     assert_eq!(db.path(ids[1]), "src/File0.mr");
     assert!(!db.text(ids[1]).is_empty());
-    // The loads take the paths they measure: one loads every file, the
-    // other refuses its one file.
-    let mut db = Database::new();
-    let loaded = mora_driver::load(&mut db, generated_input()).unwrap();
-    assert_eq!(loaded.diagnostics, Vec::new());
-    let project = loaded.project;
-    assert_eq!(project.files(&db).len(), FILES + 1);
-    assert_eq!(project.root_namespace(&db), "App");
-    let found = mora_driver::load(&mut Database::new(), not_utf8_input()).unwrap_err();
-    assert_eq!(codes(&found), ["MR0001"]);
     let (db, project) = generate(Extra::TooLarge);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
     assert!(

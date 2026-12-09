@@ -274,7 +274,7 @@ fn no_default_namespace(name: &str, span: Option<Span>, start: Option<Span>) -> 
     };
     Diagnostic::error(
         codes::MR0504,
-        format!("the project name `{name}` gives no namespace"),
+        format!("the project name `{}` gives no namespace", shortened(name)),
         label,
     )
     .with_note("set `[project] namespace` to identifiers joined by `.`, such as `Acme.Users`")
@@ -431,6 +431,39 @@ mod tests {
             let note = found[0].note.as_deref().unwrap_or_default();
             assert!(note.contains("[project] namespace"), "{note}");
         }
+    }
+
+    #[test]
+    fn canonically_equivalent_project_names_give_one_default_namespace_after_casing() {
+        for name in ["\u{3b1}\u{345}", "\u{1fb3}"] {
+            let mut db = Database::shared();
+            let loaded = load(&mut db, program(name, None)).unwrap();
+            assert!(loaded.diagnostics.is_empty());
+            assert_eq!(loaded.project.name(&db), name);
+            assert_eq!(loaded.project.root_namespace(&db), "\u{391}\u{399}");
+        }
+    }
+
+    #[test]
+    fn a_long_project_name_without_a_namespace_is_quoted_cut() {
+        let kept = format!("2{}", "\u{e9}".repeat(31));
+        let long = format!("{kept}{}", "\u{e9}".repeat(9));
+        let found = refused(program(&long, None));
+        assert_eq!(codes(&found), ["MR0504"]);
+        assert_eq!(found[0].primary.span, at(NAME.0, NAME.1));
+        assert_eq!(
+            messages(&found),
+            [format!(
+                "the project name `{kept}\u{2026}` gives no namespace"
+            )]
+        );
+
+        let edge = format!("{kept}a");
+        let found = refused(program(&edge, None));
+        assert_eq!(
+            messages(&found),
+            [format!("the project name `{edge}` gives no namespace")]
+        );
     }
 
     #[test]

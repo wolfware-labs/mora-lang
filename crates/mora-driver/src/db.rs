@@ -16,6 +16,7 @@ use crate::compile::bound_as_std;
 #[salsa::db]
 #[derive(Clone)]
 pub struct Database {
+    /// The salsa storage for the inputs and queries of the build.
     storage: salsa::Storage<Self>,
     /// Every file, at the index of its id: the standard library's first,
     /// then those added after it.

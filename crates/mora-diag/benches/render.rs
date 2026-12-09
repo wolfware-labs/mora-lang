@@ -8,7 +8,8 @@
 //!   `--message-format json`.
 //!
 //! The file is about 1,000 lines, the size of a large source file; the
-//! diagnostic points near its end, so line lookups walk the whole index.
+//! diagnostic points near its end. Line lookups use binary search over the
+//! indexed line starts.
 //!
 //! `cargo bench -p mora-diag --bench render`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.

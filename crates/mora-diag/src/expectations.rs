@@ -93,6 +93,66 @@ pub enum Expects {
     Diagnostic(Severity, Code),
 }
 
+/// An ordinary Markdown line or a complete fenced block.
+#[derive(Debug)]
+pub enum MarkdownItem<'a> {
+    /// A line outside a fence.
+    Line(&'a str),
+    /// A block delimited by matching fences.
+    Block(CodeBlock<'a>),
+}
+
+/// A complete fenced code block.
+#[derive(Debug)]
+pub struct CodeBlock<'a> {
+    /// The opening fence's info string.
+    pub language: &'a str,
+    /// The one-based number of the line after the opening fence.
+    pub first_line: usize,
+    /// The lines inside the block.
+    pub lines: Vec<&'a str>,
+}
+
+/// Reads Markdown lines and standalone, closed backtick or tilde fences.
+pub fn markdown_items(text: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
+    let mut lines = (1usize..).zip(text.lines());
+    std::iter::from_fn(move || {
+        let (number, line) = lines.next()?;
+        let Some((marker, width, language)) = fence(line) else {
+            return Some(MarkdownItem::Line(line));
+        };
+        let mut body = Vec::new();
+        for (_, line) in lines.by_ref() {
+            if let Some((closing, length, "")) = fence(line)
+                && closing == marker
+                && length >= width
+            {
+                return Some(MarkdownItem::Block(CodeBlock {
+                    language,
+                    first_line: number + 1,
+                    lines: body,
+                }));
+            }
+            body.push(line);
+        }
+        None
+    })
+}
+
+fn fence(line: &str) -> Option<(u8, usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let marker = *trimmed.as_bytes().first()?;
+    if !matches!(marker, b'`' | b'~') {
+        return None;
+    }
+    let width = trimmed.bytes().take_while(|&byte| byte == marker).count();
+    let language = trimmed[width..].trim();
+    (width >= 3 && (marker != b'`' || !language.contains('`'))).then_some((marker, width, language))
+}
+
 /// The examples of one Markdown file. An error page passes its code as
 /// `page`, which names all of its examples. Otherwise numbered headings name
 /// them, and `0` names those before the first one.
@@ -100,45 +160,31 @@ pub fn extract(path: &str, page: Option<&str>, text: &str) -> Vec<Example> {
     let mut examples = Vec::new();
     let mut section = page.unwrap_or("0").to_owned();
     let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut lines = (1usize..).zip(text.lines());
-    while let Some((_, line)) = lines.next() {
-        if let Some(number) = section_number(line).filter(|_| page.is_none()) {
-            section = number.to_owned();
-            continue;
-        }
-        let fence = line.trim();
-        if !fence.starts_with("```") {
-            continue;
-        }
-        if fence != "```mora" {
-            // Another language: its lines are not headings.
-            for (_, line) in lines.by_ref() {
-                if line.trim() == "```" {
-                    break;
+    for item in markdown_items(text) {
+        let block = match item {
+            MarkdownItem::Line(line) => {
+                if let Some(number) = section_number(line).filter(|_| page.is_none()) {
+                    section = number.to_owned();
                 }
+                continue;
             }
-            continue;
-        }
-        let Some((number, first)) = lines.next() else {
-            break;
+            MarkdownItem::Block(block) if block.language == "mora" => block,
+            MarkdownItem::Block(_) => continue,
         };
-        let mut body = vec![first];
-        for (_, line) in lines.by_ref() {
-            if line.trim() == "```" {
-                break;
-            }
-            body.push(line);
-        }
-        let Some(expects) = expects(first) else {
+        let Some(expects) = block.lines.first().and_then(|first| expects(first)) else {
             continue;
         };
         let count = counts.entry(section.clone()).or_default();
         *count += 1;
         examples.push(Example {
             id: format!("{section}#{count}"),
-            at: format!("{path}:{number}"),
+            at: format!("{path}:{}", block.first_line),
             expects,
-            text: body.iter().map(|line| format!("{line}\n")).collect(),
+            text: block
+                .lines
+                .into_iter()
+                .flat_map(|line| [line, "\n"])
+                .collect(),
         });
     }
     examples

@@ -22,9 +22,11 @@ const CHANGED_SHARED: &str = "an input changed on a shared database, which would
 /// waits until every other handle of the storage is gone, so the change
 /// panics instead.
 pub struct SharedStd<D> {
+    /// The handle that keeps the shared salsa storage alive.
     handle: salsa::StorageHandle<D>,
     /// How a database is made around a handle of the storage.
     make: fn(salsa::Storage<D>) -> D,
+    /// The standard library loaded in the shared storage.
     std: Project,
     /// How many files the standard library has.
     files: u32,

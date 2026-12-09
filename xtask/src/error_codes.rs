@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use mora_diag::expectations::{self, Expects};
+use mora_diag::expectations::{self, CodeBlock, Expects, MarkdownItem};
 use mora_diag::registry::{CodeRange, Entry};
 use mora_diag::{Code, codes};
 
@@ -347,27 +347,29 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
             SECTIONS.join("`, `## ")
         ));
     }
-    let first_line = |body: &str| -> Option<String> {
-        let block = body.split("```mora\n").nth(1)?;
-        block.lines().next().map(str::to_owned)
-    };
     let failing_section = &sections[0].1;
-    let shown_as_text = failing_section.contains("```text\n");
+    let failing = failing_section
+        .iter()
+        .find(|block| block.language == "mora");
+    let shown_as_text = failing_section.iter().any(|block| {
+        block.language == "text" && block.lines.iter().any(|line| !line.trim().is_empty())
+    });
     if not_text {
-        if !shown_as_text || failing_section.contains("```mora\n") {
+        if !shown_as_text || failing.is_some() {
             return Err(format!(
                 "{code}'s input cannot be text: the failing example must be a `text` block showing it, and no `mora` block"
             ));
         }
-    } else if shown_as_text && !failing_section.contains("```mora\n") {
+    } else if shown_as_text && failing.is_none() {
         return Err(format!(
             "only the codes of `NOT_TEXT` in xtask/src/error_codes.rs show the failing example as a `text` block; {code} needs a `mora` one"
         ));
     }
-    let failing = first_line(failing_section);
     if !not_text
         && !matches!(
-            failing.as_deref().and_then(expectations::expects),
+            failing
+                .and_then(|block| block.lines.first())
+                .and_then(|line| expectations::expects(line)),
             Some(Expects::Diagnostic(_, found)) if found == code
         )
     {
@@ -375,7 +377,12 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
             "the failing example must be a `mora` block whose first line is `// error: {code}` or `// warning: {code}`"
         ));
     }
-    if !first_line(&sections[1].1).is_some_and(|line| line.starts_with("// expect:")) {
+    let fixed = sections[1]
+        .1
+        .iter()
+        .find(|block| block.language == "mora")
+        .and_then(|block| block.lines.first());
+    if !fixed.is_some_and(|line| line.starts_with("// expect:")) {
         return Err(
             "the fixed example must be a `mora` block whose first line is `// expect:`".into(),
         );
@@ -383,15 +390,21 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The `## ` sections of a Markdown text, with the text under each.
-fn sections(text: &str) -> Vec<(&str, String)> {
-    let mut sections: Vec<(&str, String)> = Vec::new();
-    for line in text.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
-            sections.push((heading, String::new()));
-        } else if let Some((_, body)) = sections.last_mut() {
-            body.push_str(line);
-            body.push('\n');
+/// The `## ` sections of a Markdown text, with the code blocks in each.
+fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock<'_>>)> {
+    let mut sections: Vec<(&str, Vec<CodeBlock<'_>>)> = Vec::new();
+    for item in expectations::markdown_items(text) {
+        match item {
+            MarkdownItem::Line(line) => {
+                if let Some(heading) = line.strip_prefix("## ") {
+                    sections.push((heading, Vec::new()));
+                }
+            }
+            MarkdownItem::Block(block) => {
+                if let Some((_, blocks)) = sections.last_mut() {
+                    blocks.push(block);
+                }
+            }
         }
     }
     sections
@@ -783,6 +796,24 @@ A file that is not UTF-8 is error `MR0001`.
     fn a_listed_code_shows_its_failing_input_as_text() {
         let repo = repo(SPEC_TEXT, &[("MR0001.md", &not_text_page())], &[]);
         assert_eq!(check(&repo, LEXICAL, &[MR0001], &[MR0001.code]), []);
+    }
+
+    #[test]
+    fn a_listed_code_requires_a_closed_nonempty_text_block() {
+        for example in [
+            "Only prose ending with ```text\n",
+            "```text\n  \n```\n",
+            "```text\n6C 65 74 20 FF\n",
+            "````markdown\n```text\n6C 65 74 20 FF\n```\n````\n",
+        ] {
+            let page = not_text_page().replace(BYTES, example);
+            let repo = repo(SPEC_TEXT, &[("MR0001.md", &page)], &[]);
+            let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
+            assert!(
+                matches!(problems.as_slice(), [Problem::BadPage { .. }]),
+                "{example:?}: {problems:?}"
+            );
+        }
     }
 
     /// [`PAGE`] with [`BYTES`] added to its failing example, which keeps
