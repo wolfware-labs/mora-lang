@@ -2,12 +2,16 @@
 
 use std::any::Any;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+
+use mora_diag::{Files, render};
+use mora_span::{LineIndex, SourceText};
+use mora_syntax::text_diagnostic;
 
 use crate::compiler::Compiler;
 use crate::{run, ui};
@@ -199,9 +203,9 @@ fn suite(
                         let Some((path, file)) = cases.get(index) else {
                             break;
                         };
-                        let problems = match fs::read_to_string(file) {
+                        let problems = match read_case(path, file) {
                             Ok(text) => guarded(|| case(path, file, &text)),
-                            Err(error) => vec![format!("cannot read the case: {error}")],
+                            Err(problem) => vec![problem],
                         };
                         done.push((index, problems));
                     }
@@ -226,6 +230,26 @@ fn suite(
         }
     }
     Ok(report)
+}
+
+/// Reads the fixture as source before the harness interprets its directives.
+fn read_case(path: &str, file: &Path) -> Result<SourceText, String> {
+    let io_problem = |error| format!("cannot read the case: {error}");
+    let text_problem = |error| {
+        let mut files = Files::new();
+        let file = files.add(path, "");
+        render(&text_diagnostic(file, error), &files, false)
+    };
+
+    let file = fs::File::open(file).map_err(io_problem)?;
+    let len = file.metadata().map_err(io_problem)?.len();
+    SourceText::check_len(len).map_err(text_problem)?;
+
+    let mut bytes = Vec::new();
+    file.take(LineIndex::MAX_LEN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_problem)?;
+    SourceText::from_bytes(bytes).map_err(text_problem)
 }
 
 /// The problems `case` returns, or the message of its panic as the only one.
@@ -349,6 +373,25 @@ pub(crate) fn assert_gives_the_hook_back(run: impl FnOnce()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversize_disk_case_reports_size_before_its_invalid_bytes() {
+        let dir =
+            mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-large-fixture");
+        let file = dir.join("large.mr");
+        let path = "tests/ui/large.mr";
+        let bytes = b"\xff\xfe too long\n";
+        fs::write(&file, bytes).unwrap();
+
+        let problem = mora_span::with_text_limit(4, || read_case(path, &file).unwrap_err());
+
+        assert!(problem.starts_with("error[MR0003]:"), "{problem}");
+        assert!(
+            problem.contains(&format!("{} bytes long", bytes.len())),
+            "{problem}"
+        );
+        assert!(problem.contains(&format!("--> {path}")), "{problem}");
+    }
 
     #[test]
     fn a_panic_in_a_quiet_run_gives_the_hook_back() {

@@ -356,6 +356,79 @@ fn an_empty_suite_passes() {
 }
 
 #[test]
+fn disk_suites_report_invalid_utf8_on_the_fixture_path() {
+    let root = suite_dir("disk-invalid-utf8", "ui", &[]);
+    let cases = [
+        (
+            "multi.mr",
+            b"//@ file src/Program.mr\nreturn 0;\n//@ file src/Other.mr\nlet ".as_slice(),
+        ),
+        ("plain.mr", b"// \xc3\xa9\nlet ".as_slice()),
+    ];
+    for suite in ["tests/ui", "tests/run"] {
+        let dir = root.join(suite).join("nested");
+        fs::create_dir_all(&dir).unwrap();
+        for (name, prefix) in cases {
+            let bytes = [prefix, b"\xff\xfe"].concat();
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+
+    for (suite, report) in [
+        ("tests/ui", ui(&root, &Options::default())),
+        ("tests/run", run(&BOTH, &root)),
+    ] {
+        assert_eq!(report.passed, 0);
+        assert_eq!(report.failures.len(), cases.len());
+        for ((name, prefix), (path, problem)) in cases.into_iter().zip(report.failures) {
+            assert_eq!(path, format!("{suite}/nested/{name}"));
+            assert!(problem.starts_with("error[MR0001]:"), "{problem}");
+            assert!(
+                problem.contains(&format!("offset {}", prefix.len())),
+                "{problem}"
+            );
+            assert!(problem.contains(&format!("--> {path}")), "{problem}");
+        }
+    }
+}
+
+#[test]
+fn disk_suites_still_compile_a_valid_case_with_multiple_files() {
+    let source = include_str!("../../../tests/run/constants_across_files.mr");
+    let root = suite_dir("disk-multifile", "ui", &[("case.mr", source)]);
+    let run_dir = root.join("tests/run");
+    fs::create_dir(&run_dir).unwrap();
+    fs::write(run_dir.join("case.mr"), source).unwrap();
+    let compiler = mora_testkit::compiler();
+    for report in [
+        ui_suite(compiler, &root, "tests/ui", &Options::default()).unwrap(),
+        run_suite(compiler, &root, "tests/run", &bless()).unwrap(),
+    ] {
+        assert_eq!(report.passed, 1, "{:?}", report.failures);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_case_io_errors_stay_distinct_from_source_diagnostics() {
+    let root = suite_dir("disk-unreadable", "ui", &[]);
+    for suite in ["tests/ui", "tests/run"] {
+        let dir = root.join(suite);
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("missing", dir.join("unreadable.mr")).unwrap();
+    }
+    for (path, report) in [
+        ("tests/ui/unreadable.mr", ui(&root, &Options::default())),
+        ("tests/run/unreadable.mr", run(&BOTH, &root)),
+    ] {
+        let problem = failure(&report);
+        assert_eq!(report.failures[0].0, path);
+        assert!(problem.starts_with("cannot read the case: "), "{problem}");
+    }
+}
+
+#[test]
 fn run_case_passes_on_every_backend() {
     let text = "// expect: one\n// expect: two\n// exit: 3\nprint one\nprint two\nexit 3\n";
     let root = suite_dir("run-pass", "run", &[("a.mr", text)]);

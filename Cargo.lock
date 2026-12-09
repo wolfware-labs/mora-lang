@@ -1192,6 +1192,7 @@ dependencies = [
  "mora-rt",
  "mora-span",
  "mora-std",
+ "mora-syntax",
  "mora-target",
  "mora-test-support",
 ]
