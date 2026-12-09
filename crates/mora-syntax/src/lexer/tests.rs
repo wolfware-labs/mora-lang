@@ -1,3 +1,4 @@
+use mora_diag::expectations::{MarkdownItem, markdown_items};
 use mora_span::TextSize;
 
 use super::*;
@@ -488,19 +489,14 @@ fn repository_sources_lex_losslessly() {
     }
     for doc in docs {
         let text = std::fs::read_to_string(&doc).unwrap();
-        let mut block: Option<String> = None;
-        for line in text.lines() {
-            match &mut block {
-                None if line.trim_start() == "```mora" => block = Some(String::new()),
-                Some(b) if line.trim_start() == "```" => {
-                    sources.push((doc.display().to_string(), b.clone()));
-                    block = None;
-                }
-                Some(b) => {
-                    b.push_str(line);
-                    b.push('\n');
-                }
-                None => {}
+        for item in markdown_items(&text) {
+            if let MarkdownItem::Block(block) = item
+                && block.language == "mora"
+            {
+                sources.push((
+                    format!("{}:{}", doc.display(), block.first_line),
+                    block.text(),
+                ));
             }
         }
     }

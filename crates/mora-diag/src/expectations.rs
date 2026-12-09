@@ -93,16 +93,16 @@ pub enum Expects {
     Diagnostic(Severity, Code),
 }
 
-/// An ordinary Markdown line or a complete fenced block.
+/// An ordinary Markdown line or a fenced block.
 #[derive(Debug)]
 pub enum MarkdownItem<'a> {
     /// A line outside a fence.
     Line(&'a str),
-    /// A block delimited by matching fences.
+    /// A block ending at a matching fence or at EOF.
     Block(CodeBlock<'a>),
 }
 
-/// A complete fenced code block.
+/// A fenced code block.
 #[derive(Debug)]
 pub struct CodeBlock<'a> {
     /// The opening fence's info string.
@@ -111,9 +111,18 @@ pub struct CodeBlock<'a> {
     pub first_line: usize,
     /// The lines inside the block.
     pub lines: Vec<&'a str>,
+    /// Whether the block has an explicit closing fence.
+    pub closed: bool,
 }
 
-/// Reads Markdown lines and standalone, closed backtick or tilde fences.
+impl CodeBlock<'_> {
+    /// The block's text, with a newline after each line.
+    pub fn text(&self) -> String {
+        self.lines.iter().flat_map(|&line| [line, "\n"]).collect()
+    }
+}
+
+/// Reads Markdown lines and standalone backtick or tilde fences.
 pub fn markdown_items(text: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
     let mut lines = (1usize..).zip(text.lines());
     std::iter::from_fn(move || {
@@ -122,20 +131,23 @@ pub fn markdown_items(text: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
             return Some(MarkdownItem::Line(line));
         };
         let mut body = Vec::new();
+        let mut closed = false;
         for (_, line) in lines.by_ref() {
             if let Some((closing, length, "")) = fence(line)
                 && closing == marker
                 && length >= width
             {
-                return Some(MarkdownItem::Block(CodeBlock {
-                    language,
-                    first_line: number + 1,
-                    lines: body,
-                }));
+                closed = true;
+                break;
             }
             body.push(line);
         }
-        None
+        Some(MarkdownItem::Block(CodeBlock {
+            language,
+            first_line: number + 1,
+            lines: body,
+            closed,
+        }))
     })
 }
 
@@ -180,11 +192,7 @@ pub fn extract(path: &str, page: Option<&str>, text: &str) -> Vec<Example> {
             id: format!("{section}#{count}"),
             at: format!("{path}:{}", block.first_line),
             expects,
-            text: block
-                .lines
-                .into_iter()
-                .flat_map(|line| [line, "\n"])
-                .collect(),
+            text: block.text(),
         });
     }
     examples
@@ -398,6 +406,35 @@ F();
         let examples = extract("doc.md", None, text);
         let ids: Vec<_> = examples.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["0#1"]);
+    }
+
+    #[test]
+    fn standalone_mora_fences_include_an_annotated_block_at_eof() {
+        let text = concat!(
+            "````markdown\n```mora\n// expect: template\n```\n````\n",
+            "~~~mora\n// expect: tilde\n~~~\n",
+            "````mora\n// expect: wide\n````\n",
+            "```mora\n// expect: eof\nEof();",
+        );
+        let found = extract("doc.md", None, text);
+        let examples: Vec<_> = found
+            .iter()
+            .map(|example| {
+                (
+                    example.id.as_str(),
+                    example.at.as_str(),
+                    example.text.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            examples,
+            [
+                ("0#1", "doc.md:7", "// expect: tilde\n"),
+                ("0#2", "doc.md:10", "// expect: wide\n"),
+                ("0#3", "doc.md:13", "// expect: eof\nEof();\n"),
+            ]
+        );
     }
 
     #[test]

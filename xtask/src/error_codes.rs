@@ -390,7 +390,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The `## ` sections of a Markdown text, with the code blocks in each.
+/// The `## ` sections of a Markdown text, with the closed code blocks in each.
 fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock<'_>>)> {
     let mut sections: Vec<(&str, Vec<CodeBlock<'_>>)> = Vec::new();
     for item in expectations::markdown_items(text) {
@@ -400,11 +400,12 @@ fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock<'_>>)> {
                     sections.push((heading, Vec::new()));
                 }
             }
-            MarkdownItem::Block(block) => {
+            MarkdownItem::Block(block) if block.closed => {
                 if let Some((_, blocks)) = sections.last_mut() {
                     blocks.push(block);
                 }
             }
+            MarkdownItem::Block(_) => {}
         }
     }
     sections
@@ -814,6 +815,19 @@ A file that is not UTF-8 is error `MR0001`.
                 "{example:?}: {problems:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_fixed_example_needs_its_closing_fence() {
+        let page = not_text_page();
+        let unclosed = page.trim_end().strip_suffix("```").unwrap();
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", unclosed)], &[]);
+        let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
+        assert!(
+            matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
+                if reason.contains("fixed example")),
+            "{problems:?}"
+        );
     }
 
     /// [`PAGE`] with [`BYTES`] added to its failing example, which keeps
