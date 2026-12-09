@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use la_arena::{Arena, Idx};
@@ -285,8 +286,36 @@ struct Folder<'a> {
     file: SourceFile,
 }
 
-/// The folders of one parent that give one name: each one's path and itself.
-type Group<'f, 'a> = Vec<(&'f Vec<&'a str>, &'f Folder<'a>)>;
+/// A folder's path, split into segments under `src/`.
+type FolderPath<'f, 'a> = &'f [&'a str];
+
+/// Siblings that give the same namespace, in the order of their paths.
+struct SiblingGroup<'f, 'a> {
+    /// The folder that first gives the namespace.
+    first: (FolderPath<'f, 'a>, &'f Folder<'a>),
+    /// The first two paths for each raw name in NFC, indexed when a sibling clashes.
+    by_nfc: BTreeMap<Cow<'a, str>, (FolderPath<'f, 'a>, Option<FolderPath<'f, 'a>>)>,
+}
+
+impl<'f, 'a> SiblingGroup<'f, 'a> {
+    fn add(&mut self, path: FolderPath<'f, 'a>, name: &'a str) {
+        if self.by_nfc.is_empty() {
+            let (first, folder) = self.first;
+            self.by_nfc.insert(ident_name(folder.name), (first, None));
+        }
+        self.by_nfc
+            .entry(ident_name(name))
+            .and_modify(|(_, second)| {
+                second.get_or_insert(path);
+            })
+            .or_insert((path, None));
+    }
+
+    fn first_other_in_nfc(&self, path: &[&str], name: &str) -> Option<FolderPath<'f, 'a>> {
+        let &(first, second) = self.by_nfc.get(ident_name(name).as_ref())?;
+        if first == path { second } else { Some(first) }
+    }
+}
 
 /// The folder at these segments, as a diagnostic names it: `src/http/v2`.
 fn folder_path(segments: &[&str]) -> String {
@@ -334,13 +363,16 @@ fn place_folders(
         }
     }
     // The folders of each parent that give each name, in order.
-    let mut groups: BTreeMap<(&[&str], &str), Group<'_, '_>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&[&str], &str), SiblingGroup<'_, '_>> = BTreeMap::new();
     for (path, folder) in &folders {
         if let Some(segment) = &folder.gives {
             groups
                 .entry((&path[..path.len() - 1], segment))
-                .or_default()
-                .push((path, folder));
+                .and_modify(|group| group.add(path, folder.name))
+                .or_insert_with(|| SiblingGroup {
+                    first: (path, folder),
+                    by_nfc: BTreeMap::new(),
+                });
         }
     }
     let mut placed: BTreeMap<&[&str], NamespaceId> = BTreeMap::from([(&[][..], root)]);
@@ -356,21 +388,15 @@ fn place_folders(
                     None => add_child(namespaces, inside, segment.clone()),
                 };
                 let group = &groups[&(parent, segment.as_str())];
-                let (first, first_folder) = group[0];
-                if first != path {
+                let (first, first_folder) = group.first;
+                if first != path.as_slice() {
                     problems.push(FolderProblem::Clash {
                         folder: folder_path(path),
                         other: folder_path(first),
                         namespace: path_of(namespaces, id),
                         file: folder.file,
                         other_file: first_folder.file,
-                        same_in_nfc: group
-                            .iter()
-                            .find(|&&(other, other_folder)| {
-                                other != path
-                                    && ident_name(other_folder.name) == ident_name(folder.name)
-                            })
-                            .map(|&(other, _)| folder_path(other)),
+                        same_in_nfc: group.first_other_in_nfc(path, folder.name).map(folder_path),
                     });
                 }
                 id
@@ -773,6 +799,35 @@ mod tests {
                     "src/caf\u{e9}".to_owned(),
                     "src/Caf\u{e9}".to_owned(),
                     Some("src/cafe\u{301}".to_owned())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clash_names_the_first_other_folder_with_the_same_nfc_name() {
+        assert_eq!(
+            clashes(&[
+                ("src/\u{212b}/D.mr", ""),
+                ("src/\u{c5}/C.mr", ""),
+                ("src/-\u{c5}/A.mr", ""),
+                ("src/A\u{30a}/B.mr", ""),
+            ]),
+            [
+                (
+                    "src/A\u{30a}".to_owned(),
+                    "src/-\u{c5}".to_owned(),
+                    Some("src/\u{c5}".to_owned())
+                ),
+                (
+                    "src/\u{c5}".to_owned(),
+                    "src/-\u{c5}".to_owned(),
+                    Some("src/A\u{30a}".to_owned())
+                ),
+                (
+                    "src/\u{212b}".to_owned(),
+                    "src/-\u{c5}".to_owned(),
+                    Some("src/A\u{30a}".to_owned())
                 ),
             ]
         );

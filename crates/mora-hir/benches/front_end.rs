@@ -12,6 +12,8 @@
 //!   declare yet, which wait for their milestone, and names nothing
 //!   declares, so both reach the lookup of the prelude. `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
+//!   `def_map-sibling-clashes` puts one file in each of 27 sibling folders
+//!   that give the same namespace name.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
 //!   and `cold/diagnostics` do, on the project with one more part per file
@@ -38,8 +40,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_hir::{
-    ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer, item_tree, parse,
-    signature,
+    FolderProblem, ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer,
+    item_tree, parse, signature,
 };
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
@@ -207,13 +209,14 @@ fn waits_text(folder: usize, file: usize) -> String {
     )
 }
 
-/// The generated project: 101 files, about 17,000 lines.
+/// A generated project and its source files.
 struct Generated {
     db: Database,
     project: Project,
     files: Vec<SourceFile>,
 }
 
+/// The main benchmark project: 101 files, about 17,000 lines.
 fn generate() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1))
 }
@@ -233,11 +236,33 @@ fn generate_with_waits() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &waits_text(folder, file))
 }
 
-/// The generated project, with `text` giving each file's text, and the
-/// standard library embedded in the toolchain as its dependency `Std`, as
-/// every compilation has it. The library's files are not among
-/// [`Generated::files`], which the layer benchmarks walk.
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
+    generate_project((0..FOLDERS).flat_map(|folder| {
+        (0..FILES).map(move |file| {
+            (
+                format!("src/Feature{folder}/File{file}.mr"),
+                text(folder, file),
+            )
+        })
+    }))
+}
+
+fn generate_with_sibling_clashes() -> Generated {
+    let mut sources = Vec::new();
+    for cafe in ["Caf\u{e9}", "caf\u{e9}", "cafe\u{301}"] {
+        for http in ["Http", "-http", "_http"] {
+            for client in ["Client", "-client", "_client"] {
+                let path = format!("src/{cafe}{http}{client}/Client.mr");
+                sources.push((path, String::new()));
+            }
+        }
+    }
+    generate_project(sources)
+}
+
+/// The entry file and the given sources, with the embedded standard library
+/// as dependency `Std`. The layer benchmarks walk only the project's files.
+fn generate_project(sources: impl IntoIterator<Item = (String, String)>) -> Generated {
     let db = Database::default();
     let mut files = Vec::new();
     let mut next = 0;
@@ -251,11 +276,8 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
         "src/Program.mr".into(),
         "Console.WriteLine(\"hello\");\n".into(),
     ));
-    for folder in 0..FOLDERS {
-        for file in 0..FILES {
-            let path = format!("src/Feature{folder}/File{file}.mr");
-            files.push(add(&db, path, text(folder, file)));
-        }
+    for (path, text) in sources {
+        files.push(add(&db, path, text));
     }
     let std = Dependency {
         name: mora_hir::STD.into(),
@@ -388,6 +410,16 @@ fn cold(c: &mut Criterion) {
             lowered,
             |g| {
                 black_box(def_map(&g.db, g.project).files().count());
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("def_map-sibling-clashes", |b| {
+        b.iter_batched(
+            || lower(generate_with_sibling_clashes()),
+            |g| {
+                black_box(def_map(&g.db, g.project).folder_problems().len());
                 g
             },
             BatchSize::LargeInput,
@@ -574,6 +606,20 @@ fn check_generated(_: &mut Criterion) {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+fn check_sibling_clashes(_: &mut Criterion) {
+    let g = generate_with_sibling_clashes();
+    let problems = def_map(&g.db, g.project).folder_problems();
+    assert_eq!(problems.len(), 26);
+    let mut nfc_matches = 0;
+    for problem in problems {
+        let FolderProblem::Clash { same_in_nfc, .. } = problem else {
+            panic!("unexpected folder problem: {problem:?}");
+        };
+        nfc_matches += usize::from(same_in_nfc.is_some());
+    }
+    assert_eq!(nfc_matches, 18);
+}
+
 /// The project with [`mistakes_text`] added reports each mistake once in
 /// every file, and nothing else, so `infer-recovery` measures recovery and
 /// not a cascade of errors. The lexer and the parser report the unreadable
@@ -622,6 +668,7 @@ fn check_waits(_: &mut Criterion) {
 criterion_group!(
     benches,
     check_generated,
+    check_sibling_clashes,
     check_recovery,
     check_waits,
     cold,

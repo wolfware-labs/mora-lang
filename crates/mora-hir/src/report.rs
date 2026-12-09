@@ -127,7 +127,7 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             ));
             match same_in_nfc {
                 Some(same) => diagnostic.with_note(format!(
-                    "`{same}` and `{folder}` differ only in how their accented letters are encoded (Unicode normalization); rename one"
+                    "`{same}` and `{folder}` differ only in Unicode normalization. Rename one of them."
                 )),
                 None => diagnostic,
             }
