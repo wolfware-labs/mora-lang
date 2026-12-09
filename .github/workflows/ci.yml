@@ -394,7 +394,7 @@ jobs:
       - name: Build the benchmarks
         run: cargo bench --workspace --locked --bench '*' --no-run
       - name: Run each benchmark once
-        run: cargo bench --workspace --locked --bench '*' -- --test
+        run: cargo bench --workspace --locked --no-fail-fast --bench '*' -- --test
 
   # One stable check name for rulesets: passes when every job above passed
   # or was skipped by the change filter. `coverage-upload` is left out: its
