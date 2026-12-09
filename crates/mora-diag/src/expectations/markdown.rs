@@ -194,7 +194,10 @@ fn section_number(line: &str) -> Option<&str> {
     if rest.len() == line.len() {
         return None;
     }
-    let number = rest.strip_prefix(' ')?.split(' ').next()?;
+    let number = rest
+        .strip_prefix([' ', '\t'])?
+        .split([' ', '\t'])
+        .find(|part| !part.is_empty())?;
     let number = number.strip_suffix('.').unwrap_or(number);
     let numbered = number
         .split('.')
@@ -326,6 +329,40 @@ F();
         assert_eq!(section_number("## 2. Tour"), Some("2"));
         assert_eq!(section_number("## Appendix"), None);
         assert_eq!(section_number("10.4 not a heading"), None);
+    }
+
+    #[test]
+    fn spaces_and_tabs_separate_the_section_number_from_its_heading() {
+        for heading in [
+            "## 2.4 Tour",
+            "##  2.4  Tour",
+            "##\t2.4 Tour",
+            "## 2.4\tTour",
+            "## \t2.4. \tTour",
+        ] {
+            let text = format!("{heading}\n\n## Appendix\n\n```mora\n// expect: x\n```\n");
+            let examples = extract("doc.md", None, &text);
+            assert_eq!(examples.len(), 1, "{heading:?}");
+            assert_eq!(examples[0].id, "2.4#1", "{heading:?}");
+        }
+    }
+
+    #[test]
+    fn only_well_formed_numbers_change_the_section() {
+        for heading in [
+            "##",
+            "## \t. Empty",
+            "## .2 First part missing",
+            "## 2..4 Middle part missing",
+            "## 2.4.. Final part missing",
+            "## 2.4b Not a number",
+            "##2.4 Missing space\n--------------------",
+        ] {
+            let text = format!("## 1. Tour\n\n{heading}\n\n```mora\n// expect: x\n```\n");
+            let examples = extract("doc.md", None, &text);
+            assert_eq!(examples.len(), 1, "{heading:?}");
+            assert_eq!(examples[0].id, "1#1", "{heading:?}");
+        }
     }
 
     #[test]

@@ -350,12 +350,12 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let failing_section = &sections[0].1;
     let failing = failing_section
         .iter()
-        .find(|block| block.language == "mora");
+        .find(|block| block.closed && block.language == "mora");
     let shown_as_text = failing_section
         .iter()
-        .any(|block| block.language == "text" && !block.text.trim().is_empty());
+        .any(|block| block.closed && block.language == "text" && !block.text.trim().is_empty());
     if not_text {
-        if !shown_as_text || failing.is_some() {
+        if !shown_as_text || failing_section.iter().any(|block| block.language == "mora") {
             return Err(format!(
                 "{code}'s input cannot be text: the failing example must be a `text` block showing it, and no `mora` block"
             ));
@@ -380,7 +380,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let fixed = sections[1]
         .1
         .iter()
-        .find(|block| block.language == "mora")
+        .find(|block| block.closed && block.language == "mora")
         .and_then(|block| block.text.lines().next());
     if !fixed.is_some_and(|line| line.starts_with("// expect:")) {
         return Err(
@@ -390,7 +390,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The `## ` sections of a Markdown text, with the closed code blocks in each.
+/// The `## ` sections of a Markdown text, with all fenced code blocks in each.
 fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock>)> {
     let mut sections: Vec<(&str, Vec<CodeBlock>)> = Vec::new();
     for item in expectations::markdown_items(text) {
@@ -400,12 +400,11 @@ fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock>)> {
                     sections.push((heading, Vec::new()));
                 }
             }
-            MarkdownItem::Block(block) if block.closed => {
+            MarkdownItem::Block(block) => {
                 if let Some((_, blocks)) = sections.last_mut() {
                     blocks.push(block);
                 }
             }
-            MarkdownItem::Block(_) => {}
         }
     }
     sections
@@ -818,16 +817,30 @@ A file that is not UTF-8 is error `MR0001`.
     }
 
     #[test]
-    fn a_quoted_byte_example_needs_an_explicit_closer() {
-        let with_closer = "The bytes:\n\n> ```text\n> 6C 65 74 20 FF\n> ```\n\n";
+    fn failing_sections_validate_quoted_text_and_mora_blocks() {
+        const TEXT: &str = "> ```text\n> 6C 65 74 20 FF\n";
+        const MORA: &str = "> ```mora\n> // error: MR0001\n";
+        const CLOSE: &str = "> ```\n";
+
         let page = not_text_page();
-        let quoted = page.replace(BYTES, with_closer);
-        let invalid = page.replace(BYTES, &with_closer.replace("> ```\n", ""));
-        assert_eq!(check_page(MR0001.code, &quoted, true), Ok(()));
-        assert!(
-            matches!(check_page(MR0001.code, &invalid, true), Err(reason)
-                if reason.contains("a `text` block showing it"))
-        );
+        for (example, valid_for_bytes, valid_for_source) in [
+            (format!("{TEXT}{CLOSE}\n"), true, false),
+            (format!("{TEXT}\n"), false, false),
+            (format!("{MORA}{CLOSE}\n"), false, true),
+            (format!("{MORA}\n"), false, false),
+            (format!("{BYTES}{MORA}{CLOSE}\n"), false, true),
+            (format!("{BYTES}{MORA}\n"), false, false),
+        ] {
+            let page = page.replace(BYTES, &example);
+            for (not_text, valid) in [(true, valid_for_bytes), (false, valid_for_source)] {
+                let result = check_page(MR0001.code, &page, not_text);
+                assert_eq!(
+                    result.is_ok(),
+                    valid,
+                    "{example:?} bytes={not_text}: {result:?}"
+                );
+            }
+        }
     }
 
     #[test]
