@@ -15,7 +15,7 @@ workspace = true
 # Reads what `Runners::build` builds.
 cargo_metadata.workspace = true
 mora-codegen.workspace = true
-mora-diag.workspace = true
+mora-diag = { workspace = true, features = ["markdown"] }
 mora-driver.workspace = true
 mora-hir.workspace = true
 mora-link.workspace = true

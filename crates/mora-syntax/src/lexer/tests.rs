@@ -495,7 +495,7 @@ fn repository_sources_lex_losslessly() {
             {
                 sources.push((
                     format!("{}:{}", doc.display(), block.first_line),
-                    block.text(),
+                    block.text,
                 ));
             }
         }

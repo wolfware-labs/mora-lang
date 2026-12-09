@@ -95,7 +95,7 @@ fn every_spec_example_parses_without_panicking() {
         if let MarkdownItem::Block(block) = item
             && block.language == "mora"
         {
-            let text = block.text();
+            let text = block.text;
             assert_eq!(parse(&text).syntax().text(), text);
             count += 1;
         }

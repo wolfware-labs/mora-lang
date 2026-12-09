@@ -351,9 +351,9 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let failing = failing_section
         .iter()
         .find(|block| block.language == "mora");
-    let shown_as_text = failing_section.iter().any(|block| {
-        block.language == "text" && block.lines.iter().any(|line| !line.trim().is_empty())
-    });
+    let shown_as_text = failing_section
+        .iter()
+        .any(|block| block.language == "text" && !block.text.trim().is_empty());
     if not_text {
         if !shown_as_text || failing.is_some() {
             return Err(format!(
@@ -368,8 +368,8 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     if !not_text
         && !matches!(
             failing
-                .and_then(|block| block.lines.first())
-                .and_then(|line| expectations::expects(line)),
+                .and_then(|block| block.text.lines().next())
+                .and_then(expectations::expects),
             Some(Expects::Diagnostic(_, found)) if found == code
         )
     {
@@ -381,7 +381,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
         .1
         .iter()
         .find(|block| block.language == "mora")
-        .and_then(|block| block.lines.first());
+        .and_then(|block| block.text.lines().next());
     if !fixed.is_some_and(|line| line.starts_with("// expect:")) {
         return Err(
             "the fixed example must be a `mora` block whose first line is `// expect:`".into(),
@@ -391,11 +391,11 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
 }
 
 /// The `## ` sections of a Markdown text, with the closed code blocks in each.
-fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock<'_>>)> {
-    let mut sections: Vec<(&str, Vec<CodeBlock<'_>>)> = Vec::new();
+fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock>)> {
+    let mut sections: Vec<(&str, Vec<CodeBlock>)> = Vec::new();
     for item in expectations::markdown_items(text) {
         match item {
-            MarkdownItem::Line(line) => {
+            MarkdownItem::Heading(line) => {
                 if let Some(heading) = line.strip_prefix("## ") {
                     sections.push((heading, Vec::new()));
                 }
@@ -815,6 +815,19 @@ A file that is not UTF-8 is error `MR0001`.
                 "{example:?}: {problems:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_quoted_byte_example_needs_an_explicit_closer() {
+        let with_closer = "The bytes:\n\n> ```text\n> 6C 65 74 20 FF\n> ```\n\n";
+        let page = not_text_page();
+        let quoted = page.replace(BYTES, with_closer);
+        let invalid = page.replace(BYTES, &with_closer.replace("> ```\n", ""));
+        assert_eq!(check_page(MR0001.code, &quoted, true), Ok(()));
+        assert!(
+            matches!(check_page(MR0001.code, &invalid, true), Err(reason)
+                if reason.contains("a `text` block showing it"))
+        );
     }
 
     #[test]

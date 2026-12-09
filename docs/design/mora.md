@@ -2108,7 +2108,7 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 | Crate | Responsibility | Main dependencies |
 |---|---|---|
 | `mora-span` | File ids, spans, line index, the database trait | `salsa` |
-| `mora-diag` | One diagnostic type for every crate, the error code registry and its explanations (`docs/errors/MRnnnn.md`), terminal and JSON rendering | `annotate-snippets`, `serde`, `serde_json` |
+| `mora-diag` | One diagnostic type for every crate, the error code registry and its explanations (`docs/errors/MRnnnn.md`), terminal and JSON rendering | `annotate-snippets`, `serde`, `serde_json`, `pulldown-cmark` (Markdown tooling only) |
 | `mora-std` | The standard library's Mora source from `std/`, embedded, and the project input that compiles it | `mora-span` |
 | `mora-syntax` | Lexer, parser, lossless syntax tree, typed AST views | `logos`, `rowan`, `unicode-ident`, `unicode-normalization` |
 | `mora-hir` | Item tree, name resolution, types, inference, HIR bodies; defines the macro-runner interface | `salsa`, `la-arena` |
@@ -3291,7 +3291,7 @@ A Rust test in `mora-testkit` builds `examples/users-api` with `mora build --rel
 
 An `// expect:` example passes the run checks of §20.1. An `// error: MRnnnn` or `// warning: MRnnnn` example passes when the compiler reports that code with that severity and no error with another code. Each example has an id: the number of the section it is in, or the code of its error page, then `#` and its position among the examples there, such as `2.1#1` or `MR0300#2`. An example that needs a feature not yet built is listed in `tests/spec-examples.pending` with the roadmap deliverable that makes it pass. The check fails when a listed example passes, when a listed id or deliverable does not exist, and when an unlisted example fails, so the list only shrinks.
 
-A few error pages are about input that cannot be written as Mora source: bytes that are not UTF-8 (`MR0001`) and a file of 4 GiB or more (`MR0003`). Their failing example shows that input in a `text` block, in hex or as a size, which is not compiled; their fixed example is an ordinary one. `cargo xtask error-codes` keeps the fixed list of these codes and accepts a `text` failing example on their pages only (D-161).
+A few error pages are about input that cannot be written as Mora source: bytes that are not UTF-8 (`MR0001`) and a file of 4 GiB or more (`MR0003`). Their failing example shows that input in a `text` block, in hex or as a size, which is not compiled; their fixed example is an ordinary one. `cargo xtask error-codes` keeps the fixed list of these codes and accepts a `text` failing example with an explicit closing fence on their pages only (D-161).
 
 ### 20.5 Continuous integration
 
