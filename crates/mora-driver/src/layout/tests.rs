@@ -399,8 +399,5 @@ fn the_publish_lock_is_named_after_the_target_and_profile() {
     };
     assert_eq!(name(ProfileName::Dev, None), "dev.lock");
     assert_eq!(name(ProfileName::Release, None), "release.lock");
-    assert_eq!(
-        name(ProfileName::Dev, Some("x86_64-linux")),
-        "x86_64-linux-dev.lock"
-    );
+    assert_eq!(name(ProfileName::Dev, Some("custom")), "custom-dev.lock");
 }
