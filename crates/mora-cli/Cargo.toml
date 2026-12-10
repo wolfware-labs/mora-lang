@@ -15,6 +15,9 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+std-cache-fixture = ["mora-driver/std-cache-fixture"]
+
 [dependencies]
 clap.workspace = true
 mora-diag.workspace = true
@@ -27,9 +30,15 @@ serde_json.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 mora-codegen.workspace = true
+mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
 toml.workspace = true
 
 [[bench]]
 name = "commands"
 harness = false
+
+[[bench]]
+name = "std_cache"
+harness = false
+required-features = ["std-cache-fixture"]

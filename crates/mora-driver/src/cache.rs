@@ -4,10 +4,14 @@
 mod build;
 #[cfg(any(test, unix))]
 mod envelope;
+#[cfg(all(unix, feature = "std-cache-fixture"))]
+mod fixture;
 #[cfg(unix)]
 pub(crate) use build::{CacheBuild, CacheContext};
 #[cfg(unix)]
 pub(crate) use envelope::MAX_ENTRY;
+#[cfg(all(unix, feature = "std-cache-fixture"))]
+pub use fixture::{CacheFixture, StdCacheSample};
 #[cfg(unix)]
 mod key;
 #[cfg(all(test, windows))]
@@ -51,7 +55,7 @@ pub(crate) fn temporary_name(
 
 /// Whether one disk build consulted and used the standard library cache.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct CacheReport {
+pub struct CacheReport {
     pub hits: u8,
     pub misses: u8,
     pub rejected: u8,

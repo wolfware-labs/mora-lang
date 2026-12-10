@@ -17,11 +17,11 @@ use super::{CacheReport, ProducerId, key};
 
 /// The identity and private key location supplied to a single build.
 pub(crate) struct CacheContext {
-    producer: ProducerId,
-    keys: PathBuf,
+    pub(super) producer: ProducerId,
+    pub(super) keys: PathBuf,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std-cache-fixture"))]
 impl CacheContext {
     pub(crate) fn fixture(producer: [u8; 32], keys: PathBuf) -> Self {
         Self {

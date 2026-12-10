@@ -1,0 +1,124 @@
+//! Codec, key, authenticated read and atomic publication costs for the standard library cache.
+
+#![allow(clippy::unwrap_used)]
+
+#[cfg(unix)]
+mod unix {
+    use std::fs::{self, DirBuilder, Permissions};
+    use std::hint::black_box;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    use criterion::{BatchSize, Criterion};
+    use mora_driver::test_support::{CacheFixture, StdCacheSample};
+    use mora_test_support::Scratch;
+
+    struct Directories {
+        _scratch: Scratch,
+        project: PathBuf,
+        cache: CacheFixture,
+    }
+
+    impl Directories {
+        fn new(parent: &Path) -> Self {
+            let scratch = Scratch::new(parent, "mora-std-cache-component");
+            fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+            let project = scratch.join("project");
+            fs::create_dir(&project).unwrap();
+            let keys = scratch.join("keys");
+            DirBuilder::new().mode(0o700).create(&keys).unwrap();
+            let cache = CacheFixture::new([63; 32], keys);
+            Self {
+                _scratch: scratch,
+                project,
+                cache,
+            }
+        }
+    }
+
+    pub(super) fn main() {
+        let mut criterion = Criterion::default().configure_from_args();
+        let mut group = criterion.benchmark_group("std-cache");
+        let payload = StdCacheSample::default().encode().unwrap();
+        let std_sample = StdCacheSample::default();
+        std_sample.decode(&payload).unwrap();
+
+        group.bench_function("encode-cold", |b| {
+            b.iter_batched_ref(
+                StdCacheSample::default,
+                |std| black_box(std.encode().unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+        group.bench_function("decode-checked", |b| {
+            b.iter_batched_ref(
+                StdCacheSample::default,
+                |std| black_box(std.decode(black_box(&payload)).unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let keys = Directories::new(&parent);
+        keys.cache.prepare_key(&keys.project).unwrap();
+        group.bench_function("read-private-key", |b| {
+            b.iter(|| keys.cache.prepare_key(black_box(&keys.project)).unwrap());
+        });
+        drop(keys);
+        group.bench_function("create-private-key", |b| {
+            b.iter_batched_ref(
+                || Directories::new(&parent),
+                |dirs| dirs.cache.prepare_key(black_box(&dirs.project)).unwrap(),
+                BatchSize::PerIteration,
+            );
+        });
+
+        for (name, rejected) in [("read-valid", false), ("read-rejected", true)] {
+            let dirs = Directories::new(&parent);
+            let mut entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
+            if rejected {
+                entry.damage_tag();
+            }
+            entry.publish().unwrap();
+            let report = dirs.cache.read_entry(&dirs.project, &std_sample);
+            assert_eq!(
+                (report.hits, report.rejected),
+                (u8::from(!rejected), u8::from(rejected))
+            );
+            group.bench_function(name, |b| {
+                b.iter_batched_ref(
+                    StdCacheSample::default,
+                    |std| black_box(dirs.cache.read_entry(black_box(&dirs.project), std)),
+                    BatchSize::PerIteration,
+                );
+            });
+        }
+
+        group.bench_function("publish-entry", |b| {
+            b.iter_batched(
+                || {
+                    let dirs = Directories::new(&parent);
+                    let entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
+                    (dirs, entry)
+                },
+                |(dirs, entry)| {
+                    entry.publish().unwrap();
+                    dirs
+                },
+                BatchSize::PerIteration,
+            );
+        });
+        group.finish();
+        criterion.final_summary();
+    }
+}
+
+#[cfg(unix)]
+fn main() {
+    unix::main();
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("standard library cache publication is unavailable on this platform");
+}

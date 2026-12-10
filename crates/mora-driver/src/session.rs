@@ -39,7 +39,7 @@ struct LoadedProject {
     project: Project,
 }
 
-pub(crate) struct DiskBuild<'a> {
+pub struct DiskBuild<'a> {
     pub target: &'a Target,
     pub profile: ProfileName,
     pub target_in_path: bool,
@@ -128,6 +128,20 @@ impl Session {
             None,
         )
         .0
+    }
+
+    /// Builds using an explicit development fixture and returns its cache counters.
+    #[cfg(all(unix, feature = "std-cache-fixture"))]
+    #[doc(hidden)]
+    pub fn build_with_fixture(
+        &self,
+        request: DiskBuild<'_>,
+        fixture: Option<&crate::cache::CacheFixture>,
+    ) -> (
+        Result<(BuiltProject, Vec<Diagnostic>), BuildError>,
+        CacheReport,
+    ) {
+        self.build_with_cache(request, fixture.map(|fixture| &fixture.0))
     }
 
     pub(crate) fn build_with_cache(

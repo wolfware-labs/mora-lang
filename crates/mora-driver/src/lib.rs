@@ -21,3 +21,15 @@ pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;
 pub use session::{Emit, Session, check_loaded};
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};
+
+/// Build fixtures used to exercise the disk cache in development.
+#[cfg(feature = "std-cache-fixture")]
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::cache::CacheReport;
+    #[cfg(unix)]
+    pub use crate::{
+        cache::{CacheFixture, StdCacheSample},
+        session::DiskBuild,
+    };
+}

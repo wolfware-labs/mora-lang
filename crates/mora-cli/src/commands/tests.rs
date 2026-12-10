@@ -310,3 +310,127 @@ fn a_run_reports_failure_if_its_executable_is_gone_at_launch() {
     assert_eq!(status, 1);
     assert!(removed);
 }
+
+#[test]
+fn cache_counters_are_verbose_plain_progress_in_either_message_format() {
+    for format in [MessageFormat::Human, MessageFormat::Json] {
+        for verbose in [false, true] {
+            let mut stderr = Vec::new();
+            let mut output = CommandOutput {
+                stderr: Some(&mut stderr),
+                options: OutputOptions {
+                    format,
+                    color: true,
+                    verbose,
+                },
+            };
+            output
+                .cache_report(&CacheReport {
+                    rejected: 1,
+                    unavailable: Some("cannot publish cache entry (read-only directory)".into()),
+                    ..CacheReport::default()
+                })
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(stderr).unwrap(),
+                if verbose {
+                    "std cache: 0 hit, 0 miss, 1 rejected\nstd cache: cannot publish cache entry (read-only directory)\n"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn losing_the_cache_progress_writer_preserves_internal_failure_for_a_closed_pipe() {
+    use mora_codegen::CodegenError;
+
+    for (kind, code) in [
+        (io::ErrorKind::BrokenPipe, 101),
+        (io::ErrorKind::StorageFull, 1),
+    ] {
+        let mut stderr = FailingWriter(kind);
+        let mut output = CommandOutput {
+            stderr: Some(&mut stderr),
+            options: verbose(),
+        };
+        let progress = output.cache_report(&CacheReport::default());
+        if kind == io::ErrorKind::BrokenPipe {
+            progress.unwrap();
+            assert!(output.stderr.is_none());
+        } else {
+            assert_eq!(progress.unwrap_err().kind(), kind);
+        }
+        assert_eq!(
+            output.build_error(BuildError::Internal(CodegenError::Cranelift("test".into()))),
+            code
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_progress_preserves_child_status_after_a_broken_pipe() {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = project("cli-cache-progress");
+    let keys = mora_test_support::Scratch::in_temp("cli-cache-keys");
+    set_permissions(keys.path(), Permissions::from_mode(0o700)).unwrap();
+    let fixture = || Some(CacheFixture::new([19; 32], keys.path().to_owned()));
+    let run = |fixture, stderr: &mut (dyn Write + Send)| {
+        run_project_in_mode(
+            &root,
+            ProjectCommand::Run {
+                profile: ProfileName::Dev,
+                args: Vec::new(),
+            },
+            verbose(),
+            stderr,
+            test_toolchain,
+            BuildCache::Fixture(fixture),
+        )
+    };
+    for (context, progress) in [
+        (None, "std cache: 0 hit, 0 miss, 0 rejected"),
+        (fixture(), "std cache: 0 hit, 1 miss, 0 rejected"),
+        (fixture(), "std cache: 1 hit, 0 miss, 0 rejected"),
+    ] {
+        let mut stderr = Vec::new();
+        assert_eq!(run(context, &mut stderr), 7);
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(stderr.lines().any(|line| line == progress), "{stderr}");
+    }
+
+    for (kind, code) in [
+        (io::ErrorKind::BrokenPipe, 7),
+        (io::ErrorKind::StorageFull, 1),
+    ] {
+        let mut writer = CacheProgressError { kind, failures: 0 };
+        assert_eq!(run(fixture(), &mut writer), code);
+        assert_ne!(writer.failures, 0);
+    }
+}
+
+#[cfg(unix)]
+struct CacheProgressError {
+    kind: io::ErrorKind,
+    failures: usize,
+}
+
+#[cfg(unix)]
+impl Write for CacheProgressError {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.starts_with(b"std cache: ") {
+            self.failures += 1;
+            return Err(self.kind.into());
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

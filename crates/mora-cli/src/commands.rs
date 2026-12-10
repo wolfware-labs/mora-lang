@@ -9,6 +9,10 @@ use std::process::{Command, ExitStatus};
 
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
+#[cfg(any(test, all(unix, feature = "std-cache-fixture")))]
+use mora_driver::test_support::CacheReport;
+#[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
+use mora_driver::test_support::{CacheFixture, DiskBuild};
 use mora_driver::{
     BuildError, BuiltProject, Emit, ProfileName, Session, find_project, on_compiler_stack,
 };
@@ -54,6 +58,12 @@ enum Outcome<'a> {
 
 type CommandError = Box<dyn Error + Send + Sync>;
 
+enum BuildCache {
+    Disabled,
+    #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
+    Fixture(Option<CacheFixture>),
+}
+
 /// Runs a project command from `current` and returns its process status.
 /// A built executable runs on the calling thread and inherits the process I/O.
 pub fn run_project(
@@ -72,11 +82,48 @@ fn run_project_with_toolchain(
     stderr: &mut (dyn Write + Send),
     find_toolchain: impl FnOnce() -> io::Result<Toolchain> + Send,
 ) -> i32 {
+    run_project_in_mode(
+        current,
+        command,
+        options,
+        stderr,
+        find_toolchain,
+        BuildCache::Disabled,
+    )
+}
+
+#[cfg(all(unix, feature = "std-cache-fixture"))]
+pub fn run_project_with_fixture(
+    current: &Path,
+    command: ProjectCommand,
+    options: OutputOptions,
+    stderr: &mut (dyn Write + Send),
+    fixture: Option<CacheFixture>,
+) -> i32 {
+    run_project_in_mode(
+        current,
+        command,
+        options,
+        stderr,
+        toolchain,
+        BuildCache::Fixture(fixture),
+    )
+}
+
+fn run_project_in_mode(
+    current: &Path,
+    command: ProjectCommand,
+    options: OutputOptions,
+    stderr: &mut (dyn Write + Send),
+    find_toolchain: impl FnOnce() -> io::Result<Toolchain> + Send,
+    cache: BuildCache,
+) -> i32 {
     let mut output = CommandOutput {
         stderr: Some(stderr),
         options,
     };
-    let result = on_compiler_stack(|| compile(current, &command, &mut output, find_toolchain));
+    let result =
+        on_compiler_stack(|| compile(current, &command, &mut output, find_toolchain, cache));
     match result {
         Ok(Ok(Outcome::Success)) => 0,
         Ok(Ok(Outcome::Diagnostics)) => 1,
@@ -104,6 +151,7 @@ fn compile<'a>(
     command: &'a ProjectCommand,
     output: &mut CommandOutput<'_>,
     find_toolchain: impl FnOnce() -> io::Result<Toolchain>,
+    cache: BuildCache,
 ) -> Result<Outcome<'a>, CommandError> {
     let root = find_project(current)?;
     let session = Session::open(&root)?;
@@ -138,14 +186,33 @@ fn compile<'a>(
         ProjectCommand::Run { args, .. } => Some(args.as_slice()),
         _ => None,
     };
-    match session.build(
-        &target,
-        profile,
-        explicit_target,
-        emit,
-        &toolchain,
-        run.is_some(),
-    ) {
+    let build = match cache {
+        BuildCache::Disabled => session.build(
+            &target,
+            profile,
+            explicit_target,
+            emit,
+            &toolchain,
+            run.is_some(),
+        ),
+        #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
+        BuildCache::Fixture(fixture) => {
+            let (result, report) = session.build_with_fixture(
+                DiskBuild {
+                    target: &target,
+                    profile,
+                    target_in_path: explicit_target,
+                    emit,
+                    toolchain: &toolchain,
+                    keep_for_run: run.is_some(),
+                },
+                fixture.as_ref(),
+            );
+            output.cache_report(&report)?;
+            result
+        }
+    };
+    match build {
         Ok((build, diagnostics)) => {
             output.diagnostics(session.sources(), &diagnostics)?;
             if output.options.verbose {
@@ -202,6 +269,20 @@ impl CommandOutput<'_> {
             }
             result => result,
         }
+    }
+
+    #[cfg(any(test, all(unix, feature = "std-cache-fixture")))]
+    fn cache_report(&mut self, report: &CacheReport) -> io::Result<()> {
+        if self.options.verbose {
+            self.line(format_args!(
+                "std cache: {} hit, {} miss, {} rejected",
+                report.hits, report.misses, report.rejected
+            ))?;
+            if let Some(reason) = &report.unavailable {
+                self.line(format_args!("std cache: {reason}"))?;
+            }
+        }
+        Ok(())
     }
 
     fn diagnostics(&mut self, sources: &dyn Sources, diagnostics: &[Diagnostic]) -> io::Result<()> {

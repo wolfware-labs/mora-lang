@@ -11,6 +11,9 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+std-cache-fixture = []
+
 [dependencies]
 blake3.workspace = true
 getrandom = "0.4.3"
@@ -48,3 +51,8 @@ harness = false
 [[bench]]
 name = "project"
 harness = false
+
+[[bench]]
+name = "std_cache_components"
+harness = false
+required-features = ["std-cache-fixture"]
