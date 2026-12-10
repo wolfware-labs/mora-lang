@@ -609,8 +609,9 @@ fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
 
 /// A clean-up that cannot read `target/mora/tmp` removes no folder an earlier
 /// build left there (§17.3), while the build itself can still reserve its own
-/// work folder when the folder is writable.
-#[cfg(unix)]
+/// work folder when the folder is writable. Only Linux can hold a folder it
+/// cannot read (`O_PATH`), so elsewhere such a folder stops the build.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_clean_up_that_cannot_read_the_work_folders_removes_none() {
     if nix::unistd::Uid::effective().is_root() {
