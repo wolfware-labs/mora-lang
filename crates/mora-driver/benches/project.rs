@@ -48,6 +48,15 @@ fn sources(c: &mut Criterion) {
     group.finish();
 }
 
+/// `Layout::publish` or `Layout::publish_for_run`.
+type Publish = fn(
+    &Layout,
+    mora_driver::BuildDir,
+    &str,
+    ObjectFormat,
+    Option<Artifact>,
+) -> Result<mora_driver::BuiltProject, mora_driver::BuildError>;
+
 fn output(c: &mut Criterion) {
     let root = Scratch::in_temp("mora-bench-layout");
     let prepare = || Layout::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
@@ -66,16 +75,15 @@ fn output(c: &mut Criterion) {
         }
         work
     };
-    let publish = |work, emitted, keep_for_run| {
-        layout
-            .publish(
-                work,
-                black_box("sample"),
-                ObjectFormat::Elf,
-                emitted,
-                keep_for_run,
-            )
-            .unwrap()
+    let publish = |publish: Publish, work, emitted| {
+        publish(
+            &layout,
+            work,
+            black_box("sample"),
+            ObjectFormat::Elf,
+            emitted,
+        )
+        .unwrap()
     };
 
     c.bench_function("layout/prepare", |b| b.iter(|| black_box(prepare())));
@@ -96,13 +104,17 @@ fn output(c: &mut Criterion) {
             BatchSize::PerIteration,
         );
     });
-    for (name, emitted, keep_for_run) in [
-        ("layout/publish", None, false),
-        ("layout/publish-obj", Some(Artifact::Object), false),
-        ("layout/publish-mir", Some(Artifact::Mir), false),
-        ("layout/publish-for-run", None, true),
+    for (name, emitted, how) in [
+        ("layout/publish", None, Layout::publish as Publish),
+        (
+            "layout/publish-obj",
+            Some(Artifact::Object),
+            Layout::publish,
+        ),
+        ("layout/publish-mir", Some(Artifact::Mir), Layout::publish),
+        ("layout/publish-for-run", None, Layout::publish_for_run),
     ] {
-        let published = publish(setup(emitted), emitted, keep_for_run);
+        let published = publish(how, setup(emitted), emitted);
         assert_eq!(published.output(), root.join("target/dev/sample"));
         assert_eq!(
             fs::read(published.executable()).unwrap(),
@@ -115,7 +127,7 @@ fn output(c: &mut Criterion) {
         c.bench_function(name, |b| {
             b.iter_batched(
                 || setup(emitted),
-                |work| black_box(publish(work, emitted, keep_for_run)),
+                |work| black_box(publish(how, work, emitted)),
                 BatchSize::PerIteration,
             );
         });

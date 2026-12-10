@@ -59,6 +59,15 @@ impl BuiltProject {
     }
 }
 
+/// Which file a build's own executable is started from.
+#[derive(Clone, Copy)]
+pub(crate) enum Launch {
+    /// The published executable.
+    Published,
+    /// A copy kept in the work directory.
+    Copy,
+}
+
 /// The files that can be published from a completed build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Artifact {
@@ -108,7 +117,10 @@ impl Layout {
         let layout = Self {
             output,
             temp,
-            lock: locks.join(format!("{}-{profile}.lock", target.unwrap_or(""))),
+            lock: locks.join(match target {
+                Some(target) => format!("{target}-{profile}.lock"),
+                None => format!("{profile}.lock"),
+            }),
             setup: locks.join(SETUP_LOCK),
         };
         layout.remove_abandoned_work();
@@ -140,14 +152,37 @@ impl Layout {
     }
 
     /// Publishes the executable and any requested sidecar as one writer.
-    /// A run keeps its own executable until the returned build is dropped.
     pub fn publish(
+        &self,
+        work: BuildDir,
+        project: &str,
+        format: ObjectFormat,
+        emitted: Option<Artifact>,
+    ) -> Result<BuiltProject, BuildError> {
+        self.publish_as(work, project, format, emitted, Launch::Published)
+    }
+
+    /// Publishes like [`Layout::publish`] and keeps a copy of the executable in
+    /// the work directory for the run to start, so a run starts its own build
+    /// even if another build has since published to the same path. The copy
+    /// stays until the returned build is dropped.
+    pub fn publish_for_run(
+        &self,
+        work: BuildDir,
+        project: &str,
+        format: ObjectFormat,
+        emitted: Option<Artifact>,
+    ) -> Result<BuiltProject, BuildError> {
+        self.publish_as(work, project, format, emitted, Launch::Copy)
+    }
+
+    fn publish_as(
         &self,
         mut work: BuildDir,
         project: &str,
         format: ObjectFormat,
         emitted: Option<Artifact>,
-        keep_for_run: bool,
+        launch: Launch,
     ) -> Result<BuiltProject, BuildError> {
         if !is_project_name(project) {
             return Err(BuildError::ProjectName(project.to_owned()));
@@ -174,12 +209,13 @@ impl Layout {
         let name = Artifact::Executable(format).file_name(project);
         let source = work.path().join(&name);
         let output = self.output.join(&name);
-        let executable = if keep_for_run {
-            let run = make_directory(work.path(), ".run")?.join(&name);
-            fs::copy(&source, &run).map_err(|error| write_error(&run, error))?;
-            run
-        } else {
-            output.clone()
+        let executable = match launch {
+            Launch::Copy => {
+                let run = make_directory(work.path(), ".run")?.join(&name);
+                fs::copy(&source, &run).map_err(|error| write_error(&run, error))?;
+                run
+            }
+            Launch::Published => output.clone(),
         };
 
         let _lock = self.lock()?;

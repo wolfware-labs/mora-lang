@@ -11,7 +11,8 @@ use std::time::Duration;
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
 use mora_driver::{
-    BuildError, BuiltProject, Emit, ProfileName, Session, find_project, on_compiler_stack,
+    BuildError, BuiltProject, Emit, ProfileName, Session, TargetChoice, find_project,
+    on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_target::Target;
@@ -132,21 +133,25 @@ fn compile<'a>(
         } => (*profile, target.as_deref(), *emit),
         ProjectCommand::Run { profile, .. } => (*profile, None, None),
     };
-    let explicit_target = target.is_some();
-    let target = target.map_or_else(Target::host, Target::resolve)?;
+    let named = target.map(Target::resolve).transpose()?;
+    let host;
+    let choice = match &named {
+        Some(target) => TargetChoice::Explicit(target),
+        None => {
+            host = Target::host()?;
+            TargetChoice::Host(&host)
+        }
+    };
     let toolchain = find_toolchain()?;
     let run = match command {
         ProjectCommand::Run { args, .. } => Some(args.as_slice()),
         _ => None,
     };
-    match session.build(
-        &target,
-        profile,
-        explicit_target,
-        emit,
-        &toolchain,
-        run.is_some(),
-    ) {
+    let built = match run {
+        Some(_) => session.build_for_run(choice, profile, emit, &toolchain),
+        None => session.build(choice, profile, emit, &toolchain),
+    };
+    match built {
         Ok((build, diagnostics)) => {
             output.diagnostics(session.sources(), &diagnostics)?;
             if output.options.verbose {

@@ -31,7 +31,6 @@ fn an_overlapping_publication_waits_for_the_first_writer() {
                     "app",
                     ObjectFormat::Elf,
                     Some(Artifact::Object),
-                    false,
                 )
                 .unwrap();
             published.send(()).unwrap();
@@ -71,7 +70,7 @@ fn publishing_refuses_a_linked_lock_file() {
 
     assert!(
         layout
-            .publish(work, "app", ObjectFormat::Elf, None, false)
+            .publish(work, "app", ObjectFormat::Elf, None)
             .is_err()
     );
     assert!(!layout.output.join("app").exists());
@@ -142,7 +141,7 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
         ),
     ] {
         let error = layout
-            .publish(work, "app", ObjectFormat::Elf, sidecar, false)
+            .publish(work, "app", ObjectFormat::Elf, sidecar)
             .unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
@@ -158,13 +157,7 @@ fn publication_refuses_a_directory_in_place_of_an_object() {
     fs::write(work.path().join("app.o"), b"new object").unwrap();
     fs::write(work.path().join("app"), b"new executable").unwrap();
     let error = layout
-        .publish(
-            work,
-            "app",
-            ObjectFormat::Elf,
-            Some(Artifact::Object),
-            false,
-        )
+        .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
         .unwrap_err();
     assert!(
         error.to_string().contains("expected an artifact file"),
@@ -189,13 +182,7 @@ fn a_missing_staged_object_leaves_the_previous_artifacts_in_place() {
         fs::write(work.path().join("app"), b"new executable").unwrap();
         assert!(
             layout
-                .publish(
-                    work,
-                    "app",
-                    ObjectFormat::Elf,
-                    Some(Artifact::Object),
-                    false
-                )
+                .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
                 .is_err()
         );
         assert_eq!(fs::read(&original).unwrap(), b"old executable");
@@ -213,13 +200,7 @@ fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
     fs::write(work.path().join("app"), b"new executable").unwrap();
     assert!(
         layout
-            .publish(
-                work,
-                "app",
-                ObjectFormat::Elf,
-                Some(Artifact::Object),
-                false
-            )
+            .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
             .is_err()
     );
     assert!(layout.output.join("app").is_dir());
@@ -234,13 +215,7 @@ fn publication_reports_an_unreadable_destination() {
     fs::write(&layout.output, "no longer a directory").unwrap();
     let work = layout.work_dir().unwrap();
     let error = layout
-        .publish(
-            work,
-            "app",
-            ObjectFormat::Elf,
-            Some(Artifact::Object),
-            false,
-        )
+        .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
         .unwrap_err();
     let BuildError::Write { path, .. } = error else {
         panic!("{error}");
@@ -310,7 +285,7 @@ fn publishing_does_not_lock_a_fifo() {
     let work = layout.work_dir().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
     let error = layout
-        .publish(work, "app", ObjectFormat::Elf, None, false)
+        .publish(work, "app", ObjectFormat::Elf, None)
         .unwrap_err();
     assert!(
         error.to_string().contains("expected a regular lock file"),
@@ -407,4 +382,25 @@ fn a_folder_kept_for_its_backup_survives_the_next_prepare() {
 
     Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     assert_eq!(fs::read(&previous).unwrap(), b"previous object");
+}
+
+#[test]
+fn the_publish_lock_is_named_after_the_target_and_profile() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lock-name");
+    let name = |profile, target| {
+        let layout = Layout::prepare(&root, profile, target).unwrap();
+        layout
+            .lock
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(name(ProfileName::Dev, None), "dev.lock");
+    assert_eq!(name(ProfileName::Release, None), "release.lock");
+    assert_eq!(
+        name(ProfileName::Dev, Some("x86_64-linux")),
+        "x86_64-linux-dev.lock"
+    );
 }

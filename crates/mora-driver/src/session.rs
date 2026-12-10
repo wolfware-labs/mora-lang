@@ -11,6 +11,7 @@ use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
 use crate::compile::{analyze, link_object};
+use crate::layout::Launch;
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, ProfileName, ProjectInput,
     ProjectIoError, discover, load, read_manifest,
@@ -22,6 +23,15 @@ pub enum Emit {
     Object,
     Mir,
     Clif,
+}
+
+/// The target a build is for and where its outputs go (§17.3).
+#[derive(Clone, Copy, Debug)]
+pub enum TargetChoice<'a> {
+    /// The machine's own target, with outputs in `target/<profile>/`.
+    Host(&'a Target),
+    /// A target the user named, with outputs in `target/<target-name>/<profile>/`.
+    Explicit(&'a Target),
 }
 
 /// The inputs, database and loading diagnostics for a project command.
@@ -95,13 +105,38 @@ impl Session {
     /// Generates and links the checked project and publishes complete outputs.
     pub fn build(
         &self,
-        target: &Target,
+        target: TargetChoice<'_>,
         profile: ProfileName,
-        target_in_path: bool,
         emit: Option<Emit>,
         toolchain: &Toolchain,
-        keep_for_run: bool,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+        self.build_as(target, profile, emit, toolchain, Launch::Published)
+    }
+
+    /// Builds like [`Session::build`] and keeps a copy of the executable for
+    /// the run that follows (§17.3).
+    pub fn build_for_run(
+        &self,
+        target: TargetChoice<'_>,
+        profile: ProfileName,
+        emit: Option<Emit>,
+        toolchain: &Toolchain,
+    ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+        self.build_as(target, profile, emit, toolchain, Launch::Copy)
+    }
+
+    fn build_as(
+        &self,
+        target: TargetChoice<'_>,
+        profile: ProfileName,
+        emit: Option<Emit>,
+        toolchain: &Toolchain,
+        launch: Launch,
+    ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+        let (target, target_name) = match target {
+            TargetChoice::Host(target) => (target, None),
+            TargetChoice::Explicit(target) => (target, Some(target.name.as_str())),
+        };
         let Some(loaded) = &self.loaded else {
             return Err(BuildError::Program(self.diagnostics.clone()));
         };
@@ -139,7 +174,6 @@ impl Session {
             Err(error) => return Err(BuildError::from_codegen(diagnostics, error)),
         };
         let name = &loaded.manifest.name;
-        let target_name = target_in_path.then_some(target.name.as_str());
         let layout = Layout::prepare(&self.root, profile.name, target_name)?;
         let work = layout.work_dir()?;
         link_object(
@@ -161,7 +195,10 @@ impl Session {
             let path = work.path().join(Artifact::Mir.file_name(name));
             fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
         }
-        let built = layout.publish(work, name, target.object_format, artifact, keep_for_run)?;
+        let built = match launch {
+            Launch::Published => layout.publish(work, name, target.object_format, artifact),
+            Launch::Copy => layout.publish_for_run(work, name, target.object_format, artifact),
+        }?;
         Ok((built, diagnostics))
     }
 
