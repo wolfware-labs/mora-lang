@@ -2,13 +2,13 @@
 //! folder it is given, one file for each (`cargo run -p mora-driver --example
 //! std_cache_seeds --features std-cache-fixture -- <folder>`).
 
-use std::error::Error;
-use std::fs;
-use std::path::PathBuf;
+#[cfg(unix)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use std::path::PathBuf;
 
-use mora_driver::test_support::StdCacheSample;
+    use mora_driver::test_support::StdCacheSample;
 
-fn main() -> Result<(), Box<dyn Error>> {
     let folder: PathBuf = std::env::args_os()
         .nth(1)
         .ok_or("usage: std_cache_seeds <folder>")?
@@ -19,3 +19,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(folder.join("entry"), entry)?;
     Ok(())
 }
+
+/// The standard library cache is unavailable on this platform.
+#[cfg(not(unix))]
+fn main() {}
