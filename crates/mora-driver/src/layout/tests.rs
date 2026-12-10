@@ -571,6 +571,11 @@ fn a_work_folder_that_cannot_take_its_lock_is_removed() {
 #[test]
 #[ignore = "runs in a child process"]
 fn a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child() {
+    // The superuser writes into an unwritable folder, so the lock would be
+    // taken.
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
     if let Some(root) = std::env::var_os(NO_LOCK_MARKER) {
         let layout = Layout::prepare(Path::new(&root), ProfileName::Dev, None).unwrap();
         let Err(BuildError::Write { path, source }) = layout.work_dir() else {
@@ -588,16 +593,17 @@ fn a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
-    /// The longest path the system takes, with its terminating NUL, and the
-    /// longest name it takes in one folder.
+    /// The longest path the system takes, with its terminating NUL, which is
+    /// the same on every file system, and a name length well below each file
+    /// system's own limit (255 bytes on most, 143 on eCryptfs).
     const PATH_MAX: usize = 4096;
-    const NAME_MAX: usize = 255;
+    const PART: usize = 100;
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-long-backup-path");
     let want = PATH_MAX - 1 - BACKUP.len();
     let mut path = root.path().to_owned();
     while path.as_os_str().len() < want {
         let room = want - path.as_os_str().len() - 1;
-        let mut part = room.min(NAME_MAX);
+        let mut part = room.min(PART);
         if room - part == 1 {
             part -= 1;
         }

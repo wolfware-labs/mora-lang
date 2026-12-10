@@ -1111,8 +1111,10 @@ fn a_removed_current_directory_is_an_actionable_failure() {
 }
 
 /// A process limit of one makes the compiler's thread impossible to start
-/// for any user without the privilege to exceed it.
-#[cfg(unix)]
+/// for any user without the privilege to exceed it. Only Linux counts a
+/// thread against that limit; macOS counts processes alone, so its thread
+/// would start.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_project_command_says_so_when_the_compiler_thread_cannot_start() {
     let privileged = Command::new("id").arg("-u").output().unwrap().stdout == b"0\n";
