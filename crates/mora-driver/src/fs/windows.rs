@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions, ReadDir};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows_sys::Win32::Storage::FileSystem::{
@@ -25,26 +25,25 @@ struct Held {
 }
 
 impl Directory {
+    /// Opens the project folder by its path, following links and junctions in it
+    /// and above it (§17.3).
     pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
-        let mut components = path.components();
-        let Some(prefix @ Component::Prefix(_)) = components.next() else {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "expected an absolute path").into(),
-            );
-        };
-        let Some(root @ Component::RootDir) = components.next() else {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "expected an absolute path").into(),
-            );
-        };
-        let mut anchor = PathBuf::from(prefix.as_os_str());
-        anchor.push(root.as_os_str());
-        let mut dir = Self::at(anchor, None)?;
-        for part in components {
-            dir = dir.open_dir(part.as_os_str())?;
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&path)?;
+        if !file.metadata()?.is_dir() {
+            return Err(OpenProblem::NonRegular);
         }
-        Ok(dir)
+        Ok(Self {
+            path,
+            held: Arc::new(Held {
+                _file: file,
+                _parent: None,
+            }),
+        })
     }
 
     fn at(path: PathBuf, parent: Option<Arc<Held>>) -> Result<Self, OpenProblem> {

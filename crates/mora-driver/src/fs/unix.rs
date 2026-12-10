@@ -5,7 +5,7 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path};
+use std::path::Path;
 
 use nix::dir::{Dir, OwningIter};
 use nix::errno::Errno;
@@ -20,31 +20,28 @@ const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
+const ROOT_FLAGS: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_CLOEXEC);
 const FILE_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_NONBLOCK)
     .union(OFlag::O_CLOEXEC);
 
 impl Directory {
+    /// Opens the project folder by its path: the kernel follows links in it and
+    /// above it and needs only search permission on the folders above (§17.3).
     pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
-        let anchor = open(Path::new("/"), DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?;
-        let mut dir = Self(File::from(anchor));
-        for part in path.components() {
-            if !matches!(part, Component::RootDir) {
-                dir = dir.open_dir(part.as_os_str())?;
-            }
-        }
-        Ok(dir)
+        open(path.as_path(), ROOT_FLAGS, Mode::empty())
+            .map(|fd| Self(File::from(fd)))
+            .map_err(directory_problem)
     }
 
     pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         openat(&self.0, name, DIR_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
-            .map_err(|error| match error {
-                Errno::ENOTDIR | Errno::ELOOP => OpenProblem::NonRegular,
-                error => io::Error::from(error).into(),
-            })
+            .map_err(directory_problem)
     }
 
     pub(super) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
@@ -89,6 +86,13 @@ impl Directory {
         Dir::openat(&self.0, ".", DIR_FLAGS, Mode::empty())
             .map(|dir| Entries(dir.into_iter()))
             .map_err(io::Error::from)
+    }
+}
+
+fn directory_problem(error: Errno) -> OpenProblem {
+    match error {
+        Errno::ENOTDIR | Errno::ELOOP => OpenProblem::NonRegular,
+        error => io::Error::from(error).into(),
     }
 }
 
