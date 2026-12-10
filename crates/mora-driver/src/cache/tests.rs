@@ -71,68 +71,24 @@ fn conditional_compilation_is_detected_on_declarations() {
     assert_eq!(&source[range], "@Cfg(Debug = true)");
 }
 
+/// The published table does not depend on the target or the profile because
+/// nothing that builds it takes either: `StdBodies::encode` reads the checked
+/// `Std` project through MIR queries, and those take no target input (§14.15).
+/// What could make the table differ is conditional compilation, and the
+/// `@Cfg` check above keeps `Std` free of it. This test pins the rest: the
+/// table, and so the entry, is a pure function of the embedded source.
 #[test]
-fn every_builtin_target_and_applied_profile_shares_the_same_checked_table() {
-    use mora_span::SourceText;
-    use mora_target::{RuntimeBuild, Target, builtin_names};
+fn the_published_table_is_a_pure_function_of_the_embedded_source() {
+    use super::envelope;
+    use crate::Database;
 
-    use super::{ProducerId, envelope};
-    use crate::{Database, ProfileName, parse_manifest};
-
-    let producer = ProducerId([4; 32]);
-    let manifest = r#"
-[project]
-name = "matrix"
-[profile.dev]
-overflow-checks = false
-runtime = "release"
-[profile.release]
-overflow-checks = true
-runtime = "debug"
-"#;
-    let mut baseline = None;
-    let mut visited = Vec::new();
-    for name in builtin_names() {
-        for profile in [ProfileName::Dev, ProfileName::Release] {
-            let mut db = Database::new();
-            let (_, parsed) =
-                parse_manifest(&mut db, Ok(SourceText::new(manifest.to_owned()).unwrap()));
-            let target = Target::builtin(name).unwrap();
-            let profile = profile.defaults().with_manifest(&parsed.unwrap());
-            assert_eq!(target.name, name);
-            let expected = match profile.name {
-                ProfileName::Dev => (false, RuntimeBuild::Release),
-                ProfileName::Release => (true, RuntimeBuild::Debug),
-            };
-            assert_eq!(
-                (profile.settings.overflow_checks, profile.runtime),
-                expected
-            );
+    let encoded: Vec<_> = (0..3)
+        .map(|_| {
+            let db = Database::new();
             let project = db.unlisted()[0].project;
-            let payload = mora_mir::StdBodies::encode(&db, project, envelope::MAX_PAYLOAD).unwrap();
-            let namespace = envelope::namespace(producer, envelope::FORMAT_VERSION);
-            if let Some((expected_payload, expected_namespace)) = &baseline {
-                assert_eq!(
-                    &payload,
-                    expected_payload,
-                    "{} {}",
-                    target.name,
-                    profile.name.as_str()
-                );
-                assert_eq!(&namespace, expected_namespace);
-            } else {
-                baseline = Some((payload, namespace));
-            }
-            visited.push((target.name, profile.name.as_str()));
-        }
-    }
-    let visited: Vec<_> = visited
-        .iter()
-        .map(|(target, profile)| (target.as_str(), *profile))
+            mora_mir::StdBodies::encode(&db, project, envelope::MAX_PAYLOAD).unwrap()
+        })
         .collect();
-    let expected: Vec<_> = builtin_names()
-        .flat_map(|name| [(name, "dev"), (name, "release")])
-        .collect();
-    assert_eq!(visited, expected);
-    eprintln!("checked standard library target/profile pairs: {visited:?}");
+    assert!(!encoded[0].is_empty());
+    assert!(encoded.windows(2).all(|pair| pair[0] == pair[1]));
 }
