@@ -11,7 +11,7 @@ Every diagnostic code has an entry in the registry, `crates/mora-diag/src/regist
 5. Add the page below, named after the code.
 6. Run `cargo xtask error-codes`.
 
-The check fails when a used code has no page, a page has no registered code, a code sits outside its range, the registry and the spec disagree, or a crate names a code in a way the check cannot follow.
+The check fails when a used code has no page, a page has no registered code, a code sits outside its range, the registry and the spec disagree, a page holds an indented code block or a fenced block without its closing fence, or a crate names a code in a way the check cannot follow.
 
 A few codes are about input that cannot be written as Mora source: bytes that are not UTF-8 (`MR0001`), a file of 4 GiB or more (`MR0003`), a link or special file in the project (`MR0507`) and a project with too many entries under `src/` (`MR0509`). Their pages show that input in a `text` block under `## Failing example`, in hex, as a size or as a description of the file, and have no `mora` block there; their fixed example is an ordinary one. `NOT_TEXT` in `xtask/src/error_codes.rs` lists these codes, and the check fails when a listed page has a `mora` failing example or another page has a `text` one.
 

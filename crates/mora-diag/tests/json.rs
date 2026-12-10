@@ -149,3 +149,25 @@ fn wide_characters_give_the_same_column_as_the_terminal_header() {
     );
     assert!(render(&diagnostic, &files, false).contains("--> src/W.mr:1:10\n"));
 }
+
+#[test]
+fn a_leading_byte_order_mark_is_not_a_column() {
+    let mut files = Files::new();
+    let file = files.add("src/Bom.mr", "\u{FEFF}let x = 1;\nlet y = 2;\n");
+    // `x` is at byte 7 (after the three bytes of the mark) and `y` at byte 18.
+    let span = |start: u32| Span::new(file, TextRange::new(start.into(), (start + 1).into()));
+    let diagnostic = Diagnostic::error(
+        Code::new(201),
+        "`x` is not in scope",
+        Label::new(span(7), "here"),
+    )
+    .with_secondary(Label::unlabeled(span(18)));
+    let json = JsonDiagnostic::new(&diagnostic, &files);
+    assert_eq!(
+        (json.primary.span.line_start, json.primary.span.column_start),
+        (1, 5)
+    );
+    // Later lines are not shifted.
+    let second = &json.secondary[0].span;
+    assert_eq!((second.line_start, second.column_start), (2, 5));
+}

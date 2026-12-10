@@ -325,9 +325,10 @@ fn examples(path: &str, text: &str) -> Vec<Use> {
 const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 
 /// A page has a title naming its code, the sections of [`SECTIONS`] in
-/// order, and an executable example in each example section, except that
-/// the failing example of a code whose input is `not_text` is a `text`
-/// block and no `mora` one.
+/// order, only fenced code blocks, each closed by its fence, and an
+/// executable example in each example section, except that the failing
+/// example of a code whose input is `not_text` is a `text` block and no
+/// `mora` one.
 fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let title = format!("# {code}: ");
     if !text
@@ -337,7 +338,25 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     {
         return Err(format!("the first line must start with `{title}`"));
     }
-    let sections = sections(text);
+    let items: Vec<MarkdownItem<'_>> = expectations::markdown_items(text).collect();
+    for item in &items {
+        match item {
+            // `first_line` is the line after the opening fence.
+            MarkdownItem::Block(block) if !block.closed => {
+                return Err(format!(
+                    "the code block on line {} has no closing fence",
+                    block.first_line - 1
+                ));
+            }
+            MarkdownItem::IndentedBlock { line } => {
+                return Err(format!(
+                    "the code block on line {line} is indented; use a fenced block"
+                ));
+            }
+            MarkdownItem::Heading(_) | MarkdownItem::Block(_) => {}
+        }
+    }
+    let sections = sections(items);
     let headings: Vec<&str> = sections.iter().map(|(heading, _)| *heading).collect();
     if headings != SECTIONS {
         return Err(format!(
@@ -348,12 +367,12 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let failing_section = &sections[0].1;
     let failing = failing_section
         .iter()
-        .find(|block| block.closed && block.language == "mora");
+        .find(|block| block.language == "mora");
     let shown_as_text = failing_section
         .iter()
-        .any(|block| block.closed && block.language == "text" && !block.text.trim().is_empty());
+        .any(|block| block.language == "text" && !block.text.trim().is_empty());
     if not_text {
-        if !shown_as_text || failing_section.iter().any(|block| block.language == "mora") {
+        if !shown_as_text || failing.is_some() {
             return Err(format!(
                 "{code}'s input cannot be text: the failing example must be a `text` block showing it, and no `mora` block"
             ));
@@ -378,7 +397,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let fixed = sections[1]
         .1
         .iter()
-        .find(|block| block.closed && block.language == "mora")
+        .find(|block| block.language == "mora")
         .and_then(|block| block.text.lines().next());
     if !fixed.is_some_and(|line| line.starts_with("// expect:")) {
         return Err(
@@ -388,10 +407,11 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The `## ` sections of a Markdown text, with all fenced code blocks in each.
-fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock>)> {
+/// The `## ` sections of a Markdown text's items, with all fenced code
+/// blocks in each; blocks before the first section are dropped.
+fn sections(items: Vec<MarkdownItem<'_>>) -> Vec<(&str, Vec<CodeBlock>)> {
     let mut sections: Vec<(&str, Vec<CodeBlock>)> = Vec::new();
-    for item in expectations::markdown_items(text) {
+    for item in items {
         match item {
             MarkdownItem::Heading(line) => {
                 if let Some(heading) = line.strip_prefix("## ") {
@@ -403,6 +423,7 @@ fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock>)> {
                     blocks.push(block);
                 }
             }
+            MarkdownItem::IndentedBlock { .. } => {}
         }
     }
     sections
@@ -841,15 +862,69 @@ A file that is not UTF-8 is error `MR0001`.
         }
     }
 
+    /// The reason a page gives for the unclosed block whose opening fence
+    /// is the last `opener` in `page`.
+    fn unclosed_reason(page: &str, opener: &str) -> String {
+        let line = page[..page.rfind(opener).unwrap()].lines().count() + 1;
+        format!("the code block on line {line} has no closing fence")
+    }
+
+    #[test]
+    fn an_unclosed_block_anywhere_on_the_page_fails_it() {
+        // A quote ends its fenced block without a closing fence, so the
+        // next heading is still read.
+        let unclosed = "> ```text\n> 6C 65 74 20 FF\n\n";
+        let title = PAGE.find('\n').unwrap() + 1;
+        let closer = PAGE.find("```\n").unwrap() + "```\n".len();
+        let pages = [
+            // Before the first section, which no section holds.
+            format!("{}\n{unclosed}{}", &PAGE[..title], &PAGE[title..]),
+            // In the failing example, after its closed block.
+            format!("{}\n{unclosed}{}", &PAGE[..closer], &PAGE[closer..]),
+            // In the fixed example.
+            format!("{}\n{unclosed}", PAGE),
+        ];
+        for page in pages {
+            assert_eq!(
+                check_page(MR0001.code, &page, false),
+                Err(unclosed_reason(&page, "> ```text")),
+                "{page:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_indented_block_anywhere_on_the_page_fails_it() {
+        let indented = "    let x = 1;\n\n";
+        let title = PAGE.find('\n').unwrap() + 1;
+        let closer = PAGE.find("```\n").unwrap() + "```\n".len();
+        let pages = [
+            format!("{}\n{indented}{}", &PAGE[..title], &PAGE[title..]),
+            format!("{}\n{indented}{}", &PAGE[..closer], &PAGE[closer..]),
+            format!("{}\n{indented}", PAGE),
+        ];
+        for page in pages {
+            let line = page[..page.find(indented).unwrap()].lines().count() + 1;
+            assert_eq!(
+                check_page(MR0001.code, &page, false),
+                Err(format!(
+                    "the code block on line {line} is indented; use a fenced block"
+                )),
+                "{page:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_fixed_example_needs_its_closing_fence() {
         let page = not_text_page();
         let unclosed = page.trim_end().strip_suffix("```").unwrap();
         let repo = repo(SPEC_TEXT, &[("MR0001.md", unclosed)], &[]);
         let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
+        let expected = unclosed_reason(unclosed, "```mora");
         assert!(
             matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
-                if reason.contains("fixed example")),
+                if *reason == expected),
             "{problems:?}"
         );
     }

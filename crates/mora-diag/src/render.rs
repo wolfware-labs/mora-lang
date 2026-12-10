@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use annotate_snippets::{AnnotationKind, Group, Level, Patch, Renderer, Snippet};
-use mora_span::{FileId, Span};
+use mora_span::{FileId, Span, without_bom};
 
 use crate::sources::clamp;
 use crate::{Diagnostic, Severity, Sources};
@@ -69,7 +69,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
                 .map(|edit| {
                     Patch::new(
                         shown.range(clamp(text, edit.span)),
-                        SnippetText::new(&edit.replacement).text,
+                        SnippetText::of_replacement(&edit.replacement).text,
                     )
                 })
                 .collect();
@@ -84,34 +84,54 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
     renderer.render(&report)
 }
 
-/// A source text or a fix's replacement as a snippet shows it: each non-ASCII
-/// character that [`is_hidden`] holds for becomes U+FFFD. The renderer
-/// replaces the ASCII controls and the bidirectional controls itself, the
-/// latter with U+FFFD too, but passes the C1 controls and the other format
-/// and separator characters through. One character for one keeps the
-/// character count the `-->` column is taken from and the width the
-/// underlines are laid out by, which an escape several characters long
-/// would shift.
+/// A source text or a fix's replacement as a snippet shows it. A source
+/// text loses its leading byte order mark, which is no column and is not
+/// shown (§3.1). Each non-ASCII character that [`is_hidden`] holds for
+/// becomes U+FFFD. The renderer replaces the ASCII controls and the
+/// bidirectional controls itself, the latter with U+FFFD too, but passes the
+/// C1 controls and the other format and separator characters through. One
+/// character for one keeps the character count the `-->` column is taken from
+/// and the width the underlines are laid out by, which an escape several
+/// characters long would shift.
+///
+/// [`SnippetText::range`] maps a range of the original text onto the shown
+/// one.
 struct SnippetText<'a> {
     text: Cow<'a, str>,
-    /// For each replaced character, in order, its end in the original text
-    /// and its end in `text`.
+    /// The bytes of the original text before `text` starts: the length of
+    /// the byte order mark that was left out, or 0.
+    mark: usize,
+    /// For each replaced character, in order, its end in the text after the
+    /// mark and its end in `text`.
     ends: Vec<(usize, usize)>,
 }
 
 impl<'a> SnippetText<'a> {
+    /// A source text, without its leading byte order mark.
     fn new(original: &'a str) -> Self {
+        let body = without_bom(original);
+        Self::replacing_hidden(body, original.len() - body.len())
+    }
+
+    /// A fix's replacement, which keeps a leading byte order mark: it is
+    /// text the fix inserts, not the start of a file.
+    fn of_replacement(replacement: &'a str) -> Self {
+        Self::replacing_hidden(replacement, 0)
+    }
+
+    fn replacing_hidden(body: &'a str, mark: usize) -> Self {
         let replaced = |c: char| !c.is_ascii() && is_hidden(c);
-        let Some(first) = original.find(replaced) else {
+        let Some(first) = body.find(replaced) else {
             return Self {
-                text: Cow::Borrowed(original),
+                text: Cow::Borrowed(body),
+                mark,
                 ends: Vec::new(),
             };
         };
-        let mut text = String::with_capacity(original.len());
-        text.push_str(&original[..first]);
+        let mut text = String::with_capacity(body.len());
+        text.push_str(&body[..first]);
         let mut ends = Vec::new();
-        for (at, c) in original[first..].char_indices() {
+        for (at, c) in body[first..].char_indices() {
             let at = first + at;
             if replaced(c) {
                 text.push(char::REPLACEMENT_CHARACTER);
@@ -122,6 +142,7 @@ impl<'a> SnippetText<'a> {
         }
         Self {
             text: Cow::Owned(text),
+            mark,
             ends,
         }
     }
@@ -133,6 +154,7 @@ impl<'a> SnippetText<'a> {
     }
 
     fn offset(&self, offset: usize) -> usize {
+        let offset = offset.saturating_sub(self.mark);
         let replaced = self.ends.partition_point(|&(end, _)| end <= offset);
         match replaced.checked_sub(1).and_then(|last| self.ends.get(last)) {
             Some(&(end, shown_end)) => shown_end + (offset - end),
