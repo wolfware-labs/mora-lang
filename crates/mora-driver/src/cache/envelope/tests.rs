@@ -53,10 +53,9 @@ fn entry_authentication_covers_framing_identity_and_payload() {
 }
 
 #[test]
-fn namespace_distinguishes_format_versions_and_producers() {
-    assert_ne!(namespace(PRODUCER, 0), namespace(PRODUCER, 1));
-    assert_ne!(namespace(PRODUCER, 1), namespace(OTHER, 1));
-    let text = namespace(PRODUCER, 1).directory_component();
+fn namespace_distinguishes_format_versions_only() {
+    assert_ne!(namespace(0), namespace(1));
+    let text = namespace(1).directory_component();
     assert_eq!(text.len(), 64);
     assert!(
         text.bytes()

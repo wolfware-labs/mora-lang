@@ -49,14 +49,8 @@ impl ProducerId {
     }
 }
 
-/// The directory name of a fixture producer's entries at the current format.
-#[cfg(all(test, unix))]
-pub(crate) fn test_namespace(producer: [u8; 32]) -> String {
-    envelope::namespace(ProducerId(producer), envelope::FORMAT_VERSION).directory_component()
-}
-
 #[cfg(any(test, unix))]
-/// The cache directory identity derived from the producer and wire format.
+/// The cache directory identity derived from the entry format version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Namespace(blake3::Hash);
 

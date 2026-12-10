@@ -455,7 +455,7 @@ fn a_second_build_process_reads_the_cache_the_first_one_wrote() {
 
 #[cfg(unix)]
 #[test]
-fn a_different_compiler_executable_does_not_read_the_entry_of_another() {
+fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
@@ -480,8 +480,9 @@ fn a_different_compiler_executable_does_not_read_the_entry_of_another() {
     };
     let own = std::path::Path::new(env!("CARGO_BIN_EXE_mora"));
     assert_eq!(line(own), "std cache: 0 hit, 1 miss, 0 rejected");
-    assert_eq!(line(&other), "std cache: 0 hit, 1 miss, 0 rejected");
+    assert_eq!(line(&other), "std cache: 0 hit, 0 miss, 1 rejected");
     assert_eq!(line(&other), "std cache: 1 hit, 0 miss, 0 rejected");
+    assert_eq!(line(own), "std cache: 0 hit, 0 miss, 1 rejected");
     assert_eq!(line(own), "std cache: 1 hit, 0 miss, 0 rejected");
     std::fs::remove_file(other).unwrap();
 }

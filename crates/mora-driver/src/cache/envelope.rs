@@ -19,11 +19,14 @@ pub(super) enum EntryError {
     Payload(CodecError),
 }
 
-pub(super) fn namespace(producer: ProducerId, version: u32) -> Namespace {
-    let mut input = [0; 36];
-    input[..4].copy_from_slice(&version.to_le_bytes());
-    input[4..].copy_from_slice(&producer.0);
-    let digest = blake3::derive_key("Mora checked standard library cache namespace", &input);
+/// The directory of the entries of one format version. The producer is not
+/// part of it: it is inside the authenticated entry, so a different compiler
+/// rejects the entry and replaces it.
+pub(super) fn namespace(version: u32) -> Namespace {
+    let digest = blake3::derive_key(
+        "Mora checked standard library cache namespace",
+        &version.to_le_bytes(),
+    );
     Namespace(blake3::Hash::from_bytes(digest))
 }
 

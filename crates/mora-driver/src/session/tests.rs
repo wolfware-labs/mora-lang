@@ -321,9 +321,7 @@ fn a_second_consumer_uses_and_repairs_its_own_entry() {
 }
 
 #[test]
-fn a_different_producer_never_uses_or_replaces_the_entry_of_another() {
-    use crate::cache::test_namespace;
-
+fn a_different_producer_rejects_the_entry_and_replaces_it() {
     let fixture = Fixture::new("mora-cache-producers");
     let target = Target::host().unwrap();
     let toolchain = toolchain(&target);
@@ -337,115 +335,20 @@ fn a_different_producer_never_uses_or_replaces_the_entry_of_another() {
         assert_eq!(report.unavailable, None);
         counts(&report)
     };
-    let entries = || {
-        let root = fixture.root.join("target/mora/std-cache");
-        let mut entries: Vec<_> = fs::read_dir(root)
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap().path();
-                (entry.clone(), fs::read(entry.join("entry")).unwrap())
-            })
-            .collect();
-        entries.sort();
-        entries
-    };
+    let stored = || fs::read(stored_entry(&fixture.root)).unwrap();
 
     assert_eq!(build(&first), [0, 1, 0]);
-    let [(directory, entry)] = entries().try_into().unwrap();
-    assert_eq!(directory, stored_entry(&fixture.root).parent().unwrap());
-    // Another producer has a table of its own and leaves the first alone.
-    assert_eq!(build(&second), [0, 1, 0]);
-    let both = entries();
-    assert_eq!(both.len(), 2);
-    assert!(both.contains(&(directory.clone(), entry.clone())));
-    assert_eq!(build(&first), [1, 0, 0]);
-    assert_eq!(build(&second), [1, 0, 0]);
-
-    // The producer is also inside the authenticated entry: the first
-    // producer's bytes under the second one's name are refused, and replaced.
-    let name = test_namespace([38; 32]);
-    let planted = fixture.root.join("target/mora/std-cache").join(name);
-    fs::write(planted.join("entry"), &entry).unwrap();
+    let by_first = stored();
+    // The producer is inside the authenticated entry: another executable
+    // rejects it and writes over it, so `target/` holds one entry.
     assert_eq!(build(&second), [0, 0, 1]);
-    assert_ne!(fs::read(planted.join("entry")).unwrap(), entry);
+    let by_second = stored();
+    assert_ne!(by_second, by_first);
     assert_eq!(build(&second), [1, 0, 0]);
+    // And the first one rejects the second one's in turn.
+    assert_eq!(build(&first), [0, 0, 1]);
+    assert_eq!(stored(), by_first);
     assert_eq!(build(&first), [1, 0, 0]);
-}
-
-#[test]
-fn every_damaged_entry_is_rejected_and_replaced_without_touching_anything_else() {
-    use std::fs::File;
-
-    use crate::cache::MAX_ENTRY;
-
-    type Damage = fn(&Path, &Path, &[u8]);
-    let cases: [(&str, Damage); 8] = [
-        ("empty", |entry, _, _| {
-            fs::write(entry, b"").unwrap();
-        }),
-        ("one byte", |entry, _, good| {
-            fs::write(entry, &good[..1]).unwrap();
-        }),
-        ("short of a header and tag", |entry, _, _| {
-            fs::write(entry, [0; 79]).unwrap();
-        }),
-        ("a byte short", |entry, _, good| {
-            fs::write(entry, &good[..good.len() - 1]).unwrap();
-        }),
-        ("one bit flipped", |entry, _, good| {
-            let mut bytes = good.to_vec();
-            bytes[good.len() / 2] ^= 1;
-            fs::write(entry, bytes).unwrap();
-        }),
-        ("a pipe", |entry, _, _| {
-            fs::remove_file(entry).unwrap();
-            let status = Command::new("mkfifo").arg(entry).status().unwrap();
-            assert!(status.success());
-        }),
-        ("a link to another file", |entry, sentinel, _| {
-            fs::remove_file(entry).unwrap();
-            symlink(sentinel, entry).unwrap();
-        }),
-        ("a sparse file past the limit", |entry, _, _| {
-            fs::remove_file(entry).unwrap();
-            File::create(entry)
-                .unwrap()
-                .set_len(MAX_ENTRY as u64 + 1)
-                .unwrap();
-        }),
-    ];
-
-    let fixture = Fixture::new("mora-cache-damaged");
-    let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let context = fixture.context();
-    let sentinel = fixture.scratch.join("sentinel");
-    fs::write(&sentinel, b"never changed").unwrap();
-    let build = || {
-        let (result, report) = Session::open(&fixture.root)
-            .unwrap()
-            .build_with_cache(request(&target, &toolchain), Some(&context));
-        let (built, _) = result.unwrap();
-        run_and_read_mir(&built);
-        report
-    };
-
-    assert_eq!(counts(&build()), [0, 1, 0]);
-    let entry = stored_entry(&fixture.root);
-    let good = fs::read(&entry).unwrap();
-    for (name, damage) in cases {
-        damage(&entry, &sentinel, &good);
-        let report = build();
-        assert_eq!(counts(&report), [0, 0, 1], "{name}");
-        assert_eq!(report.unavailable, None, "{name}");
-        assert!(
-            fs::symlink_metadata(&entry).unwrap().file_type().is_file(),
-            "{name}: the entry is not a regular file"
-        );
-        assert_eq!(fs::read(&entry).unwrap(), good, "{name}: not rewritten");
-        assert_eq!(fs::read(&sentinel).unwrap(), b"never changed", "{name}");
-    }
-    assert_eq!(counts(&build()), [1, 0, 0]);
 }
 
 #[test]

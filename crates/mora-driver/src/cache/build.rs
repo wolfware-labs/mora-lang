@@ -64,7 +64,7 @@ impl CacheBuild {
         let Some(std) = db.unlisted().first().map(|dependency| dependency.project) else {
             return Self::default();
         };
-        let directory = match cache_directory(root, namespace(context.producer, FORMAT_VERSION)) {
+        let directory = match cache_directory(root, namespace(FORMAT_VERSION)) {
             Ok(directory) => directory,
             Err(problem) => {
                 return Self::unavailable("cache directory", std::io::Error::from(problem));

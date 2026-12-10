@@ -49,10 +49,7 @@ impl CacheFixture {
     }
 
     fn directory(&self, project: &Path) -> io::Result<CacheDirectory> {
-        Ok(cache_directory(
-            project,
-            namespace(self.0.producer, FORMAT_VERSION),
-        )?)
+        Ok(cache_directory(project, namespace(FORMAT_VERSION))?)
     }
 }
 
