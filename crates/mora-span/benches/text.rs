@@ -11,7 +11,8 @@
 //! keystrokes; `large` is a file of about 10,000 lines. The bytes each
 //! `source-text` run consumes are cloned outside the timing.
 //!
-//! See the Benchmarks section of `CONTRIBUTING.md` for the workspace check.
+//! `cargo bench -p mora-span --bench text`, or `cargo xtask bench-compare`
+//! to compare a branch with `origin/main`.
 
 // Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]

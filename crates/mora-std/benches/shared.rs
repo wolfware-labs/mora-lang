@@ -7,7 +7,8 @@
 //! - `shared/db` times `SharedStd::db`: a database on that storage, which
 //!   each case of a test kit makes.
 //!
-//! See the Benchmarks section of `CONTRIBUTING.md` for the workspace check.
+//! `cargo bench -p mora-std --bench shared`, or `cargo xtask bench-compare`
+//! to compare a branch with `origin/main`.
 
 // Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]

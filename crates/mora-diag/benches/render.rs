@@ -11,7 +11,8 @@
 //! diagnostic points near its end. Line lookups use binary search over the
 //! indexed line starts.
 //!
-//! See the Benchmarks section of `CONTRIBUTING.md` for the workspace check.
+//! `cargo bench -p mora-diag --bench render`, or `cargo xtask bench-compare`
+//! to compare a branch with `origin/main`.
 
 // Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
