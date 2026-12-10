@@ -18,15 +18,10 @@ use mora_test_support::Scratch;
 const MANIFEST: &str = "[project]\nname = 'sample'\n";
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
-fn scratch(name: &str) -> Scratch {
-    let parent = std::env::temp_dir().canonicalize().unwrap();
-    Scratch::new(parent, name)
-}
-
 fn sources(c: &mut Criterion) {
     let mut group = c.benchmark_group("discover");
     for count in [10, 100] {
-        let root = scratch(&format!("mora-bench-discover-{count}"));
+        let root = Scratch::in_temp(&format!("mora-bench-discover-{count}"));
         fs::create_dir(root.join("src")).unwrap();
         for index in 0..count {
             fs::write(root.join(format!("src/F{index:03}.mr")), "Helper() {}\n").unwrap();
@@ -54,7 +49,7 @@ fn sources(c: &mut Criterion) {
 }
 
 fn output(c: &mut Criterion) {
-    let root = scratch("mora-bench-layout");
+    let root = Scratch::in_temp("mora-bench-layout");
     let prepare = || Layout::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
     let layout = prepare();
     let setup = |emitted: Option<Artifact>| {
@@ -111,7 +106,7 @@ fn output(c: &mut Criterion) {
 }
 
 fn session(c: &mut Criterion) {
-    let root = scratch("mora-bench-session");
+    let root = Scratch::in_temp("mora-bench-session");
     let third = root.join("src/child/deeper");
     fs::create_dir_all(&third).unwrap();
     fs::write(root.join("mora.toml"), MANIFEST).unwrap();

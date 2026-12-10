@@ -16,8 +16,7 @@ use mora_test_support::Scratch;
 mod support;
 
 fn commands(c: &mut Criterion) {
-    let parent = std::env::temp_dir().canonicalize().unwrap();
-    let root = Scratch::new(parent, "mora-bench-cli-check");
+    let root = Scratch::in_temp("mora-bench-cli-check");
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("mora.toml"), "[project]\nname = 'sample'\n").unwrap();
     fs::write(
@@ -77,8 +76,7 @@ fn commands(c: &mut Criterion) {
 fn build_and_run(c: &mut Criterion) {
     let override_lib = std::env::var_os("MORA_LIB").filter(|path| !path.is_empty());
     let lib = support::development_lib(override_lib.as_deref().map(Path::new)).unwrap();
-    let parent = std::env::temp_dir().canonicalize().unwrap();
-    let root = Scratch::new(parent, "mora-bench-cli-build");
+    let root = Scratch::in_temp("mora-bench-cli-build");
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("mora.toml"), "[project]\nname = 'sample'\n").unwrap();
     fs::write(
