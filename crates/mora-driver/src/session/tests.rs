@@ -43,9 +43,9 @@ fn named_like(root: &Path, needle: &str) -> Vec<PathBuf> {
 #[test]
 fn a_manifest_name_that_is_not_a_plain_file_name_writes_nothing() {
     let target = Target::host().unwrap();
-    let toolchain = Toolchain::at(std::env::temp_dir().join("mora-no-toolchain"));
     for name in ["../escape", "a/escape", "..", "escape\\x"] {
         let (root, session) = session_named(name, "session-bad-name");
+        let toolchain = Toolchain::at(root.join("no-toolchain"));
         let error = session
             .build(
                 TargetChoice::Host(&target),
@@ -68,8 +68,8 @@ fn a_manifest_name_that_is_not_a_plain_file_name_writes_nothing() {
 #[test]
 fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
     let target = Target::host().unwrap();
-    let toolchain = Toolchain::at(std::env::temp_dir().join("mora-no-toolchain"));
     let (root, session) = session_named("demo", "session-kept-backup");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
     let kept = root.join("target/mora/tmp/999999-1");
     fs::create_dir_all(&kept).unwrap();
     fs::write(kept.join(".previous"), b"previous executable").unwrap();
@@ -90,8 +90,8 @@ fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
 #[test]
 fn a_build_that_stops_before_its_clean_up_reports_no_kept_folder() {
     let target = Target::host().unwrap();
-    let toolchain = Toolchain::at(std::env::temp_dir().join("mora-no-toolchain"));
     let (root, session) = session_named("../escape", "session-kept-before");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
     let kept = root.join("target/mora/tmp/999999-1");
     fs::create_dir_all(&kept).unwrap();
     fs::write(kept.join(".previous"), b"previous executable").unwrap();
