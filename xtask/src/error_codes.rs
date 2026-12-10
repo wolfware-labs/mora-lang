@@ -327,9 +327,9 @@ fn examples(path: &str, text: &str) -> Vec<Use> {
 const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 
 /// A page has a title naming its code, the sections of [`SECTIONS`] in
-/// order, every block closed by its fence, and an executable example in
-/// each example section, except that the failing example of a code whose
-/// input is `not_text` is a `text` block and no `mora` one.
+/// order, every code block on it closed by its fence, and an executable
+/// example in each example section, except that the failing example of a
+/// code whose input is `not_text` is a `text` block and no `mora` one.
 fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let title = format!("# {code}: ");
     if !text
@@ -339,21 +339,25 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     {
         return Err(format!("the first line must start with `{title}`"));
     }
-    let sections = sections(text);
+    let items: Vec<MarkdownItem<'_>> = expectations::markdown_items(text).collect();
+    for item in &items {
+        if let MarkdownItem::Block(block) = item
+            && !block.closed
+        {
+            // `first_line` is the line after the opening fence.
+            return Err(format!(
+                "the code block on line {} has no closing fence",
+                block.first_line - 1
+            ));
+        }
+    }
+    let sections = sections(items);
     let headings: Vec<&str> = sections.iter().map(|(heading, _)| *heading).collect();
     if headings != SECTIONS {
         return Err(format!(
             "the sections must be `## {}`, in that order",
             SECTIONS.join("`, `## ")
         ));
-    }
-    for (heading, blocks) in &sections {
-        if blocks.iter().any(|block| !block.closed) {
-            return Err(format!(
-                "the {} has a block without its closing fence",
-                heading.to_lowercase()
-            ));
-        }
     }
     let failing_section = &sections[0].1;
     let failing = failing_section
@@ -398,10 +402,11 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The `## ` sections of a Markdown text, with all fenced code blocks in each.
-fn sections(text: &str) -> Vec<(&str, Vec<CodeBlock>)> {
+/// The `## ` sections of a Markdown text's items, with all fenced code
+/// blocks in each; blocks before the first section are dropped.
+fn sections(items: Vec<MarkdownItem<'_>>) -> Vec<(&str, Vec<CodeBlock>)> {
     let mut sections: Vec<(&str, Vec<CodeBlock>)> = Vec::new();
-    for item in expectations::markdown_items(text) {
+    for item in items {
         match item {
             MarkdownItem::Heading(line) => {
                 if let Some(heading) = line.strip_prefix("## ") {
@@ -851,25 +856,32 @@ A file that is not UTF-8 is error `MR0001`.
         }
     }
 
+    /// The reason a page gives for the unclosed block whose opening fence
+    /// is the last `opener` in `page`.
+    fn unclosed_reason(page: &str, opener: &str) -> String {
+        let line = page[..page.rfind(opener).unwrap()].lines().count() + 1;
+        format!("the code block on line {line} has no closing fence")
+    }
+
     #[test]
-    fn an_unclosed_block_after_a_closed_one_fails_its_section() {
+    fn an_unclosed_block_anywhere_on_the_page_fails_it() {
         // A quote ends its fenced block without a closing fence, so the
         // next heading is still read.
         let unclosed = "> ```text\n> 6C 65 74 20 FF\n\n";
+        let title = PAGE.find('\n').unwrap() + 1;
         let closer = PAGE.find("```\n").unwrap() + "```\n".len();
         let pages = [
-            (
-                format!("{}\n{unclosed}{}", &PAGE[..closer], &PAGE[closer..]),
-                "failing",
-            ),
-            (format!("{}\n{unclosed}", PAGE), "fixed"),
+            // Before the first section, which no section holds.
+            format!("{}\n{unclosed}{}", &PAGE[..title], &PAGE[title..]),
+            // In the failing example, after its closed block.
+            format!("{}\n{unclosed}{}", &PAGE[..closer], &PAGE[closer..]),
+            // In the fixed example.
+            format!("{}\n{unclosed}", PAGE),
         ];
-        for (page, section) in pages {
+        for page in pages {
             assert_eq!(
                 check_page(MR0001.code, &page, false),
-                Err(format!(
-                    "the {section} example has a block without its closing fence"
-                )),
+                Err(unclosed_reason(&page, "> ```text")),
                 "{page:?}"
             );
         }
@@ -881,9 +893,10 @@ A file that is not UTF-8 is error `MR0001`.
         let unclosed = page.trim_end().strip_suffix("```").unwrap();
         let repo = repo(SPEC_TEXT, &[("MR0001.md", unclosed)], &[]);
         let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
+        let expected = unclosed_reason(unclosed, "```mora");
         assert!(
             matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
-                if reason == "the fixed example has a block without its closing fence"),
+                if *reason == expected),
             "{problems:?}"
         );
     }
