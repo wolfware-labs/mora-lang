@@ -5,18 +5,45 @@ use super::*;
 /// A session over a plain project whose manifest name is replaced after
 /// loading, as a manifest built in code could hold it.
 fn session_named(name: &str, scratch: &str) -> (Scratch, Session) {
-    let root = Scratch::new(std::env::temp_dir(), scratch);
-    fs::create_dir(root.join("src")).unwrap();
-    fs::write(root.join("mora.toml"), "[project]\nname = 'demo'\n").unwrap();
-    fs::write(
-        root.join("src/Program.mr"),
-        "Console.WriteLine(\"Hello, world!\");\n",
-    )
-    .unwrap();
-    let mut session = Session::open(&root).unwrap();
+    let (root, mut session) = session_over("Console.WriteLine(\"Hello, world!\");\n", scratch);
     assert!(session.check().iter().all(|d| !d.is_error()));
     session.loaded.as_mut().unwrap().manifest.name = name.to_owned();
     (root, session)
+}
+
+/// A session over a plain project whose only source file holds `source`.
+fn session_over(source: &str, scratch: &str) -> (Scratch, Session) {
+    let root = Scratch::new(std::env::temp_dir(), scratch);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("mora.toml"), "[project]\nname = 'demo'\n").unwrap();
+    fs::write(root.join("src/Program.mr"), source).unwrap();
+    let session = Session::open(&root).unwrap();
+    (root, session)
+}
+
+/// A work folder that holds a backup, as a killed build leaves it.
+fn keep_a_folder(root: &Path) -> PathBuf {
+    let kept = root.join("target/mora/tmp/999999-1");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    kept
+}
+
+/// Every path under `root`, relative to it and sorted.
+fn tree(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path.clone());
+            }
+            paths.push(path.strip_prefix(root).unwrap().to_owned());
+        }
+    }
+    paths.sort();
+    paths
 }
 
 /// Every file or folder under `root` whose name contains `needle`.
@@ -103,6 +130,104 @@ fn a_build_that_stops_before_its_clean_up_reports_no_kept_folder() {
     );
     assert!(
         matches!(report.result, Err(BuildError::ProjectName(_))),
+        "{:?}",
+        report.result
+    );
+    assert!(report.kept_backups.is_empty());
+}
+
+/// A source the analysis refuses, so a build stops on a program error.
+const BAD_SOURCE: &str = "let x = y;\n";
+
+#[test]
+fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_over(BAD_SOURCE, "session-kept-program-error");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    // A folder no build holds and with no backup is the next build's to
+    // remove; a scan that only reports must leave it.
+    let abandoned = root.join("target/mora/tmp/999999-2");
+    fs::create_dir(&abandoned).unwrap();
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+    assert_eq!(tree(&root), before);
+}
+
+#[test]
+fn a_program_error_with_no_work_folder_creates_none_and_names_none() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_over(BAD_SOURCE, "session-kept-no-tmp");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert!(report.kept_backups.is_empty());
+    assert_eq!(tree(&root), before);
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn a_library_project_refused_for_its_kind_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, mut session) = session_over("", "session-kept-unsupported");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    session.loaded.as_mut().unwrap().manifest.kind = ProjectKind::Lib;
+    let kept = keep_a_folder(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_error_follows_no_link_to_a_work_folder() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_over(BAD_SOURCE, "session-kept-linked");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    // `target/mora/tmp` is a link to a folder that holds a backup.
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("999999-1")).unwrap();
+    fs::write(elsewhere.join("999999-1/.previous"), b"previous").unwrap();
+    fs::create_dir_all(root.join("target/mora")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("target/mora/tmp")).unwrap();
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
         "{:?}",
         report.result
     );

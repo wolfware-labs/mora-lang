@@ -446,6 +446,25 @@ fn prepare_names_no_folder_when_none_holds_a_backup() {
 }
 
 #[test]
+fn a_scan_for_kept_folders_names_what_prepare_names_and_changes_nothing() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-scan");
+    assert!(kept_under(&root).is_empty());
+    assert!(!root.join("target").exists());
+
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    // A build that still runs is not named, even while it holds a backup.
+    let running = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let running = running.work_dir().unwrap();
+    fs::write(running.path().join(BACKUP), b"replaced").unwrap();
+    let removed = left_work_dir(&root, None);
+
+    assert_eq!(kept_under(&root), std::slice::from_ref(&kept));
+    assert!(removed.exists(), "the scan removed an abandoned folder");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), [kept]);
+}
+
+#[test]
 fn the_publish_lock_is_named_after_the_target_and_profile() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lock-name");
     let name = |profile, target| {

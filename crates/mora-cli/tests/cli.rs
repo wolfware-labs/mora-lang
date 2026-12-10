@@ -542,6 +542,30 @@ fn a_build_that_fails_after_its_clean_up_still_names_the_kept_folders() {
 }
 
 #[test]
+fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup-program-error");
+    std::fs::write(root.join("src/Program.mr"), "let x = y;\n").unwrap();
+    let lib = root.join("empty-lib");
+    std::fs::create_dir(&lib).unwrap();
+    for format in ["human", "json"] {
+        let failed = project_command(&root)
+            .env("MORA_LIB", &lib)
+            .args(["--message-format", format, "build"])
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+        assert!(
+            stderr(&failed).contains("MR0"),
+            "{format}: {}",
+            stderr(&failed)
+        );
+        assert_one_kept_note(&failed, &kept, format);
+        // Nothing but the folder the test made is under the build's folders.
+        assert!(!root.join("target/dev").exists(), "{format}");
+    }
+}
+
+#[test]
 fn a_build_without_an_emit_keeps_the_last_requested_object() {
     let root = project("cli-retain-object", MANIFEST, "return 7;\n");
     let result = project_command_with_runtime(&root)

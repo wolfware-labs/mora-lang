@@ -257,21 +257,12 @@ impl Layout {
     /// without its lock file is one whose build stopped before taking it.
     /// Failures are ignored: the next build tries again.
     fn remove_abandoned_work(&self) -> Vec<PathBuf> {
-        let mut kept = Vec::new();
         let Ok(_setup) = Self::hold(&self.setup) else {
-            return kept;
+            return Vec::new();
         };
-        let Ok(entries) = fs::read_dir(&self.temp) else {
-            return kept;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_directory = fs::symlink_metadata(&path)
-                .is_ok_and(|metadata| crate::fs::real_directory(&metadata));
-            if !is_directory {
-                continue;
-            }
-            match found(&path) {
+        let mut kept = Vec::new();
+        for (path, found) in work_folders(&self.temp) {
+            match found {
                 Found::Abandoned => {
                     let _ = fs::remove_dir_all(&path);
                 }
@@ -386,6 +377,47 @@ impl Drop for BuildDir {
         // Otherwise the directory keeps a backup the error names, and the
         // backup itself keeps it from the next build's clean-up (`found`).
     }
+}
+
+/// Whether `path` is a real directory, never one reached through a link.
+fn is_real_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| crate::fs::real_directory(&metadata))
+}
+
+/// The real directories in `temp`, each with what the clean-up does with it.
+/// Links and files are skipped, and nothing is changed here.
+fn work_folders(temp: &Path) -> Vec<(PathBuf, Found)> {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return Vec::new();
+    };
+    let mut folders = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_real_directory(&path) {
+            let found = found(&path);
+            folders.push((path, found));
+        }
+    }
+    folders
+}
+
+/// The work folders under `root` that hold a backup no build uses, the ones
+/// [`Layout::prepare`] keeps and names, found without preparing anything: it
+/// creates and removes nothing, takes no setup lock, and stops at a link or a
+/// missing folder on the way to `target/mora/tmp`. A build that stops before
+/// it prepares the layout reports these too (§17.3).
+pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
+    let mut temp = root.to_owned();
+    for part in ["target", "mora", "tmp"] {
+        temp.push(part);
+        if !is_real_directory(&temp) {
+            return Vec::new();
+        }
+    }
+    work_folders(&temp)
+        .into_iter()
+        .filter_map(|(path, found)| (found == Found::Backup).then_some(path))
+        .collect()
 }
 
 /// What the clean-up does with a work directory it finds.
