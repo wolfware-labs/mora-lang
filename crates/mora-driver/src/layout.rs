@@ -1,13 +1,16 @@
 //! Project build output and per-build temporary directories (§17.3).
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_target::{ObjectFormat, Target};
 
 use crate::compile::check_project_name;
+use crate::fs::{Directory, Kind};
 use crate::{BuildError, ProfileName};
 
 /// Build outputs for one project, profile and optional explicit target.
@@ -17,6 +20,13 @@ pub struct Layout {
     temp: PathBuf,
     lock: PathBuf,
     setup: PathBuf,
+    /// The work folders' folder and the lock files' folder, held open from
+    /// `prepare` on. Everything the build does in them goes through these
+    /// handles, so a folder swapped for a link later is never followed.
+    tmp: Arc<Directory>,
+    locks: Directory,
+    /// The name of this build's publishing lock in `locks`.
+    lock_name: String,
     kept: Option<Vec<PathBuf>>,
 }
 
@@ -40,6 +50,9 @@ pub(crate) const SETUP_LOCK: &str = "work.lock";
 #[derive(Debug)]
 pub struct BuildDir {
     path: PathBuf,
+    /// The folder that holds this one, and this one's name in it.
+    parent: Arc<Directory>,
+    name: OsString,
     cleanup: bool,
     lock: Option<File>,
 }
@@ -94,10 +107,12 @@ impl Artifact {
 
 impl Layout {
     /// Prepares the final output and temporary directories beneath `root`.
-    /// Every directory component must be a real directory. They are checked
-    /// here only: later writes go by path, so a folder swapped for a link or
-    /// junction while the build runs is not caught, which is outside what the
-    /// toolchain defends against (§17.3, D-164).
+    /// Every directory component must be a real directory. `target/mora/tmp`
+    /// and `target/mora/locks` are then held open, and the clean-up, the lock
+    /// files and the work folders go through those handles, so a link swapped
+    /// in for either folder later is not followed. The output folder is
+    /// reached by path, and a change to it while the build runs is outside
+    /// what the toolchain defends against (§17.3, D-164).
     pub fn prepare(
         root: &Path,
         profile: ProfileName,
@@ -120,14 +135,20 @@ impl Layout {
         let internal = make_directory(&target_dir, "mora")?;
         let temp = make_directory(&internal, "tmp")?;
         let locks = make_directory(&internal, "locks")?;
+        let (tmp, held_locks) =
+            open_held(root, &internal).map_err(|(path, source)| write_error(&path, source))?;
+        let lock_name = match target {
+            Some(target) => format!("{target}-{profile}.lock"),
+            None => format!("{profile}.lock"),
+        };
         let mut layout = Self {
             output,
             temp,
-            lock: locks.join(match target {
-                Some(target) => format!("{target}-{profile}.lock"),
-                None => format!("{profile}.lock"),
-            }),
+            lock: locks.join(&lock_name),
             setup: locks.join(SETUP_LOCK),
+            tmp: Arc::new(tmp),
+            locks: held_locks,
+            lock_name,
             kept: None,
         };
         layout.kept = layout.remove_abandoned_work();
@@ -149,12 +170,13 @@ impl Layout {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const ATTEMPTS: usize = 256;
 
-        let _setup = Self::hold(&self.setup)?;
+        let _setup = self.hold_setup()?;
         for _ in 0..ATTEMPTS {
             let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = self.temp.join(format!("{}-{index}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return BuildDir::hold(path),
+            let name = OsString::from(format!("{}-{index}", std::process::id()));
+            let path = self.temp.join(&name);
+            match self.tmp.create_dir(&name) {
+                Ok(()) => return BuildDir::hold(Arc::clone(&self.tmp), name, path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(write_error(&path, source)),
             }
@@ -245,12 +267,21 @@ impl Layout {
     }
 
     fn lock(&self) -> Result<File, BuildError> {
-        Self::hold(&self.lock)
+        Self::hold(&self.locks, OsStr::new(&self.lock_name), &self.lock)
     }
 
-    /// Opens the lock file at `path` and waits until this build holds it.
-    fn hold(path: &Path) -> Result<File, BuildError> {
-        let file = crate::fs::open_lock(path).map_err(|error| write_error(path, error))?;
+    /// Takes the lock a build holds while it makes a work folder or removes
+    /// abandoned ones.
+    fn hold_setup(&self) -> Result<File, BuildError> {
+        Self::hold(&self.locks, OsStr::new(SETUP_LOCK), &self.setup)
+    }
+
+    /// Opens the lock file `name` of the held `locks` folder, never through a
+    /// link, and waits until this build holds it. `path` is how errors name it.
+    fn hold(locks: &Directory, name: &OsStr, path: &Path) -> Result<File, BuildError> {
+        let file = locks
+            .open_lock(name, true)
+            .map_err(|error| write_error(path, error))?;
         file.lock().map_err(|error| write_error(path, error))?;
         Ok(file)
     }
@@ -264,14 +295,14 @@ impl Layout {
     /// reported as a clean-up that found nothing: it returns `None` when it
     /// could not take the setup lock or read the folders.
     fn remove_abandoned_work(&self) -> Option<Vec<PathBuf>> {
-        let _setup = Self::hold(&self.setup).ok()?;
+        let _setup = self.hold_setup().ok()?;
         let mut kept = Vec::new();
-        for (path, found) in work_folders(&self.temp)? {
+        for (name, found) in work_folders(&self.tmp)? {
             match found {
                 Found::Abandoned => {
-                    let _ = fs::remove_dir_all(&path);
+                    let _ = self.tmp.remove_tree(&name);
                 }
-                Found::Backup => kept.push(path),
+                Found::Backup => kept.push(self.temp.join(&name)),
                 Found::Left => {}
             }
         }
@@ -353,20 +384,26 @@ fn restore_sidecar(
 
 impl BuildDir {
     /// Takes the lock of a directory that was just created.
-    fn hold(path: PathBuf) -> Result<Self, BuildError> {
+    fn hold(parent: Arc<Directory>, name: OsString, path: PathBuf) -> Result<Self, BuildError> {
         let lock_path = path.join(WORK_LOCK);
-        let held = crate::fs::open_lock(&lock_path).and_then(|lock| {
-            lock.lock()?;
-            Ok(lock)
-        });
+        let held = parent
+            .open_dir(&name)
+            .map_err(io::Error::from)
+            .and_then(|work| work.open_lock(OsStr::new(WORK_LOCK), true))
+            .and_then(|lock| {
+                lock.lock()?;
+                Ok(lock)
+            });
         match held {
             Ok(lock) => Ok(Self {
                 path,
+                parent,
+                name,
                 cleanup: true,
                 lock: Some(lock),
             }),
             Err(source) => {
-                let _ = fs::remove_dir_all(&path);
+                let _ = parent.remove_tree(&name);
                 Err(write_error(&lock_path, source))
             }
         }
@@ -382,29 +419,44 @@ impl Drop for BuildDir {
         if self.cleanup {
             // Close the lock first: Windows cannot delete a file that is open.
             drop(self.lock.take());
-            let _ = fs::remove_dir_all(&self.path);
+            let _ = self.parent.remove_tree(&self.name);
         }
         // Otherwise the directory keeps a backup the error names, and the
         // backup itself keeps it from the next build's clean-up (`found`).
     }
 }
 
-/// Whether `path` is a real directory, never one reached through a link.
-fn is_real_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| crate::fs::real_directory(&metadata))
+/// Opens `target/mora/tmp` and `target/mora/locks` of the project at `root`
+/// from its own folder down, each from the one above it and never through a
+/// link. On failure, returns the path that could not be opened, with why;
+/// `internal` is the path of `target/mora`.
+fn open_held(root: &Path, internal: &Path) -> Result<(Directory, Directory), (PathBuf, io::Error)> {
+    let root_dir = Directory::root(root).map_err(|error| (root.to_owned(), error.into()))?;
+    let open = |parent: &Directory, name: &str, path: PathBuf| {
+        parent
+            .open_dir(name.as_ref())
+            .map_err(|error| (path, io::Error::from(error)))
+    };
+    let target = open(&root_dir, "target", root.join("target"))?;
+    let mora = open(&target, "mora", internal.to_owned())?;
+    let tmp_path = internal.join("tmp");
+    let tmp = mora
+        .open_dir_to_pass_through("tmp".as_ref())
+        .map_err(|error| (tmp_path, io::Error::from(error)))?;
+    let locks = open(&mora, "locks", internal.join("locks"))?;
+    Ok((tmp, locks))
 }
 
-/// The real directories in `temp`, each with what the clean-up does with it.
-/// Links and files are skipped, and nothing is changed here. `None` when
-/// `temp` cannot be read, which is not the same as holding no folder.
-fn work_folders(temp: &Path) -> Option<Vec<(PathBuf, Found)>> {
-    let entries = fs::read_dir(temp).ok()?;
+/// The real directories in `tmp`, by name, each with what the clean-up does
+/// with it. Links and files are skipped, and nothing is changed here. `None`
+/// when `tmp` cannot be read, which is not the same as holding no folder.
+fn work_folders(tmp: &Directory) -> Option<Vec<(OsString, Found)>> {
+    let entries = tmp.entries().ok()?;
     let mut folders = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_real_directory(&path) {
-            let found = found(&path);
-            folders.push((path, found));
+    for name in entries.flatten() {
+        if tmp.kind(&name).is_ok_and(|kind| kind == Kind::Directory) {
+            let found = found(tmp, &name);
+            folders.push((name, found));
         }
     }
     Some(folders)
@@ -417,19 +469,20 @@ fn work_folders(temp: &Path) -> Option<Vec<(PathBuf, Found)>> {
 /// did not run, because the build stopped before it or the clean-up could not
 /// take the setup lock or read the folders, reports these instead (§17.3).
 pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
-    let mut temp = root.to_owned();
-    for part in ["target", "mora", "tmp"] {
-        temp.push(part);
-        if !is_real_directory(&temp) {
-            return Vec::new();
-        }
-    }
+    let temp = root.join("target/mora/tmp");
+    let held = Directory::root(root)
+        .and_then(|root| root.open_dir("target".as_ref()))
+        .and_then(|target| target.open_dir("mora".as_ref()))
+        .and_then(|mora| mora.open_dir("tmp".as_ref()));
+    let Ok(tmp) = held else {
+        return Vec::new();
+    };
     // This scan only reports and has no fallback of its own, so a folder it
     // cannot read names none.
-    work_folders(&temp)
+    work_folders(&tmp)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|(path, found)| (found == Found::Backup).then_some(path))
+        .filter_map(|(name, found)| (found == Found::Backup).then(|| temp.join(name)))
         .collect()
 }
 
@@ -446,21 +499,31 @@ enum Found {
     Left,
 }
 
-/// What to do with the work directory at `path`. It belongs to no build when
-/// no build holds its lock or it never got a lock file. The clean-up calls it
-/// under the setup lock, so a directory still being set up is never seen
-/// there without its lock. [`kept_under`] does not take that lock: a directory
-/// still being set up holds no backup yet, so it reads as `Abandoned`, which
-/// that scan neither removes nor names.
-fn found(path: &Path) -> Found {
-    let free = match crate::fs::open_existing_lock(&path.join(WORK_LOCK)) {
+/// What to do with the work directory `name` of `tmp`. It belongs to no build
+/// when no build holds its lock or it never got a lock file. The clean-up
+/// calls it under the setup lock, so a directory still being set up is never
+/// seen there without its lock. [`kept_under`] does not take that lock: a
+/// directory still being set up holds no backup yet, so it reads as
+/// `Abandoned`, which that scan neither removes nor names.
+fn found(tmp: &Directory, name: &OsStr) -> Found {
+    let Ok(work) = tmp.open_dir(name) else {
+        return Found::Left;
+    };
+    let free = match work.open_lock(OsStr::new(WORK_LOCK), false) {
         Ok(lock) => lock.try_lock().is_ok(),
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
-    if !free {
-        return Found::Left;
+    if free {
+        backup_state(&work)
+    } else {
+        Found::Left
     }
-    match fs::symlink_metadata(path.join(BACKUP)) {
+}
+
+/// What the clean-up does with the free work folder `work`: it holds a backup,
+/// holds none, or cannot be looked into.
+fn backup_state(work: &Directory) -> Found {
+    match work.kind(OsStr::new(BACKUP)) {
         Ok(_) => Found::Backup,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Found::Abandoned,
         Err(_) => Found::Left,

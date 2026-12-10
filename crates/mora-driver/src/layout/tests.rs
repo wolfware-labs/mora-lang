@@ -77,6 +77,9 @@ fn publishing_refuses_a_linked_lock_file() {
     assert_eq!(fs::read(outside).unwrap(), b"untouched");
 }
 
+/// Removing a folder that is held open fails on Windows, so only Unix can
+/// make the folder go missing under the build.
+#[cfg(unix)]
 #[test]
 fn work_reservation_reports_a_missing_temp_directory() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-missing-temp");
@@ -362,7 +365,7 @@ fn preparing_removes_a_folder_whose_build_stopped_before_locking_it() {
 fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-setup-work");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    let setup = Layout::hold(&layout.setup).unwrap();
+    let setup = layout.hold_setup().unwrap();
     let starting = layout.temp.join("999999-3");
     fs::create_dir(&starting).unwrap();
     let (prepared, preparing) = channel();
@@ -585,34 +588,23 @@ fn a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child() {
     }
 }
 
-/// A folder whose `.previous` name is one byte too long for the system to
-/// look up, though its lock file is not, is left alone and not named: what
-/// it holds is not known (§17.3).
-#[cfg(target_os = "linux")]
+/// A folder whose `.previous` cannot be looked up, here because it cannot be
+/// searched, is left alone and not named: what it holds is not known (§17.3).
+#[cfg(unix)]
 #[test]
 fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
-    /// The longest path the system takes, with its terminating NUL, which is
-    /// the same on every file system, and a name length well below each file
-    /// system's own limit (255 bytes on most, 143 on eCryptfs).
-    const PATH_MAX: usize = 4096;
-    const PART: usize = 100;
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-long-backup-path");
-    let want = PATH_MAX - 1 - BACKUP.len();
-    let mut path = root.path().to_owned();
-    while path.as_os_str().len() < want {
-        let room = want - path.as_os_str().len() - 1;
-        let mut part = room.min(PART);
-        if room - part == 1 {
-            part -= 1;
-        }
-        path.push("d".repeat(part));
+    if nix::unistd::Uid::effective().is_root() {
+        return;
     }
-    assert_eq!(path.as_os_str().len(), want);
-    fs::create_dir_all(&path).unwrap();
-    fs::write(path.join(WORK_LOCK), b"").unwrap();
-    let looked_up = fs::symlink_metadata(path.join(BACKUP)).unwrap_err();
-    assert_ne!(looked_up.kind(), io::ErrorKind::NotFound);
-    assert!(matches!(found(&path), Found::Left));
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-unsearchable-work");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let held = Directory::root(&work).unwrap();
+    assert!(matches!(backup_state(&held), Found::Abandoned));
+    fs::write(work.join(BACKUP), b"").unwrap();
+    assert!(matches!(backup_state(&held), Found::Backup));
+    let _mode = mora_test_support::ModeGuard::set(&work, 0o600);
+    assert!(matches!(backup_state(&held), Found::Left));
 }
 
 /// A clean-up that cannot read `target/mora/tmp` removes no folder an earlier
@@ -634,4 +626,128 @@ fn a_clean_up_that_cannot_read_the_work_folders_removes_none() {
     assert_eq!(layout.kept_backups(), None);
     assert!(abandoned.exists());
     assert_eq!(work.unwrap().parent(), Some(temp.as_path()));
+}
+
+/// Makes `outside` hold a folder that a clean-up would remove, were it ever
+/// to reach it through a swapped link.
+#[cfg(unix)]
+fn victim(outside: &Path) -> PathBuf {
+    let victim = outside.join("victim");
+    fs::create_dir_all(victim.join("inner")).unwrap();
+    fs::write(victim.join("inner/file"), b"mine").unwrap();
+    victim
+}
+
+/// Replaces the folder `path` with a link to `outside`, keeping the folder.
+#[cfg(unix)]
+fn swap_for_link(path: &Path, outside: &Path) {
+    fs::rename(path, path.with_extension("moved")).unwrap();
+    std::os::unix::fs::symlink(outside, path).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_work_folder_swapped_for_a_link_after_prepare_is_not_followed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-swapped-tmp");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-swapped-outside");
+    let victim = victim(&outside);
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    swap_for_link(&layout.temp, &outside);
+
+    assert!(layout.remove_abandoned_work().is_some());
+    let work = layout.work_dir().unwrap();
+    assert!(work.path().starts_with(&layout.temp));
+    drop(work);
+    assert_eq!(fs::read(victim.join("inner/file")).unwrap(), b"mine");
+    assert_eq!(fs::read_dir(&*outside).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_work_folder_swapped_for_a_link_while_the_setup_lock_is_held_is_not_followed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-swapped-waiting");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-swapped-away");
+    let victim = victim(&outside);
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let setup = layout.hold_setup().unwrap();
+    let (prepared, preparing) = channel();
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Whether this opens the folder before or after the swap, it
+            // must not reach `outside`.
+            let _ = Layout::prepare(&root, ProfileName::Dev, None);
+            prepared.send(()).unwrap();
+        });
+        let before = preparing.recv_timeout(Duration::from_millis(150));
+        assert_eq!(before, Err(RecvTimeoutError::Timeout));
+        swap_for_link(&layout.temp, &outside);
+        drop(setup);
+        preparing.recv().unwrap();
+    });
+    assert_eq!(fs::read(victim.join("inner/file")).unwrap(), b"mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_folder_swapped_for_a_link_is_not_followed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-swapped-locks");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-swapped-lockdir");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    swap_for_link(&root.join("target/mora/locks"), &outside);
+
+    let work = layout.work_dir().unwrap();
+    fs::write(work.path().join("app"), b"completed").unwrap();
+    layout
+        .publish(work, "app", ObjectFormat::Elf, None)
+        .unwrap();
+    assert_eq!(fs::read_dir(&*outside).unwrap().count(), 0);
+    assert!(Layout::prepare(&root, ProfileName::Dev, None).is_err());
+    assert_eq!(fs::read_dir(&*outside).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_an_abandoned_work_folder_is_removed_and_not_followed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-inner-link");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-inner-outside");
+    let victim = victim(&outside);
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let stale = layout.temp.join("999999-0");
+    fs::create_dir(&stale).unwrap();
+    std::os::unix::fs::symlink(&victim, stale.join("folder")).unwrap();
+    std::os::unix::fs::symlink(victim.join("inner/file"), stale.join("file")).unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!stale.exists());
+    assert_eq!(fs::read(victim.join("inner/file")).unwrap(), b"mine");
+}
+
+/// Makes `link` a junction to the folder `target`.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_inside_an_abandoned_work_folder_is_removed_and_not_followed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-inner-junction");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-junction-outside");
+    fs::create_dir_all(outside.join("victim")).unwrap();
+    fs::write(outside.join("victim/file"), b"mine").unwrap();
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let stale = layout.temp.join("999999-0");
+    fs::create_dir(&stale).unwrap();
+    junction(&stale.join("folder"), &outside.join("victim"));
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!stale.exists());
+    assert_eq!(fs::read(outside.join("victim/file")).unwrap(), b"mine");
 }

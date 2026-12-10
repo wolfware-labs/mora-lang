@@ -1,20 +1,22 @@
 //! Handle-relative project discovery on Unix.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use nix::dir::{Dir, OwningIter};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, open, openat};
-use nix::sys::stat::{Mode, SFlag, fstatat};
+use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
+use nix::unistd::{UnlinkatFlags, unlinkat};
 
 use super::{Kind, OpenProblem};
 
-pub(super) struct Directory(File);
+#[derive(Debug)]
+pub(crate) struct Directory(File);
 
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
@@ -31,20 +33,82 @@ const FILE_FLAGS: OFlag = OFlag::O_RDONLY
 impl Directory {
     /// Opens the project folder by its path: the kernel follows links in it and
     /// above it and needs only search permission on the folders above (§17.3).
-    pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
+    pub(crate) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
         open(path.as_path(), ROOT_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
             .map_err(directory_problem)
     }
 
-    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
+    pub(crate) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         openat(&self.0, name, DIR_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
             .map_err(directory_problem)
     }
 
-    pub(super) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
+    /// Opens the folder `name` like [`Directory::open_dir`], but on Linux
+    /// settles for a handle that can only be passed through when the folder
+    /// cannot be read, so that its owner can still make things in it. Listing
+    /// such a handle fails with the permission error.
+    pub(crate) fn open_dir_to_pass_through(&self, name: &OsStr) -> Result<Self, OpenProblem> {
+        match self.open_dir(name) {
+            #[cfg(target_os = "linux")]
+            Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let flags = DIR_FLAGS.union(OFlag::O_PATH);
+                openat(&self.0, name, flags, Mode::empty())
+                    .map(|fd| Self(File::from(fd)))
+                    .map_err(directory_problem)
+            }
+            result => result,
+        }
+    }
+
+    /// Makes the folder `name`, which must not exist.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
+        mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)
+    }
+
+    /// Opens the lock file `name` of this folder for reading and writing,
+    /// made when `create` says so, and never through a link.
+    pub(crate) fn open_lock(&self, name: &OsStr, create: bool) -> io::Result<File> {
+        let mut flags = OFlag::O_RDWR
+            .union(OFlag::O_NOFOLLOW)
+            .union(OFlag::O_NONBLOCK)
+            .union(OFlag::O_CLOEXEC);
+        if create {
+            flags |= OFlag::O_CREAT;
+        }
+        let fd = openat(&self.0, name, flags, Mode::from_bits_truncate(0o666))
+            .map_err(io::Error::from)?;
+        let file = File::from(fd);
+        if !regular(&file.metadata()?) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular lock file",
+            ));
+        }
+        Ok(file)
+    }
+
+    /// Removes the folder `name` and everything in it, each entry through the
+    /// handle of its own folder and never through a link: a link in the tree
+    /// is removed itself, and what it points at is left alone.
+    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
+        let folder = self.open_dir(name).map_err(io::Error::from)?;
+        let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
+        for entry in names {
+            if folder.kind(&entry)? == Kind::Directory {
+                folder.remove_tree(&entry)?;
+            } else {
+                unlinkat(&folder.0, entry.as_os_str(), UnlinkatFlags::NoRemoveDir)
+                    .map_err(io::Error::from)?;
+            }
+        }
+        drop(folder);
+        unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
+    }
+
+    pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
         let before = self.stat(name)?;
         if kind(before.st_mode) != Kind::Regular {
             return Err(OpenProblem::NonRegular);
@@ -78,11 +142,11 @@ impl Directory {
         fstatat(&self.0, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(io::Error::from)
     }
 
-    pub(super) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
+    pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
         Ok(kind(self.stat(name)?.st_mode))
     }
 
-    pub(super) fn entries(&self) -> io::Result<Entries> {
+    pub(crate) fn entries(&self) -> io::Result<Entries> {
         Dir::openat(&self.0, ".", DIR_FLAGS, Mode::empty())
             .map(|dir| Entries(dir.into_iter()))
             .map_err(io::Error::from)
@@ -105,27 +169,15 @@ fn kind(mode: nix::libc::mode_t) -> Kind {
     }
 }
 
-pub(super) fn open_lock(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    let flags = OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
-    let file = options.custom_flags(flags.bits()).open(path)?;
-    if !regular(&file.metadata()?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular lock file",
-        ));
-    }
-    Ok(file)
-}
-
-pub(super) fn real_directory(metadata: &Metadata) -> bool {
+pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     metadata.is_dir()
 }
 
-pub(super) fn regular(metadata: &Metadata) -> bool {
+pub(crate) fn regular(metadata: &Metadata) -> bool {
     metadata.is_file()
 }
 
-pub(super) struct Entries(OwningIter);
+pub(crate) struct Entries(OwningIter);
 
 impl Iterator for Entries {
     type Item = io::Result<OsString>;

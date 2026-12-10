@@ -12,29 +12,40 @@ use std::sync::Arc;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_DIRECTORY_FILE, FILE_NAMES_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
-    FileNamesInformation, NtCreateFile, NtQueryDirectoryFile,
+    FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_NAMES_INFORMATION,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_IF,
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileNamesInformation, NtCreateFile,
+    NtQueryDirectoryFile,
 };
 use windows_sys::Win32::Foundation::{
     HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_FILE_IS_A_DIRECTORY,
     STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::{Kind, OpenProblem};
 
+/// How a held folder and the lock files are shared: others may read and write,
+/// but not delete or rename them while they are open.
+const SHARE_READ_WRITE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+/// How a handle that deletes on close is shared, so that it can delete what
+/// the clean-up's own handles have open.
+const SHARE_ALL: u32 = SHARE_READ_WRITE | FILE_SHARE_DELETE;
+
 /// A project folder held open. Every child is opened relative to this handle,
 /// never by a path, so a folder swapped for a junction after it was accepted
 /// cannot redirect the search elsewhere (§17.3).
-pub(super) struct Directory {
+#[derive(Debug)]
+pub(crate) struct Directory {
     held: Arc<Held>,
 }
 
+#[derive(Debug)]
 struct Held {
     file: File,
     _parent: Option<Arc<Self>>,
@@ -43,7 +54,7 @@ struct Held {
 impl Directory {
     /// Opens the project folder by its path, following links and junctions in it
     /// and above it (§17.3).
-    pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
+    pub(crate) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
         let file = OpenOptions::new()
             .read(true)
@@ -61,7 +72,7 @@ impl Directory {
         })
     }
 
-    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
+    pub(crate) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         let file = self.open_child(name, FILE_GENERIC_READ, FILE_DIRECTORY_FILE)?;
         if kind(&file.metadata()?) != Kind::Directory {
             return Err(OpenProblem::NonRegular);
@@ -74,7 +85,78 @@ impl Directory {
         })
     }
 
-    pub(super) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
+    /// Opens the folder `name` like [`Directory::open_dir`]. A Windows folder
+    /// can be read by whoever can pass through it, so nothing differs here.
+    pub(crate) fn open_dir_to_pass_through(&self, name: &OsStr) -> Result<Self, OpenProblem> {
+        self.open_dir(name)
+    }
+
+    /// Makes the folder `name`, which must not exist.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
+        self.open_child_as(
+            name,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            SHARE_READ_WRITE,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+        )
+        .map(drop)
+        .map_err(io::Error::from)
+    }
+
+    /// Opens the lock file `name` of this folder for reading and writing,
+    /// made when `create` says so, and never through a link.
+    pub(crate) fn open_lock(&self, name: &OsStr, create: bool) -> io::Result<File> {
+        let file = self
+            .open_child_as(
+                name,
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                SHARE_READ_WRITE,
+                if create { FILE_OPEN_IF } else { FILE_OPEN },
+                FILE_NON_DIRECTORY_FILE,
+            )
+            .map_err(io::Error::from)?;
+        if !regular(&file.metadata()?) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular lock file",
+            ));
+        }
+        Ok(file)
+    }
+
+    /// Removes the folder `name` and everything in it, each entry through the
+    /// handle of its own folder and never through a link: a link or junction
+    /// in the tree is removed itself, and what it points at is left alone.
+    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
+        let folder = self.open_dir(name).map_err(io::Error::from)?;
+        let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
+        for entry in names {
+            if folder.kind(&entry)? == Kind::Directory {
+                folder.remove_tree(&entry)?;
+            } else {
+                folder.delete(&entry, 0)?;
+            }
+        }
+        drop(folder);
+        self.delete(name, FILE_DIRECTORY_FILE)
+    }
+
+    /// Deletes the child `name`, itself and never what a link there points at,
+    /// by closing a handle opened to delete it on close.
+    fn delete(&self, name: &OsStr, options: u32) -> io::Result<()> {
+        self.open_child_as(
+            name,
+            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            SHARE_ALL,
+            FILE_OPEN,
+            options | FILE_DELETE_ON_CLOSE,
+        )
+        .map(drop)
+        .map_err(io::Error::from)
+    }
+
+    pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
         let file = self.open_child(name, FILE_GENERIC_READ, FILE_NON_DIRECTORY_FILE)?;
         let metadata = file.metadata()?;
         if !regular(&metadata) {
@@ -83,7 +165,7 @@ impl Directory {
         Ok((file, metadata))
     }
 
-    pub(super) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
+    pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
         let file = self
             .open_child(name, FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0)
             .map_err(|problem| match problem {
@@ -93,7 +175,7 @@ impl Directory {
         Ok(kind(&file.metadata()?))
     }
 
-    pub(super) fn entries(&self) -> io::Result<Entries> {
+    pub(crate) fn entries(&self) -> io::Result<Entries> {
         let mut entries = Entries {
             held: Arc::clone(&self.held),
             buffer: vec![0; BUFFER_WORDS],
@@ -111,6 +193,19 @@ impl Directory {
     /// junction or other reparse point is opened as itself, never followed, so
     /// the caller sees its attributes.
     fn open_child(&self, name: &OsStr, access: u32, options: u32) -> Result<File, OpenProblem> {
+        self.open_child_as(name, access, SHARE_READ_WRITE, FILE_OPEN, options)
+    }
+
+    /// Opens or makes the child `name` as [`Directory::open_child`] does, with
+    /// the sharing and the disposition (`FILE_OPEN`, `FILE_CREATE`...) given.
+    fn open_child_as(
+        &self,
+        name: &OsStr,
+        access: u32,
+        share: u32,
+        disposition: u32,
+        options: u32,
+    ) -> Result<File, OpenProblem> {
         let wide: Vec<u16> = name.encode_wide().collect();
         // One plain name: no separator, drive or stream colon, `.` or `..`.
         let plain = !wide.is_empty()
@@ -150,8 +245,8 @@ impl Directory {
                 &raw mut block,
                 null(),
                 0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                FILE_OPEN,
+                share,
+                disposition,
                 options
                     | FILE_OPEN_REPARSE_POINT
                     | FILE_SYNCHRONOUS_IO_NONALERT
@@ -192,25 +287,11 @@ fn kind(metadata: &Metadata) -> Kind {
     }
 }
 
-pub(super) fn open_lock(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    let file = options
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    if !regular(&file.metadata()?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular lock file",
-        ));
-    }
-    Ok(file)
-}
-
-pub(super) fn real_directory(metadata: &Metadata) -> bool {
+pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     kind(metadata) == Kind::Directory
 }
 
-pub(super) fn regular(metadata: &Metadata) -> bool {
+pub(crate) fn regular(metadata: &Metadata) -> bool {
     kind(metadata) == Kind::Regular
 }
 
@@ -219,7 +300,7 @@ pub(super) fn regular(metadata: &Metadata) -> bool {
 const BUFFER_WORDS: usize = 2048;
 
 /// The names in a folder, read through the folder's own handle.
-pub(super) struct Entries {
+pub(crate) struct Entries {
     held: Arc<Held>,
     buffer: Vec<u64>,
     /// How many bytes of `buffer` the last read filled.

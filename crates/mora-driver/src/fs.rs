@@ -1,7 +1,7 @@
 //! Bounded project input from regular files (§17.2, §17.3).
 
 use std::ffi::OsStr;
-use std::fs::{File, Metadata};
+use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -22,20 +22,8 @@ mod platform;
 #[path = "fs/windows.rs"]
 mod platform;
 
-use platform::{Directory, Entries};
-
-pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    platform::open_lock(path, &mut options)
-}
-
-/// Opens a lock file that must already exist.
-pub(crate) fn open_existing_lock(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true);
-    platform::open_lock(path, &mut options)
-}
+pub(crate) use platform::Directory;
+use platform::Entries;
 
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
@@ -74,9 +62,20 @@ pub struct Discovery {
 }
 
 #[derive(Debug)]
-enum OpenProblem {
+pub(crate) enum OpenProblem {
     Io(io::Error),
     NonRegular,
+}
+
+impl From<OpenProblem> for io::Error {
+    fn from(problem: OpenProblem) -> Self {
+        match problem {
+            OpenProblem::Io(error) => error,
+            OpenProblem::NonRegular => {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected a real directory")
+            }
+        }
+    }
 }
 
 impl From<io::Error> for OpenProblem {
@@ -113,7 +112,7 @@ impl From<io::Error> for ReadProblem {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Directory,
     Regular,
     Other,
