@@ -433,7 +433,7 @@ fn prepare_names_each_folder_it_keeps_for_a_backup_and_no_other() {
     fs::write(running.path().join(BACKUP), b"replaced").unwrap();
 
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    assert_eq!(layout.kept_backups(), std::slice::from_ref(&kept));
+    assert_eq!(layout.kept_backups(), Some(std::slice::from_ref(&kept)));
     assert!(!removed.exists());
 }
 
@@ -442,7 +442,20 @@ fn prepare_names_no_folder_when_none_holds_a_backup() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-none");
     left_work_dir(&root, None);
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    assert!(layout.kept_backups().is_empty());
+    assert_eq!(layout.kept_backups(), Some(&[][..]));
+}
+
+#[test]
+fn prepare_says_its_clean_up_did_not_run_when_it_cannot_take_the_setup_lock() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-no-lock");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let setup = root.join("target/mora/locks").join(SETUP_LOCK);
+    fs::remove_file(&setup).unwrap();
+    fs::create_dir(&setup).unwrap();
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    // `None` is not an empty list: nothing was looked at.
+    assert_eq!(layout.kept_backups(), None);
+    assert!(kept.exists());
 }
 
 #[test]
@@ -461,7 +474,7 @@ fn a_scan_for_kept_folders_names_what_prepare_names_and_changes_nothing() {
     assert_eq!(kept_under(&root), std::slice::from_ref(&kept));
     assert!(removed.exists(), "the scan removed an abandoned folder");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    assert_eq!(layout.kept_backups(), [kept]);
+    assert_eq!(layout.kept_backups(), Some(&[kept][..]));
 }
 
 #[test]

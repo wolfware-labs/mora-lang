@@ -17,7 +17,7 @@ pub struct Layout {
     temp: PathBuf,
     lock: PathBuf,
     setup: PathBuf,
-    kept: Vec<PathBuf>,
+    kept: Option<Vec<PathBuf>>,
 }
 
 /// The lock file inside a work directory. A build holds it for as long as it
@@ -125,7 +125,7 @@ impl Layout {
                 None => format!("{profile}.lock"),
             }),
             setup: locks.join(SETUP_LOCK),
-            kept: Vec::new(),
+            kept: None,
         };
         layout.kept = layout.remove_abandoned_work();
         Ok(layout)
@@ -134,9 +134,11 @@ impl Layout {
     /// The work directories that [`Layout::prepare`] found no build using and
     /// kept because they hold the artifact an earlier build replaced: one a
     /// failed restore left, or one a build killed while it published left.
-    /// They stay until the user removes them (§17.3).
-    pub fn kept_backups(&self) -> &[PathBuf] {
-        &self.kept
+    /// They stay until the user removes them (§17.3). `None` when the
+    /// clean-up did not run, because it could not take the setup lock or read
+    /// the work folders: an empty list means it ran and found none.
+    pub fn kept_backups(&self) -> Option<&[PathBuf]> {
+        self.kept.as_deref()
     }
 
     /// Reserves a work directory using an exclusive create.
@@ -255,13 +257,13 @@ impl Layout {
     /// lock no build holds, unless it holds a backup, and returns those it
     /// kept for a backup. It runs under the setup lock, so a directory
     /// without its lock file is one whose build stopped before taking it.
-    /// Failures are ignored: the next build tries again.
-    fn remove_abandoned_work(&self) -> Vec<PathBuf> {
-        let Ok(_setup) = Self::hold(&self.setup) else {
-            return Vec::new();
-        };
+    /// Failures are ignored, as the next build tries again, but they are not
+    /// reported as a clean-up that found nothing: it returns `None` when it
+    /// could not take the setup lock or read the folders.
+    fn remove_abandoned_work(&self) -> Option<Vec<PathBuf>> {
+        let _setup = Self::hold(&self.setup).ok()?;
         let mut kept = Vec::new();
-        for (path, found) in work_folders(&self.temp) {
+        for (path, found) in work_folders(&self.temp)? {
             match found {
                 Found::Abandoned => {
                     let _ = fs::remove_dir_all(&path);
@@ -270,7 +272,7 @@ impl Layout {
                 Found::Left => {}
             }
         }
-        kept
+        Some(kept)
     }
 
     fn install(
@@ -385,11 +387,10 @@ fn is_real_directory(path: &Path) -> bool {
 }
 
 /// The real directories in `temp`, each with what the clean-up does with it.
-/// Links and files are skipped, and nothing is changed here.
-fn work_folders(temp: &Path) -> Vec<(PathBuf, Found)> {
-    let Ok(entries) = fs::read_dir(temp) else {
-        return Vec::new();
-    };
+/// Links and files are skipped, and nothing is changed here. `None` when
+/// `temp` cannot be read, which is not the same as holding no folder.
+fn work_folders(temp: &Path) -> Option<Vec<(PathBuf, Found)>> {
+    let entries = fs::read_dir(temp).ok()?;
     let mut folders = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
@@ -398,7 +399,7 @@ fn work_folders(temp: &Path) -> Vec<(PathBuf, Found)> {
             folders.push((path, found));
         }
     }
-    folders
+    Some(folders)
 }
 
 /// The work folders under `root` that hold a backup no build uses, the ones
@@ -414,7 +415,10 @@ pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
             return Vec::new();
         }
     }
+    // This scan only reports and has no fallback of its own, so a folder it
+    // cannot read names none.
     work_folders(&temp)
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|(path, found)| (found == Found::Backup).then_some(path))
         .collect()

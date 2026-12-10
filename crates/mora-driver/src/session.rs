@@ -153,7 +153,8 @@ impl Session {
 
     /// The body of [`Session::build_as`], which sets `cleaned_up` to the
     /// folders the clean-up kept as soon as it has run, so a later failure
-    /// still reports them. It stays `None` when the build stops before.
+    /// still reports them. It stays `None` when the build stops before, or
+    /// when the clean-up did not run, and the caller then scans for them.
     fn build_into(
         &self,
         target: TargetChoice<'_>,
@@ -208,7 +209,7 @@ impl Session {
         };
         let name = &loaded.manifest.name;
         let layout = Layout::prepare(&self.root, profile.name, target_name)?;
-        *cleaned_up = Some(layout.kept_backups().to_vec());
+        *cleaned_up = layout.kept_backups().map(<[PathBuf]>::to_vec);
         let work = layout.work_dir()?;
         link_object(
             name,

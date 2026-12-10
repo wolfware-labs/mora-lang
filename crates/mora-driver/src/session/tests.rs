@@ -148,6 +148,33 @@ fn a_build_whose_output_folder_cannot_be_made_still_names_the_kept_folders() {
     assert_eq!(report.kept_backups, [kept]);
 }
 
+#[test]
+fn a_build_whose_clean_up_did_not_run_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_named("demo", "session-kept-no-clean-up");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    // A folder where the setup lock goes: the layout prepares, but its
+    // clean-up cannot take the lock and does not run, so the empty list it
+    // would have returned must not stand for "nothing kept".
+    fs::create_dir_all(root.join("target/mora/locks/work.lock")).unwrap();
+    fs::create_dir_all(root.join("target/dev")).unwrap();
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Write { .. })),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+    assert_eq!(tree(&root), before);
+}
+
 /// A source the analysis refuses, so a build stops on a program error.
 const BAD_SOURCE: &str = "let x = y;\n";
 
