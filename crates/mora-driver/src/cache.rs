@@ -14,11 +14,13 @@ pub(crate) use envelope::MAX_ENTRY;
 pub use fixture::{CacheFixture, StdCacheSample};
 #[cfg(unix)]
 mod key;
-#[cfg(all(test, windows))]
+#[cfg(test)]
+#[cfg(windows)]
 #[path = "cache/key/windows.rs"]
 mod windows_key;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod storage_tests;
 
 #[cfg(any(test, unix))]

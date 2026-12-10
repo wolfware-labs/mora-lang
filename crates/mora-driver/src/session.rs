@@ -296,5 +296,6 @@ fn analyze_loaded<'db>(
     (diagnostics, program)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests;

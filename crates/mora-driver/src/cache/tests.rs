@@ -130,23 +130,9 @@ runtime = "debug"
         .iter()
         .map(|(target, profile)| (target.as_str(), *profile))
         .collect();
-    assert_eq!(
-        visited,
-        [
-            ("x86_64-linux", "dev"),
-            ("x86_64-linux", "release"),
-            ("aarch64-linux", "dev"),
-            ("aarch64-linux", "release"),
-            ("aarch64-macos", "dev"),
-            ("aarch64-macos", "release"),
-            ("x86_64-macos", "dev"),
-            ("x86_64-macos", "release"),
-            ("x86_64-windows", "dev"),
-            ("x86_64-windows", "release"),
-            ("aarch64-windows", "dev"),
-            ("aarch64-windows", "release"),
-            ("riscv64gc-linux", "dev"),
-            ("riscv64gc-linux", "release"),
-        ]
-    );
+    let expected: Vec<_> = builtin_names()
+        .flat_map(|name| [(name, "dev"), (name, "release")])
+        .collect();
+    assert_eq!(visited, expected);
+    eprintln!("checked standard library target/profile pairs: {visited:?}");
 }

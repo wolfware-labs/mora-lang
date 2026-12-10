@@ -16,5 +16,10 @@ fn main() {
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("standard library cache publication is unavailable on this platform");
+    use std::io::{self, Write};
+
+    let _ = writeln!(
+        io::stderr(),
+        "standard library cache publication is unavailable on this platform"
+    );
 }

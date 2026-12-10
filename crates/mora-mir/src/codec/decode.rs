@@ -280,3 +280,17 @@ fn bin_op(input: &mut Decoder<'_>) -> Result<BinOp, CodecError> {
         _ => Err(CodecError::Invalid),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_operands_reject_tags_outside_their_wire_format() {
+        for tag in [3, u8::MAX] {
+            let bytes = [tag];
+            let mut input = Decoder::new(&bytes, 16).unwrap();
+            assert_eq!(read_operand(&mut input), Err(CodecError::Invalid));
+        }
+    }
+}

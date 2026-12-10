@@ -306,6 +306,44 @@ fn a_second_consumer_uses_and_repairs_its_own_entry() {
     );
     assert_eq!(fs::read(&copied).unwrap(), bytes);
     assert_eq!(fs::read(&key).unwrap(), b"short key");
+
+    fs::remove_file(&key).unwrap();
+    let (result, report) = build();
+    result.unwrap();
+    assert_eq!(counts(&report), [0, 0, 1]);
+    assert!(report.unavailable.is_none(), "{report:?}");
+    assert_ne!(fs::read(&copied).unwrap(), bytes);
+    assert_eq!(fs::read(&entry).unwrap(), bytes);
+    assert_eq!(fs::metadata(key).unwrap().len(), 32);
+
+    let (result, report) = build();
+    result.unwrap();
+    assert_eq!(counts(&report), [1, 0, 0]);
+}
+
+#[test]
+fn an_unusable_cache_directory_preserves_the_ordinary_build() {
+    let fixture = Fixture::new("mora-cache-unusable-directory");
+    let elsewhere = fixture.scratch.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("sentinel"), b"unchanged").unwrap();
+    let internal = fixture.root.join("target/mora");
+    fs::create_dir_all(&internal).unwrap();
+    symlink(&elsewhere, internal.join("std-cache")).unwrap();
+
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let (result, report) = Session::open(&fixture.root)
+        .unwrap()
+        .build_with_cache(request(&target, &toolchain), Some(&fixture.context()));
+
+    assert_eq!(counts(&report), [0, 0, 0]);
+    assert!(report.unavailable.unwrap().starts_with("cache directory"));
+    let (built, _) = result.unwrap();
+    run_and_read_mir(&built);
+    assert!(fs::read_dir(&fixture.keys).unwrap().next().is_none());
+    assert_eq!(fs::read(elsewhere.join("sentinel")).unwrap(), b"unchanged");
+    assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 1);
 }
 
 #[test]

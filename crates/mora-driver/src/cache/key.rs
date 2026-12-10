@@ -2,7 +2,7 @@
 
 mod unix;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 use std::ffi::OsStr;
