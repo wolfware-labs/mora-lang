@@ -693,6 +693,42 @@ fn project_build_refuses_a_relative_toolchain_before_writing() {
 }
 
 #[test]
+fn an_empty_toolchain_folder_variable_means_it_is_unset() {
+    let root = project("cli-empty-toolchain", MANIFEST, HELLO);
+    let unset = project_command(&root).arg("build").output().unwrap();
+    let empty = project_command(&root)
+        .env("MORA_LIB", "")
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(empty.status.code(), unset.status.code());
+    assert_eq!(stderr(&empty), stderr(&unset));
+    assert!(
+        !stderr(&empty).contains("absolute path"),
+        "{}",
+        stderr(&empty)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_manifest_in_a_parent_folder_is_refused() {
+    use std::os::unix::fs::symlink;
+    let root = project("cli-linked-parent-manifest", MANIFEST, HELLO);
+    let real = root.join("real.toml");
+    std::fs::rename(root.join("mora.toml"), &real).unwrap();
+    symlink(&real, root.join("mora.toml")).unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let result = project_command(&child)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert_eq!(diagnostic_codes(&result), ["MR0507"]);
+}
+
+#[test]
 fn project_verbose_output_is_only_on_stderr() {
     let root = project("cli-verbose", MANIFEST, HELLO);
     for format in ["human", "json"] {
@@ -755,6 +791,40 @@ fn project_search_stops_before_an_others_writable_ancestor() {
             .code(),
         Some(0)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_search_passes_an_ancestor_that_only_its_group_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = project("cli-group-writable-parent", MANIFEST, HELLO);
+    let child = root.join("child/deeper");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+    let result = project_command(&child).arg("check").output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+}
+
+#[cfg(windows)]
+#[test]
+fn project_search_stops_at_an_ancestor_outside_the_user_profile() {
+    let root = project("cli-outside-profile", MANIFEST, HELLO);
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let elsewhere = mora_test_support::Scratch::in_temp("cli-profile-elsewhere");
+    let inside = project_command(&child)
+        .env("USERPROFILE", root.path())
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(inside.status.code(), Some(0), "{}", stderr(&inside));
+    let outside = project_command(&child)
+        .env("USERPROFILE", elsewhere.path())
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(outside.status.code(), Some(1), "{}", stderr(&outside));
+    assert!(stderr(&outside).contains("stopped"), "{}", stderr(&outside));
 }
 
 #[cfg(unix)]
