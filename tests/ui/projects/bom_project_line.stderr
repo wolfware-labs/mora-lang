@@ -1,0 +1,5 @@
+error[MR0125]: a library cannot have top-level statements
+ --> tests/ui/projects/bom_project_line.mr:2:1
+  |
+2 | let x = 1; //~ ERROR MR0125
+  | ^^^^^^^^^^ a top-level statement

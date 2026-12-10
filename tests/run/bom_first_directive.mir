@@ -1,0 +1,34 @@
+//@ file src/Program.mr
+fn top-level() -> () {
+    let _0: ();
+
+    bb0: {
+        call App.A{fn App.A}() -> bb1; // 2:1
+    }
+
+    bb1: {
+        _0 = (); // 2:5
+        return; // 2:5
+    }
+}
+//@ file src/A.mr
+fn App.A() -> () {
+    let _0: ();
+    let _1: int;
+    let _2: in int;
+
+    bb0: {
+        storage_live(_1); // 2:23
+        _1 = 3; // 2:23
+        storage_live(_2); // 2:23
+        _2 = &in _1; // 2:23
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1; // 2:5
+    }
+
+    bb1: {
+        storage_dead(_2); // 2:5
+        storage_dead(_1); // 2:5
+        _0 = (); // 3:1
+        return; // 3:1
+    }
+}
