@@ -120,7 +120,7 @@ pub fn ui_suite(
 /// Compares `actual` with the snapshot in `file`, or with `bless` writes it
 /// there; an empty `actual` means no snapshot file. Returns the problems.
 fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
-    let snapshot = match fs::read_to_string(file) {
+    let snapshot = match check_regular(file).and_then(|()| fs::read_to_string(file)) {
         Ok(snapshot) => Some(snapshot),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return vec![format!("cannot read the snapshot: {error}")],
@@ -234,11 +234,7 @@ fn suite(
 
 /// Reads the fixture as source before the harness interprets its directives.
 fn read_case(path: &str, file: &Path) -> Result<SourceText, String> {
-    // Opening a FIFO blocks until a writer comes, so the kind is checked
-    // before `open`. `metadata` follows links, as `collect` does.
-    if !fs::metadata(file).map_err(io_problem)?.is_file() {
-        return Err("cannot read the case: it is not a regular file".to_owned());
-    }
+    check_regular(file).map_err(io_problem)?;
     let file = fs::File::open(file).map_err(io_problem)?;
     let len = file.metadata().map_err(io_problem)?.len();
     read_text(path, file, len)
@@ -246,8 +242,8 @@ fn read_case(path: &str, file: &Path) -> Result<SourceText, String> {
 
 /// Reads the case at `path` from `reader`, whose size its metadata gave as
 /// `len`. A reader that holds more (a file that grew after its size was
-/// read, a special file whose size is 0) is refused, not read in part, so
-/// the bytes read are never more than the checked length.
+/// read) is refused, not read in part, so the bytes read are never more
+/// than the checked length.
 fn read_text(path: &str, reader: impl Read, len: u64) -> Result<SourceText, String> {
     let text_problem = |error| {
         let mut files = Files::new();
@@ -266,6 +262,20 @@ fn read_text(path: &str, reader: impl Read, len: u64) -> Result<SourceText, Stri
         ));
     }
     SourceText::from_bytes(bytes).map_err(text_problem)
+}
+
+/// Fails unless `file` is a regular file, before anything opens it: opening
+/// a FIFO blocks until the other end comes. `metadata` follows links, as
+/// `collect` does, and a missing file keeps its `NotFound`.
+fn check_regular(file: &Path) -> io::Result<()> {
+    if fs::metadata(file)?.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ))
+    }
 }
 
 /// Why a case could not be read.
@@ -414,29 +424,37 @@ mod tests {
         assert!(problem.contains(&format!("--> {path}")), "{problem}");
     }
 
+    /// What `use_fifo` returns for a FIFO named `name` in a folder of its
+    /// own. Opening a FIFO blocks until the other end comes, so a regression
+    /// would hang: the wait is bounded.
     #[cfg(unix)]
-    #[test]
-    fn a_fixture_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+    fn on_a_fifo<T: Send + 'static>(
+        name: &str,
+        use_fifo: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> T {
         use std::process::Command;
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let dir =
-            mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-fifo-fixture");
-        let fifo = dir.join("pipe.mr");
+        let folder = format!("mora-testkit-fifo-{name}");
+        let dir = mora_test_support::Scratch::new(std::env::temp_dir(), &folder);
+        let fifo = dir.join(name);
         let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
         assert!(made.success(), "mkfifo failed: {made}");
 
-        // Opening a FIFO for reading blocks until a writer comes, so a
-        // regression would hang here: bound the wait.
         let (sender, receiver) = mpsc::channel();
-        let path = fifo.clone();
         thread::spawn(move || {
-            let _ = sender.send(read_case("tests/ui/pipe.mr", &path).err());
+            let _ = sender.send(use_fifo(&fifo));
         });
-        let problem = receiver
+        receiver
             .recv_timeout(Duration::from_secs(10))
-            .expect("read_case hangs on a FIFO fixture");
+            .unwrap_or_else(|_| panic!("{name} hangs"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fixture_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+        let problem = on_a_fifo("pipe.mr", |fifo| read_case("tests/ui/pipe.mr", fifo).err());
 
         assert_eq!(
             problem.as_deref(),
@@ -444,10 +462,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+        for bless in [false, true] {
+            let problems = on_a_fifo("pipe.stderr", move |fifo| snapshot(fifo, "text", bless));
+
+            assert_eq!(
+                problems,
+                ["cannot read the snapshot: it is not a regular file"],
+                "bless: {bless}"
+            );
+        }
+    }
+
     #[test]
     fn a_case_longer_than_its_size_is_not_read_in_part() {
-        // A file that grows after its size is read, or a special file
-        // whose size is 0, holds more than its metadata says.
+        // A file that grows after its size is read, from empty too, holds
+        // more than its metadata says.
         for len in [0, 2] {
             assert_eq!(
                 read_text("tests/ui/grown.mr", &b"abcd"[..], len),
