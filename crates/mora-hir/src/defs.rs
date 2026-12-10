@@ -920,15 +920,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        coverage,
-        ignore = "a wall-clock bound; coverage instrumentation slows it"
-    )]
     fn thousands_of_sibling_folders_giving_one_namespace_stay_fast() {
         // The folders `{-,_}^12 x`, 4,096 of them, each give the namespace `X`.
-        // A scan of the earlier siblings for every folder takes seconds at
-        // this size; the linear pass takes milliseconds. The limit is
-        // generous so a slow machine passes, and far below the quadratic time.
+        // A scan of the earlier siblings for every folder takes about 20 s in
+        // a debug build at this size; the linear pass well under a second.
+        // The 5 s limit leaves a slow machine room and stays below the scan.
+        // Under coverage instrumentation, which slows every step, the 30 s
+        // limit only runs the test's lines: the debug build is the one that
+        // tells the two passes apart.
+        let limit = std::time::Duration::from_secs(if cfg!(coverage) { 30 } else { 5 });
         let files: Vec<(String, &str)> = (0..1u32 << 12)
             .map(|bits| {
                 let separators: String = (0..12)
@@ -947,7 +947,7 @@ mod tests {
         let problems = def_map(&db, project).folder_problems().len();
         let took = started.elapsed();
         assert_eq!(problems, 4_095);
-        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+        assert!(took < limit, "took {took:?}");
     }
 
     #[test]
