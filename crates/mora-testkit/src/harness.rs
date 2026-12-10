@@ -2,12 +2,11 @@
 //!
 //! The harness follows no links in the test tree. A link or a special file
 //! (a FIFO, say) at the name of a case or a snapshot, and a link on the way
-//! from the root to a suite, is refused when the harness looks at it. A
-//! link at a snapshot's name when `--bless` writes the snapshot is never
-//! written through: it is replaced, or on Windows the rename fails (a link
-//! to a folder, or a junction). A test tree changed while a suite runs (a
-//! folder swapped for a link after the walk, a FIFO put at a case's name
-//! after its check) is outside what the harness defends against.
+//! from the root to a suite, is refused when the harness looks at it, and a
+//! link at a snapshot's name is never written through. A test tree changed
+//! while a suite runs (a folder swapped for a link after the walk, a FIFO
+//! put at a case's name after its check) is outside what the harness
+//! defends against.
 
 use std::any::Any;
 use std::fs;
@@ -130,10 +129,8 @@ pub fn ui_suite(
 /// there; an empty `actual` means no snapshot file. Returns the problems.
 ///
 /// A link or special file at `file` is refused when the snapshot is read
-/// ([`check_regular`]), before any write or removal. The write never goes
-/// through a link at `file` when it runs ([`write_snapshot`]): it is
-/// replaced, or on Windows the rename fails (a link to a folder, or a
-/// junction). The removal removes the entry at `file` itself.
+/// ([`check_regular`]), before any write or removal. The write
+/// ([`write_snapshot`]) and the removal never go through a link at `file`.
 /// The module doc says what the harness does not defend against.
 fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
     let snapshot = match check_regular(file).and_then(|()| fs::read_to_string(file)) {
@@ -162,10 +159,8 @@ fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
 }
 
 /// Writes `actual` to a new sibling file, which `create_new` never opens
-/// through a link, then renames it over `file`. A link at `file` when the
-/// rename runs is never written through: it is replaced, or on Windows the
-/// rename fails (a link to a folder, or a junction). The sibling is removed
-/// when a step fails.
+/// through a link, then renames it over `file`, so a link at a snapshot's
+/// name is never written through. The sibling is removed when a step fails.
 fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = file.file_name().unwrap_or_default().to_string_lossy();
