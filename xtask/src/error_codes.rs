@@ -327,9 +327,9 @@ fn examples(path: &str, text: &str) -> Vec<Use> {
 const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 
 /// A page has a title naming its code, the sections of [`SECTIONS`] in
-/// order, and an executable example in each example section, except that
-/// the failing example of a code whose input is `not_text` is a `text`
-/// block and no `mora` one.
+/// order, every block closed by its fence, and an executable example in
+/// each example section, except that the failing example of a code whose
+/// input is `not_text` is a `text` block and no `mora` one.
 fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let title = format!("# {code}: ");
     if !text
@@ -363,7 +363,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
         .iter()
         .any(|block| block.language == "text" && !block.text.trim().is_empty());
     if not_text {
-        if !shown_as_text || failing_section.iter().any(|block| block.language == "mora") {
+        if !shown_as_text || failing.is_some() {
             return Err(format!(
                 "{code}'s input cannot be text: the failing example must be a `text` block showing it, and no `mora` block"
             ));
@@ -858,14 +858,19 @@ A file that is not UTF-8 is error `MR0001`.
         let unclosed = "> ```text\n> 6C 65 74 20 FF\n\n";
         let closer = PAGE.find("```\n").unwrap() + "```\n".len();
         let pages = [
-            format!("{}\n{unclosed}{}", &PAGE[..closer], &PAGE[closer..]),
-            format!("{}\n{unclosed}", PAGE),
+            (
+                format!("{}\n{unclosed}{}", &PAGE[..closer], &PAGE[closer..]),
+                "failing",
+            ),
+            (format!("{}\n{unclosed}", PAGE), "fixed"),
         ];
-        for page in pages {
-            let result = check_page(MR0001.code, &page, false);
-            assert!(
-                matches!(&result, Err(reason) if reason.contains("closing fence")),
-                "{page:?}: {result:?}"
+        for (page, section) in pages {
+            assert_eq!(
+                check_page(MR0001.code, &page, false),
+                Err(format!(
+                    "the {section} example has a block without its closing fence"
+                )),
+                "{page:?}"
             );
         }
     }
@@ -878,7 +883,7 @@ A file that is not UTF-8 is error `MR0001`.
         let problems = check(&repo, LEXICAL, &[MR0001], &[MR0001.code]);
         assert!(
             matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
-                if reason.contains("fixed example")),
+                if reason == "the fixed example has a block without its closing fence"),
             "{problems:?}"
         );
     }

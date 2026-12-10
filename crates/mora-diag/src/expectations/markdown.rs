@@ -119,7 +119,8 @@ fn parser_input(source: &str) -> Cow<'_, str> {
 /// Reads the code and checks for a fence after its last text span.
 /// Each fragment is cut to the tabs of the original, since the parser's
 /// input has them as spaces after a fence; the indentation it makes up has
-/// an empty span and so no tab.
+/// an empty span and so no tab. A fragment that is not the input at its
+/// span panics rather than cutting the wrong bytes.
 fn fenced_body(
     source: &str,
     input: &str,
@@ -132,6 +133,10 @@ fn fenced_body(
     for (event, text_span) in events {
         match event {
             Event::Text(text) => {
+                assert!(
+                    text_span.is_empty() || *text == input[text_span.clone()],
+                    "code text {text:?} is not the input at {text_span:?}"
+                );
                 let mut from = 0;
                 for (tab, _) in source[text_span.clone()].match_indices('\t') {
                     body.push_str(&text[from..tab]);
