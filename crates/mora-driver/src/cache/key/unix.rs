@@ -1,5 +1,7 @@
 //! Trust checks on the open directories and files of the Unix key store.
 
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -11,7 +13,22 @@ use crate::fs::Directory;
 
 use super::untrusted;
 
+/// Links followed on the way to the base, so a loop ends.
+const MAX_LINKS: usize = 16;
+
 pub(super) fn trusted_base(base: &Path, project: &Directory) -> io::Result<Directory> {
+    trusted_base_with(base, project, |owner| owner == 0)
+}
+
+/// Walks to the user's cache base without following links, except a link
+/// that `trusted_owner` accepts and that sits in a folder neither the group
+/// nor others can write (`/home -> var/home`). The base itself is never a
+/// link, so everything from the user's own folders down is not followed.
+pub(super) fn trusted_base_with(
+    base: &Path,
+    project: &Directory,
+    trusted_owner: impl Fn(u32) -> bool,
+) -> io::Result<Directory> {
     if !base.is_absolute() {
         return Err(untrusted());
     }
@@ -20,14 +37,42 @@ pub(super) fn trusted_base(base: &Path, project: &Directory) -> io::Result<Direc
     if same_directory(&current, project)? {
         return Err(untrusted());
     }
+    let mut pending: VecDeque<OsString> = VecDeque::new();
     for part in base.components() {
-        let name = match part {
-            Component::RootDir => continue,
-            Component::Normal(name) => name,
+        match part {
+            Component::RootDir => {}
+            Component::Normal(name) => pending.push_back(name.to_owned()),
             _ => return Err(untrusted()),
-        };
+        }
+    }
+    let mut links = 0;
+    while let Some(name) = pending.pop_front() {
         let parent = current.handle().metadata()?;
-        let child = current.open_dir(name)?;
+        if let Some((owner, target)) = current.link(&name)? {
+            links += 1;
+            if pending.is_empty()
+                || links > MAX_LINKS
+                || !trusted_owner(owner)
+                || parent.mode() & 0o022 != 0
+            {
+                return Err(untrusted());
+            }
+            let mut parts = VecDeque::new();
+            for part in target.components() {
+                match part {
+                    Component::RootDir if parts.is_empty() => {
+                        current = Directory::cache_root(Path::new("/"))?;
+                    }
+                    Component::Normal(name) => parts.push_back(name.to_owned()),
+                    Component::CurDir => {}
+                    _ => return Err(untrusted()),
+                }
+            }
+            parts.append(&mut pending);
+            pending = parts;
+            continue;
+        }
+        let child = current.open_dir(&name)?;
         let owner = child.handle().metadata()?.uid();
         if same_directory(&child, project)?
             || !(parent.uid() == user || parent.uid() == 0)

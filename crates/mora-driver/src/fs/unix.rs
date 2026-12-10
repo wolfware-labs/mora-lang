@@ -5,11 +5,11 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use nix::dir::{Dir, OwningIter};
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, open, openat};
+use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat};
 use nix::sys::stat::{Mode, SFlag, fstatat};
 
 use super::{Kind, OpenProblem};
@@ -79,6 +79,17 @@ impl Directory {
 
     fn stat(&self, name: &OsStr) -> io::Result<nix::sys::stat::FileStat> {
         fstatat(&self.0, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(io::Error::from)
+    }
+
+    /// The owner and target of `name` when it is a symbolic link, read
+    /// without following it.
+    pub(crate) fn link(&self, name: &OsStr) -> io::Result<Option<(u32, PathBuf)>> {
+        let status = self.stat(name)?;
+        if SFlag::from_bits_truncate(status.st_mode) & SFlag::S_IFMT != SFlag::S_IFLNK {
+            return Ok(None);
+        }
+        let target = readlinkat(&self.0, name).map_err(io::Error::from)?;
+        Ok(Some((status.st_uid, PathBuf::from(target))))
     }
 
     pub(super) fn kind(&self, name: &OsStr) -> io::Result<Kind> {

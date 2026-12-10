@@ -109,6 +109,53 @@ fn linked_and_project_local_storage_is_rejected_before_key_creation() {
 }
 
 #[test]
+fn only_root_owned_links_above_the_base_are_followed() {
+    use super::unix::{trusted_base, trusted_base_with};
+
+    let dirs = Fixture::new("root-links");
+    let root = dirs.base.parent().unwrap().to_owned();
+    let real = root.join("real");
+    let user = real.join("user");
+    fs::create_dir_all(&user).unwrap();
+    for folder in [&real, &user] {
+        fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink(&real, root.join("via")).unwrap();
+    symlink("real", root.join("relative")).unwrap();
+    symlink(&user, root.join("last")).unwrap();
+    let open = root.join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, Permissions::from_mode(0o1777)).unwrap();
+    symlink(&real, open.join("via")).unwrap();
+
+    let anchor = dirs.project_anchor();
+    let identity = |directory: &Directory| {
+        let metadata = directory.handle().metadata().unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+    let wanted = identity(&Directory::cache_root(&user).unwrap());
+    let any_owner = |_: u32| true;
+
+    // A link the user made is not root's.
+    assert!(trusted_base(&root.join("via").join("user"), &anchor).is_err());
+    // One that root owns, in a folder others cannot write to, is followed,
+    // by an absolute target or a relative one.
+    for link in ["via", "relative"] {
+        let base = root.join(link).join("user");
+        let found = trusted_base_with(&base, &anchor, any_owner).unwrap();
+        assert_eq!(identity(&found), wanted, "{link}");
+    }
+    // The base itself is never a link.
+    assert!(trusted_base_with(&root.join("last"), &anchor, any_owner).is_err());
+    // A link in a folder others can write to is refused, sticky or not.
+    let base = open.join("via").join("user");
+    assert!(trusted_base_with(&base, &anchor, any_owner).is_err());
+    // Only the owner decides: a link that is not root's is refused.
+    let not_root = |uid: u32| uid == 0;
+    assert!(trusted_base_with(&root.join("via").join("user"), &anchor, not_root).is_err());
+}
+
+#[test]
 fn linked_key_and_shared_base_keep_existing_data_untouched() {
     let dirs = Fixture::new("shared");
     dirs.create().unwrap();
