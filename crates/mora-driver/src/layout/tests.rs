@@ -123,6 +123,22 @@ fn work_reservation_keeps_existing_build_directories_in_a_child() {
 }
 
 #[test]
+fn publishing_for_a_run_keeps_its_own_copy_of_the_executable() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-publish-for-run");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let work = layout.work_dir().unwrap();
+    let name = Artifact::Executable(ObjectFormat::Elf).file_name("app");
+    fs::write(work.path().join(&name), b"program").unwrap();
+    let build = layout
+        .publish_for_run(work, "app", ObjectFormat::Elf, None)
+        .unwrap();
+    assert_eq!(build.output(), layout.output.join(&name));
+    assert_ne!(build.executable(), build.output());
+    assert_eq!(fs::read(build.output()).unwrap(), b"program");
+    assert_eq!(fs::read(build.executable()).unwrap(), b"program");
+}
+
+#[test]
 fn publishing_rejects_foreign_work_and_executable_sidecars() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-wrong-output");
     let another = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-foreign-work");
@@ -524,6 +540,75 @@ fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
         assert!(kept.join(BACKUP).is_file(), "{path:?}");
     }
     assert_eq!(kept_under(&root), [kept]);
+}
+
+const NO_LOCK_MARKER: &str = "MORA_TEST_WORK_FOLDER_ROOT";
+
+/// A work folder whose lock file cannot be created is removed, and the
+/// error names the lock file.
+#[cfg(unix)]
+#[test]
+fn a_work_folder_that_cannot_take_its_lock_is_removed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-no-lock");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let child = mora_test_support::child_test(
+        "layout::tests::a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child",
+        NO_LOCK_MARKER,
+    );
+    // The umask makes each folder the child creates unwritable, so its
+    // lock file cannot be created; the folders prepared above are not.
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "umask 0277; exec \"$0\" \"$@\""])
+        .arg(child.get_program())
+        .args(child.get_args())
+        .env(NO_LOCK_MARKER, root.path());
+    mora_test_support::assert_child_passes(&mut command);
+    assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs in a child process"]
+fn a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child() {
+    if let Some(root) = std::env::var_os(NO_LOCK_MARKER) {
+        let layout = Layout::prepare(Path::new(&root), ProfileName::Dev, None).unwrap();
+        let Err(BuildError::Write { path, source }) = layout.work_dir() else {
+            panic!("a folder that cannot hold a lock file should stop the build");
+        };
+        assert_eq!(path.file_name(), Some(WORK_LOCK.as_ref()));
+        assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!path.parent().unwrap().exists());
+    }
+}
+
+/// A folder whose `.previous` name is one byte too long for the system to
+/// look up, though its lock file is not, is left alone and not named: what
+/// it holds is not known (§17.3).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
+    /// The longest path the system takes, with its terminating NUL, and the
+    /// longest name it takes in one folder.
+    const PATH_MAX: usize = 4096;
+    const NAME_MAX: usize = 255;
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-long-backup-path");
+    let want = PATH_MAX - 1 - BACKUP.len();
+    let mut path = root.path().to_owned();
+    while path.as_os_str().len() < want {
+        let room = want - path.as_os_str().len() - 1;
+        let mut part = room.min(NAME_MAX);
+        if room - part == 1 {
+            part -= 1;
+        }
+        path.push("d".repeat(part));
+    }
+    assert_eq!(path.as_os_str().len(), want);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join(WORK_LOCK), b"").unwrap();
+    let looked_up = fs::symlink_metadata(path.join(BACKUP)).unwrap_err();
+    assert_ne!(looked_up.kind(), io::ErrorKind::NotFound);
+    assert!(matches!(found(&path), Found::Left));
 }
 
 /// A clean-up that cannot read `target/mora/tmp` removes no folder an earlier
