@@ -8,8 +8,8 @@ use std::path::Path;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_driver::{
-    Artifact, BuildError, Database, Layout, ProfileName, Session, TargetChoice, discover,
-    find_project, on_compiler_stack,
+    Artifact, BuildError, Database, DiskBuild, Layout, ProfileName, Session, TargetChoice,
+    discover, find_project, on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_pkg::Manifest;
@@ -192,12 +192,15 @@ fn session(c: &mut Criterion) {
     let toolchain = Toolchain::at(failing.join("no-toolchain"));
     let build_failing = || {
         on_compiler_stack(|| {
-            let report = Session::open(black_box(failing.path())).unwrap().build(
-                TargetChoice::Host(&host),
-                ProfileName::Dev,
-                None,
-                &toolchain,
-            );
+            let report = Session::open(black_box(failing.path()))
+                .unwrap()
+                .build(DiskBuild {
+                    target: TargetChoice::Host(&host),
+                    profile: ProfileName::Dev,
+                    emit: None,
+                    toolchain: &toolchain,
+                    keep_for_run: false,
+                });
             assert!(matches!(report.result, Err(BuildError::Program(_))));
             report.kept_backups.len()
         })

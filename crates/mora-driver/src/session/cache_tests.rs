@@ -214,12 +214,13 @@ fn invalid_input_returns_its_diagnostics_without_accessing_cache_storage() {
         let context = fixture.context();
         let source = Session::open(&fixture.root)
             .unwrap()
-            .build(
-                TargetChoice::Host(&target),
-                ProfileName::Dev,
-                None,
-                &toolchain,
-            )
+            .build(DiskBuild {
+                target: TargetChoice::Host(&target),
+                profile: ProfileName::Dev,
+                emit: None,
+                toolchain: &toolchain,
+                keep_for_run: false,
+            })
             .result;
         let (cached, report) = Session::open(&fixture.root)
             .unwrap()
@@ -588,12 +589,13 @@ fn ordinary_session_checks_and_builds_keep_the_cache_unused() {
     assert!(session.check().is_empty());
     assert!(!fixture.root.join("target").exists());
     let (built, diagnostics) = session
-        .build_for_run(
-            TargetChoice::Host(&target),
-            ProfileName::Dev,
-            Some(Emit::Mir),
-            &toolchain,
-        )
+        .build(DiskBuild {
+            target: TargetChoice::Host(&target),
+            profile: ProfileName::Dev,
+            emit: Some(Emit::Mir),
+            toolchain: &toolchain,
+            keep_for_run: true,
+        })
         .result
         .unwrap();
     assert!(diagnostics.is_empty());

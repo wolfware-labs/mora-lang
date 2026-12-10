@@ -135,50 +135,13 @@ impl Session {
 
     /// Generates and links the checked project and publishes complete outputs,
     /// compiling the standard library from source and touching no cache.
-    pub fn build(
-        &self,
-        target: TargetChoice<'_>,
-        profile: ProfileName,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-    ) -> BuildReport {
-        self.build_as(
-            DiskBuild {
-                target,
-                profile,
-                emit,
-                toolchain,
-                keep_for_run: false,
-            },
-            None,
-        )
-        .0
+    /// The request keeps a copy of the executable for the run that follows
+    /// when `keep_for_run` is set (§17.3).
+    pub fn build(&self, request: DiskBuild<'_>) -> BuildReport {
+        self.build_as(request, None).0
     }
 
-    /// Builds like [`Session::build`] and keeps a copy of the executable for
-    /// the run that follows (§17.3).
-    pub fn build_for_run(
-        &self,
-        target: TargetChoice<'_>,
-        profile: ProfileName,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-    ) -> BuildReport {
-        self.build_as(
-            DiskBuild {
-                target,
-                profile,
-                emit,
-                toolchain,
-                keep_for_run: true,
-            },
-            None,
-        )
-        .0
-    }
-
-    /// Builds like [`Session::build`], or like [`Session::build_for_run`] when
-    /// the request keeps a copy, reading and publishing the checked standard
+    /// Builds like [`Session::build`], reading and publishing the checked standard
     /// library in the project's cache (§14.15), and returns what the cache
     /// did. The entry is authenticated with a key in the user's cache folder
     /// and is made by this executable only. When the cache cannot be used,

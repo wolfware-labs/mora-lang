@@ -215,10 +215,7 @@ fn compile<'a>(
     };
     let report = match cache {
         #[cfg(test)]
-        BuildCache::Disabled => match run {
-            Some(_) => session.build_for_run(choice, profile, emit, &toolchain),
-            None => session.build(choice, profile, emit, &toolchain),
-        },
+        BuildCache::Disabled => session.build(request),
         BuildCache::Production => {
             let (report, cache) = session.build_with_std_cache(request);
             output.cache_report(&cache)?;
