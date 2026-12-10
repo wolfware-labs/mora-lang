@@ -4,7 +4,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
@@ -177,7 +177,16 @@ fn compile<'a>(
 }
 
 fn toolchain() -> io::Result<Toolchain> {
-    if let Some(lib) = std::env::var_os("MORA_LIB").filter(|path| !path.is_empty()) {
+    toolchain_from(std::env::var_os("MORA_LIB"), std::env::current_exe)
+}
+
+/// The toolchain `lib` (`MORA_LIB`) names, or else the one beside the
+/// executable `executable` finds.
+fn toolchain_from(
+    lib: Option<OsString>,
+    executable: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<Toolchain> {
+    if let Some(lib) = lib.filter(|path| !path.is_empty()) {
         if Path::new(&lib).is_absolute() {
             return Ok(Toolchain::at(lib));
         }
@@ -186,7 +195,7 @@ fn toolchain() -> io::Result<Toolchain> {
             "MORA_LIB must be an absolute path",
         ));
     }
-    Toolchain::beside(&std::env::current_exe()?).ok_or_else(|| {
+    Toolchain::beside(&executable()?).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "cannot find the toolchain beside the executable",

@@ -443,3 +443,25 @@ fn a_run_reports_failure_if_its_executable_is_gone_at_launch() {
     assert_eq!(status, 1);
     assert!(removed);
 }
+
+#[test]
+fn an_executable_with_no_folder_above_its_own_has_no_toolchain_beside_it() {
+    let error = toolchain_from(None, || Ok(PathBuf::from("/mora"))).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(
+        error.to_string(),
+        "cannot find the toolchain beside the executable"
+    );
+}
+
+#[test]
+fn a_toolchain_beside_the_executable_is_the_lib_folder_next_to_its_bin_folder() {
+    let toolchain = toolchain_from(Some(OsString::new()), || {
+        Ok(PathBuf::from("/prefix/bin/mora"))
+    })
+    .unwrap();
+    assert_eq!(
+        toolchain,
+        Toolchain::beside(Path::new("/prefix/bin/mora")).unwrap()
+    );
+}
