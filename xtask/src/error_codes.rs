@@ -330,7 +330,7 @@ const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 /// order, only fenced code blocks, each closed by its fence, and an
 /// executable example in each example section, except that the failing
 /// example of a code whose input is `not_text` is a `text` block and no
-/// `mora` one.
+/// `mora` one. No other page has a `text` block in its failing example.
 fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let title = format!("# {code}: ");
     if !text
@@ -370,18 +370,21 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let failing = failing_section
         .iter()
         .find(|block| block.language == "mora");
-    let shown_as_text = failing_section
-        .iter()
-        .any(|block| block.language == "text" && !block.text.trim().is_empty());
+    let text_blocks = || {
+        failing_section
+            .iter()
+            .filter(|block| block.language == "text")
+    };
     if not_text {
+        let shown_as_text = text_blocks().any(|block| !block.text.trim().is_empty());
         if !shown_as_text || failing.is_some() {
             return Err(format!(
                 "{code}'s input cannot be text: the failing example must be a `text` block showing it, and no `mora` block"
             ));
         }
-    } else if shown_as_text {
+    } else if text_blocks().next().is_some() {
         return Err(format!(
-            "only the codes of `NOT_TEXT` in xtask/src/error_codes.rs have a `text` block in the failing example; {code} needs a `mora` one and no `text` one"
+            "only the codes of `NOT_TEXT` in xtask/src/error_codes.rs may have a `text` block in the failing example; {code} needs a `mora` one and no `text` one"
         ));
     }
     if !not_text
@@ -954,6 +957,18 @@ A file that is not UTF-8 is error `MR0001`.
     #[test]
     fn an_unlisted_code_with_a_text_and_a_mora_failing_example_fails() {
         let repo = repo(SPEC_TEXT, &[("MR0001.md", &both_blocks_page())], &[]);
+        let problems = check(&repo, LEXICAL, &[MR0001], &[]);
+        assert!(
+            matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
+                if reason.contains("only the codes of `NOT_TEXT`")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn an_unlisted_code_with_an_empty_text_block_beside_its_mora_example_fails() {
+        let page = both_blocks_page().replace("6C 65 74 20 FF\n", "  \n");
+        let repo = repo(SPEC_TEXT, &[("MR0001.md", &page)], &[]);
         let problems = check(&repo, LEXICAL, &[MR0001], &[]);
         assert!(
             matches!(problems.as_slice(), [Problem::BadPage { reason, .. }]
