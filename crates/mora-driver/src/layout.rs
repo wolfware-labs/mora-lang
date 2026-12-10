@@ -405,8 +405,9 @@ fn work_folders(temp: &Path) -> Option<Vec<(PathBuf, Found)>> {
 /// The work folders under `root` that hold a backup no build uses, the ones
 /// [`Layout::prepare`] keeps and names, found without preparing anything: it
 /// creates and removes nothing, takes no setup lock, and stops at a link or a
-/// missing folder on the way to `target/mora/tmp`. A build that stops before
-/// it prepares the layout reports these too (§17.3).
+/// missing folder on the way to `target/mora/tmp`. A build whose clean-up
+/// did not run, because the build stopped before it or the clean-up could not
+/// take the setup lock or read the folders, reports these instead (§17.3).
 pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
     let mut temp = root.to_owned();
     for part in ["target", "mora", "tmp"] {
@@ -438,9 +439,11 @@ enum Found {
 }
 
 /// What to do with the work directory at `path`. It belongs to no build when
-/// no build holds its lock or it never got a lock file. The caller holds the
-/// setup lock, so a directory still being set up is never seen here without
-/// its lock.
+/// no build holds its lock or it never got a lock file. The clean-up calls it
+/// under the setup lock, so a directory still being set up is never seen
+/// there without its lock. [`kept_under`] does not take that lock: a directory
+/// still being set up holds no backup yet, so it reads as `Abandoned`, which
+/// that scan neither removes nor names.
 fn found(path: &Path) -> Found {
     let free = match crate::fs::open_existing_lock(&path.join(WORK_LOCK)) {
         Ok(lock) => lock.try_lock().is_ok(),

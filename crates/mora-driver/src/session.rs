@@ -35,9 +35,11 @@ pub enum TargetChoice<'a> {
 }
 
 /// What a build did: its result, and the work folders kept because they hold
-/// the artifact an earlier build replaced (§17.3). Every build names them: one
-/// that stops before its clean-up runs finds them with a scan that changes
-/// nothing.
+/// the artifact an earlier build replaced (§17.3). Every build names them.
+/// When its clean-up did not run, because the build stopped before it or the
+/// clean-up could not take the setup lock or read the folders, they come from
+/// a separate scan, which itself creates and removes nothing; the build may
+/// still have made folders before it stopped.
 #[derive(Debug)]
 pub struct BuildReport {
     pub result: Result<(BuiltProject, Vec<Diagnostic>), BuildError>,

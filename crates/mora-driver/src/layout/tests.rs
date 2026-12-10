@@ -525,3 +525,27 @@ fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
     }
     assert_eq!(kept_under(&root), [kept]);
 }
+
+/// A clean-up that cannot read `target/mora/tmp` removes no folder an earlier
+/// build left there (§17.3), while the build itself can still reserve its own
+/// work folder when the folder is writable.
+#[cfg(unix)]
+#[test]
+fn a_clean_up_that_cannot_read_the_work_folders_removes_none() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-clean-up-unread");
+    let abandoned = left_work_dir(&root, None);
+    let temp = root.join("target/mora/tmp");
+    let original = fs::metadata(&temp).unwrap().permissions();
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o300)).unwrap();
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let work = layout.work_dir().map(|work| work.path().to_owned());
+    fs::set_permissions(&temp, original).unwrap();
+    assert_eq!(layout.kept_backups(), None);
+    assert!(abandoned.exists());
+    assert_eq!(work.unwrap().parent(), Some(temp.as_path()));
+}
