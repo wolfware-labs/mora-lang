@@ -13,7 +13,7 @@
 //! the case's own path. Before the first `//@ file` line there may be only
 //! `//@ project`, comments and blank lines.
 
-use mora_span::ProjectKind;
+use mora_span::{ProjectKind, without_bom};
 
 /// A case split into the project it describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub fn split(path: &str, text: &str) -> Result<Case, String> {
         files: Vec::new(),
     };
     // A leading byte order mark is not part of the first line's directive.
-    let body = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let body = without_bom(text);
     let mut current: Option<CaseFile> = None;
     for (number, line) in (1usize..).zip(body.split_inclusive('\n')) {
         let Some(directive) = line.trim().strip_prefix("//@") else {

@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use mora_span::{FileId, LineIndex, SourceText, Span};
+use mora_span::{FileId, LineIndex, SourceText, Span, without_bom};
 
 /// The file paths and texts that diagnostics point into. The driver and the
 /// LSP implement it over the analysis database; [`Files`] is a standalone
@@ -92,17 +92,10 @@ pub(crate) fn clamp(text: &str, span: Span) -> Range<usize> {
     start..end
 }
 
-/// `text` without a leading byte order mark, which §3.1 accepts and ignores,
-/// and the byte length of what was left out. The mark is no column and is not
-/// shown in a source line.
-pub(crate) fn without_bom(text: &str) -> (&str, usize) {
-    text.strip_prefix('\u{FEFF}')
-        .map_or((text, 0), |rest| (rest, text.len() - rest.len()))
-}
-
-/// [`clamp`], moved onto the text without its leading byte order mark
-/// ([`without_bom`]): `left_out` is the length of the mark.
-pub(crate) fn clamp_shown(text: &str, span: Span, left_out: usize) -> Range<usize> {
+/// [`clamp`], moved onto `text` as it is shown, [`without_bom`]: a leading
+/// byte order mark is no column and is not shown in a source line (§3.1).
+pub(crate) fn clamp_shown(text: &str, span: Span) -> Range<usize> {
+    let mark = text.len() - without_bom(text).len();
     let range = clamp(text, span);
-    range.start.saturating_sub(left_out)..range.end.saturating_sub(left_out)
+    range.start.saturating_sub(mark)..range.end.saturating_sub(mark)
 }

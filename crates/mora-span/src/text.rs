@@ -8,7 +8,7 @@ use crate::LineIndex;
 /// The text of a source file, checked once: valid UTF-8 and at most
 /// [`LineIndex::MAX_LEN`] bytes (§3.1). Every `SourceFile` holds one, so code
 /// that lexes, indexes or shows a file never meets a text that breaks either
-/// rule. A leading byte order mark is kept; the lexer skips it.
+/// rule. A leading [`BYTE_ORDER_MARK`] is kept; the lexer skips it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SourceText(String);
 
@@ -98,6 +98,16 @@ impl fmt::Display for TextError {
 
 impl std::error::Error for TextError {}
 
+/// The byte order mark a source file may start with, which §3.1 accepts and
+/// ignores: it is no token, no column and no part of a shown line.
+pub const BYTE_ORDER_MARK: char = '\u{FEFF}';
+
+/// `text` without its leading [`BYTE_ORDER_MARK`], if it has one. A mark
+/// anywhere else is text.
+pub fn without_bom(text: &str) -> &str {
+    text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
+}
+
 /// The length of `bytes` as the `u64` [`SourceText::check_len`] takes.
 pub(crate) fn len_of(bytes: &[u8]) -> u64 {
     // A `usize` fits in a `u64` on every target the toolchain supports.
@@ -155,6 +165,17 @@ mod tests {
     fn a_byte_order_mark_is_kept() {
         let text = SourceText::from_bytes(b"\xEF\xBB\xBFlet x = 1;".to_vec()).unwrap();
         assert_eq!(text.as_str(), "\u{FEFF}let x = 1;");
+    }
+
+    #[test]
+    fn without_bom_leaves_out_a_leading_mark_only() {
+        assert_eq!(without_bom("\u{FEFF}let x;"), "let x;");
+        assert_eq!(without_bom("let x;"), "let x;");
+        assert_eq!(without_bom("\u{FEFF}"), "");
+        assert_eq!(without_bom(""), "");
+        // Only the first mark is the byte order mark; a second is text.
+        assert_eq!(without_bom("\u{FEFF}\u{FEFF}x"), "\u{FEFF}x");
+        assert_eq!(without_bom("x\u{FEFF}"), "x\u{FEFF}");
     }
 
     #[test]

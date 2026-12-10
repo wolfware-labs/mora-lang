@@ -1,7 +1,7 @@
-use mora_span::{FileId, LineIndex, Span, to_text_size};
+use mora_span::{FileId, LineIndex, Span, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
-use crate::sources::{clamp, without_bom};
+use crate::sources::clamp;
 use crate::{Code, Diagnostic, Label, Severity, Sources};
 
 /// A diagnostic as `--message-format json` prints it: one object per line,
@@ -110,7 +110,7 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32,
     let pos = lines.line_col(to_text_size(offset))?;
     let line_start = offset - pos.col as usize;
     // A leading byte order mark is accepted and ignored (§3.1): no column.
-    let (_, mark) = without_bom(text);
+    let mark = text.len() - without_bom(text).len();
     let line_start_shown = if line_start == 0 { mark } else { line_start };
     let chars = text
         .get(line_start_shown..offset)

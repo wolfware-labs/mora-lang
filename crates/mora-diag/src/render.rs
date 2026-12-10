@@ -1,7 +1,7 @@
 use annotate_snippets::{AnnotationKind, Group, Level, Patch, Renderer, Snippet};
-use mora_span::{FileId, Span};
+use mora_span::{FileId, Span, without_bom};
 
-use crate::sources::{clamp_shown, without_bom};
+use crate::sources::clamp_shown;
 use crate::{Diagnostic, Severity, Sources};
 
 /// Renders a diagnostic in the terminal layout of §17.6, with ANSI colors
@@ -35,14 +35,13 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
                     .map(|l| (l, AnnotationKind::Context)),
             )
             .filter(|(label, _)| label.span.file == file);
-        let full = sources.text(file);
-        let (text, left_out) = without_bom(full);
+        let text = sources.text(file);
         let annotations = labels.map(|(label, kind)| {
-            kind.span(clamp_shown(full, label.span, left_out))
+            kind.span(clamp_shown(text, label.span))
                 .label(label.message.as_deref())
         });
         main = main.element(
-            Snippet::source(text)
+            Snippet::source(without_bom(text))
                 .path(sources.path(file))
                 .annotations(annotations),
         );
@@ -55,20 +54,14 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
     for fix in &diagnostic.fixes {
         let mut group = Group::with_title(Level::HELP.secondary_title(fix.message.as_str()));
         for file in distinct_files(fix.edits.iter().map(|edit| edit.span)) {
-            let full = sources.text(file);
-            let (text, left_out) = without_bom(full);
+            let text = sources.text(file);
             let patches = fix
                 .edits
                 .iter()
                 .filter(|edit| edit.span.file == file)
-                .map(|edit| {
-                    Patch::new(
-                        clamp_shown(full, edit.span, left_out),
-                        edit.replacement.as_str(),
-                    )
-                });
+                .map(|edit| Patch::new(clamp_shown(text, edit.span), edit.replacement.as_str()));
             group = group.element(
-                Snippet::source(text)
+                Snippet::source(without_bom(text))
                     .path(sources.path(file))
                     .patches(patches),
             );
