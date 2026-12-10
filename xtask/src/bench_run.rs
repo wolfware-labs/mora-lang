@@ -191,14 +191,37 @@ fn bench_command(
             &target.package,
             "--bench",
             &target.name,
-        ])
-        .args(["--", baseline_flag, BASELINE, "--noplot"]);
+        ]);
+    if !target.required_features.is_empty() {
+        command
+            .arg("--features")
+            .arg(target.required_features.join(","));
+    }
+    command.args(["--", baseline_flag, BASELINE, "--noplot"]);
     command
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_command_enables_the_discovered_targets_required_features() {
+        let root = crate::paths::root();
+        let metadata = metadata_command(&root).exec().unwrap();
+        let targets = bench_compare::targets(&metadata);
+        let target = targets
+            .iter()
+            .find(|target| target.package == "mora-cli" && target.name == "std_cache")
+            .unwrap();
+        let command = bench_command(&root, &root, &root, &root, target, "--baseline-lenient");
+        let args: Vec<_> = command.get_args().collect();
+        assert!(
+            args.windows(3)
+                .any(|args| args == ["--features", "std-cache-fixture", "--"]),
+            "{args:?}"
+        );
+    }
 
     #[test]
     fn the_base_benchmark_uses_the_working_trees_development_toolchain() {
@@ -211,6 +234,7 @@ mod tests {
             package: "mora-cli".into(),
             name: "commands".into(),
             source: "crates/mora-cli/benches/commands.rs".into(),
+            required_features: Vec::new(),
         };
         let command = bench_command(
             &root.join("bench-compare/base"),
@@ -220,6 +244,7 @@ mod tests {
             &bench,
             "--save-baseline",
         );
+        assert!(!command.get_args().any(|arg| arg == "--features"));
         let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
         assert_eq!(
             environment.get(std::ffi::OsStr::new("CARGO_TARGET_DIR")),
