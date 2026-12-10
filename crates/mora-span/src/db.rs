@@ -197,10 +197,7 @@ mod tests {
     fn library(db: &TestDb, name: &str, dependencies: &[Project]) -> Project {
         let dependencies = dependencies
             .iter()
-            .map(|&project| Dependency {
-                name: project.root_namespace(db).clone(),
-                project,
-            })
+            .map(|&project| dependency(db, project))
             .collect();
         Project::new(
             db,
@@ -212,6 +209,14 @@ mod tests {
             dependencies,
             false,
         )
+    }
+
+    /// `project` as a dependency, bound to its root namespace.
+    fn dependency(db: &TestDb, project: Project) -> Dependency {
+        Dependency {
+            name: project.root_namespace(db).clone(),
+            project,
+        }
     }
 
     #[test]
@@ -236,11 +241,7 @@ mod tests {
         let a = library(&db, "a", &[]);
         let b = library(&db, "b", &[a]);
         let c = library(&db, "c", &[b]);
-        let dependency = |project: Project| Dependency {
-            name: project.root_namespace(&db).clone(),
-            project,
-        };
-        let back = vec![dependency(c)];
+        let back = vec![dependency(&db, c)];
         a.set_dependencies(&mut db).to(back);
 
         assert_eq!(transitive_dependencies(&db, a), [c, b]);
