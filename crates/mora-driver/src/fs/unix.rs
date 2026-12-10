@@ -199,6 +199,22 @@ impl Directory {
         mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)
     }
 
+    /// Opens the lock file `name`, made when it is missing, never through a
+    /// link, and refuses anything but a regular file.
+    pub(crate) fn open_lock(&self, name: &OsStr) -> io::Result<File> {
+        let flags = FILE_FLAGS | OFlag::O_RDWR | OFlag::O_CREAT;
+        let file = File::from(
+            openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR).map_err(io::Error::from)?,
+        );
+        if !regular(&file.metadata()?) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular lock file",
+            ));
+        }
+        Ok(file)
+    }
+
     pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {
         let flags = FILE_FLAGS | OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
         openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR)

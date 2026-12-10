@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
+use super::{SETUP_LOCK, WORK_LOCK};
 use crate::cache::{MAX_ENTRY, Namespace, entropy, temporary_name};
 use crate::fs::{Directory, OpenProblem, ReadProblem, Refusal, read_regular};
 
@@ -43,6 +44,11 @@ impl CacheDirectory {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn reserve_work(&self) -> Result<Work, ReadProblem> {
+        Work::reserve(&self.project)
+    }
+
     pub(crate) fn project(&self) -> &Directory {
         &self.project
     }
@@ -71,7 +77,7 @@ impl CacheDirectory {
             self.directory = self.directory.open_dir(component.as_ref())?;
         }
         self.directory.check_cache_parent()?;
-        let work = Work::reserve(&self.directory)?;
+        let work = Work::reserve(&self.project)?;
         work.write(bytes)?;
         work.directory
             .replace_file(ENTRY.as_ref(), &self.directory, ENTRY.as_ref())?;
@@ -79,35 +85,72 @@ impl CacheDirectory {
     }
 }
 
-struct Work<'a> {
-    parent: &'a Directory,
+/// The folder where a cache entry is written before it is moved into place.
+/// It is one of the build work folders in `target/mora/tmp` (§17.3), made
+/// and locked under the same setup lock, so a later build removes it when
+/// the publication was killed. `target/mora` holds the cache and the work
+/// folders, so the final move stays on one file system.
+pub(crate) struct Work {
+    parent: Directory,
     directory: Directory,
     name: String,
+    lock: Option<File>,
 }
 
-impl<'a> Work<'a> {
-    fn reserve(parent: &'a Directory) -> Result<Self, ReadProblem> {
+impl Work {
+    /// Reserves a work folder, every folder on the way opened from `project`
+    /// without following a link, and made when it is missing.
+    fn reserve(project: &Directory) -> Result<Self, ReadProblem> {
+        let mora = open_or_make(&open_or_make(project, "target")?, "mora")?;
+        let parent = open_or_make(&mora, "tmp")?;
+        let locks = open_or_make(&mora, "locks")?;
+        let setup = locks.open_lock(SETUP_LOCK.as_ref())?;
+        setup.lock()?;
         for _ in 0..8 {
             let name = temporary_name("work", entropy)?;
             match parent.make_dir(name.as_ref()) {
-                Ok(()) => {
-                    let directory = parent.open_dir(name.as_ref())?;
-                    directory.check_cache_parent()?;
-                    return Ok(Work {
-                        parent,
-                        directory,
-                        name,
-                    });
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
             }
+            let directory = match parent.open_dir(name.as_ref()) {
+                Ok(directory) => directory,
+                Err(problem) => {
+                    let _ = parent.remove_dir(name.as_ref());
+                    return Err(problem.into());
+                }
+            };
+            // From here the folder is removed when the work is dropped.
+            let mut work = Work {
+                parent: parent.try_clone()?,
+                directory,
+                name,
+                lock: None,
+            };
+            work.directory.check_cache_parent()?;
+            let lock = work.directory.open_lock(WORK_LOCK.as_ref())?;
+            lock.lock()?;
+            work.lock = Some(lock);
+            return Ok(work);
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "cannot reserve a cache workspace",
         )
         .into())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Leaves the folder as a killed publication would: its lock released and
+    /// nothing removed.
+    #[cfg(test)]
+    pub(crate) fn abandon(mut self) {
+        drop(self.lock.take());
+        std::mem::forget(self);
     }
 
     fn write(&self, bytes: &[u8]) -> io::Result<()> {
@@ -117,14 +160,28 @@ impl<'a> Work<'a> {
     }
 }
 
-impl Drop for Work<'_> {
+impl Drop for Work {
     fn drop(&mut self) {
         let _ = self.directory.remove_file(ENTRY.as_ref());
+        let _ = self.directory.remove_file(WORK_LOCK.as_ref());
         if self
             .parent
             .is_directory(self.name.as_ref(), &self.directory)
         {
             let _ = self.parent.remove_dir(self.name.as_ref());
         }
+        // The lock closes last, so no build takes the folder meanwhile.
+        drop(self.lock.take());
     }
+}
+
+/// Opens the folder `name` in `parent`, making it first when it is missing.
+/// A link or a file in its place is refused.
+fn open_or_make(parent: &Directory, name: &str) -> Result<Directory, ReadProblem> {
+    match parent.make_dir(name.as_ref()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(parent.open_dir(name.as_ref())?)
 }

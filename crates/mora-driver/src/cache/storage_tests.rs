@@ -6,13 +6,18 @@ use std::os::unix::fs::PermissionsExt;
 use mora_test_support::Scratch;
 
 use super::envelope;
-use crate::layout::cache_directory;
+use crate::ProfileName;
+use crate::layout::{Layout, cache_directory};
 
 fn directory(root: &std::path::Path, format: u32) -> std::path::PathBuf {
     root.join("target")
         .join("mora")
         .join("std-cache")
         .join(envelope::namespace(format).directory_component())
+}
+
+fn tmp(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("target").join("mora").join("tmp")
 }
 
 #[test]
@@ -75,6 +80,8 @@ fn failed_publication_cleans_its_workspace_and_preserves_the_destination() {
     let previous = dir.join("entry");
     fs::create_dir_all(&previous).unwrap();
     fs::write(previous.join("sentinel"), b"existing destination").unwrap();
+    // Private, so the publication reaches its work folder and fails moving it.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     let pending = cache_directory(&root, envelope::namespace(version)).unwrap();
     assert!(pending.read().is_err());
     assert!(pending.publish(b"replacement").is_err());
@@ -83,4 +90,66 @@ fn failed_publication_cleans_its_workspace_and_preserves_the_destination() {
         b"existing destination"
     );
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(tmp(&root)).unwrap().count(), 0);
+}
+
+#[test]
+fn a_publication_leaves_the_entry_alone_in_its_folder_and_no_work_behind() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-clean");
+    let root = scratch.path().canonicalize().unwrap();
+    let version = envelope::FORMAT_VERSION;
+    cache_directory(&root, envelope::namespace(version))
+        .unwrap()
+        .publish(b"snapshot")
+        .unwrap();
+    let names: Vec<_> = fs::read_dir(directory(&root, version))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["entry"]);
+    assert_eq!(fs::read_dir(tmp(&root)).unwrap().count(), 0);
+}
+
+#[test]
+fn a_cache_work_folder_is_reserved_under_the_build_work_folder_and_swept_when_abandoned() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-swept");
+    let root = scratch.path().canonicalize().unwrap();
+    let version = envelope::FORMAT_VERSION;
+    let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
+    let work = cache.reserve_work().unwrap();
+    let path = tmp(&root).join(work.name());
+    assert!(path.is_dir(), "{}", path.display());
+    assert!(!root.join("target/mora/std-cache").exists());
+
+    // A publication that still runs holds the folder's lock.
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), Some(&[][..]));
+    assert!(path.is_dir(), "a running publication was swept");
+
+    // A killed one leaves the folder with its lock free.
+    work.abandon();
+    assert!(path.is_dir());
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!path.exists(), "an abandoned cache work folder stayed");
+}
+
+#[test]
+fn a_link_or_file_where_the_build_work_folder_belongs_refuses_publication() {
+    let version = envelope::FORMAT_VERSION;
+    for linked in [true, false] {
+        let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-linked");
+        let root = scratch.path().canonicalize().unwrap();
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(root.join("target/mora")).unwrap();
+        if linked {
+            std::os::unix::fs::symlink(&elsewhere, tmp(&root)).unwrap();
+        } else {
+            fs::write(tmp(&root), b"not a folder").unwrap();
+        }
+        let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
+        assert!(cache.publish(b"snapshot").is_err(), "linked: {linked}");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(!directory(&root, version).join("entry").exists());
+    }
 }
