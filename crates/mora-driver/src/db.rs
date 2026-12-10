@@ -44,7 +44,11 @@ impl Default for Database {
 impl Database {
     /// A database with a storage of its own, the standard library loaded.
     pub fn new() -> Self {
-        let db = Self::on(salsa::Storage::default());
+        Self::with_storage(salsa::Storage::default())
+    }
+
+    pub(crate) fn with_storage(storage: salsa::Storage<Self>) -> Self {
+        let db = Self::on(storage);
         let mut file = std_files();
         let std = mora_std::project(&db, |path, text| file(&db, path, text));
         db.with_std(std)

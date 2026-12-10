@@ -3,13 +3,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mora_codegen::{Backend, Cranelift, MirSource, Program};
+use mora_codegen::{Backend, BodySource, Cranelift, MirSource, Program};
 use mora_diag::{Diagnostic, Label, Sources, codes};
 use mora_link::Toolchain;
 use mora_pkg::Manifest;
 use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
+use crate::cache::{CacheBuild, CacheContext, CacheReport};
 use crate::compile::{analyze, link_object};
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, ProfileName, ProjectInput,
@@ -38,13 +39,26 @@ struct LoadedProject {
     project: Project,
 }
 
+pub(crate) struct DiskBuild<'a> {
+    pub target: &'a Target,
+    pub profile: ProfileName,
+    pub target_in_path: bool,
+    pub emit: Option<Emit>,
+    pub toolchain: &'a Toolchain,
+    pub keep_for_run: bool,
+}
+
 impl Session {
     /// Opens a project and registers its manifest and sources for analysis.
     /// Rejected input is kept as diagnostics for the command to report.
     pub fn open(root: &Path) -> Result<Self, ProjectIoError> {
+        Self::open_with_database(root, Database::new())
+    }
+
+    fn open_with_database(root: &Path, db: Database) -> Result<Self, ProjectIoError> {
         let mut session = Self {
             root: root.to_owned(),
-            db: Database::new(),
+            db,
             loaded: None,
             diagnostics: Vec::new(),
         };
@@ -102,10 +116,55 @@ impl Session {
         toolchain: &Toolchain,
         keep_for_run: bool,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+        self.build_with_cache(
+            DiskBuild {
+                target,
+                profile,
+                target_in_path,
+                emit,
+                toolchain,
+                keep_for_run,
+            },
+            None,
+        )
+        .0
+    }
+
+    pub(crate) fn build_with_cache(
+        &self,
+        request: DiskBuild<'_>,
+        context: Option<&CacheContext>,
+    ) -> (
+        Result<(BuiltProject, Vec<Diagnostic>), BuildError>,
+        CacheReport,
+    ) {
         let Some(loaded) = &self.loaded else {
-            return Err(BuildError::Program(self.diagnostics.clone()));
+            return (
+                Err(BuildError::Program(self.diagnostics.clone())),
+                CacheReport::default(),
+            );
         };
-        let (mut diagnostics, program) = self.analyze(loaded);
+        let cache = CacheBuild::begin(&self.db, &self.root, context);
+        let result = self.build_loaded(loaded, request, cache.source());
+        let report = cache.finish(&self.db, result.is_ok());
+        (result, report)
+    }
+
+    fn build_loaded(
+        &self,
+        loaded: &LoadedProject,
+        request: DiskBuild<'_>,
+        source: &dyn BodySource,
+    ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+        let DiskBuild {
+            target,
+            profile,
+            target_in_path,
+            emit,
+            toolchain,
+            keep_for_run,
+        } = request;
+        let (mut diagnostics, program) = self.analyze(loaded, source);
         if diagnostics.iter().any(Diagnostic::is_error) {
             return Err(BuildError::Program(diagnostics));
         }
@@ -168,16 +227,21 @@ impl Session {
     fn analysis(&self) -> (Vec<Diagnostic>, Option<Program<'_>>) {
         self.loaded.as_ref().map_or_else(
             || (self.diagnostics.clone(), None),
-            |loaded| self.analyze(loaded),
+            |loaded| self.analyze(loaded, &MirSource),
         )
     }
 
-    fn analyze(&self, loaded: &LoadedProject) -> (Vec<Diagnostic>, Option<Program<'_>>) {
+    fn analyze<'a>(
+        &'a self,
+        loaded: &LoadedProject,
+        source: &'a dyn BodySource,
+    ) -> (Vec<Diagnostic>, Option<Program<'a>>) {
         analyze_loaded(
             &self.db,
             loaded.project,
             self.diagnostics.clone(),
             Some(&loaded.manifest),
+            source,
         )
     }
 }
@@ -189,7 +253,7 @@ pub fn check_loaded(
     loaded: crate::Loaded,
     manifest: Option<&Manifest>,
 ) -> Vec<Diagnostic> {
-    analyze_loaded(db, loaded.project, loaded.diagnostics, manifest).0
+    analyze_loaded(db, loaded.project, loaded.diagnostics, manifest, &MirSource).0
 }
 
 fn analyze_loaded<'db>(
@@ -197,8 +261,9 @@ fn analyze_loaded<'db>(
     project: Project,
     mut diagnostics: Vec<Diagnostic>,
     manifest: Option<&Manifest>,
+    source: &'db dyn BodySource,
 ) -> (Vec<Diagnostic>, Option<Program<'db>>) {
-    let (checked, program) = analyze(db, project, &MirSource);
+    let (checked, program) = analyze(db, project, source);
     diagnostics.extend(checked);
     if let Some(manifest) = manifest
         && program.is_none()
@@ -216,3 +281,6 @@ fn analyze_loaded<'db>(
     }
     (diagnostics, program)
 }
+
+#[cfg(all(test, unix))]
+mod tests;

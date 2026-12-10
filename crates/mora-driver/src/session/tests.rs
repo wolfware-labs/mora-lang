@@ -1,0 +1,414 @@
+//! Disk build behavior with an isolated fixture cache.
+
+use std::collections::HashSet;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use mora_hir::body_owners;
+use mora_hir::test_support::{QueryExecution, QueryPhase};
+use mora_test_support::Scratch;
+
+use super::*;
+use crate::cache::{CacheContext, CacheReport};
+
+const MANIFEST: &str = "[project]\nname = 'fixture'\n";
+const APP: &str = r#"
+    Run(input: int): int {
+        Plus(value: int): int => value + 1;
+        return Plus(input);
+    }
+    Console.WriteLine("fixture output");
+    return Run(6);
+"#;
+const PHASES: [QueryPhase; 4] = [
+    QueryPhase::Infer,
+    QueryPhase::Waiting,
+    QueryPhase::LoweredLater,
+    QueryPhase::Mir,
+];
+
+struct Fixture {
+    scratch: Scratch,
+    root: PathBuf,
+    keys: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = Scratch::new(temp, name);
+        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = scratch.join("app");
+        let keys = scratch.join("keys");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir(&keys).unwrap();
+        fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+        fs::write(root.join("src/Program.mr"), APP).unwrap();
+        Self {
+            scratch,
+            root,
+            keys,
+        }
+    }
+
+    fn context(&self) -> CacheContext {
+        CacheContext::fixture([37; 32], self.keys.clone())
+    }
+}
+
+type EventLog = Arc<Mutex<HashSet<salsa::Id>>>;
+
+fn observed_session(root: &Path) -> (Session, EventLog) {
+    let events = EventLog::default();
+    let log = Arc::clone(&events);
+    let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
+        if let salsa::EventKind::DidInternValue { key, .. } = event.kind {
+            log.lock().unwrap().insert(key.key_index());
+        }
+    })));
+    let db = Database::with_storage(storage);
+    (Session::open_with_database(root, db).unwrap(), events)
+}
+
+fn executed(session: &Session, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
+    let db = &session.db;
+    PHASES.map(|phase| {
+        project.files(db).iter().copied().any(|file| {
+            body_owners(db, file).into_iter().any(|owner| {
+                frozen.contains(&QueryExecution::new(db, phase, project, file, owner).identity())
+            })
+        })
+    })
+}
+
+fn request<'a>(target: &'a Target, toolchain: &'a Toolchain) -> DiskBuild<'a> {
+    DiskBuild {
+        target,
+        profile: ProfileName::Dev,
+        target_in_path: false,
+        emit: Some(Emit::Mir),
+        toolchain,
+        keep_for_run: true,
+    }
+}
+
+fn toolchain(target: &Target) -> Toolchain {
+    let host = mora_link::Host {
+        sdk: None,
+        windows: false,
+    };
+    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
+        mora_link::toolchain_files(lib, target, &host).map_err(|error| error.to_string())
+    })
+    .unwrap();
+    Toolchain::at(lib)
+}
+
+fn counts(report: &CacheReport) -> [u8; 3] {
+    [report.hits, report.misses, report.rejected]
+}
+
+fn run_and_read_mir(built: &BuiltProject) -> Vec<u8> {
+    let output = Command::new(built.executable()).output().unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"fixture output\n");
+    let mir = fs::read(built.output().with_extension("mir")).unwrap();
+    assert!(std::str::from_utf8(&mir).unwrap().contains("Plus"));
+    mir
+}
+
+#[test]
+fn source_cold_and_warm_disk_builds_observe_real_query_execution() {
+    let fixture = Fixture::new("mora-cache-build");
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let context = fixture.context();
+
+    let (source, source_events) = observed_session(&fixture.root);
+    let (cold, cold_events) = observed_session(&fixture.root);
+    let (result, report) = source.build_with_cache(request(&target, &toolchain), None);
+    let (built, source_notes) = result.unwrap();
+    let source_mir = run_and_read_mir(&built);
+    assert_eq!(counts(&report), [0, 0, 0]);
+    assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
+    assert!(!fixture.root.join("target/mora/std-cache").exists());
+
+    let (result, report) = cold.build_with_cache(request(&target, &toolchain), Some(&context));
+    let (built, cold_notes) = result.unwrap();
+    assert_eq!(counts(&report), [0, 1, 0]);
+    let cold_mir = run_and_read_mir(&built);
+    assert_eq!(source_mir, cold_mir);
+    assert_eq!(source_notes, cold_notes);
+
+    let (warm, warm_events) = observed_session(&fixture.root);
+    let (result, report) = warm.build_with_cache(request(&target, &toolchain), Some(&context));
+    let (built, warm_notes) = result.unwrap();
+    assert_eq!(counts(&report), [1, 0, 0]);
+    assert_eq!(cold_mir, run_and_read_mir(&built));
+    assert_eq!(cold_notes, warm_notes);
+
+    for (session, events, expected_std) in [
+        (&source, &source_events, [true; 4]),
+        (&cold, &cold_events, [true; 4]),
+        (&warm, &warm_events, [false; 4]),
+    ] {
+        let frozen = std::mem::take(&mut *events.lock().unwrap());
+        let std = session.db.unlisted()[0].project;
+        let app = session.loaded.as_ref().unwrap().project;
+        assert_eq!(executed(session, &frozen, std), expected_std);
+        assert_eq!(executed(session, &frozen, app), [true; 4]);
+    }
+}
+
+#[test]
+fn invalid_input_returns_its_diagnostics_without_accessing_cache_storage() {
+    for refuse_sources in [false, true] {
+        let fixture = Fixture::new(if refuse_sources {
+            "mora-cache-refused"
+        } else {
+            "mora-cache-manifest"
+        });
+        if refuse_sources {
+            let elsewhere = fixture.scratch.join("elsewhere.mr");
+            fs::write(&elsewhere, APP).unwrap();
+            symlink(&elsewhere, fixture.root.join("src/Linked.mr")).unwrap();
+        } else {
+            fs::write(fixture.root.join("mora.toml"), "[project").unwrap();
+        }
+        let target = Target::host().unwrap();
+        let toolchain = Toolchain::at(fixture.scratch.join("missing-toolchain"));
+        let context = fixture.context();
+        let source = Session::open(&fixture.root).unwrap().build(
+            &target,
+            ProfileName::Dev,
+            false,
+            None,
+            &toolchain,
+            false,
+        );
+        let (cached, report) = Session::open(&fixture.root)
+            .unwrap()
+            .build_with_cache(request(&target, &toolchain), Some(&context));
+        let (Err(BuildError::Program(source)), Err(BuildError::Program(cached))) = (source, cached)
+        else {
+            panic!("loading must report the project diagnostics")
+        };
+        assert!(!source.is_empty());
+        assert_eq!(source, cached);
+        assert_eq!(counts(&report), [0, 0, 0]);
+        assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
+        assert!(!fixture.root.join("target").exists());
+    }
+}
+
+fn stored_entry(root: &Path) -> PathBuf {
+    let [namespace]: [PathBuf; 1] = fs::read_dir(root.join("target/mora/std-cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    namespace.join("entry")
+}
+
+#[test]
+fn a_second_consumer_uses_and_repairs_its_own_entry() {
+    let sender = Fixture::new("mora-cache-sender");
+    let receiver = Fixture::new("mora-cache-receiver");
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let context = sender.context();
+    let (result, report) = Session::open(&sender.root)
+        .unwrap()
+        .build_with_cache(request(&target, &toolchain), Some(&context));
+    result.unwrap();
+    assert_eq!(counts(&report), [0, 1, 0]);
+    assert!(report.unavailable.is_none(), "{report:?}");
+
+    let entry = stored_entry(&sender.root);
+    let relative = entry.strip_prefix(&sender.root).unwrap();
+    let copied = receiver.root.join(relative);
+    let bytes = fs::read(&entry).unwrap();
+    fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    fs::set_permissions(copied.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&copied, &bytes).unwrap();
+
+    let request = || DiskBuild {
+        profile: ProfileName::Release,
+        target_in_path: true,
+        emit: Some(Emit::Object),
+        ..request(&target, &toolchain)
+    };
+    let build = || {
+        Session::open(&receiver.root)
+            .unwrap()
+            .build_with_cache(request(), Some(&context))
+    };
+    let (result, report) = build();
+    assert_eq!(counts(&report), [1, 0, 0]);
+    let (built, _) = result.unwrap();
+    assert!(
+        built.output().starts_with(
+            receiver
+                .root
+                .join("target")
+                .join(&target.name)
+                .join("release")
+        )
+    );
+    assert!(
+        object::File::parse(
+            fs::read(built.output().with_extension("o"))
+                .unwrap()
+                .as_slice()
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        Command::new(built.executable())
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(7)
+    );
+    fs::write(&copied, b"damaged entry").unwrap();
+    let (result, report) = build();
+    result.unwrap();
+    assert_eq!(counts(&report), [0, 0, 1]);
+    assert!(report.unavailable.is_none(), "{report:?}");
+    assert_eq!(fs::read(&copied).unwrap(), bytes);
+    assert_eq!(fs::read(&entry).unwrap(), bytes);
+
+    let (result, report) = build();
+    result.unwrap();
+    assert_eq!(counts(&report), [1, 0, 0]);
+
+    let key = sender.keys.join("mora/cache-key");
+    fs::write(&key, b"short key").unwrap();
+    let (result, report) = build();
+    result.unwrap();
+    assert_eq!(counts(&report), [0, 0, 0]);
+    assert!(
+        report
+            .unavailable
+            .unwrap()
+            .contains("cache key unavailable")
+    );
+    assert_eq!(fs::read(&copied).unwrap(), bytes);
+    assert_eq!(fs::read(&key).unwrap(), b"short key");
+}
+
+#[test]
+fn an_application_error_stops_before_lowering_or_publishing() {
+    let fixture = Fixture::new("mora-cache-source-error");
+    fs::write(fixture.root.join("src/Program.mr"), "MissingCall();\n").unwrap();
+    let target = Target::host().unwrap();
+    let toolchain = Toolchain::at(fixture.scratch.join("unused-toolchain"));
+    let (session, events) = observed_session(&fixture.root);
+    let (result, report) =
+        session.build_with_cache(request(&target, &toolchain), Some(&fixture.context()));
+    assert!(matches!(result, Err(BuildError::Program(_))));
+    assert_eq!(counts(&report), [0, 1, 0]);
+    assert!(!fixture.root.join("target").exists());
+    let frozen = std::mem::take(&mut *events.lock().unwrap());
+    let app = session.loaded.as_ref().unwrap().project;
+    let std = session.db.unlisted()[0].project;
+    assert_eq!(
+        executed(&session, &frozen, app),
+        [true, false, false, false]
+    );
+    assert_eq!(executed(&session, &frozen, std), [false; 4]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_real_linker_failure_leaves_a_cache_miss_unpublished() {
+    let fixture = Fixture::new("mora-cache-link-error");
+    let target = Target::host().unwrap();
+    let real = toolchain(&target);
+    let broken = fixture.scratch.join("toolchain");
+    let bin = broken.join("ld/bin");
+    fs::create_dir_all(&bin).unwrap();
+    symlink(real.lib.join("sysroot"), broken.join("sysroot")).unwrap();
+    symlink(real.lib.join("rt"), broken.join("rt")).unwrap();
+    let linker = bin.join("ld.lld");
+    fs::write(
+        &linker,
+        "#!/bin/sh\necho 'fixture linker failure' >&2\nexit 23\n",
+    )
+    .unwrap();
+    fs::set_permissions(linker, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let (result, report) = Session::open(&fixture.root).unwrap().build_with_cache(
+        request(&target, &Toolchain::at(broken)),
+        Some(&fixture.context()),
+    );
+    let Err(BuildError::Link(mora_link::LinkError::LinkerFailed { status, stderr, .. })) = result
+    else {
+        panic!("expected the actual linker failure, got {result:?}")
+    };
+    assert_eq!(status.code(), Some(23));
+    assert_eq!(stderr, "fixture linker failure\n");
+    assert_eq!(counts(&report), [0, 1, 0]);
+    assert!(!fixture.root.join("target/mora/std-cache").exists());
+}
+
+fn attach_foreign(session: &mut Session) -> Project {
+    use salsa::Setter;
+
+    let db = &mut session.db;
+    let item = db.file(
+        "src/Library.mr",
+        "foreign/src/Library.mr",
+        mora_span::SourceText::new("public Value(): int => 7;".to_owned()).unwrap(),
+    );
+    let library = Project::new(
+        db,
+        "foreign".to_owned(),
+        vec![item],
+        "Foreign".to_owned(),
+        ProjectKind::Lib,
+        "src/Program.mr".to_owned(),
+        Vec::new(),
+        false,
+    );
+    let app = session.loaded.as_ref().unwrap().project;
+    let mut dependencies = app.dependencies(db).clone();
+    dependencies.push(mora_span::Dependency {
+        name: "Foreign".to_owned(),
+        project: library,
+    });
+    app.set_dependencies(db).to(dependencies);
+    library
+}
+
+#[test]
+fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
+    let fixture = Fixture::new("mora-cache-foreign-dependency");
+    fs::write(
+        fixture.root.join("src/Program.mr"),
+        "Console.WriteLine(\"fixture output\"); return Foreign.Value();",
+    )
+    .unwrap();
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let context = fixture.context();
+    for expected in [[0, 1, 0], [1, 0, 0]] {
+        let (mut session, events) = observed_session(&fixture.root);
+        let foreign = attach_foreign(&mut session);
+        let (result, report) =
+            session.build_with_cache(request(&target, &toolchain), Some(&context));
+        let (built, _) = result.unwrap();
+        assert_eq!(counts(&report), expected);
+        let output = Command::new(built.executable()).output().unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(output.stdout, b"fixture output\n");
+        let frozen = std::mem::take(&mut *events.lock().unwrap());
+        assert_eq!(executed(&session, &frozen, foreign), [true; 4]);
+        let std = session.db.unlisted()[0].project;
+        assert_eq!(executed(&session, &frozen, std), [expected[1] == 1; 4]);
+    }
+}

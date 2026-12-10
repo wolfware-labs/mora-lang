@@ -94,6 +94,19 @@ impl From<OpenProblem> for ReadProblem {
     }
 }
 
+#[cfg(unix)]
+impl From<ReadProblem> for io::Error {
+    fn from(problem: ReadProblem) -> Self {
+        match problem {
+            ReadProblem::Io(error) => error,
+            ReadProblem::Refused(Refusal::NonRegular) => OpenProblem::NonRegular.into(),
+            ReadProblem::Refused(Refusal::TooLong(_)) => {
+                io::Error::new(io::ErrorKind::InvalidData, "cache entry is too large")
+            }
+        }
+    }
+}
+
 impl From<io::Error> for ReadProblem {
     fn from(error: io::Error) -> Self {
         Self::Io(error)

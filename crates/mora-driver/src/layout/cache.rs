@@ -11,13 +11,15 @@ use crate::fs::{Directory, OpenProblem, ReadProblem, Refusal, read_regular};
 const ENTRY: &str = "entry";
 
 pub(crate) struct CacheDirectory {
+    project: Directory,
     directory: Directory,
     missing: VecDeque<String>,
 }
 
 impl CacheDirectory {
     pub(super) fn open(root: &Path, namespace: Namespace) -> Result<Self, ReadProblem> {
-        let mut directory = Directory::cache_root(root)?;
+        let project = Directory::cache_root(root)?;
+        let mut directory = project.try_clone()?;
         let mut missing = VecDeque::from([
             "target".to_owned(),
             "mora".to_owned(),
@@ -34,7 +36,15 @@ impl CacheDirectory {
                 Err(problem) => return Err(problem.into()),
             }
         }
-        Ok(Self { directory, missing })
+        Ok(Self {
+            project,
+            directory,
+            missing,
+        })
+    }
+
+    pub(crate) fn project(&self) -> &Directory {
+        &self.project
     }
 
     pub(crate) fn read(&self) -> Result<Option<Vec<u8>>, ReadProblem> {

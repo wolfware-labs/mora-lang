@@ -139,6 +139,11 @@ pub(super) fn infer_body(
     file: SourceFile,
     owner: BodyOwner,
 ) -> Inference {
+    #[cfg(feature = "observe-queries")]
+    {
+        use crate::test_support::{QueryExecution, QueryPhase};
+        QueryExecution::new(db, QueryPhase::Infer, project, file, owner);
+    }
     let body = body(db, file, owner);
     let resolution = body_resolution(db, project, file, owner);
     let mut check = Check {

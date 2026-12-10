@@ -35,7 +35,8 @@ windows-permissions = "0.2.4"
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-mora-hir = { workspace = true, features = ["test-support"] }
+mora-hir = { workspace = true, features = ["observe-queries"] }
+mora-mir = { workspace = true, features = ["observe-queries"] }
 criterion.workspace = true
 mora-test-support.workspace = true
 object.workspace = true

@@ -1,0 +1,180 @@
+//! The cache decision for one disk build and its selected body source.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+
+use mora_codegen::{BodyKey, BodySource, MirSource};
+use mora_mir::{Mir, StdBodies, StdBody, Waiting};
+use mora_span::{Db, Project};
+
+use crate::Database;
+use crate::compile::passes;
+use crate::fs::ReadProblem;
+use crate::layout::{CacheDirectory, cache_directory};
+
+use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
+use super::{CacheReport, ProducerId, key};
+
+/// The identity and private key location supplied to a single build.
+pub(crate) struct CacheContext {
+    producer: ProducerId,
+    keys: PathBuf,
+}
+
+#[cfg(test)]
+impl CacheContext {
+    pub(crate) fn fixture(producer: [u8; 32], keys: PathBuf) -> Self {
+        Self {
+            producer: ProducerId(producer),
+            keys,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct CacheBuild {
+    report: CacheReport,
+    source: Option<CachedSource>,
+    pending: Option<Pending>,
+}
+
+impl CacheBuild {
+    pub(crate) fn begin(db: &Database, root: &Path, context: Option<&CacheContext>) -> Self {
+        let Some(context) = context else {
+            return Self::default();
+        };
+        let Some(std) = db.unlisted().first().map(|dependency| dependency.project) else {
+            return Self::default();
+        };
+        let directory = match cache_directory(root, namespace(context.producer, FORMAT_VERSION)) {
+            Ok(directory) => directory,
+            Err(problem) => {
+                return Self::unavailable("cache directory", std::io::Error::from(problem));
+            }
+        };
+        let key = match key::cache_key(&context.keys, directory.project()) {
+            Ok(key) => key,
+            Err(error) => return Self::unavailable("cache key", error),
+        };
+
+        let mut report = CacheReport::default();
+        match directory.read() {
+            Ok(None) => report.misses = 1,
+            Ok(Some(bytes)) => {
+                let decoded = read_entry(context.producer, &key, bytes, |payload| {
+                    StdBodies::decode(db, std, payload, MAX_PAYLOAD)
+                });
+                if let Ok(bodies) = decoded {
+                    return Self {
+                        report: CacheReport {
+                            hits: 1,
+                            ..CacheReport::default()
+                        },
+                        source: Some(CachedSource {
+                            std,
+                            bodies,
+                            missing: Cell::new(false),
+                        }),
+                        pending: None,
+                    };
+                }
+                report.rejected = 1;
+            }
+            Err(ReadProblem::Refused(_)) => report.rejected = 1,
+            Err(ReadProblem::Io(error)) => return Self::unavailable("cache entry", error),
+        }
+        let pending = Pending {
+            directory,
+            producer: context.producer,
+            std,
+            key,
+        };
+        Self {
+            report,
+            source: None,
+            pending: Some(pending),
+        }
+    }
+
+    fn unavailable(resource: &str, error: std::io::Error) -> Self {
+        Self {
+            report: CacheReport {
+                unavailable: Some(format!(
+                    "{resource} unavailable ({})",
+                    mora_diag::terminal_text(&error.to_string())
+                )),
+                ..CacheReport::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn source(&self) -> &dyn BodySource {
+        match &self.source {
+            Some(source) => source,
+            None => &MirSource,
+        }
+    }
+
+    pub(crate) fn finish(mut self, db: &Database, published: bool) -> CacheReport {
+        if self.source.is_some_and(|source| source.missing.get()) {
+            self.report.hits = 0;
+            self.report.rejected = 1;
+        }
+        if published
+            && let Some(pending) = self.pending
+            && let Err(reason) = pending.publish(db)
+        {
+            self.report.unavailable = Some(reason);
+        }
+        self.report
+    }
+}
+
+struct Pending {
+    directory: CacheDirectory,
+    producer: ProducerId,
+    std: Project,
+    key: [u8; 32],
+}
+
+impl Pending {
+    fn publish(self, db: &Database) -> Result<(), String> {
+        if passes(db, self.std)
+            .iter()
+            .any(mora_diag::Diagnostic::is_error)
+        {
+            return Err("standard library source failed its checks".to_owned());
+        }
+        let payload =
+            StdBodies::encode(db, self.std, MAX_PAYLOAD).map_err(|error| error.to_string())?;
+        let bytes = write_entry(self.producer, &self.key, &payload)
+            .map_err(|_| "checked standard library entry exceeds the cache bounds".to_owned())?;
+        self.directory.publish(&bytes).map_err(|problem| {
+            let error = std::io::Error::from(problem);
+            format!(
+                "cannot publish cache entry ({})",
+                mora_diag::terminal_text(&error.to_string())
+            )
+        })
+    }
+}
+
+struct CachedSource {
+    std: Project,
+    bodies: StdBodies,
+    missing: Cell<bool>,
+}
+
+impl BodySource for CachedSource {
+    fn body<'a>(&'a self, db: &'a dyn Db, key: BodyKey) -> Result<&'a Mir, Waiting> {
+        if key.project == self.std {
+            match self.bodies.get(key.project, key.file, key.owner) {
+                Some(StdBody::Mir(mir)) => return Ok(mir),
+                Some(StdBody::Waiting(waiting)) => return Err(waiting.clone()),
+                None => self.missing.set(true),
+            }
+        }
+        MirSource.body(db, key)
+    }
+}

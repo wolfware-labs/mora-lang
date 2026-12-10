@@ -10,14 +10,16 @@ use mora_target::{ObjectFormat, Target};
 
 use crate::{BuildError, ProfileName};
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 mod cache;
+#[cfg(unix)]
+pub(crate) use cache::CacheDirectory;
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 pub(crate) fn cache_directory(
     root: &Path,
     namespace: crate::cache::Namespace,
-) -> Result<cache::CacheDirectory, crate::fs::ReadProblem> {
+) -> Result<CacheDirectory, crate::fs::ReadProblem> {
     cache::CacheDirectory::open(root, namespace)
 }
 

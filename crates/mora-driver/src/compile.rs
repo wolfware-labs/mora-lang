@@ -113,7 +113,7 @@ fn merge_projects(lists: impl IntoIterator<Item = Vec<Diagnostic>>) -> Vec<Diagn
 /// The diagnostics of `project` alone, in the order the passes report
 /// them, each pass after the first only when no earlier one reported an
 /// error ([`check`]).
-fn passes(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
+pub(crate) fn passes(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for &file in project.files(db) {
         let id = file.id(db);

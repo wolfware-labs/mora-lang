@@ -37,8 +37,12 @@ impl Fixture {
         self.base.join("mora").join("cache-key")
     }
 
+    fn project_anchor(&self) -> Directory {
+        Directory::cache_root(&self.project).unwrap()
+    }
+
     fn create(&self) -> Result<[u8; 32], KeyError> {
-        cache_key(&self.base, &self.project)
+        cache_key(&self.base, &self.project_anchor())
     }
 }
 
@@ -83,13 +87,13 @@ fn linked_and_project_local_storage_is_rejected_before_key_creation() {
     let local = dirs.project.join("user");
     fs::create_dir(&local).unwrap();
     fs::set_permissions(&local, Permissions::from_mode(0o700)).unwrap();
-    assert!(cache_key(&local, &dirs.project).is_err());
+    assert!(cache_key(&local, &dirs.project_anchor()).is_err());
     assert!(!local.join("mora").exists());
     let linked = dirs.base.join("linked");
     symlink(&local, &linked).unwrap();
-    assert!(cache_key(&linked, &dirs.project).is_err());
+    assert!(cache_key(&linked, &dirs.project_anchor()).is_err());
     assert!(!local.join("mora").exists());
-    assert!(cache_key(Path::new("user"), &dirs.project).is_err());
+    assert!(cache_key(Path::new("user"), &dirs.project_anchor()).is_err());
 }
 
 #[test]
@@ -126,7 +130,7 @@ fn failed_entropy_cleans_only_its_exclusive_sibling() {
         bytes.fill(7);
         Ok(())
     };
-    assert!(cache_key_with(&dirs.base, &dirs.project, deny_key).is_err());
+    assert!(cache_key_with(&dirs.base, &dirs.project_anchor(), deny_key).is_err());
     assert!(!dirs.path().exists());
     let entries: Vec<_> = fs::read_dir(private)
         .unwrap()
@@ -143,7 +147,8 @@ fn cache_key_process_fixture() {
         return;
     };
     let project = std::env::var_os("MORA_KEY_TEST_PROJECT").unwrap();
-    cache_key(Path::new(&base), Path::new(&project)).unwrap();
+    let project = Directory::cache_root(Path::new(&project)).unwrap();
+    cache_key(Path::new(&base), &project).unwrap();
 }
 
 #[test]
@@ -261,4 +266,15 @@ fn moving_a_pinned_key_directory_cannot_redirect_installation_or_cleanup() {
         b"replacement tree"
     );
     assert!(!original.join("cache-key").exists());
+}
+
+#[test]
+fn a_moved_project_remains_excluded_from_key_storage() {
+    let dirs = Fixture::new("moved-project");
+    let anchor = dirs.project_anchor();
+    let moved = dirs.base.join("previous-project");
+    fs::rename(&dirs.project, &moved).unwrap();
+    fs::create_dir(&dirs.project).unwrap();
+    assert!(cache_key(&moved, &anchor).is_err());
+    assert!(!moved.join("mora").exists());
 }

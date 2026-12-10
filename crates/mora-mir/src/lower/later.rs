@@ -226,6 +226,11 @@ pub fn waiting(
     file: SourceFile,
     owner: BodyOwner,
 ) -> Option<Waiting> {
+    #[cfg(feature = "observe-queries")]
+    {
+        use mora_hir::test_support::{QueryExecution, QueryPhase};
+        QueryExecution::new(db, QueryPhase::Waiting, project, file, owner);
+    }
     let later = lowered_later(db, project, file, owner)?;
     let span = match owner {
         BodyOwner::Item(item) => item_name_span(
@@ -258,6 +263,11 @@ pub(crate) fn lowered_later(
     file: SourceFile,
     owner: BodyOwner,
 ) -> Option<Later> {
+    #[cfg(feature = "observe-queries")]
+    {
+        use mora_hir::test_support::{QueryExecution, QueryPhase};
+        QueryExecution::new(db, QueryPhase::LoweredLater, project, file, owner);
+    }
     let defaults = defaults_later(db, project, file, owner);
     later_with(db, project, file, owner, ConstReads::Evaluated, defaults)
 }

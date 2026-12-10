@@ -1,7 +1,6 @@
 //! Projects, profiles, targets, the build graph and standard library loading (§14.15), and the
 //! order of the passes that check and compile a project (§14.1).
 
-#[cfg(test)]
 mod cache;
 mod compile;
 mod db;

@@ -19,21 +19,20 @@ const KEY_BYTES: usize = blake3::KEY_LEN;
 
 type KeyError = io::Error;
 
-pub(super) fn cache_key(base: &Path, project: &Path) -> Result<[u8; KEY_BYTES], KeyError> {
+pub(super) fn cache_key(base: &Path, project: &Directory) -> Result<[u8; KEY_BYTES], KeyError> {
     cache_key_with(base, project, entropy)
 }
 
 fn cache_key_with(
     base: &Path,
-    project: &Path,
+    project: &Directory,
     fill: impl Fn(&mut [u8]) -> io::Result<()>,
 ) -> Result<[u8; KEY_BYTES], KeyError> {
-    let root = Directory::cache_root(project)?;
     let location = KeyLocation {
         base: base.to_owned(),
         children: &[],
     };
-    cache_key_at(&location, &root, fill)
+    cache_key_at(&location, project, fill)
 }
 
 /// A trusted base candidate and the fixed directories to create below it.
@@ -43,7 +42,7 @@ struct KeyLocation {
 }
 
 impl KeyLocation {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(test, target_os = "linux"))]
     fn select(home: Option<&Path>, xdg: Option<&Path>) -> Option<Self> {
         if let Some(base) = xdg.filter(|path| path.is_absolute()) {
             return Some(Self {
@@ -58,7 +57,7 @@ impl KeyLocation {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     fn select(home: Option<&Path>, _cache: Option<&Path>) -> Option<Self> {
         let base = home.filter(|path| path.is_absolute())?.to_owned();
         Some(Self {

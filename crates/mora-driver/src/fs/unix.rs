@@ -141,7 +141,6 @@ impl Iterator for Entries {
     }
 }
 
-#[cfg(test)]
 impl Directory {
     pub(crate) fn cache_root(path: &Path) -> Result<Self, OpenProblem> {
         if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
@@ -151,6 +150,10 @@ impl Directory {
             )));
         }
         Self::root(path)
+    }
+
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
     }
 
     pub(crate) fn handle(&self) -> &File {
