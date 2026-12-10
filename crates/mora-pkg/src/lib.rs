@@ -1,4 +1,5 @@
-//! The `mora.toml` manifest and `mora.lock` lockfile; path dependencies in the MVP (§17.2).
+//! The `mora.toml` project manifest (§17.2); the lockfile and path dependencies arrive with
+//! M3.14.
 
 mod manifest;
 mod name;

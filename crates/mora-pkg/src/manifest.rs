@@ -10,7 +10,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 use toml_parser::parser::{Event, EventKind, RecursionGuard, parse_document};
 
-use crate::name::{entry_path, is_project_name};
+use crate::name::{is_entry_path, is_project_name};
 
 /// The project and profile settings written in a `mora.toml` (§17.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,7 +104,7 @@ impl Manifest {
         )?;
         let entry = value(fields, file, "entry", "a string", string)?;
         if let Some(written) = &entry
-            && entry_path(written.get_ref()).is_none()
+            && !is_entry_path(written.get_ref())
         {
             return Err(Box::new(diagnostic(
                 codes::MR0505,

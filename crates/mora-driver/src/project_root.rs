@@ -10,14 +10,12 @@ use crate::{ProjectIoError, fs::MANIFEST};
 /// The current directory is always searched, even when it could not be used
 /// as an ancestor. The reader will diagnose a non-regular manifest.
 pub fn find_project(current: &Path) -> Result<PathBuf, ProjectIoError> {
-    let current = std::path::absolute(current).map_err(|source| io_error(current, source))?;
-    let mut ancestors = current.ancestors();
-    let here = ancestors.next().unwrap_or(&current);
-    if has_manifest(here)? {
-        return Ok(here.to_owned());
+    let here = std::path::absolute(current).map_err(|source| io_error(current, source))?;
+    if has_manifest(&here)? {
+        return Ok(here);
     }
-    let mut stopped = here;
-    for ancestor in ancestors {
+    let mut stopped = here.as_path();
+    for ancestor in here.ancestors().skip(1) {
         stopped = ancestor;
         if !qualifies(ancestor)? {
             break;

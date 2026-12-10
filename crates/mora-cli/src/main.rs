@@ -6,7 +6,7 @@ use std::panic;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, run_project};
-use mora_driver::{Emit as Artifact, ProfileName};
+use mora_driver::ProfileName;
 use mora_link::Toolchain;
 use mora_target::{Runtime, RuntimeBuild};
 use serde::Serialize;
@@ -193,9 +193,9 @@ fn run() -> i32 {
             profile: profile(release),
             target,
             emit: emit.map(|emit| match emit {
-                Emit::Obj => Artifact::Object,
-                Emit::Mir => Artifact::Mir,
-                Emit::Clif => Artifact::Clif,
+                Emit::Obj => mora_driver::Emit::Object,
+                Emit::Mir => mora_driver::Emit::Mir,
+                Emit::Clif => mora_driver::Emit::Clif,
             }),
         },
         Command::Run { release, args } => ProjectCommand::Run {
@@ -386,39 +386,40 @@ fn runtime_targets() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    const PANIC_MARKER: &str = "MORA_TEST_COMPILER_PANIC_REPORT";
+
     #[test]
     fn the_compiler_panic_report_keeps_text_payloads_and_exit_101() {
-        use std::process::Command;
-
-        let marker = "MORA_TEST_COMPILER_PANIC_REPORT";
-        if std::env::var_os(marker).is_none() {
-            let mut child = Command::new(std::env::current_exe().unwrap());
-            child.env(marker, "1").args([
-                "--exact",
-                "tests::the_compiler_panic_report_keeps_text_payloads_and_exit_101",
-            ]);
-            let output = child.output().unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            for message in ["literal panic", "owned panic", "unknown compiler panic"] {
-                assert!(
-                    stderr.contains(&format!("error: internal compiler error: {message}")),
-                    "{stderr}"
-                );
-            }
-            return;
-        }
-
-        for compile in [
-            (|| panic!("literal panic")) as fn() -> i32,
-            || panic::panic_any("owned panic".to_owned()),
-            || panic::panic_any(7),
-        ] {
-            assert_eq!(with_compiler_panic_reporting(Color::Never, compile), 101);
+        let output =
+            mora_test_support::child_test("tests::compiler_panics_report_in_a_child", PANIC_MARKER)
+                .output()
+                .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for message in ["literal panic", "owned panic", "unknown compiler panic"] {
+            assert!(
+                stderr.contains(&format!("error: internal compiler error: {message}")),
+                "{stderr}"
+            );
         }
     }
 
-    use super::*;
+    /// Replaces the panic hook, so it runs alone in a child process.
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn compiler_panics_report_in_a_child() {
+        mora_test_support::only_in_child(PANIC_MARKER, || {
+            for compile in [
+                (|| panic!("literal panic")) as fn() -> i32,
+                || panic::panic_any("owned panic".to_owned()),
+                || panic::panic_any(7),
+            ] {
+                assert_eq!(with_compiler_panic_reporting(Color::Never, compile), 101);
+            }
+        });
+    }
 
     #[test]
     fn version_json_escapes_quotes_backslashes_and_controls() {
