@@ -1,0 +1,282 @@
+//! Decoding from the checked standard library payload.
+
+use std::sync::Arc;
+
+use mora_hir::{CodecError, Decoder, ItemKind, Milestone, StdIds, read_primitive};
+use mora_span::FileId;
+
+use super::validate::{Owner, Shape};
+use crate::{
+    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
+    LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement,
+    StatementKind, Terminator, TerminatorKind, UnOp, Waiting,
+};
+
+pub(super) fn waiting(
+    ids: &StdIds<'_>,
+    input: &mut Decoder<'_>,
+    file: FileId,
+) -> Result<Waiting, CodecError> {
+    let what = input.text()?;
+    let milestone = Milestone::new(input.byte()?, input.byte()?);
+    let span = ids.read_span(input)?;
+    if span.file != file || what.is_empty() || what.len() > 1024 {
+        return Err(CodecError::Invalid);
+    }
+    Ok(Waiting {
+        what: what.to_owned(),
+        milestone,
+        span,
+    })
+}
+
+pub(super) fn mir(
+    owner: &Owner<'_>,
+    shapes: &[Shape<'_>],
+    input: &mut Decoder<'_>,
+) -> Result<Mir, CodecError> {
+    if input.count::<Body>(1)? != shapes.len() {
+        return Err(CodecError::Invalid);
+    }
+    let mut bodies = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        let local = input.optional(|input| {
+            let local = StdIds::read_local(input, owner.hir)?;
+            let parent = input.optional(Decoder::index)?;
+            Ok((local, parent))
+        })?;
+        let name = input.text()?;
+        let params = input.index()?;
+        let span = owner.ids.read_span(input)?;
+        if local != shape.local || name != shape.name || span != shape.span {
+            return Err(CodecError::Invalid);
+        }
+        let locals = input.sequence(1, |input| read_local(owner, input))?;
+        let blocks = input.sequence(1, |input| read_block(owner.ids, input))?;
+        let body = Body {
+            name: name.to_owned(),
+            params,
+            locals,
+            blocks,
+            span,
+        };
+        bodies.push(body);
+    }
+    Ok(Mir { bodies })
+}
+
+fn read_local(owner: &Owner<'_>, input: &mut Decoder<'_>) -> Result<LocalDecl, CodecError> {
+    let ty = match input.byte()? {
+        0 => LocalTy::Value(owner.ids.read_type(input)?),
+        1 => LocalTy::Borrow(borrow_mode(input)?, owner.ids.read_type(input)?),
+        _ => return Err(CodecError::Invalid),
+    };
+    let mutable = input.boolean()?;
+    let source = input.optional(|input| {
+        let name = input.text()?;
+        let hir = input.optional(|input| StdIds::read_local(input, owner.hir))?;
+        if name != hir.map_or("this", |id| owner.hir.locals[id].name.as_str()) {
+            return Err(CodecError::Invalid);
+        }
+        Ok(LocalSource {
+            name: name.to_owned(),
+            hir,
+        })
+    })?;
+    Ok(LocalDecl {
+        ty,
+        mutable,
+        source,
+    })
+}
+
+fn read_block(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Block, CodecError> {
+    let statements = input.sequence(13, |input| read_statement(ids, input))?;
+    let terminator = read_terminator(ids, input)?;
+    Ok(Block {
+        statements,
+        terminator,
+    })
+}
+
+fn read_statement(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Statement, CodecError> {
+    let span = ids.read_span(input)?;
+    let kind = match input.byte()? {
+        0 => StatementKind::Assign(read_place(input)?, read_rvalue(ids, input)?),
+        1 => StatementKind::StorageLive(local_id(input)?),
+        2 => StatementKind::StorageDead(local_id(input)?),
+        3 => StatementKind::Nop,
+        _ => return Err(CodecError::Invalid),
+    };
+    Ok(Statement { kind, span })
+}
+
+fn read_terminator(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Terminator, CodecError> {
+    let span = ids.read_span(input)?;
+    let kind = match input.byte()? {
+        0 => TerminatorKind::Goto(block_id(input)?),
+        1 => TerminatorKind::Switch {
+            discr: read_operand(input)?,
+            targets: input.sequence(5, |input| Ok((read_const(input)?, block_id(input)?)))?,
+            otherwise: block_id(input)?,
+        },
+        2 => TerminatorKind::Return,
+        3 => TerminatorKind::Call {
+            callee: read_callee(ids, input)?,
+            args: input.sequence(1, read_operand)?,
+            dest: input.optional(read_place)?,
+            next: input.optional(block_id)?,
+        },
+        4 => TerminatorKind::Unreachable,
+        _ => return Err(CodecError::Invalid),
+    };
+    Ok(Terminator { kind, span })
+}
+
+fn read_rvalue(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Rvalue, CodecError> {
+    match input.byte()? {
+        0 => Ok(Rvalue::Use(read_operand(input)?)),
+        1 => Ok(Rvalue::Borrow(borrow_mode(input)?, read_place(input)?)),
+        2 => Ok(Rvalue::Binary(
+            bin_op(input)?,
+            read_operand(input)?,
+            read_operand(input)?,
+        )),
+        3 => Ok(Rvalue::Unary(un_op(input)?, read_operand(input)?)),
+        4 => Ok(Rvalue::Cast(
+            cast_kind(input)?,
+            read_operand(input)?,
+            ids.read_type(input)?,
+        )),
+        5 => {
+            let kind = match input.byte()? {
+                0 => {
+                    let item = ids.read_item(input)?;
+                    if ids.item_kind(item)? != ItemKind::Struct {
+                        return Err(CodecError::Invalid);
+                    }
+                    AggregateKind::Struct(item)
+                }
+                1 => AggregateKind::Tuple,
+                _ => return Err(CodecError::Invalid),
+            };
+            Ok(Rvalue::Aggregate(kind, input.sequence(1, read_operand)?))
+        }
+        6 => Ok(Rvalue::Concat(input.sequence(1, read_operand)?)),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn read_operand(input: &mut Decoder<'_>) -> Result<Operand, CodecError> {
+    match input.byte()? {
+        0 => read_place(input).map(Operand::Copy),
+        1 => read_place(input).map(Operand::Move),
+        2 => read_const(input).map(Operand::Const),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn read_const(input: &mut Decoder<'_>) -> Result<Const, CodecError> {
+    match input.byte()? {
+        0 => Ok(Const::Int(input.i128()?, read_primitive(input)?)),
+        1 => Ok(Const::Real(input.u64()?, read_primitive(input)?)),
+        2 => input.boolean().map(Const::Bool),
+        3 => char::from_u32(input.u32()?)
+            .map(Const::Char)
+            .ok_or(CodecError::Invalid),
+        4 => input.text().map(|text| Const::String(Arc::from(text))),
+        5 => Ok(Const::Unit),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn read_place(input: &mut Decoder<'_>) -> Result<Place, CodecError> {
+    let local = local_id(input)?;
+    let projections = input.sequence(1, |input| match input.byte()? {
+        0 => input.u32().map(Projection::Field),
+        1 => Ok(Projection::Deref),
+        _ => Err(CodecError::Invalid),
+    })?;
+    Ok(Place { local, projections })
+}
+
+fn read_callee(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Callee, CodecError> {
+    match input.byte()? {
+        0 => {
+            let item = ids.read_item(input)?;
+            if ids.item_kind(item)? != ItemKind::Function {
+                return Err(CodecError::Invalid);
+            }
+            Ok(Callee::Item(item))
+        }
+        1 => input.index().map(Callee::Local),
+        2 => {
+            let item = ids.read_item(input)?;
+            if ids.item_kind(item)? != ItemKind::Struct {
+                return Err(CodecError::Invalid);
+            }
+            Ok(Callee::Initializer(item, input.u32()?))
+        }
+        3 => ids.read_extension(input).map(Callee::Extension),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn local_id(input: &mut Decoder<'_>) -> Result<LocalId, CodecError> {
+    input.u32().map(LocalId)
+}
+
+fn block_id(input: &mut Decoder<'_>) -> Result<BlockId, CodecError> {
+    input.u32().map(BlockId)
+}
+
+fn borrow_mode(input: &mut Decoder<'_>) -> Result<BorrowMode, CodecError> {
+    match input.byte()? {
+        0 => Ok(BorrowMode::In),
+        1 => Ok(BorrowMode::Ref),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn cast_kind(input: &mut Decoder<'_>) -> Result<CastKind, CodecError> {
+    match input.byte()? {
+        0 => Ok(CastKind::Implicit),
+        1 => Ok(CastKind::Numeric),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn un_op(input: &mut Decoder<'_>) -> Result<UnOp, CodecError> {
+    match input.byte()? {
+        0 => Ok(UnOp::Neg),
+        1 => Ok(UnOp::Not),
+        2 => Ok(UnOp::BitNot),
+        _ => Err(CodecError::Invalid),
+    }
+}
+
+fn bin_op(input: &mut Decoder<'_>) -> Result<BinOp, CodecError> {
+    match input.byte()? {
+        0 => Ok(BinOp::Add),
+        1 => Ok(BinOp::Sub),
+        2 => Ok(BinOp::Mul),
+        3 => Ok(BinOp::Div),
+        4 => Ok(BinOp::Rem),
+        5 => Ok(BinOp::WrappingAdd),
+        6 => Ok(BinOp::WrappingSub),
+        7 => Ok(BinOp::WrappingMul),
+        8 => Ok(BinOp::Shl),
+        9 => Ok(BinOp::Shr),
+        10 => Ok(BinOp::UShr),
+        11 => Ok(BinOp::BitAnd),
+        12 => Ok(BinOp::BitOr),
+        13 => Ok(BinOp::BitXor),
+        14 => Ok(BinOp::Eq),
+        15 => Ok(BinOp::Ne),
+        16 => Ok(BinOp::Lt),
+        17 => Ok(BinOp::Le),
+        18 => Ok(BinOp::Gt),
+        19 => Ok(BinOp::Ge),
+        _ => Err(CodecError::Invalid),
+    }
+}

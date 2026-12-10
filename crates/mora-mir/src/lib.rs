@@ -1,5 +1,6 @@
 //! MIR, lowering from HIR, move and borrow checks, async lowering, monomorphization, ARC passes and constant evaluation (§14.7 to §14.12).
 
+mod codec;
 mod dump;
 mod eval;
 mod lower;
@@ -9,6 +10,8 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+#[doc(hidden)]
+pub use codec::{StdBodies, StdBody};
 pub use dump::{write_body, write_body_in, write_const, write_mir};
 pub use eval::{ConstValue, diagnostics};
 pub use lower::later::{RESULTS, SHARED_OBJECTS, Waiting, waiting};
