@@ -94,7 +94,10 @@ impl Artifact {
 
 impl Layout {
     /// Prepares the final output and temporary directories beneath `root`.
-    /// Every directory component must be a real directory.
+    /// Every directory component must be a real directory. They are checked
+    /// here only: later writes go by path, so a folder swapped for a link or
+    /// junction while the build runs is not caught, which is outside what the
+    /// toolchain defends against (§17.3, D-164).
     pub fn prepare(
         root: &Path,
         profile: ProfileName,
@@ -275,6 +278,11 @@ impl Layout {
         Some(kept)
     }
 
+    /// Moves `source` to `output` and, when `emitted` names a sidecar, first
+    /// the staged sidecar into the output folder, putting back the sidecar it
+    /// replaced if a move fails. Every move goes by path and relies on the
+    /// checks [`Layout::prepare`] made; a folder changed since then is outside
+    /// what it defends against (§17.3).
     fn install(
         &self,
         work: &mut BuildDir,
