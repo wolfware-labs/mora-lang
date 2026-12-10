@@ -1,10 +1,11 @@
 //! Bounds and rebinding of the standard library's wire identities.
 
+use la_arena::RawIdx;
 use mora_span::{FileId, Span, TextRange, TextSize};
 
 use super::*;
 use crate::test_support::TestDb;
-use crate::{ItemId, TupleElem, Ty, item_tree};
+use crate::{ItemId, ItemIdx, ItemKind, TupleElem, Ty, item_tree};
 
 fn size(value: u32) -> TextSize {
     TextSize::new(value)
@@ -260,4 +261,27 @@ fn declaration_walk_matches_capture_order_and_nesting() {
         .collect();
     assert_eq!(first, [("Pick", None), ("Inner", Some(0)), ("Pick", None)]);
     assert_eq!(first, second);
+}
+
+#[test]
+fn item_indices_are_checked_against_the_arena_length() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/File.mr", "struct A { } struct B { }")]);
+    let file = project.files(&db)[0];
+    let ids = StdIds::new(&db, project).unwrap();
+    let tree = item_tree(&db, file);
+    let count = u32::try_from(tree.item_count()).unwrap();
+    assert_eq!(count, 2);
+    let at = |index: u32| {
+        ids.item_kind(ItemId {
+            project,
+            file,
+            item: ItemIdx::from_raw(RawIdx::from_u32(index)),
+        })
+    };
+    assert_eq!(at(0).unwrap(), ItemKind::Struct);
+    assert_eq!(at(count - 1).unwrap(), ItemKind::Struct);
+    for index in [count, count + 1, u32::MAX] {
+        assert_eq!(at(index), Err(CodecError::Invalid), "{index}");
+    }
 }

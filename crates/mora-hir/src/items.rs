@@ -79,6 +79,11 @@ impl ItemTree {
         &self.items[idx]
     }
 
+    /// How many items the file declares, nested ones included.
+    pub fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
     /// Every item with its index, nested ones included.
     pub fn items(&self) -> impl Iterator<Item = (ItemIdx, &Item)> {
         self.items.iter()

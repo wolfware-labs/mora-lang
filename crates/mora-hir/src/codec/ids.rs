@@ -90,11 +90,10 @@ impl<'db> StdIds<'db> {
             return Err(CodecError::Invalid);
         }
         let tree = item_tree(self.db, item.file);
-        let (_, entry) = tree
-            .items()
-            .nth(crate::arena_index(item.item))
-            .ok_or(CodecError::Invalid)?;
-        Ok(entry.kind)
+        if crate::arena_index(item.item) >= tree.item_count() {
+            return Err(CodecError::Invalid);
+        }
+        Ok(tree.item(item.item).kind)
     }
 
     pub fn write_item(&self, writer: &mut Encoder, item: ItemId) -> Result<(), CodecError> {
