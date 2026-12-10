@@ -57,8 +57,14 @@ impl CacheBuild {
             Err(error) => return Self::unavailable("cache key", error),
         };
 
+        let pending = Pending {
+            directory,
+            producer: context.producer,
+            std,
+            key,
+        };
         let mut report = CacheReport::default();
-        match directory.read() {
+        match pending.directory.read() {
             Ok(None) => report.misses = 1,
             Ok(Some(bytes)) => {
                 let decoded = read_entry(context.producer, &key, bytes, |payload| {
@@ -75,7 +81,9 @@ impl CacheBuild {
                             bodies,
                             missing: Cell::new(false),
                         }),
-                        pending: None,
+                        // Kept to repair the entry when the build asks for a
+                        // record the table does not hold.
+                        pending: Some(pending),
                     };
                 }
                 report.rejected = 1;
@@ -83,12 +91,6 @@ impl CacheBuild {
             Err(ReadProblem::Refused(_)) => report.rejected = 1,
             Err(ReadProblem::Io(error)) => return Self::unavailable("cache entry", error),
         }
-        let pending = Pending {
-            directory,
-            producer: context.producer,
-            std,
-            key,
-        };
         Self {
             report,
             source: None,
@@ -117,11 +119,18 @@ impl CacheBuild {
     }
 
     pub(crate) fn finish(mut self, db: &Database, published: bool) -> CacheReport {
-        if self.source.is_some_and(|source| source.missing.get()) {
+        let missing = self
+            .source
+            .as_ref()
+            .is_some_and(|source| source.missing.get());
+        if missing {
             self.report.hits = 0;
             self.report.rejected = 1;
         }
+        // A complete hit leaves the entry as it is.
+        let rewrite = self.source.is_none() || missing;
         if published
+            && rewrite
             && let Some(pending) = self.pending
             && let Err(reason) = pending.publish(db)
         {

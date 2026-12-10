@@ -23,6 +23,10 @@ mod windows_key;
 #[cfg(unix)]
 mod storage_tests;
 
+#[cfg(test)]
+#[cfg(unix)]
+mod build_tests;
+
 #[cfg(any(test, unix))]
 /// Identifies the compiler that produced an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
