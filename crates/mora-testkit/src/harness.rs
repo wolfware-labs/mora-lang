@@ -286,7 +286,7 @@ const LINK_PROBLEM: &str = "it is a link; the harness follows no links";
 fn check_regular(file: &Path) -> io::Result<()> {
     let kind = fs::symlink_metadata(file)?.file_type();
     let problem = if kind.is_symlink() {
-        "it is a link"
+        LINK_PROBLEM
     } else if kind.is_file() {
         return Ok(());
     } else {
@@ -588,7 +588,7 @@ mod tests {
             });
             assert_eq!(
                 problems,
-                ["cannot read the snapshot: it is a link"],
+                ["cannot read the snapshot: it is a link; the harness follows no links"],
                 "bless: {bless}"
             );
             assert!(!outside.exists(), "bless: {bless}: wrote through the link");
@@ -609,7 +609,7 @@ mod tests {
         for (actual, bless) in [("text", true), ("", true), ("kept", false)] {
             assert_eq!(
                 snapshot(&link, actual, bless),
-                ["cannot read the snapshot: it is a link"]
+                ["cannot read the snapshot: it is a link; the harness follows no links"]
             );
             assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
         }

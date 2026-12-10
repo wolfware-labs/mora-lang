@@ -430,7 +430,7 @@ fn disk_case_io_errors_stay_distinct_from_source_diagnostics() {
     ] {
         let problem = failure(&report);
         assert_eq!(report.failures[0].0, path);
-        assert!(problem.starts_with("cannot read the case: "), "{problem}");
+        assert_eq!(problem, "cannot read the case: it is not a regular file");
     }
 }
 
