@@ -10,6 +10,7 @@ mod jit;
 mod layout;
 mod mangle;
 mod program;
+mod settings;
 mod size;
 #[cfg(test)]
 #[expect(
@@ -27,18 +28,10 @@ pub use mangle::mangle;
 pub use program::{
     BodyKey, BodySource, CollectError, ExternFunction, Function, FunctionId, MirSource, Program,
 };
+pub use settings::{Optimize, Settings};
 pub use size::{check_sizes, check_sizes_on_host};
 
 use mora_target::Target;
-
-/// How much the generated code is optimized.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Profile {
-    /// Not optimized, for debugging.
-    Debug,
-    /// Optimized for speed.
-    Release,
-}
 
 /// A code generator that writes object files.
 pub trait Backend {
@@ -55,7 +48,7 @@ pub trait Backend {
         &self,
         program: &Program<'_>,
         target: &Target,
-        profile: Profile,
+        settings: &Settings,
     ) -> Result<Vec<u8>, CodegenError>;
 }
 
@@ -70,5 +63,5 @@ pub trait JitBackend {
     /// bytes; [`CodegenError::FrameTooLarge`] for a function whose stack
     /// frame would pass 2^30 bytes; and [`CodegenError::Cranelift`] when
     /// code generation fails otherwise.
-    fn jit(&self, program: &Program<'_>, profile: Profile) -> Result<JitProgram, CodegenError>;
+    fn jit(&self, program: &Program<'_>, settings: &Settings) -> Result<JitProgram, CodegenError>;
 }

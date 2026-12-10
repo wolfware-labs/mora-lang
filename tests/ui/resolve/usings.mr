@@ -1,5 +1,5 @@
 // Every form of `using` directive, resolved without errors.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using Std.Collections;
 using static Std.Math;

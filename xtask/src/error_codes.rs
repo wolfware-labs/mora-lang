@@ -130,11 +130,9 @@ impl fmt::Display for Problem {
     }
 }
 
-/// The codes whose failing input cannot be written as Mora source: bytes
-/// that are not UTF-8 (`MR0001`) and a file of 4 GiB or more (`MR0003`).
-/// Their pages show the input in a `text` block instead of a `mora`
-/// example (§20.4).
-pub const NOT_TEXT: &[Code] = &[codes::MR0001, codes::MR0003];
+/// The codes whose failing inputs are properties of the file or source tree.
+/// Their pages show the input in a `text` block (§20.4).
+pub const NOT_TEXT: &[Code] = &[codes::MR0001, codes::MR0003, codes::MR0507, codes::MR0509];
 
 /// Checks a repository against a registry; `not_text` lists the codes whose
 /// failing example is a `text` block ([`NOT_TEXT`]).

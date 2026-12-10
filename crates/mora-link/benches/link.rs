@@ -101,5 +101,15 @@ fn libs(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, commands, libs);
+fn beside(c: &mut Criterion) {
+    let root = std::env::temp_dir();
+    let executable = root.join("bin").join("mora");
+    let toolchain = Toolchain::beside(&executable).unwrap();
+    assert_eq!(toolchain.lib, root.join("lib"));
+    c.bench_function("toolchain/beside", |b| {
+        b.iter(|| black_box(Toolchain::beside(black_box(&executable)).unwrap()));
+    });
+}
+
+criterion_group!(benches, commands, libs, beside);
 criterion_main!(benches);

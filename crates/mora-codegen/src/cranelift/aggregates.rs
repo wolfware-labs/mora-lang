@@ -142,14 +142,13 @@ mod tests {
     use mora_mir::{LocalId, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind};
 
     use super::super::function::tests::{jit_one, jit_one_with, lowered_in};
-    use crate::Profile;
     use crate::jit::JitProgram;
-    use crate::test_util::{func, jit};
+    use crate::test_util::{CHECKED_SETTINGS, func, jit};
 
     /// The app of `text`, compiled by the JIT for a debug build. Its last
     /// line calls the functions the test runs.
     fn app(text: &str) -> JitProgram {
-        jit(text, Profile::Debug)
+        jit(text, CHECKED_SETTINGS)
     }
 
     /// The bytes of a value of 16 bytes and 8-byte alignment.
@@ -357,7 +356,7 @@ mod tests {
             "struct Big {\n    public A: long;\n    public B: long;\n    public C: long;\n}\n\
              F(move b: Big): long => b.B;\n",
             "F",
-            Profile::Debug,
+            CHECKED_SETTINGS,
             |_| {},
         );
         assert!(!text.contains("explicit_slot"), "{text}");
@@ -366,7 +365,7 @@ mod tests {
             "struct Big {\n    public A: long;\n    public B: long;\n    public C: long;\n}\n\
              F(a: long): Big => new Big { A = a, B = a, C = a };\n",
             "F",
-            Profile::Debug,
+            CHECKED_SETTINGS,
             |_| {},
         );
         assert!(text.contains("sret"), "{text}");
@@ -469,7 +468,7 @@ mod tests {
         lowered_in(
             "F(a: int): (int, int) {\n    let u = ();\n    return F(a);\n}\n",
             "F",
-            Profile::Debug,
+            CHECKED_SETTINGS,
             |body| {
                 let unit = body
                     .locals

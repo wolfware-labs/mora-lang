@@ -1,0 +1,4 @@
+//@ manifest [project]
+//@ manifest name = 'app'
+//@ manifest kind = true # //~ ERROR MR0506
+return 0;

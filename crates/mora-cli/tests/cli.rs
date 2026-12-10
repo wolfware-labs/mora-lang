@@ -119,9 +119,6 @@ fn a_bad_option_value_is_a_usage_error() {
 fn commands_not_built_yet_say_so_and_exit_2() {
     let calls: &[&[&str]] = &[
         &["new", "app", "--template", "web"],
-        &["build", "--release", "--emit", "mir"],
-        &["run", "--", "arg"],
-        &["check"],
         &["test", "parses"],
         &["fmt", "--check"],
         &["repl"],
@@ -147,13 +144,47 @@ fn commands_not_built_yet_say_so_and_exit_2() {
 }
 
 #[test]
+fn check_reports_an_unknown_manifest_key() {
+    let root = mora_test_support::Scratch::new(env!("CARGO_TARGET_TMPDIR"), "unknown-manifest-key");
+    let manifest = "[project]\nname = \"hello\"\nversoin = \"1.0.0\"\n";
+    let manifest_path = root.join("mora.toml");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/Program.mr"),
+        "Console.WriteLine(\"Hello, world!\");\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .current_dir(&*root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    let diagnostics = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{diagnostics}");
+    assert!(output.stdout.is_empty());
+    let lines: Vec<_> = diagnostics.lines().collect();
+    assert_eq!(lines.len(), 1, "{diagnostics}");
+    let diagnostic: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(diagnostic["code"], "MR0500");
+    let span = &diagnostic["primary"]["span"];
+    let file = std::path::Path::new(span["file"].as_str().unwrap());
+    assert_eq!(file.file_name(), manifest_path.file_name());
+    let start = span["byte_start"].as_u64().unwrap() as usize;
+    let end = span["byte_end"].as_u64().unwrap() as usize;
+    assert_eq!(&manifest[start..end], "versoin");
+    assert!(!root.join("target").exists());
+}
+
+#[test]
 fn color_follows_the_option() {
-    let colored = stderr(&mora(&["--color", "always", "check"]));
+    let colored = stderr(&mora(&["--color", "always", "repl"]));
     assert!(colored.starts_with(COLORED_ERROR), "{colored:?}");
-    let plain = stderr(&mora(&["--color", "never", "check"]));
+    let plain = stderr(&mora(&["--color", "never", "repl"]));
     assert!(!plain.contains(ESC), "{plain:?}");
     // Not a terminal: auto means no color.
-    let auto = stderr(&mora(&["check"]));
+    let auto = stderr(&mora(&["repl"]));
     assert!(!auto.contains(ESC), "{auto:?}");
 }
 
@@ -304,4 +335,425 @@ fn a_usage_error_into_a_full_stderr_still_exits_2() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+const MANIFEST: &str = "[project]\nname = 'hello'\n";
+const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
+
+fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scratch {
+    let root = mora_test_support::Scratch::new(env!("CARGO_TARGET_TMPDIR"), name);
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("mora.toml"), manifest).unwrap();
+    std::fs::write(root.join("src/Program.mr"), source).unwrap();
+    root
+}
+
+fn project_command(root: &std::path::Path) -> Command {
+    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mora"));
+    command
+        .current_dir(root)
+        .env("MORA_LIB", target.join("sysroot"))
+        .env_remove("NO_COLOR")
+        .env_remove("MORA_BACKTRACE");
+    command
+}
+
+fn diagnostic_codes(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .map(|line| {
+            let diagnostic: serde_json::Value = serde_json::from_str(line).unwrap();
+            diagnostic["code"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn project_check_from_a_subfolder_succeeds_without_output_files() {
+    let root = project("cli-check-subfolder", MANIFEST, HELLO);
+    let subfolder = root.join("src/deeper/subfolder");
+    std::fs::create_dir_all(&subfolder).unwrap();
+    let mut command = project_command(&subfolder);
+    #[cfg(windows)]
+    command.env("USERPROFILE", root.path());
+    let result = command.arg("check").output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    assert!(result.stdout.is_empty());
+    assert!(result.stderr.is_empty());
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn project_hello_builds_and_runs_in_both_profiles() {
+    let root = project("cli-build-and-run", MANIFEST, HELLO);
+    for (profile, flags) in [("dev", &[][..]), ("release", &["--release"][..])] {
+        let built = project_command(&root)
+            .arg("build")
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+        let executable = format!("hello{}", std::env::consts::EXE_SUFFIX);
+        let executable = root.join("target").join(profile).join(executable);
+        assert!(executable.is_file(), "{}", executable.display());
+        let direct = Command::new(&executable).output().unwrap();
+        assert_eq!(stdout(&direct).trim_end(), "Hello, world!");
+        let ran = project_command(&root)
+            .arg("run")
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{}", stderr(&ran));
+        assert_eq!(ran.stdout, direct.stdout);
+        assert!(ran.stderr.is_empty(), "{}", stderr(&ran));
+    }
+}
+
+#[test]
+fn project_selects_targets_and_publishes_object_and_mir() {
+    let root = project("cli-emit-formats", MANIFEST, "Main(): int { return 7; }\n");
+    let target = mora_target::Target::host().unwrap();
+    let path = root.join("custom.toml");
+    let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../targets");
+    std::fs::copy(host.join(format!("{}.toml", target.name)), &path).unwrap();
+    for (selected, emit) in [(&*target.name, "obj"), ("custom.toml", "mir")] {
+        let built = project_command(&root)
+            .args(["build", "--target", selected, "--emit", emit])
+            .output()
+            .unwrap();
+        assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+        let published = root.join("target").join(&target.name).join("dev");
+        assert!(
+            published
+                .join(format!("hello{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        );
+        let artifact = std::fs::read(published.join(format!(
+            "hello.{suffix}",
+            suffix = if emit == "obj" { "o" } else { emit }
+        )))
+        .unwrap();
+        if emit == "obj" {
+            assert!(!artifact.is_empty());
+        } else {
+            let mir = String::from_utf8(artifact).unwrap();
+            assert!(mir.contains("Hello.Main"), "{mir}");
+        }
+    }
+    let result = project_command(&root).arg("run").output().unwrap();
+    assert_eq!(result.status.code(), Some(7), "{}", stderr(&result));
+}
+
+#[test]
+fn project_check_reports_namespace_and_source_diagnostics_together() {
+    let root = project(
+        "cli-namespace",
+        "[project]\nname = 'hello'\nnamespace = 'Std'\n",
+        "let x: int = \"wrong\";\n",
+    );
+    let result = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert_eq!(diagnostic_codes(&result), ["MR0503", "MR0203"]);
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn project_check_names_invalid_manifest_fields_before_any_write() {
+    for (case, manifest, code) in [
+        ("bad-name", "[project]\nname = '-bad'\n", "MR0504"),
+        (
+            "bad-namespace",
+            "[project]\nname = 'hello'\nnamespace = 'Bad..Name'\n",
+            "MR0504",
+        ),
+        (
+            "bad-entry",
+            "[project]\nname = 'hello'\nentry = 'src/../x.mr'\n",
+            "MR0505",
+        ),
+        (
+            "absolute-entry",
+            "[project]\nname = 'hello'\nentry = '/src/a.mr'\n",
+            "MR0505",
+        ),
+        (
+            "dependencies",
+            "[project]\nname = 'hello'\n[dependencies]\n",
+            "MR0508",
+        ),
+    ] {
+        let root = project(&format!("cli-{case}"), manifest, HELLO);
+        for command in ["check", "build", "run"] {
+            let result = project_command(&root)
+                .args(["--message-format", "json", command])
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.code(),
+                Some(1),
+                "{command}: {}",
+                stderr(&result)
+            );
+            assert_eq!(diagnostic_codes(&result), [code]);
+        }
+        assert!(!root.join("target").exists());
+    }
+}
+
+#[test]
+fn project_entry_is_required_only_for_an_app_without_a_main() {
+    let root = project("cli-missing-entry", MANIFEST, "Helper() {}\n");
+    for command in ["check", "build", "run"] {
+        let result = project_command(&root)
+            .args(["--message-format", "json", command])
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{command}: {}",
+            stderr(&result)
+        );
+        assert_eq!(diagnostic_codes(&result), ["MR0511"]);
+        assert!(!root.join("target").exists());
+    }
+    let explicit = format!("{MANIFEST}entry = 'src/Unavailable.mr'\n");
+    std::fs::write(root.join("mora.toml"), explicit).unwrap();
+    let result = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    let diagnostic: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(diagnostic["primary"]["span"]["line_start"], 3);
+    std::fs::write(root.join("src/A.mr"), "Main(): int { return 7; }\n").unwrap();
+    let result = project_command(&root).arg("check").output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+
+    std::fs::write(root.join("mora.toml"), format!("{MANIFEST}kind = 'lib'\n")).unwrap();
+    std::fs::remove_file(root.join("src/A.mr")).unwrap();
+    let result = project_command(&root).arg("check").output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    for command in ["build", "run"] {
+        let result = project_command(&root)
+            .args(["--message-format", "json", command])
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{command}: {}",
+            stderr(&result)
+        );
+        assert_eq!(diagnostic_codes(&result), ["MR0508"]);
+        assert!(stderr(&result).contains("M3.14"));
+    }
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn project_build_defers_clif_to_its_milestone() {
+    let root = project("cli-emit-clif", MANIFEST, HELLO);
+    let result = project_command(&root)
+        .args(["--message-format", "json", "build", "--emit", "clif"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert_eq!(diagnostic_codes(&result), ["MR0508"]);
+    assert!(stderr(&result).contains("M1.17"));
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn project_build_refuses_a_relative_toolchain_before_writing() {
+    let root = project("cli-invalid-toolchain", MANIFEST, HELLO);
+    let result = project_command(&root)
+        .env("MORA_LIB", "relative")
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert!(stderr(&result).contains("MORA_LIB"), "{}", stderr(&result));
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn project_verbose_output_is_only_on_stderr() {
+    let root = project("cli-verbose", MANIFEST, HELLO);
+    for format in ["human", "json"] {
+        let result = project_command(&root)
+            .args(["--verbose", "--message-format", format, "check"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+        assert!(result.stdout.is_empty());
+        assert!(
+            stderr(&result).contains("source file"),
+            "{}",
+            stderr(&result)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn project_diagnostics_quote_control_characters_on_the_terminal() {
+    let root = project(
+        "cli-terminal-controls",
+        MANIFEST,
+        "Helper(): int { return unknown; }\n",
+    );
+    std::fs::rename(root.join("src/Program.mr"), root.join("src/A\u{1b}.mr")).unwrap();
+    let human = project_command(&root)
+        .args(["--color", "never", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(1));
+    assert!(!stderr(&human).contains(ESC), "{}", stderr(&human));
+    assert!(stderr(&human).contains("A\\u{1b}.mr"), "{}", stderr(&human));
+
+    let json = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(1));
+    assert!(stderr(&json).contains("A\\u001b.mr"), "{}", stderr(&json));
+}
+
+#[cfg(unix)]
+#[test]
+fn project_search_stops_before_an_others_writable_ancestor() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = project("cli-unsafe-parent", MANIFEST, HELLO);
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let result = project_command(&child).arg("check").output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(stderr(&result).contains(root.file_name().unwrap().to_str().unwrap()));
+    assert_eq!(
+        project_command(&root)
+            .arg("check")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_commands_refuse_a_fifo_manifest_and_cyclic_source_link() {
+    use std::os::unix::fs::symlink;
+    let root = project("cli-special-inputs", MANIFEST, HELLO);
+    symlink(root.join("src"), root.join("src/Cycle")).unwrap();
+    let output = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(diagnostic_codes(&output), ["MR0507"]);
+
+    let manifest = root.join("mora.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(manifest)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("a FIFO manifest blocked check");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(diagnostic_codes(&output), ["MR0507"]);
+    assert!(!root.join("target").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn project_write_failures_do_not_change_the_diagnostic_failure_status() {
+    let root = project(
+        "cli-closed-diagnostic-stream",
+        MANIFEST,
+        "let a = unknown;\n",
+    );
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let result = project_command(&root)
+        .arg("check")
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+}
+
+#[test]
+fn project_build_refuses_unsafe_linker_arguments_before_writing() {
+    use mora_target::{LinkerFlavor, ObjectFormat, Target};
+
+    let root = project("cli-target-arguments", MANIFEST, HELLO);
+    let output = root.join("outside");
+    for (flavor, format, arguments) in [
+        (
+            LinkerFlavor::LdLld,
+            ObjectFormat::Elf,
+            ["--output=outside", "@args", "--plugin=ext.so"],
+        ),
+        (
+            LinkerFlavor::Ld64,
+            ObjectFormat::Macho,
+            ["-o", "@args", "-plugin"],
+        ),
+        (
+            LinkerFlavor::LldLink,
+            ObjectFormat::Coff,
+            ["/out:outside", "@args", "/load:ext.dll"],
+        ),
+        (
+            LinkerFlavor::WasmLd,
+            ObjectFormat::Wasm,
+            ["--output=outside", "@args", "--plugin=ext.so"],
+        ),
+    ] {
+        for argument in arguments {
+            let mut target = Target::host().unwrap();
+            target.linker.flavor = flavor;
+            target.linker.args = vec![argument.to_owned()];
+            target.object_format = format;
+            std::fs::write(root.join("target.toml"), toml::to_string(&target).unwrap()).unwrap();
+            let result = project_command(&root)
+                .args(["build", "--target", "target.toml"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.code(),
+                Some(1),
+                "{flavor:?} {argument}: {}",
+                stderr(&result)
+            );
+            assert!(stderr(&result).contains(argument), "{}", stderr(&result));
+            assert!(!root.join("target").exists());
+            assert!(!output.exists());
+        }
+    }
 }

@@ -109,7 +109,7 @@ impl Compiler for Fake {
                     output.stdout.push_str(rest);
                     output.stdout.push('\n');
                 }
-                "release-print" if profile == Profile::Release => {
+                "release-print" if profile == Profile::release() => {
                     output.stdout.push_str(rest);
                     output.stdout.push('\n');
                 }

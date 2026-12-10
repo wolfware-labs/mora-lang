@@ -15,7 +15,7 @@ The check fails when a used code has no page, a page has no registered code, a c
 
 A few codes are about input that cannot be written as Mora source: bytes that are not UTF-8 (`MR0001`) and a file of 4 GiB or more (`MR0003`). Their pages show that input in a `text` block under `## Failing example`, in hex or as a size, and have no `mora` block there; their fixed example is an ordinary one. `NOT_TEXT` in `xtask/src/error_codes.rs` lists these codes, and the check fails when a listed page has a `mora` failing example or another page has a `text` one.
 
-An example is one file, the entry file of an app named `app`, whose root namespace is `App`. An example that needs several files splits itself with `//@ file src/...` lines, and `//@ project kind=lib` makes it a library; `tests/ui/README.md` describes these lines.
+An example is one file, the entry file of an app named `app`, whose root namespace is `App`. An example that needs several files splits itself with `//@ file src/...` lines, and `//@ manifest` lines can set `kind = 'lib'` in its project manifest; `tests/ui/README.md` describes these lines.
 
 ## Page template
 

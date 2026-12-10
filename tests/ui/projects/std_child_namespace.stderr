@@ -1,7 +1,7 @@
 error[MR0503]: the root namespace `Std.Collections` belongs to the standard library
- --> tests/ui/projects/std_child_namespace.mr:1:1
+ --> mora.toml:1:25
   |
-1 | // A namespace under `Std` belongs to the standard library too. //~ ERROR MR0503
-  | ^ in this project
+1 | project = { namespace = 'Std.Collections', name = 'app' } # //~ ERROR MR0503
+  |                         ^^^^^^^^^^^^^^^^^ reserved for the standard library
   |
   = note: rename the project or set `[project] namespace` to a name whose first segment is not `Std`

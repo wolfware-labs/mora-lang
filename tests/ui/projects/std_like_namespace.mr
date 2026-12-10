@@ -1,3 +1,3 @@
 // Only the whole first segment `Std` is reserved.
-//@ project namespace=StdLib
+//@ manifest project = { namespace = 'StdLib', name = 'app' }
 return 0;

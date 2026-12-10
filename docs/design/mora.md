@@ -2120,8 +2120,8 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 | `mora-target` | Target descriptions (§19.4): triple, pointer width, endianness, alignments, object format, linker flavor, platform capabilities, `@Cfg` values | `serde`, `toml` |
 | `mora-rt-core` | Portable runtime core, `no_std` (§13.1) | none |
 | `mora-rt` | Hosted platform layer for Linux, macOS and Windows (§13.1) | `mio`, `httparse`, `backtrace`, `libc`, `windows-sys` |
-| `mora-driver` | Projects, profiles, targets, the build graph, standard library loading | `toml` |
-| `mora-pkg` | Manifest and lockfile; local path dependencies in the MVP, fetching post-MVP | `toml`, `sha2` |
+| `mora-driver` | Projects, profiles, targets, the build graph, standard library loading | `nix` (Unix), `windows-sys` (Windows) |
+| `mora-pkg` | Project manifest; lockfile and local path dependencies from M3.14, fetching post-MVP | `toml`, `toml_parser`, `semver` |
 | `mora-fmt` | Formatter on the syntax tree | |
 | `mora-lsp` | Language server on the shared database | `lsp-server`, `lsp-types` |
 | `mora-repl` | Interactive loop on the JIT | `reedline` |
@@ -2131,7 +2131,7 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 
 `std/` holds the standard library's Mora source. The toolchain embeds it and compiles it with the program (§14.15). `xtask` holds repository tooling: the crate layering check (`cargo xtask layers`, as in the predecessor project), the error-code registry check, the syntax code generator (§14.4), the fuzz lockfile check (§20.1), the runtime builds (§13.2), the linker and sysroot install (§14.14) and `cargo xtask bench-compare`, which runs the benchmarks on `main` and on a branch and reports the change of each (§20.6). `cargo xtask spec-examples` runs the spec-example check, a test target of `mora-testkit` that `cargo test --workspace` leaves out (§20.4). `mora-diag` holds the one reader of what tests and examples expect (the `//~` annotations, the run expectations of §20.1 and the executable examples), which the test kit and the checks share. No `xtask` command depends on `mora-syntax` or a crate above it (`xtask` keeps only `mora-diag` and `mora-target`), so a change that leaves the compiler unbuildable never stops the code generator.
 
-**Layers.** A crate may depend only on crates in lower layers: (1) `mora-span`, `mora-target`; (2) `mora-diag`, since every diagnostic points at a span, and `mora-std`, which builds a project input; (3) `mora-syntax`; (4) `mora-hir`; (5) `mora-check`, `mora-mir`; (6) `mora-codegen`, `mora-fmt`, `mora-link`; (7) `mora-macro`, `mora-pkg`, `mora-driver`, so that the driver links what it builds; (8) `mora-lsp`, `mora-repl`; (9) `mora-cli`, `mora-testkit`. The runtime crates sit below all of them: `mora-rt-core` depends on no other workspace crate, and `mora-rt` only on `mora-rt-core`. Any crate may take `mora-testkit` or `mora-test-support` as a dev-dependency. `mora-test-support` depends on no workspace crate, so the runtime crates can use it too, and only `mora-testkit` takes it as a dependency, so no crate that ships holds test code. `xtask` is outside the layers, and nothing may depend on it.
+**Layers.** A crate may depend only on crates in lower layers: (1) `mora-span`, `mora-target`; (2) `mora-diag`, since every diagnostic points at a span, and `mora-std`, which builds a project input; (3) `mora-syntax`, `mora-pkg`; (4) `mora-hir`; (5) `mora-check`, `mora-mir`; (6) `mora-codegen`, `mora-fmt`, `mora-link`; (7) `mora-macro`, `mora-driver`, so that the driver links what it builds; (8) `mora-lsp`, `mora-repl`; (9) `mora-cli`, `mora-testkit`. The runtime crates sit below all of them: `mora-rt-core` depends on no other workspace crate, and `mora-rt` only on `mora-rt-core`. Any crate may take `mora-testkit` or `mora-test-support` as a dev-dependency. `mora-test-support` depends on no workspace crate, so the runtime crates can use it too, and only `mora-testkit` takes it as a dependency, so no crate that ships holds test code. `xtask` is outside the layers, and nothing may depend on it.
 
 Crate versions are pinned in the workspace `Cargo.toml`. At the time of writing they are `salsa` 0.28, `rowan` 0.18 (an alpha release, so the parser keeps its use behind `mora-syntax`'s own API), `logos` 0.16, Cranelift 0.137, `lsp-server` 0.10, `mio` 1.2 and `annotate-snippets` 0.12 [verify each API before use].
 
@@ -2921,9 +2921,9 @@ test {
 | Command | Does |
 |---|---|
 | `mora new <name> [--lib] [--template web]` | Creates a project: `mora.toml`, `src/Program.mr` (or `src/Lib.mr`), `.gitignore`, and for `--template web` the program of §2.2 trimmed to one endpoint |
-| `mora build [--release] [--target T] [--emit obj\|mir\|clif]` | Builds the project into `target/<profile>/<name>[.exe]` |
-| `mora run [--release] [-- args]` | Builds and runs |
-| `mora check [--watch]` | Runs every analysis and check, no code generation, and warns about files that `mora fmt` would change (§17.7). `--watch` checks again after every change (§17.6) |
+| `mora build [--release] [--target T] [--emit obj\|mir\|clif]` | Builds the project into `target/<profile>/<name>[.exe]`, or `target/<target-name>/<profile>/<name>[.exe]` with an explicit target |
+| `mora run [--release] [-- args]` | Builds and runs the native executable, passing through arguments after `--` and the program's exit status |
+| `mora check [--watch]` | Runs every analysis and check without generating code or creating `target/`. `--watch` arrives with the diagnostic stream of §17.6 |
 | `mora test [filter] [--seed <hex>] [--bless]` | Builds and runs `@Test` functions and doc-comment examples (§15.9, §17.5); `--seed` replays a printed seed; `--bless` rewrites snapshot files |
 | `mora fmt [--check]` | Formats every `.mr` file in the project |
 | `mora fix [--code MRnnnn] [--applicability safe\|review]` | Applies the fixes of the project's diagnostics, only `safe` ones unless told otherwise, then checks again (§17.6) |
@@ -2940,6 +2940,14 @@ test {
 | `mora fetch`, `mora publish`, `mora caps` | Post-MVP (§18) |
 
 Exit codes: 0 success, 1 build or test failure or output that could not be written, 2 usage error, 101 internal compiler error. A reader that closes the pipe before the output ends, as `mora version | head -1` does, is not a failure: the command stops writing and exits with the code it would have had, 0 for a success. Every command takes `--color auto|always|never` and `--message-format human|json`; the JSON format emits one diagnostic object per line, with the fields of §17.6, for CI tools. Every JSON object the toolchain prints follows the rules of §17.10. `auto` colors when the output is a terminal and `NO_COLOR` is unset or empty. The post-MVP commands are unknown commands until they land, so they exit with 2. While the toolchain is being built, a command that does not work yet prints ``error: `mora <command>` is not implemented yet`` and exits with 2. That line is plain text whichever `--message-format` is given, since it is not a diagnostic of §17.6.
+
+Project commands look for `mora.toml` in the current directory, then in each qualifying ancestor. On Unix an ancestor must belong to the effective user and must not be writable by others. Group write permissions are allowed. On Windows the ancestor's canonical path must be inside the canonical user profile. The search stops at the first ineligible directory or at the filesystem root and names where it stopped.
+
+The linker and runtimes normally come from the `lib/` directory of the toolchain that contains the executable in `bin/` (§19.2). An absolute `MORA_LIB` overrides that directory. An empty value uses the default.
+
+`mora run` preserves the child's exit status, including the whole status on Windows. On Unix a signal ends the command with status 128 plus the signal number. `--verbose` writes plain progress lines to stderr in either message format. Compiler diagnostics also go to stderr. Output from the child keeps its own stream.
+
+`--emit obj` keeps the object the linker used. `--emit mir` writes the MIR of the bodies reached from the program's entry point. Both artifacts are placed beside the executable. `--emit clif` is error `MR0508` until M1.17. Checking a library is supported. Building or running a library is error `MR0508` until M3.14.
 
 ### 17.2 Manifest
 
@@ -2967,7 +2975,11 @@ boxing = "allow"            # "allow", "warn", "deny"
 prefer-let = "warn"
 ```
 
-The project's `name` names the files the build writes (`users-api.o` and the executable), so it starts with a letter or a digit, never reading as an option, and, like a target's `name` (§19.4 rule 1), is no device name Windows reserves (`con`, `prn`, `aux`, `nul`, and `com` or `lpt` followed by a digit `1` to `9` or a superscript `¹`, `²` or `³`) and is at most 64 bytes, on every host. The root namespace is `namespace`, or by default the project name in PascalCase. To derive the default, normalize the project name to NFC, split it at `-` and `_`, and make the first letter of each part upper case (`users-api` gives `UsersApi`). The root namespace is identifiers (§3.3) joined by `.`, such as `Acme.Users`. Its identifiers are compared in NFC like any other (§3.1), so a `namespace` written with a combining accent names the same namespace as one written with the precomposed letter. A `namespace` that is not identifiers joined by `.` is error `MR0504` at its value, and so is a name whose PascalCase form is not an identifier (`2d`) when no `namespace` is written, at the name; a root namespace under `Std` is `MR0503` (§4.4) at the same place. `MR0504`, like a source file whose text is refused (§3.1), leaves nothing to check, so no later pass runs; after `MR0503` the project is still checked, under that namespace. Unknown keys are error `MR0500` so that typos fail loudly. `mora.lock` is written in the MVP with path dependencies only, so that its format exists before packages need it (§18.5).
+The project's `name` names the files the build writes (`users-api.o` and the executable), so it starts with a letter or a digit, never reading as an option, and, like a target's `name` (§19.4 rule 1), is no device name Windows reserves (`con`, `prn`, `aux`, `nul`, and `com` or `lpt` followed by a digit `1` to `9` or a superscript `¹`, `²` or `³`) and is at most 64 bytes, on every host. The root namespace is `namespace`, or by default the project name in PascalCase. To derive the default, normalize the project name to NFC, split it at `-` and `_`, and make the first letter of each part upper case (`users-api` gives `UsersApi`). The root namespace is identifiers (§3.3) joined by `.`, such as `Acme.Users`. Its identifiers are compared in NFC like any other (§3.1), so a `namespace` written with a combining accent names the same namespace as one written with the precomposed letter. A `namespace` that is not identifiers joined by `.` is error `MR0504` at its value, and so is a name whose PascalCase form is not an identifier (`2d`) when no `namespace` is written, at the name; a root namespace under `Std` is `MR0503` (§4.4) at the same place. `MR0504`, like a source file whose text is refused (§3.1), leaves nothing to check, so no later pass runs; after `MR0503` the project is still checked, under that namespace. An invalid `name` is also `MR0504` at its value.
+
+`[project]` and `name` are required. `version`, when present, is a semantic version. `kind` defaults to `"app"` and `entry` defaults to `"src/Program.mr"`. An entry path uses slash-separated filename components below `src/` and ends in lowercase `.mr`. Absolute paths, drive prefixes, backslashes, empty components, `.` and `..` are error `MR0505` at the value. An application without an entry point (§4.6) reports `MR0511` at the entry value, or at the name when the entry is left at its default. A valid `Main` can be in another source file even when the entry file is absent.
+
+An unknown key, including any profile name other than `dev` or `release`, is error `MR0500` at the key. The toolchain reports all unknown keys in source order. Invalid TOML, duplicate keys, missing required fields and invalid types or values are error `MR0506`. The reader accepts TOML tables, inline tables and dotted keys, and skips a leading byte order mark. A manifest over 1 MiB is `MR0506`; the reader checks the length before reading the file. Invalid UTF-8 is `MR0001` (§3.1). `[dependencies]` is error `MR0508` until M3.14, which also introduces `mora.lock`. `[features]` and `[lints]` are error `MR0508` until M3.15.
 
 `@Cfg` conditions (§6.11) know `Os` (`linux`, `macos`, `windows`), `Arch` (`x86_64`, `aarch64`, `riscv64`, `wasm32`), both taken from the target description (§19.4), `Debug` (`true` in the dev profile), `Test` (`true` under `mora test`) and `Feature`.
 
@@ -2986,9 +2998,15 @@ users-api/
   target/           # build output, ignored by git
 ```
 
+`mora build`, `mora run` and `mora check` read ordinary `.mr` files under `src/` in project-relative path order. Sibling `.tests.mr` files and the separate `tests/` tree belong to `mora test` (§15.9). A project may have up to 65,536 source files. The first file beyond that limit is `MR0509` at the start of `mora.toml` and is not read.
+
+Builds use a fresh directory under `target/mora/tmp/` and publish completed artifacts in `target/<profile>/` or, with an explicit target, `target/<target-name>/<profile>/`. The toolchain refuses linked output directories. A failed build leaves a previous executable in place.
+
+The manifest and source files must be regular files. Discovery refuses symbolic links, junctions and other reparse points, special files and filenames outside UTF-8 with `MR0507`. The same rule applies to `src/` and its subdirectories. The reader checks a source file's length before reading it and bounds the read if the file grows (§3.1).
+
 ### 17.4 Profiles
 
-`dev` (default): debug runtime, overflow checks, Cranelift `none` optimization, full debug info. `release` (`--release`): release runtime, wrapping overflow, Cranelift `speed`, line tables only. Both profiles are customizable in `[profile.*]`.
+`dev` (default): debug runtime, overflow checks, Cranelift `none` optimization, full debug info. `release` (`--release`): release runtime, wrapping overflow, Cranelift `speed`, line tables only. Set `overflow-checks` and `runtime` independently in `[profile.dev]` or `[profile.release]`. The profile still selects its optimization level. The manifest accepts `debug-info = "none"`, `"lines"` or `"full"`. Debug info emission arrives in M1.17.
 
 ### 17.5 Test runner
 
@@ -3039,7 +3057,7 @@ help: take ownership of the parameter
    |                   ++++
 ```
 
-The severity is `error` or `warning`. Secondary labels in other files follow the primary file under a `:::` line, the note prints as `= note:`, and each fix prints as a `help:` section showing its edits. Line and column numbers start at 1, and columns count characters, not bytes. The renderer clamps a span that runs past the end of its file or splits a character, so a wrong span from a compiler pass still produces a readable report.
+The severity is `error` or `warning`. Secondary labels in other files follow the primary file under a `:::` line, the note prints as `= note:`, and each fix prints as a `help:` section showing its edits. Line and column numbers start at 1, and columns count characters, not bytes. Terminal diagnostics escape control characters in paths and messages. JSON retains the original text using JSON escaping. The renderer clamps a span that runs past the end of its file or splits a character, so a wrong span from a compiler pass still produces a readable report.
 
 With `--message-format json` each diagnostic is one JSON object on one line. For the example above, in a file whose first eleven lines are not shown:
 
@@ -3067,7 +3085,7 @@ Every span carries byte offsets, for tools that edit text, and the same lines an
 
 **One reading of `?`** (D-115). Every form parses without types (§14.4), but some `?` forms need the rules of §7.4 to read, and the formatter writes those one way. A propagation `?` directly before the `:` of a conditional gets parentheses, so `c ? r? : d` becomes `c ? (r?) : d`. The formatter never adds or removes the space between `?` and `[`, because `x?[i]` is conditional access and `flag ? [1] : []` is a conditional.
 
-**Format is checked** (D-115). `mora check` reports each file that `mora fmt` would change as warning `MR2030` (lint `format`, warn by default), with its primary span on the first line that differs and a `safe` fix holding the formatter's edits. The repository then has one text form, and `mora fix` restores it.
+**Format is checked** (D-115, from M7.1). `mora check` reports each file that `mora fmt` would change as warning `MR2030` (lint `format`, warn by default), with its primary span on the first line that differs and a `safe` fix holding the formatter's edits. The repository then has one text form, and `mora fix` restores it.
 
 ### 17.8 Language server
 
@@ -3266,7 +3284,7 @@ The domain is `moralang.org` (D-130).
 | Acceptance | §20.2 | `examples/users-api` |
 | Fuzz | Lexer and parser (no panics, lossless round trip), programs generated from the ungrammar (§14.4), type checker on generated programs | `fuzz/`, nightly job |
 
-The UI and run harnesses live in `mora-testkit` and run under `cargo test`. Each finds the `.mr` files below its directory, runs them in parallel and reports every failure with a diff; a panic fails only its case. A case is loaded into a project by the driver's own loading, which checks the text of its files (§3.1) and its root namespace (§17.2), and then, unless loading left nothing to check, by the same passes as a project `mora check` reads.
+The UI and run harnesses live in `mora-testkit` and run under `cargo test`. Each finds the `.mr` files below its directory, runs them in parallel and reports every failure with a diff; a panic fails only its case. A case without directives is the entry file of an app named `app`. Each `//@ manifest` line before the source supplies one line of a virtual `mora.toml`, parsed by the same reader as a project on disk (§17.2). A manifest annotation goes in a TOML comment, as in `# //~ ERROR MR0500`, and the rendered label shows the corresponding line in `mora.toml`. Each `//@ file src/Example.mr` line starts a new source file, whose line numbers begin after the directive. A case is loaded into a project by the driver's own loading, which checks the text of its files (§3.1) and its root namespace (§17.2), and then, unless loading left nothing to check, by the same passes as a project `mora check` reads.
 
 - **UI annotations** go after the code on the line where the primary label starts: `//~ ERROR MRnnnn` or `//~ WARNING MRnnnn`, several per line if needed, with any text after the code as a comment. A diagnostic without an annotation fails the case, and so does an annotation nothing reported.
 - **UI snapshots** are the diagnostics rendered without color as in §17.6, in the `.stderr` file beside the case; a case that reports nothing has none. `cargo test -p mora-testkit --test ui -- --bless` rewrites them.
@@ -3288,6 +3306,8 @@ A Rust test in `mora-testkit` builds `examples/users-api` with `mora build --rel
 ### 20.4 Executable examples
 
 `cargo xtask spec-examples` extracts every `mora` code block in this document and in the pages of `docs/errors/` (not the template in its README) whose first line is a run expectation of §20.1 (`// expect: <stdout>`, `// stderr:` or `// exit:`, plain or marked for a profile as `// exit[debug]: 101`), `// error: MRnnnn` or `// warning: MRnnnn`, compiles it, and checks the output or the reported diagnostic. CI runs it on every change, so a spec change that breaks an example fails, and an example cannot drift away from the implementation. `mora test` checks the examples in a project's doc comments by the same rules (§15.9).
+
+Pages for `MR0001`, `MR0003`, `MR0507` and `MR0509` describe failing inputs in a `text` block. These inputs depend on file bytes, file types or the source tree. Their fixed examples still run.
 
 An `// expect:` example passes the run checks of §20.1. An `// error: MRnnnn` or `// warning: MRnnnn` example passes when the compiler reports that code with that severity and no error with another code. Each example has an id: the number of the section it is in, or the code of its error page, then `#` and its position among the examples there, such as `2.1#1` or `MR0300#2`. An example that needs a feature not yet built is listed in `tests/spec-examples.pending` with the roadmap deliverable that makes it pass. The check fails when a listed example passes, when a listed id or deliverable does not exist, and when an unlisted example fails, so the list only shrinks.
 

@@ -1,0 +1,5 @@
+error[MR0506]: `kind` must be `"app"` or `"lib"`
+ --> mora.toml:3:8
+  |
+3 | kind = true # //~ ERROR MR0506
+  |        ^^^^

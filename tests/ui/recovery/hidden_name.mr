@@ -2,7 +2,7 @@
 // at its position (§14.5, D-159), and a call of methods none of which is
 // visible the type they all return (D-158), so a later mistake that uses
 // either is reported too.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 F(s: UsersApi.Store.Counter) {
     let limit: int = UsersApi.Store.Limit; //~ ERROR MR0129

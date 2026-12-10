@@ -17,7 +17,7 @@ use mora_span::{Db, LineIndex, SourceFile, Span, line_index};
 use super::cranelift_error;
 use super::function::export_signature;
 use super::strings::{define_literal, long_literals};
-use crate::Profile;
+use crate::Settings;
 use crate::error::CodegenError;
 use crate::layout::Layout;
 use crate::program::{Function as ProgramFunction, Program};
@@ -175,13 +175,13 @@ impl Runtime {
         program: &Program<'a>,
         function: &ProgramFunction<'_>,
         func: &mut Function,
-        profile: Profile,
+        settings: Settings,
         calls: Vec<Option<Call>>,
     ) -> Env<'a> {
         let file = &self.files[&function.key.file];
         let pic = module.isa().flags().is_pic();
         Env {
-            profile,
+            settings,
             calls,
             functions: self
                 .functions
@@ -253,7 +253,7 @@ pub(super) struct Call {
 /// What the lowering of one function reaches.
 pub(super) struct Env<'a> {
     /// How the code is generated.
-    pub(super) profile: Profile,
+    pub(super) settings: Settings,
     /// The function each block calls, `None` for a block that ends in no
     /// call, or calls a function of the standard library or one outside the
     /// program.
@@ -306,7 +306,7 @@ mod tests {
     use super::*;
     use crate::layout::Layouts;
     use crate::program::ExternFunction;
-    use crate::test_util::x86_64;
+    use crate::test_util::{CHECKED_SETTINGS, x86_64};
 
     #[test]
     fn the_data_of_each_file_is_defined_in_function_order() {
@@ -329,7 +329,7 @@ mod tests {
             let program = Program::collect(&db, project, &crate::MirSource).unwrap();
             let target = Target::host().unwrap();
             let mut module =
-                JITModule::new(jit_builder(isa(&target, Profile::Debug, false).unwrap()));
+                JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
             let runtime = Runtime::define(&mut module, &program).unwrap();
             let mut seen: Vec<SourceFile> = Vec::new();
             for function in program.functions() {

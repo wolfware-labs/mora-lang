@@ -1,0 +1,122 @@
+//! Handle-relative project discovery on Unix.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata};
+use std::io;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path};
+
+use nix::dir::{Dir, OwningIter};
+use nix::errno::Errno;
+use nix::fcntl::{AtFlags, OFlag, open, openat};
+use nix::sys::stat::{Mode, SFlag, fstatat};
+
+use super::{Kind, ReadProblem};
+
+pub(super) struct Directory(File);
+
+const DIR_FLAGS: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_CLOEXEC);
+const FILE_FLAGS: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_NONBLOCK)
+    .union(OFlag::O_CLOEXEC);
+
+impl Directory {
+    pub(super) fn root(path: &Path) -> Result<Self, ReadProblem> {
+        let path = std::path::absolute(path)?;
+        let anchor = open(Path::new("/"), DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?;
+        let mut dir = Self(File::from(anchor));
+        for part in path.components() {
+            if !matches!(part, Component::RootDir) {
+                dir = dir.open_dir(part.as_os_str())?;
+            }
+        }
+        Ok(dir)
+    }
+
+    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, ReadProblem> {
+        openat(&self.0, name, DIR_FLAGS, Mode::empty())
+            .map(|fd| Self(File::from(fd)))
+            .map_err(|error| match error {
+                Errno::ENOTDIR | Errno::ELOOP => ReadProblem::NonRegular,
+                error => io::Error::from(error).into(),
+            })
+    }
+
+    pub(super) fn open_file(&self, name: &OsStr) -> Result<File, ReadProblem> {
+        let before = self.stat(name)?;
+        if kind(before.st_mode) != Kind::Regular {
+            return Err(ReadProblem::NonRegular);
+        }
+        let fd = openat(&self.0, name, FILE_FLAGS, Mode::empty()).map_err(|error| match error {
+            Errno::ELOOP => ReadProblem::NonRegular,
+            error => io::Error::from(error).into(),
+        })?;
+        let file = File::from(fd);
+        let current = file.metadata()?;
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "stat field widths vary by Unix platform"
+        )]
+        let identity = (before.st_dev as u64, before.st_ino as u64);
+        if !regular(&current) || (current.dev(), current.ino()) != identity {
+            return Err(ReadProblem::NonRegular);
+        }
+        Ok(file)
+    }
+
+    fn stat(&self, name: &OsStr) -> io::Result<nix::sys::stat::FileStat> {
+        fstatat(&self.0, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(io::Error::from)
+    }
+
+    pub(super) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
+        Ok(kind(self.stat(name)?.st_mode))
+    }
+
+    pub(super) fn entries(&self) -> io::Result<Entries> {
+        Dir::openat(&self.0, ".", DIR_FLAGS, Mode::empty())
+            .map(|dir| Entries(dir.into_iter()))
+            .map_err(io::Error::from)
+    }
+}
+
+fn kind(mode: nix::libc::mode_t) -> Kind {
+    let flags = SFlag::from_bits_truncate(mode);
+    match flags & SFlag::S_IFMT {
+        SFlag::S_IFREG => Kind::Regular,
+        SFlag::S_IFDIR => Kind::Directory,
+        _ => Kind::Other,
+    }
+}
+
+pub(super) fn real_directory(metadata: &Metadata) -> bool {
+    metadata.is_dir()
+}
+
+pub(super) fn regular(metadata: &Metadata) -> bool {
+    metadata.is_file()
+}
+
+pub(super) struct Entries(OwningIter);
+
+impl Iterator for Entries {
+    type Item = io::Result<OsString>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for entry in self.0.by_ref() {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error.into())),
+            };
+            let name = entry.file_name().to_bytes();
+            if !matches!(name, b"." | b"..") {
+                return Some(Ok(OsString::from_vec(name.to_vec())));
+            }
+        }
+        None
+    }
+}

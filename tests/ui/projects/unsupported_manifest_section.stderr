@@ -1,0 +1,5 @@
+error[MR0508]: `[dependencies]` is not supported until M3.14
+ --> mora.toml:3:2
+  |
+3 | [dependencies] # //~ ERROR MR0508
+  |  ^^^^^^^^^^^^

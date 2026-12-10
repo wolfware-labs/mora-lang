@@ -1,0 +1,166 @@
+//! Project discovery, layout and a fresh driver session for one small app.
+
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+use std::hint::black_box;
+use std::path::Path;
+
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use mora_driver::{
+    Artifact, Database, Layout, Profile, Session, discover, find_project, on_compiler_stack,
+};
+use mora_pkg::ProfileKeys;
+use mora_span::SourceText;
+use mora_target::{ObjectFormat, RuntimeBuild};
+use mora_test_support::Scratch;
+
+const MANIFEST: &str = "[project]\nname = 'sample'\n";
+const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
+
+fn scratch(name: &str) -> Scratch {
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    Scratch::new(parent, name)
+}
+
+fn sources(c: &mut Criterion) {
+    let mut group = c.benchmark_group("discover");
+    for count in [10, 100] {
+        let root = scratch(&format!("mora-bench-discover-{count}"));
+        fs::create_dir(root.join("src")).unwrap();
+        for index in 0..count {
+            fs::write(root.join(format!("src/F{index:03}.mr")), "Helper() {}\n").unwrap();
+        }
+        let setup = || {
+            let mut db = Database::new();
+            let manifest = db
+                .file("mora.toml", "mora.toml", SourceText::default())
+                .id(&db);
+            (db, manifest)
+        };
+        let run = |(mut db, manifest)| discover(&mut db, black_box(root.path()), manifest).unwrap();
+        let parsed = run(setup());
+        assert_eq!(parsed.files.len(), count);
+        assert!(parsed.diagnostics.is_empty());
+        group.bench_function(format!("{count}-files"), |b| {
+            b.iter_batched(
+                setup,
+                |inputs| black_box(run(inputs)),
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+fn output(c: &mut Criterion) {
+    let root = scratch("mora-bench-layout");
+    let prepare = || Layout::prepare(black_box(root.path()), "dev", None).unwrap();
+    let layout = prepare();
+    let artifact = Artifact::Executable(ObjectFormat::Elf);
+    let setup = |artifact: Artifact| {
+        let work = layout.work_dir().unwrap();
+        fs::write(
+            work.path().join(artifact.file_name("sample")),
+            b"completed output",
+        )
+        .unwrap();
+        work
+    };
+    let publish = |work: &mora_driver::BuildDir, artifact| {
+        layout.publish(work, black_box("sample"), artifact).unwrap()
+    };
+    let published = publish(&setup(artifact), artifact);
+    assert_eq!(published, root.join("target/dev/sample"));
+    assert_eq!(fs::read(published).unwrap(), b"completed output");
+
+    c.bench_function("layout/prepare", |b| b.iter(|| black_box(prepare())));
+    for (name, artifact) in [
+        ("layout/publish", artifact),
+        ("layout/publish-obj", Artifact::Object),
+        ("layout/publish-mir", Artifact::Mir),
+    ] {
+        let published = publish(&setup(artifact), artifact);
+        assert_eq!(fs::read(published).unwrap(), b"completed output");
+        c.bench_function(name, |b| {
+            b.iter_batched_ref(
+                || setup(artifact),
+                |work| black_box(publish(work, artifact)),
+                BatchSize::PerIteration,
+            );
+        });
+    }
+}
+
+fn session(c: &mut Criterion) {
+    let root = scratch("mora-bench-session");
+    let third = root.join("src/child/deeper");
+    fs::create_dir_all(&third).unwrap();
+    fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+    fs::write(root.join("src/Program.mr"), HELLO).unwrap();
+    for (name, current) in [
+        ("find-project/here", root.path()),
+        ("find-project/three-up", third.as_path()),
+    ] {
+        assert_eq!(find_project(current).unwrap(), root.path());
+        c.bench_function(name, |b| {
+            b.iter(|| black_box(find_project(black_box(current)).unwrap()));
+        });
+    }
+
+    fn check(path: &Path) -> usize {
+        on_compiler_stack(|| Session::open(path).unwrap().check().len()).unwrap()
+    }
+    assert_eq!(check(root.path()), 0);
+    c.bench_function("session/hello", |b| {
+        b.iter(|| black_box(check(black_box(root.path()))))
+    });
+
+    let overrides = ProfileKeys {
+        overflow_checks: Some(false),
+        runtime: Some(RuntimeBuild::Release),
+        ..ProfileKeys::default()
+    };
+    let apply = || Profile::dev().with(black_box(&overrides));
+    let profile = apply();
+    assert_eq!(profile.runtime, RuntimeBuild::Release);
+    assert!(!profile.settings.overflow_checks);
+    c.bench_function("profile/runtime-and-overflow", |b| {
+        b.iter(|| black_box(apply()))
+    });
+}
+
+fn mir_artifact(c: &mut Criterion) {
+    let mut db = Database::new();
+    let project = mora_driver::load(
+        &mut db,
+        mora_driver::ProjectInput {
+            name: "sample".to_owned(),
+            namespace: None,
+            kind: mora_span::ProjectKind::App,
+            entry: "src/Program.mr".to_owned(),
+            files: vec![mora_driver::ProjectFile {
+                path: "src/Program.mr".to_owned(),
+                shown: "src/Program.mr".to_owned(),
+                bytes: b"Main(): int { return 7; }\n".to_vec(),
+            }],
+            name_span: None,
+            namespace_span: None,
+        },
+    )
+    .unwrap()
+    .project;
+    let program = mora_codegen::Program::collect(&db, project, &mora_codegen::MirSource).unwrap();
+    assert_eq!(program.functions().len(), 1);
+    let main = program.function(program.entry());
+    let dump = || {
+        let mut text = String::new();
+        mora_mir::write_body_in(&mut text, &db, main.key.file, black_box(main.body));
+        text
+    };
+    assert!(dump().contains("Sample.Main"));
+    c.bench_function("session/emit-mir-body", |b| b.iter(|| black_box(dump())));
+}
+
+criterion_group!(benches, sources, output, session, mir_artifact);
+criterion_main!(benches);

@@ -1,0 +1,4 @@
+//@ manifest [project]
+//@ manifest name = 'app'
+//@ manifest [dependencies] # //~ ERROR MR0508
+return 0;

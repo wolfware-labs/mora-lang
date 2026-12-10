@@ -1,0 +1,222 @@
+//! The driver session shared by project commands (§17.1).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mora_codegen::{Backend, Cranelift, MirSource, Program};
+use mora_diag::{Diagnostic, Label, Sources, codes};
+use mora_link::Toolchain;
+use mora_pkg::Manifest;
+use mora_span::{Project, ProjectKind};
+use mora_target::Target;
+
+use crate::compile::{analyze, link_object};
+use crate::{
+    Artifact, BuildError, Database, Layout, Profile, ProfileName, ProjectInput, ProjectIoError,
+    discover, load, read_manifest,
+};
+
+/// The optional extra artifact from `mora build`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emit {
+    Object,
+    Mir,
+    Clif,
+}
+
+/// The inputs, database and loading diagnostics for a project command.
+/// Call the commands on the compiler stack.
+pub struct Session {
+    root: PathBuf,
+    db: Database,
+    loaded: Option<LoadedProject>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+struct LoadedProject {
+    manifest: Manifest,
+    project: Project,
+}
+
+impl Session {
+    /// Opens a project and registers its manifest and sources for analysis.
+    /// Rejected input is kept as diagnostics for the command to report.
+    pub fn open(root: &Path) -> Result<Self, ProjectIoError> {
+        let mut session = Self {
+            root: root.to_owned(),
+            db: Database::new(),
+            loaded: None,
+            diagnostics: Vec::new(),
+        };
+        let (file, manifest) = read_manifest(&mut session.db, root)?;
+        let manifest = match manifest {
+            Ok(manifest) => manifest,
+            Err(diagnostics) => {
+                session.diagnostics = diagnostics;
+                return Ok(session);
+            }
+        };
+        let discovery = discover(&mut session.db, root, file)?;
+        let sources_refused = discovery.diagnostics.iter().any(Diagnostic::is_error);
+        session.diagnostics = discovery.diagnostics;
+        let input = ProjectInput::from_manifest(&manifest, discovery.files);
+        match load(&mut session.db, input) {
+            Ok(loaded) => {
+                session.diagnostics.extend(loaded.diagnostics);
+                if !sources_refused {
+                    session.loaded = Some(LoadedProject {
+                        manifest,
+                        project: loaded.project,
+                    });
+                }
+            }
+            Err(diagnostics) => session.diagnostics.extend(diagnostics),
+        }
+        Ok(session)
+    }
+
+    /// The same files and spans used by the analysis.
+    pub fn sources(&self) -> &dyn Sources {
+        &self.db
+    }
+
+    /// The number of loaded source files.
+    pub fn source_count(&self) -> usize {
+        self.loaded
+            .as_ref()
+            .map_or(0, |loaded| loaded.project.files(&self.db).len())
+    }
+
+    /// Checks the project without preparing an output directory.
+    pub fn check(&self) -> Vec<Diagnostic> {
+        self.analysis().0
+    }
+
+    /// Generates and links the checked project and publishes complete outputs.
+    pub fn build(
+        &self,
+        target: &Target,
+        profile: ProfileName,
+        target_in_path: bool,
+        emit: Option<Emit>,
+        toolchain: &Toolchain,
+    ) -> Result<(PathBuf, Vec<Diagnostic>), BuildError> {
+        let (mut diagnostics, program) = self.analysis();
+        if diagnostics.iter().any(Diagnostic::is_error) {
+            return Err(BuildError::Program(diagnostics));
+        }
+        let Some(loaded) = &self.loaded else {
+            return Err(BuildError::Internal(
+                mora_codegen::CodegenError::NoEntryPoint,
+            ));
+        };
+        let (message, artifact) = match (loaded.manifest.kind, emit) {
+            (ProjectKind::Lib, _) => (
+                Some("building library projects is not supported until M3.14"),
+                None,
+            ),
+            (_, Some(Emit::Clif)) => (
+                Some("emitting Cranelift IR is not supported until M1.17"),
+                None,
+            ),
+            (_, Some(Emit::Object)) => (None, Some(Artifact::Object)),
+            (_, Some(Emit::Mir)) => (None, Some(Artifact::Mir)),
+            (_, None) => (None, None),
+        };
+        if let Some(message) = message {
+            diagnostics.push(Diagnostic::error(
+                codes::MR0508,
+                message,
+                Label::unlabeled(loaded.manifest.name_span),
+            ));
+            return Err(BuildError::Program(diagnostics));
+        }
+        let program = program.ok_or(BuildError::Internal(
+            mora_codegen::CodegenError::NoEntryPoint,
+        ))?;
+        let profile = match profile {
+            ProfileName::Dev => Profile::dev().with(&loaded.manifest.dev),
+            ProfileName::Release => Profile::release().with(&loaded.manifest.release),
+        };
+        let bytes = match Cranelift.object(&program, target, &profile.settings) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(BuildError::from_codegen(diagnostics, error)),
+        };
+        let name = &loaded.manifest.name;
+        let target_name = target_in_path.then_some(target.name.as_str());
+        let layout = Layout::prepare(&self.root, profile.name.as_str(), target_name)?;
+        let work = layout.work_dir()?;
+        link_object(
+            name,
+            target,
+            profile.runtime,
+            toolchain,
+            work.path(),
+            &bytes,
+        )?;
+        if artifact == Some(Artifact::Mir) {
+            let mut text = String::new();
+            for function in program.functions() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                mora_mir::write_body_in(&mut text, program.db(), function.key.file, function.body);
+            }
+            let path = work.path().join(Artifact::Mir.file_name(name));
+            fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
+        }
+        if let Some(artifact) = artifact {
+            layout.publish(&work, name, artifact)?;
+        }
+        let output = layout.publish(&work, name, Artifact::Executable(target.object_format))?;
+        Ok((output, diagnostics))
+    }
+
+    fn analysis(&self) -> (Vec<Diagnostic>, Option<Program<'_>>) {
+        let diagnostics = self.diagnostics.clone();
+        let Some(loaded) = &self.loaded else {
+            return (diagnostics, None);
+        };
+        analyze_loaded(
+            &self.db,
+            loaded.project,
+            diagnostics,
+            Some(&loaded.manifest),
+        )
+    }
+}
+
+/// Checks an already loaded project, including the entry point for an
+/// explicit manifest. An undirected case may describe a partial source file.
+pub fn check_loaded(
+    db: &Database,
+    loaded: crate::Loaded,
+    manifest: Option<&Manifest>,
+) -> Vec<Diagnostic> {
+    analyze_loaded(db, loaded.project, loaded.diagnostics, manifest).0
+}
+
+fn analyze_loaded<'db>(
+    db: &'db Database,
+    project: Project,
+    mut diagnostics: Vec<Diagnostic>,
+    manifest: Option<&Manifest>,
+) -> (Vec<Diagnostic>, Option<Program<'db>>) {
+    let (checked, program) = analyze(db, project, &MirSource);
+    diagnostics.extend(checked);
+    if let Some(manifest) = manifest
+        && program.is_none()
+        && manifest.kind == ProjectKind::App
+        && !diagnostics.iter().any(Diagnostic::is_error)
+    {
+        diagnostics.push(
+            Diagnostic::error(
+                codes::MR0511,
+                "the application has no entry point",
+                Label::unlabeled(manifest.entry_span.unwrap_or(manifest.name_span)),
+            )
+            .with_note("add a `Main` function or top-level statements in the entry file"),
+        );
+    }
+    (diagnostics, program)
+}

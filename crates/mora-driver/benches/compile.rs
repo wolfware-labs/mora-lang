@@ -30,7 +30,7 @@
 //!   of `cold/check` and code generation, nearly all of them spent on the
 //!   part of the standard library the program uses, which every program
 //!   compiles from source until the cache of §14.15 (§20.6).
-//! - `project-name/<case>` runs [`mora_driver::is_project_name`], the check
+//! - `project-name/<case>` runs [`mora_pkg::is_project_name`], the check
 //!   `mora_driver::build` makes before it names any file after the project:
 //!   on a short valid name, on a valid name of 64 bytes, the longest a
 //!   project name may be, and on a refused one that reaches out of the
@@ -84,8 +84,8 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mora_codegen::Profile;
 use mora_diag::Sources;
+use mora_driver::Profile;
 use mora_driver::{BuildError, Database, ProjectFile, ProjectInput};
 use mora_hir::test_support::{TestDb, app, codes, doubling};
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceText};
@@ -310,7 +310,7 @@ fn cold(c: &mut Criterion) {
         b.iter_batched(
             || generate(Extra::Nothing),
             |(db, project)| {
-                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_ok());
+                black_box(mora_driver::jit(&db, black_box(project), &Profile::dev()).is_ok());
                 (db, project)
             },
             BatchSize::LargeInput,
@@ -318,14 +318,14 @@ fn cold(c: &mut Criterion) {
     });
     let target = Target::host().unwrap();
     for (profile, name) in [
-        (Profile::Debug, "object-debug"),
-        (Profile::Release, "object-release"),
+        (Profile::dev(), "object-debug"),
+        (Profile::release(), "object-release"),
     ] {
         group.bench_function(name, |b| {
             b.iter_batched(
                 || generate(Extra::Nothing),
                 |(db, project)| {
-                    let object = mora_driver::object(&db, black_box(project), &target, profile);
+                    let object = mora_driver::object(&db, black_box(project), &target, &profile);
                     black_box(object.map(|bytes| bytes.len()).is_ok());
                     (db, project)
                 },
@@ -347,7 +347,7 @@ fn cold(c: &mut Criterion) {
         b.iter_batched(
             hello,
             |(db, project)| {
-                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_ok());
+                black_box(mora_driver::jit(&db, black_box(project), &Profile::dev()).is_ok());
                 (db, project)
             },
             BatchSize::SmallInput,
@@ -357,7 +357,7 @@ fn cold(c: &mut Criterion) {
         b.iter_batched(
             || generate(Extra::Later),
             |(db, project)| {
-                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_err());
+                black_box(mora_driver::jit(&db, black_box(project), &Profile::dev()).is_err());
                 (db, project)
             },
             BatchSize::LargeInput,
@@ -367,7 +367,7 @@ fn cold(c: &mut Criterion) {
         b.iter_batched(
             || generate(Extra::TooLarge),
             |(db, project)| {
-                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_err());
+                black_box(mora_driver::jit(&db, black_box(project), &Profile::dev()).is_err());
                 (db, project)
             },
             BatchSize::LargeInput,
@@ -385,9 +385,9 @@ fn project_name(c: &mut Criterion) {
     ];
     let mut group = c.benchmark_group("project-name");
     for (case, name, valid) in cases {
-        assert_eq!(mora_driver::is_project_name(name), valid, "{case}");
+        assert_eq!(mora_pkg::is_project_name(name), valid, "{case}");
         group.bench_function(case, |b| {
-            b.iter(|| black_box(mora_driver::is_project_name(black_box(name))));
+            b.iter(|| black_box(mora_pkg::is_project_name(black_box(name))));
         });
     }
     group.finish();
@@ -540,12 +540,12 @@ fn check_generated(_: &mut Criterion) {
     let (db, project) = generate(Extra::Nothing);
     let found = mora_driver::check(&db, project);
     assert!(found.is_empty(), "{found:#?}");
-    if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
+    if let Err(error) = mora_driver::jit(&db, project, &Profile::dev()) {
         panic!("the generated project does not build: {error:?}");
     }
     let target = Target::host().unwrap();
-    for profile in [Profile::Debug, Profile::Release] {
-        if let Err(error) = mora_driver::object(&db, project, &target, profile) {
+    for profile in [Profile::dev(), Profile::release()] {
+        if let Err(error) = mora_driver::object(&db, project, &target, &profile) {
             panic!("the generated project has no {profile:?} object file: {error:?}");
         }
     }
@@ -562,7 +562,7 @@ fn check_generated(_: &mut Criterion) {
     let (db, project) = hello();
     let found = mora_driver::check(&db, project);
     assert!(found.is_empty(), "{found:#?}");
-    if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
+    if let Err(error) = mora_driver::jit(&db, project, &Profile::dev()) {
         panic!("hello does not build: {error:?}");
     }
     // The lookups find both files, not the placeholder of an unknown one.
@@ -571,13 +571,13 @@ fn check_generated(_: &mut Criterion) {
     assert_eq!(db.path(ids[1]), "src/File0.mr");
     assert!(!db.text(ids[1]).is_empty());
     let (db, project) = generate(Extra::TooLarge);
-    let error = mora_driver::jit(&db, project, Profile::Debug).err();
+    let error = mora_driver::jit(&db, project, &Profile::dev()).err();
     assert!(
         matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0156"]),
         "the project with a frame too large must fail in code generation: {error:?}"
     );
     let (db, project) = generate(Extra::Later);
-    let error = mora_driver::jit(&db, project, Profile::Debug).err();
+    let error = mora_driver::jit(&db, project, &Profile::dev()).err();
     assert!(
         matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0508"]),
         "the project with a waiting function must stop at it: {error:?}"

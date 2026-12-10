@@ -25,7 +25,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cargo_metadata::Message;
-use mora_codegen::{JitProgram, Profile};
+use mora_codegen::JitProgram;
+use mora_driver::Profile;
 
 use crate::Aot;
 use crate::compiler::{
@@ -75,9 +76,9 @@ pub struct Runners {
 impl Runners {
     /// The runner that runs programs built in `profile`.
     pub fn of(&self, profile: Profile) -> &Path {
-        match profile {
-            Profile::Debug => &self.debug,
-            Profile::Release => &self.release,
+        match profile.runtime {
+            mora_target::RuntimeBuild::Debug => &self.debug,
+            mora_target::RuntimeBuild::Release => &self.release,
         }
     }
 
@@ -192,7 +193,7 @@ pub fn main() -> ! {
 /// caller started the wrong runner.
 fn runtime_problem(profile: Profile, debug_runtime: bool) -> Option<String> {
     let runtime = |debug: bool| if debug { "debug" } else { "release" };
-    let needed = profile == Profile::Debug;
+    let needed = profile.runtime == mora_target::RuntimeBuild::Debug;
     (needed != debug_runtime).then(|| {
         format!(
             "the {} profile runs on the {} runtime, and this runner links the {} runtime",
@@ -233,7 +234,7 @@ fn fail(reason: &str) -> ! {
 /// returning its exit code. A panic of the compiler is an error, not a crash.
 #[cfg(test)]
 fn build_and_run(path: &str, text: &str) -> Result<i32, BuildError> {
-    Ok(build(path, text, Profile::Debug)?.run_main())
+    Ok(build(path, text, Profile::dev())?.run_main())
 }
 
 /// Analyzes `text` as `path` and compiles it in `profile`, on a thread with
@@ -254,7 +255,7 @@ fn compile(
     profile: Profile,
 ) -> Result<JitProgram, BuildError> {
     let analysis = error_free(analysis).map_err(BuildError::Program)?;
-    mora_driver::jit(&analysis.db, analysis.project, profile)
+    mora_driver::jit(&analysis.db, analysis.project, &profile)
         .map_err(|error| from_driver(error, analysis.checked))
 }
 
@@ -275,7 +276,7 @@ pub(crate) fn build_executable(
                 &analysis.db,
                 analysis.project,
                 &aot.target,
-                profile,
+                &profile,
                 &aot.toolchain,
                 out_dir,
             )
@@ -501,20 +502,28 @@ mod tests {
 
     #[test]
     fn a_runner_runs_only_the_profile_of_its_runtime() {
-        assert_eq!(runtime_problem(Profile::Debug, true), None);
-        assert_eq!(runtime_problem(Profile::Release, false), None);
+        assert_eq!(runtime_problem(Profile::dev(), true), None);
+        assert_eq!(runtime_problem(Profile::release(), false), None);
         assert_eq!(
-            runtime_problem(Profile::Debug, false).as_deref(),
+            runtime_problem(Profile::dev(), false).as_deref(),
             Some(
                 "the debug profile runs on the debug runtime, and this runner links the release runtime"
             )
         );
         assert_eq!(
-            runtime_problem(Profile::Release, true).as_deref(),
+            runtime_problem(Profile::release(), true).as_deref(),
             Some(
                 "the release profile runs on the release runtime, and this runner links the debug runtime"
             )
         );
+    }
+
+    #[test]
+    fn profile_defaults_keep_the_runner_protocol_names() {
+        for (label, profile) in [("debug", Profile::dev()), ("release", Profile::release())] {
+            assert_eq!(crate::compiler::profile_name(profile), label);
+            assert_eq!(crate::compiler::profile_named(label), Some(profile));
+        }
     }
 
     #[test]
@@ -523,8 +532,8 @@ mod tests {
             release: "r".into(),
             debug: "d".into(),
         };
-        assert_eq!(runners.of(Profile::Debug), Path::new("d"));
-        assert_eq!(runners.of(Profile::Release), Path::new("r"));
+        assert_eq!(runners.of(Profile::dev()), Path::new("d"));
+        assert_eq!(runners.of(Profile::release()), Path::new("r"));
     }
 
     #[test]
@@ -582,7 +591,7 @@ mod tests {
 
     #[test]
     fn the_runner_runs_without_the_developers_backtrace_setting() {
-        let command = runner_command(Path::new("jit-runner"), "a.mr", Profile::Release);
+        let command = runner_command(Path::new("jit-runner"), "a.mr", Profile::release());
         let setting = mora_rt::BACKTRACE_SETTING;
         let backtrace = command.get_envs().find(|(name, _)| *name == setting);
         // Removed, so a case's exact stderr does not depend on it.
@@ -790,7 +799,7 @@ mod tests {
                 let checked = FrontEnd::new().check("a.mr", &calls);
                 (
                     checked.diagnostics.len(),
-                    build("a.mr", &calls, Profile::Debug).is_ok(),
+                    build("a.mr", &calls, Profile::dev()).is_ok(),
                 )
             })
             .unwrap()
@@ -832,7 +841,8 @@ mod tests {
 
     /// A case whose root namespace is `Std`, which only loading reports
     /// (MR0503): code generation never sees that error.
-    const UNDER_STD: &str = "//@ project namespace=Std\nreturn 0;\n";
+    const UNDER_STD: &str =
+        "//@ manifest project = { name = 'app', namespace = 'Std' }\nreturn 0;\n";
 
     /// Whether `built` is the program's error with MR0503 alone.
     fn refused_under_std<T>(built: &Result<T, BuildError>) -> bool {
@@ -855,8 +865,8 @@ mod tests {
     fn a_project_under_std_is_not_built_ahead_of_time() {
         let dir = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-under-std");
         let aot = aot_in(dir.to_path_buf());
-        let out_dir = aot.build_dir(Profile::Debug);
-        let built = build_executable("a.mr", UNDER_STD, Profile::Debug, &aot, &out_dir);
+        let out_dir = aot.build_dir(Profile::dev());
+        let built = build_executable("a.mr", UNDER_STD, Profile::dev(), &aot, &out_dir);
         assert!(refused_under_std(&built), "not refused with MR0503");
         // No object file was written, so nothing was generated.
         assert_eq!(std::fs::read_dir(&*out_dir).unwrap().count(), 0);
@@ -897,8 +907,8 @@ mod tests {
         let file = format!("//@ file src/{HOOK_MARK}.mr\n");
         let twice = format!("{file}{file}");
         assert_gives_the_hook_back(|| {
-            assert!(build_quietly("a.mr", "return 3;\n", Profile::Debug).is_ok());
-            let Err(BuildError::Internal(reason)) = build_quietly("a.mr", &twice, Profile::Debug)
+            assert!(build_quietly("a.mr", "return 3;\n", Profile::dev()).is_ok());
+            let Err(BuildError::Internal(reason)) = build_quietly("a.mr", &twice, Profile::dev())
             else {
                 panic!("not an internal error");
             };

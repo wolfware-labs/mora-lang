@@ -27,7 +27,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use mora_codegen::{Backend, Cranelift, Profile, Program};
+use mora_codegen::{Backend, Cranelift, Optimize, Program, Settings};
 use mora_hir::test_support::{TestDb, app};
 use mora_span::Project;
 use mora_target::Target;
@@ -201,11 +201,37 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
     let host = Target::host().unwrap();
     let mut group = c.benchmark_group(name);
     for (id, profile) in [
-        ("object-debug", Profile::Debug),
-        ("object-release", Profile::Release),
+        (
+            "object-debug",
+            Settings {
+                optimize: Optimize::None,
+                overflow_checks: true,
+            },
+        ),
+        (
+            "object-release",
+            Settings {
+                optimize: Optimize::Speed,
+                overflow_checks: false,
+            },
+        ),
+        (
+            "object-unoptimized-wrapping",
+            Settings {
+                optimize: Optimize::None,
+                overflow_checks: false,
+            },
+        ),
+        (
+            "object-optimized-checked",
+            Settings {
+                optimize: Optimize::Speed,
+                overflow_checks: true,
+            },
+        ),
     ] {
         group.bench_function(id, |b| {
-            b.iter(|| black_box(Cranelift.object(program, &host, profile).unwrap().len()));
+            b.iter(|| black_box(Cranelift.object(program, &host, &profile).unwrap().len()));
         });
     }
     group.finish();

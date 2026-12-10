@@ -277,8 +277,10 @@ mod tests {
     use mora_mir::LocalTy;
 
     use super::super::function::tests::{jit_one_in, jit_one_with_in, lowered_in};
-    use crate::Profile;
-    use crate::test_util::{child, func, object_of, only_in_child, x86_64};
+    use crate::Settings;
+    use crate::test_util::{
+        CHECKED_SETTINGS, WRAPPING_SETTINGS, child, func, object_of, only_in_child, x86_64,
+    };
 
     /// `text`, a function `F` of two `int`s, and a call of it.
     fn entry(text: &str) -> String {
@@ -294,7 +296,7 @@ mod tests {
     }
 
     /// Calls the function `F` of `text` with `a` and `b`.
-    fn call<T: Copy, R>(text: &str, profile: Profile, a: T, b: T) -> R {
+    fn call<T: Copy, R>(text: &str, profile: Settings, a: T, b: T) -> R {
         let program = jit_one_in(text, "F", profile);
         func::<extern "C" fn(T, T) -> R>(&program, "F")(a, b)
     }
@@ -302,7 +304,7 @@ mod tests {
     /// Calls the function `F` of `text` with `a` and `b` after its locals are
     /// retyped as `ty`, which source code cannot do for a type narrower than
     /// `int`: `a + b` of two `sbyte`s is an `int`.
-    fn call_as<T: Copy, R>(text: &str, ty: Primitive, profile: Profile, a: T, b: T) -> R {
+    fn call_as<T: Copy, R>(text: &str, ty: Primitive, profile: Settings, a: T, b: T) -> R {
         let program = jit_one_with_in(text, "F", profile, |body| {
             for local in &mut body.locals {
                 local.ty = LocalTy::Value(Ty::Primitive(ty));
@@ -325,7 +327,7 @@ mod tests {
                     location outside its file"
     )]
     fn a_check_at_a_span_outside_its_file_is_an_internal_error() {
-        jit_one_with_in(INT_ADD, "F", Profile::Debug, |body| {
+        jit_one_with_in(INT_ADD, "F", CHECKED_SETTINGS, |body| {
             let past = mora_span::TextRange::empty(100_000.into());
             for statement in body
                 .blocks
@@ -349,7 +351,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_add() {
         only_in_child(|| {
-            call::<i32, i32>(REF_ADD, Profile::Debug, i32::MAX, 1);
+            call::<i32, i32>(REF_ADD, CHECKED_SETTINGS, i32::MAX, 1);
         });
     }
 
@@ -374,7 +376,7 @@ mod tests {
     fn child_sub() {
         only_in_child(|| {
             let text = "F(move a: uint, move b: uint): uint => a - b;\n";
-            call::<u32, u32>(text, Profile::Debug, 0, 1);
+            call::<u32, u32>(text, CHECKED_SETTINGS, 0, 1);
         });
     }
 
@@ -383,7 +385,7 @@ mod tests {
     fn child_mul() {
         only_in_child(|| {
             let text = "F(move a: long, move b: long): long => a * b;\n";
-            call::<i64, i64>(text, Profile::Debug, i64::MAX, 2);
+            call::<i64, i64>(text, CHECKED_SETTINGS, i64::MAX, 2);
         });
     }
 
@@ -391,7 +393,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_neg() {
         only_in_child(|| {
-            let program = jit_one_in("F(move a: int): int => -a;\n", "F", Profile::Debug);
+            let program = jit_one_in("F(move a: int): int => -a;\n", "F", CHECKED_SETTINGS);
             func::<extern "C" fn(i32) -> i32>(&program, "F")(i32::MIN);
         });
     }
@@ -411,7 +413,7 @@ mod tests {
                 #[ignore = "runs in a child process"]
                 fn $name() {
                     only_in_child(|| {
-                        call::<$rust, $rust>(&operator($ty, $op), Profile::Debug, $a, $b);
+                        call::<$rust, $rust>(&operator($ty, $op), CHECKED_SETTINGS, $a, $b);
                     });
                 }
             )*
@@ -476,7 +478,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_sbyte_add() {
         only_in_child(|| {
-            call_as::<i8, i8>(INT_ADD, Primitive::SByte, Profile::Debug, 127, 1);
+            call_as::<i8, i8>(INT_ADD, Primitive::SByte, CHECKED_SETTINGS, 127, 1);
         });
     }
 
@@ -484,7 +486,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_byte_add() {
         only_in_child(|| {
-            call_as::<u8, u8>(INT_ADD, Primitive::Byte, Profile::Debug, 255, 1);
+            call_as::<u8, u8>(INT_ADD, Primitive::Byte, CHECKED_SETTINGS, 255, 1);
         });
     }
 
@@ -493,7 +495,7 @@ mod tests {
     fn child_short_mul() {
         only_in_child(|| {
             let text = operator("int", "*");
-            call_as::<i16, i16>(&text, Primitive::Short, Profile::Debug, 256, 128);
+            call_as::<i16, i16>(&text, Primitive::Short, CHECKED_SETTINGS, 256, 128);
         });
     }
 
@@ -504,7 +506,7 @@ mod tests {
             let program = jit_one_with_in(
                 "F(move a: int): int => -a;\n",
                 "F",
-                Profile::Debug,
+                CHECKED_SETTINGS,
                 |body| {
                     for local in &mut body.locals {
                         local.ty = LocalTy::Value(Ty::Primitive(Primitive::SByte));
@@ -531,7 +533,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_div_zero_debug() {
         only_in_child(|| {
-            call::<i32, i32>(INT_DIV, Profile::Debug, 1, 0);
+            call::<i32, i32>(INT_DIV, CHECKED_SETTINGS, 1, 0);
         });
     }
 
@@ -539,7 +541,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_div_zero_release() {
         only_in_child(|| {
-            call::<i32, i32>(INT_DIV, Profile::Release, 1, 0);
+            call::<i32, i32>(INT_DIV, WRAPPING_SETTINGS, 1, 0);
         });
     }
 
@@ -547,7 +549,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_rem_zero_debug() {
         only_in_child(|| {
-            call::<i32, i32>(INT_REM, Profile::Debug, 1, 0);
+            call::<i32, i32>(INT_REM, CHECKED_SETTINGS, 1, 0);
         });
     }
 
@@ -555,7 +557,7 @@ mod tests {
     #[ignore = "runs in a child process"]
     fn child_rem_zero_release() {
         only_in_child(|| {
-            call::<i32, i32>(INT_REM, Profile::Release, 1, 0);
+            call::<i32, i32>(INT_REM, WRAPPING_SETTINGS, 1, 0);
         });
     }
 
@@ -589,13 +591,13 @@ mod tests {
             #[test]
             #[ignore = "runs in a child process"]
             fn $debug() {
-                only_in_child(|| $call(Profile::Debug));
+                only_in_child(|| $call(CHECKED_SETTINGS));
             }
 
             #[test]
             #[ignore = "runs in a child process"]
             fn $release() {
-                only_in_child(|| $call(Profile::Release));
+                only_in_child(|| $call(WRAPPING_SETTINGS));
             }
         )*};
     }
@@ -617,7 +619,7 @@ mod tests {
 
     #[test]
     fn other_division_by_minus_one_negates() {
-        for profile in [Profile::Debug, Profile::Release] {
+        for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
             assert_eq!(call::<i32, i32>(INT_DIV, profile, 7, -1), -7);
             assert_eq!(call::<i32, i32>(INT_REM, profile, 7, -1), 0);
             assert_eq!(
@@ -634,7 +636,7 @@ mod tests {
 
     #[test]
     fn division_truncates_toward_zero() {
-        for profile in [Profile::Debug, Profile::Release] {
+        for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
             assert_eq!(call::<i32, i32>(INT_DIV, profile, -7, 2), -3);
             assert_eq!(call::<i32, i32>(INT_REM, profile, -7, 2), -1);
             assert_eq!(call::<i32, i32>(INT_DIV, profile, 7, -2), -3);
@@ -664,21 +666,21 @@ mod tests {
     #[test]
     fn float_remainder_and_division_by_zero() {
         let rem = "F(move a: double, move b: double): double => a % b;\n";
-        assert_eq!(call::<f64, f64>(rem, Profile::Debug, 5.5, 2.0), 1.5);
+        assert_eq!(call::<f64, f64>(rem, CHECKED_SETTINGS, 5.5, 2.0), 1.5);
         let rem = "F(move a: float, move b: float): float => a % b;\n";
-        assert_eq!(call::<f32, f32>(rem, Profile::Release, -5.5, 2.0), -1.5);
+        assert_eq!(call::<f32, f32>(rem, WRAPPING_SETTINGS, -5.5, 2.0), -1.5);
         let div = "F(move a: double, move b: double): double => a / b;\n";
         assert_eq!(
-            call::<f64, f64>(div, Profile::Debug, 1.0, 0.0),
+            call::<f64, f64>(div, CHECKED_SETTINGS, 1.0, 0.0),
             f64::INFINITY
         );
         let div = "F(move a: float, move b: float): float => a / b;\n";
-        assert_eq!(call::<f32, f32>(div, Profile::Debug, 1.0, 4.0), 0.25);
+        assert_eq!(call::<f32, f32>(div, CHECKED_SETTINGS, 1.0, 4.0), 0.25);
     }
 
     #[test]
     fn operations_at_the_edge_of_their_range_do_not_panic() {
-        let debug = Profile::Debug;
+        let debug = CHECKED_SETTINGS;
         let run = |ty: &str, op: &str| operator(ty, op);
         let int = |op: &str, a: i32, b: i32| call::<i32, i32>(&run("int", op), debug, a, b);
         assert_eq!(int("+", i32::MAX, 0), i32::MAX);
@@ -744,10 +746,10 @@ mod tests {
     fn in_range_checked_operations_give_their_results() {
         let long = "F(move a: long, move b: long): long => a - b;\n";
         assert_eq!(
-            call::<i64, i64>(long, Profile::Debug, i64::MIN + 1, 1),
+            call::<i64, i64>(long, CHECKED_SETTINGS, i64::MIN + 1, 1),
             i64::MIN
         );
-        let debug = Profile::Debug;
+        let debug = CHECKED_SETTINGS;
         let mul = "F(move a: int, move b: int): int => a * b;\n";
         assert_eq!(call_as::<u8, u8>(mul, Primitive::Byte, debug, 15, 17), 255);
         assert_eq!(
@@ -758,7 +760,7 @@ mod tests {
             call_as::<i8, i8>(INT_ADD, Primitive::SByte, debug, -1, -127),
             -128
         );
-        let neg = jit_one_in("F(move a: int): int => -a;\n", "F", Profile::Debug);
+        let neg = jit_one_in("F(move a: int): int => -a;\n", "F", CHECKED_SETTINGS);
         assert_eq!(
             func::<extern "C" fn(i32) -> i32>(&neg, "F")(i32::MAX),
             -i32::MAX
@@ -768,21 +770,21 @@ mod tests {
     #[test]
     #[should_panic(expected = "invalid MIR: `/` on a Bool")]
     fn division_needs_numbers() {
-        call_as::<bool, bool>(INT_DIV, Primitive::Bool, Profile::Debug, true, true);
+        call_as::<bool, bool>(INT_DIV, Primitive::Bool, CHECKED_SETTINGS, true, true);
     }
 
     #[test]
     fn objects_import_the_panic_entry_points() {
         use object::{Object, ObjectSymbol};
         let target = x86_64();
-        let bytes = object_of(&entry(INT_ADD), &target, Profile::Debug);
+        let bytes = object_of(&entry(INT_ADD), &target, CHECKED_SETTINGS);
         let file = object::File::parse(&*bytes).unwrap();
         let undefined = |wanted: &str| {
             file.symbols()
                 .any(|s| s.is_undefined() && s.name() == Ok(wanted))
         };
         assert!(undefined("mora_rt_panic_overflow"));
-        let bytes = object_of(&entry(INT_DIV), &target, Profile::Debug);
+        let bytes = object_of(&entry(INT_DIV), &target, CHECKED_SETTINGS);
         let file = object::File::parse(&*bytes).unwrap();
         assert!(
             file.symbols()
@@ -802,7 +804,7 @@ mod tests {
                     F(1, 2);\nG(1, 2);\nH(1, 2);\nK(1, 2);\nL(1.0, 2.0);\nM(1.0, 2.0);\n";
         for name in mora_target::builtin_names() {
             let target = mora_target::Target::builtin(name).unwrap();
-            for profile in [Profile::Debug, Profile::Release] {
+            for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
                 assert!(!object_of(text, &target, profile).is_empty(), "{name}");
             }
         }
@@ -810,16 +812,16 @@ mod tests {
 
     #[test]
     fn a_debug_check_branches_to_a_cold_block_and_a_release_one_does_not() {
-        let debug = lowered_in(INT_ADD, "F", Profile::Debug, |_| {});
+        let debug = lowered_in(INT_ADD, "F", CHECKED_SETTINGS, |_| {});
         assert!(debug.contains("cold"), "{debug}");
         assert!(debug.contains("brif"), "{debug}");
-        let release = lowered_in(INT_ADD, "F", Profile::Release, |_| {});
+        let release = lowered_in(INT_ADD, "F", WRAPPING_SETTINGS, |_| {});
         assert!(
             !release.contains("overflow") && !release.contains("cold"),
             "{release}"
         );
         // A divisor of zero is checked in both.
-        let release = lowered_in(INT_DIV, "F", Profile::Release, |_| {});
+        let release = lowered_in(INT_DIV, "F", WRAPPING_SETTINGS, |_| {});
         assert!(release.contains("cold"), "{release}");
         assert!(!release.contains("overflow"), "{release}");
     }

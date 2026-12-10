@@ -1,0 +1,4 @@
+//@ manifest [project]
+//@ manifest name = 'app'
+//@ manifest entry = '../no.mr' # //~ ERROR MR0505
+return 0;

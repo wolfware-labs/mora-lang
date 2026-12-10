@@ -471,7 +471,7 @@ const MAX_COMPONENT_BYTES: usize = 64;
 /// The characters are left to the caller's own rule, as for a target's
 /// `name` and `triple` or a project's name (§17.2).
 pub fn is_portable_file_name(name: &str) -> bool {
-    !is_reserved_device(name) && name.len() <= MAX_COMPONENT_BYTES
+    !is_reserved_device_name(name) && name.len() <= MAX_COMPONENT_BYTES
 }
 
 /// Checks `value`, the description's `key`, as a path component and a linker
@@ -514,7 +514,7 @@ fn check_component(key: &str, value: &str, extra: &[char], allowed: &str) -> Res
 /// every folder, in any case: `con`, `prn`, `aux`, `nul`, or `com` or `lpt`
 /// and a port number, `1` to `9` or the superscript `¹`, `²` or `³`. `com0`
 /// and `lpt0` are no device.
-fn is_reserved_device(s: &str) -> bool {
+pub fn is_reserved_device_name(s: &str) -> bool {
     let stem = s.split_once('.').map_or(s, |(stem, _)| stem);
     let is_port = |c: char| matches!(c, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}');
     match stem.char_indices().nth(3) {

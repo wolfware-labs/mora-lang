@@ -148,7 +148,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                 ));
             }
             let written = output.stderr.replace("\r\n", "\n");
-            if *profile == Profile::Debug {
+            if *profile == Profile::dev() {
                 problems.extend(
                     backtrace_problem(&written, output.exit)
                         .map(|problem| format!("{name}: {problem}:\n{written}")),
@@ -364,7 +364,7 @@ mod tests {
     fn expect_lines_build_stdout_in_order() {
         let text = "// expect: Hello\n// expect:\n//expect: not a marker\nf(); // exit: is not first\n    // expect:  two spaces\n// exit: 3\n";
         assert_eq!(
-            expected(text, Profile::Debug),
+            expected(text, Profile::dev()),
             Ok(Expected {
                 stdout: "Hello\n\n two spaces\n".to_owned(),
                 stderr: String::new(),
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn stderr_lines_build_expected_stderr() {
         assert_eq!(
-            expected("// stderr: panic at a\n// stderr: b\n", Profile::Release)
+            expected("// stderr: panic at a\n// stderr: b\n", Profile::release())
                 .unwrap()
                 .stderr,
             "panic at a\nb\n"
@@ -439,13 +439,13 @@ mod tests {
 
     #[test]
     fn exit_defaults_to_zero_and_must_be_a_number() {
-        assert_eq!(expected("f();", Profile::Debug).map(|e| e.exit), Ok(0));
+        assert_eq!(expected("f();", Profile::dev()).map(|e| e.exit), Ok(0));
         assert_eq!(
-            expected("// exit: one", Profile::Debug),
+            expected("// exit: one", Profile::dev()),
             Err("line 1: `one` is not an exit code".to_owned())
         );
         assert_eq!(
-            expected("// exit: 1\n// exit: 2", Profile::Debug),
+            expected("// exit: 1\n// exit: 2", Profile::dev()),
             Err("line 2: `// exit:` gives the debug profile a second exit code".to_owned())
         );
     }
@@ -455,7 +455,7 @@ mod tests {
         let text = "// expect: both\n// expect[debug]: debug\n// expect[release]: release\n\
                     // stderr[debug]: panic\n// exit[debug]: 101\n// expect: last\n";
         assert_eq!(
-            expected(text, Profile::Debug),
+            expected(text, Profile::dev()),
             Ok(Expected {
                 stdout: "both\ndebug\nlast\n".to_owned(),
                 stderr: "panic\n".to_owned(),
@@ -463,7 +463,7 @@ mod tests {
             })
         );
         assert_eq!(
-            expected(text, Profile::Release),
+            expected(text, Profile::release()),
             Ok(Expected {
                 stdout: "both\nrelease\nlast\n".to_owned(),
                 stderr: String::new(),
@@ -472,19 +472,19 @@ mod tests {
         );
         // Not markers: no colon after the name.
         let text = "// expect[debug] x\n// expected: y\n// expect[debug x\n";
-        assert_eq!(expected(text, Profile::Debug).unwrap().stdout, "");
+        assert_eq!(expected(text, Profile::dev()).unwrap().stdout, "");
     }
 
     #[test]
     fn a_marked_line_must_name_a_profile_and_one_exit_each() {
         assert_eq!(
-            expected("// expect[fast]: x\n", Profile::Release),
+            expected("// expect[fast]: x\n", Profile::release()),
             Err("line 1: `fast` is not a profile".to_owned())
         );
         let text = "// exit: 1\n// exit[release]: 2\n";
-        assert_eq!(expected(text, Profile::Debug).map(|e| e.exit), Ok(1));
+        assert_eq!(expected(text, Profile::dev()).map(|e| e.exit), Ok(1));
         assert_eq!(
-            expected(text, Profile::Release),
+            expected(text, Profile::release()),
             Err(
                 "line 2: `// exit[release]:` gives the release profile a second exit code"
                     .to_owned()

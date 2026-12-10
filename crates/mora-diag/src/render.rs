@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use annotate_snippets::{AnnotationKind, Group, Level, Patch, Renderer, Snippet};
 use mora_span::{FileId, Span};
 
@@ -20,7 +22,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
 
     let mut main = Group::with_title(
         level
-            .primary_title(diagnostic.message.as_str())
+            .primary_title(terminal_text(&diagnostic.message))
             .id(code.as_str()),
     );
     let spans = std::iter::once(&diagnostic.primary)
@@ -42,17 +44,17 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
         });
         main = main.element(
             Snippet::source(text)
-                .path(sources.path(file))
+                .path(terminal_text(sources.path(file)))
                 .annotations(annotations),
         );
     }
     if let Some(note) = &diagnostic.note {
-        main = main.element(Level::NOTE.message(note.as_str()));
+        main = main.element(Level::NOTE.message(escape_terminal(note, |c| c == '\n')));
     }
 
     let mut report: Vec<Group<'_>> = vec![main];
     for fix in &diagnostic.fixes {
-        let mut group = Group::with_title(Level::HELP.secondary_title(fix.message.as_str()));
+        let mut group = Group::with_title(Level::HELP.secondary_title(terminal_text(&fix.message)));
         for file in distinct_files(fix.edits.iter().map(|edit| edit.span)) {
             let text = sources.text(file);
             let patches = fix
@@ -62,7 +64,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
                 .map(|edit| Patch::new(clamp(text, edit.span), edit.replacement.as_str()));
             group = group.element(
                 Snippet::source(text)
-                    .path(sources.path(file))
+                    .path(terminal_text(sources.path(file)))
                     .patches(patches),
             );
         }
@@ -81,4 +83,29 @@ fn distinct_files(spans: impl IntoIterator<Item = Span>) -> Vec<FileId> {
         }
     }
     files
+}
+
+/// Escapes control characters in text shown outside a source snippet.
+pub fn terminal_text(text: &str) -> Cow<'_, str> {
+    escape_terminal(text, |_| false)
+}
+
+fn escape_terminal(text: &str, preserve: impl Fn(char) -> bool) -> Cow<'_, str> {
+    let control = |c: char| {
+        !preserve(c)
+            && (c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    };
+    if !text.contains(control) {
+        return Cow::Borrowed(text);
+    }
+    let mut safe = String::with_capacity(text.len());
+    for c in text.chars() {
+        if control(c) {
+            safe.extend(c.escape_debug());
+        } else {
+            safe.push(c);
+        }
+    }
+    Cow::Owned(safe)
 }

@@ -10,8 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use mora_codegen::Profile;
-use mora_driver::BuildError;
+use mora_driver::{BuildError, Profile};
 use mora_hir::test_support::{TestDb, app};
 use mora_link::{Host, Toolchain};
 #[cfg(windows)]
@@ -101,7 +100,7 @@ fn build(text: &str, profile: Profile, out_dir: &Path) -> Result<PathBuf, BuildE
     mora_driver::on_compiler_stack(|| {
         let db = TestDb::new();
         let project = app(&db, &[("src/Program.mr", text)]);
-        mora_driver::build(&db, project, &target, profile, &toolchain, out_dir)
+        mora_driver::build(&db, project, &target, &profile, &toolchain, out_dir)
     })
     .unwrap()
 }
@@ -112,7 +111,7 @@ fn run(executable: &Path) -> Output {
 
 #[test]
 fn hello_builds_and_runs_in_both_profiles() {
-    for profile in [Profile::Debug, Profile::Release] {
+    for profile in [Profile::dev(), Profile::release()] {
         let dir = scratch(&format!("hello-{profile:?}"));
         let executable = build(HELLO, profile, &dir).unwrap();
         assert_eq!(executable.parent(), Some(&*dir));
@@ -131,7 +130,7 @@ fn a_project_in_an_odd_folder_builds_and_runs() {
     let dir = scratch("odd");
     let out_dir = dir.join(ODD_NAME);
     fs::create_dir(&out_dir).unwrap();
-    let executable = build(HELLO, Profile::Debug, &out_dir).unwrap();
+    let executable = build(HELLO, Profile::dev(), &out_dir).unwrap();
     assert!(executable.starts_with(&out_dir), "{}", executable.display());
     let output = run(&executable);
     assert_eq!(output.status.code(), Some(0));
@@ -144,7 +143,7 @@ fn a_project_in_an_odd_folder_builds_and_runs() {
 #[test]
 fn a_program_with_an_error_is_not_linked() {
     let dir = scratch("error");
-    let error = build("let x: int = \"one\";\n", Profile::Debug, &dir).err();
+    let error = build("let x: int = \"one\";\n", Profile::dev(), &dir).err();
     assert!(matches!(error, Some(BuildError::Program(_))), "{error:?}");
     assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
 }
@@ -157,7 +156,7 @@ fn an_output_folder_with_a_percent_is_a_link_error() {
     let dir = scratch("percent");
     let out_dir = dir.join("a%41b");
     fs::create_dir(&out_dir).unwrap();
-    let error = build(HELLO, Profile::Debug, &out_dir).unwrap_err();
+    let error = build(HELLO, Profile::dev(), &out_dir).unwrap_err();
     let BuildError::Link(link) = &error else {
         panic!("{error:?}");
     };
@@ -198,7 +197,7 @@ fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildE
             vec![std],
             false,
         );
-        mora_driver::build(&db, project, &target, Profile::Debug, &toolchain, out_dir)
+        mora_driver::build(&db, project, &target, &Profile::dev(), &toolchain, out_dir)
     })
     .unwrap()
 }
@@ -268,7 +267,7 @@ fn a_linux_executable_is_static_pie_and_hardened() {
     use object::read::elf::{Dyn, ElfFile64, FileHeader, ProgramHeader};
 
     let dir = scratch("static-pie");
-    let executable = build(HELLO, Profile::Release, &dir).unwrap();
+    let executable = build(HELLO, Profile::release(), &dir).unwrap();
     if let Some(to) = std::env::var_os(KEEP_EXECUTABLE) {
         keep_executable(&executable, Path::new(&to))
             .unwrap_or_else(|error| panic!("{KEEP_EXECUTABLE}={}: {error}", to.display()));
@@ -318,7 +317,7 @@ fn a_linux_executable_is_static_pie_and_hardened() {
 fn a_windows_executable_imports_only_system_dlls() {
     let target = Target::host().unwrap();
     let toolchain = dev_toolchain(&target);
-    for profile in [Profile::Debug, Profile::Release] {
+    for profile in [Profile::dev(), Profile::release()] {
         let dir = scratch(&format!("imports-{profile:?}"));
         let executable = build(HELLO, profile, &dir).unwrap();
         let data = fs::read(&executable).unwrap();

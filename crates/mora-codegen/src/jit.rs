@@ -73,12 +73,11 @@ impl Drop for JitProgram {
 
 #[cfg(test)]
 mod tests {
-    use crate::Profile;
-    use crate::test_util::jit;
+    use crate::test_util::{CHECKED_SETTINGS, jit};
 
     #[test]
     #[should_panic(expected = "the JIT program has no function `_M7MissingE`")]
     fn a_missing_function_is_an_internal_error() {
-        jit("Main(): int { return 7; }\n", Profile::Debug).function("_M7MissingE");
+        jit("Main(): int { return 7; }\n", CHECKED_SETTINGS).function("_M7MissingE");
     }
 }
