@@ -148,7 +148,8 @@ fn cache_key_process_fixture() {
     };
     let project = std::env::var_os("MORA_KEY_TEST_PROJECT").unwrap();
     let project = Directory::cache_root(Path::new(&project)).unwrap();
-    cache_key(Path::new(&base), &project).unwrap();
+    let key = cache_key(Path::new(&base), &project).unwrap();
+    println!("key hash {}", blake3::hash(&key).to_hex());
 }
 
 #[test]
@@ -157,7 +158,11 @@ fn concurrent_processes_share_one_complete_key() {
     let test = std::env::current_exe().unwrap();
     let start = || {
         Command::new(&test)
-            .args(["--exact", "cache::key::tests::cache_key_process_fixture"])
+            .args([
+                "--exact",
+                "cache::key::tests::cache_key_process_fixture",
+                "--nocapture",
+            ])
             .env("MORA_KEY_TEST_BASE", &dirs.base)
             .env("MORA_KEY_TEST_PROJECT", &dirs.project)
             .stdout(Stdio::piped())
@@ -167,22 +172,26 @@ fn concurrent_processes_share_one_complete_key() {
     };
     let first = start();
     let second = start();
+    let mut obtained = Vec::new();
     for output in [
         first.wait_with_output().unwrap(),
         second.wait_with_output().unwrap(),
     ] {
         assert!(output.status.success(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{output:?}"
-        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"), "{output:?}");
+        let hash = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("key hash "))
+            .unwrap_or_else(|| panic!("a child printed no key hash: {output:?}"));
+        obtained.push(hash.to_owned());
     }
     let folder = dirs.base.join("mora");
     assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
-    assert!(
-        fs::read(dirs.path()).unwrap() == dirs.create().unwrap(),
-        "winner was replaced"
-    );
+    let stored = fs::read(dirs.path()).unwrap();
+    let stored_hash = blake3::hash(&stored).to_hex().to_string();
+    assert_eq!(obtained, [stored_hash.clone(), stored_hash]);
+    assert!(stored == dirs.create().unwrap(), "winner was replaced");
 }
 
 #[cfg(target_os = "linux")]

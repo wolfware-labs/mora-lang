@@ -1,6 +1,7 @@
 //! Filesystem publication of checked standard library snapshots.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use mora_test_support::Scratch;
 
@@ -55,6 +56,7 @@ fn renaming_a_pinned_parent_does_not_redirect_publication() {
     let version = envelope::FORMAT_VERSION;
     let dir = directory(&root, producer, version);
     fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(dir.join("entry"), b"pinned").unwrap();
     let publishing = cache_directory(&root, envelope::namespace(producer, version)).unwrap();
     assert_eq!(publishing.read().unwrap().unwrap(), b"pinned");
@@ -62,9 +64,8 @@ fn renaming_a_pinned_parent_does_not_redirect_publication() {
     fs::rename(&dir, &moved).unwrap();
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("entry"), b"untouched").unwrap();
-    if publishing.publish(b"updated").is_ok() {
-        assert_eq!(fs::read(moved.join("entry")).unwrap(), b"updated");
-    }
+    publishing.publish(b"updated").unwrap();
+    assert_eq!(fs::read(moved.join("entry")).unwrap(), b"updated");
     assert_eq!(fs::read(dir.join("entry")).unwrap(), b"untouched");
 }
 
