@@ -347,13 +347,21 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
             SECTIONS.join("`, `## ")
         ));
     }
+    for (heading, blocks) in &sections {
+        if blocks.iter().any(|block| !block.closed) {
+            return Err(format!(
+                "the {} has a block without its closing fence",
+                heading.to_lowercase()
+            ));
+        }
+    }
     let failing_section = &sections[0].1;
     let failing = failing_section
         .iter()
-        .find(|block| block.closed && block.language == "mora");
+        .find(|block| block.language == "mora");
     let shown_as_text = failing_section
         .iter()
-        .any(|block| block.closed && block.language == "text" && !block.text.trim().is_empty());
+        .any(|block| block.language == "text" && !block.text.trim().is_empty());
     if not_text {
         if !shown_as_text || failing_section.iter().any(|block| block.language == "mora") {
             return Err(format!(
@@ -380,7 +388,7 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let fixed = sections[1]
         .1
         .iter()
-        .find(|block| block.closed && block.language == "mora")
+        .find(|block| block.language == "mora")
         .and_then(|block| block.text.lines().next());
     if !fixed.is_some_and(|line| line.starts_with("// expect:")) {
         return Err(
@@ -840,6 +848,25 @@ A file that is not UTF-8 is error `MR0001`.
                     "{example:?} bytes={not_text}: {result:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_unclosed_block_after_a_closed_one_fails_its_section() {
+        // A quote ends its fenced block without a closing fence, so the
+        // next heading is still read.
+        let unclosed = "> ```text\n> 6C 65 74 20 FF\n\n";
+        let closer = PAGE.find("```\n").unwrap() + "```\n".len();
+        let pages = [
+            format!("{}\n{unclosed}{}", &PAGE[..closer], &PAGE[closer..]),
+            format!("{}\n{unclosed}", PAGE),
+        ];
+        for page in pages {
+            let result = check_page(MR0001.code, &page, false);
+            assert!(
+                matches!(&result, Err(reason) if reason.contains("closing fence")),
+                "{page:?}: {result:?}"
+            );
         }
     }
 
