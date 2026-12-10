@@ -1110,6 +1110,29 @@ fn a_removed_current_directory_is_an_actionable_failure() {
     );
 }
 
+/// A process limit of one makes the compiler's thread impossible to start
+/// for any user without the privilege to exceed it.
+#[cfg(unix)]
+#[test]
+fn a_project_command_says_so_when_the_compiler_thread_cannot_start() {
+    let privileged = Command::new("id").arg("-u").output().unwrap().stdout == b"0\n";
+    let root = project("cli-no-compiler-thread", MANIFEST, HELLO);
+    let output = Command::new("bash")
+        .current_dir(&root)
+        .args(["-c", "ulimit -u 1 && exec \"$0\" check"])
+        .arg(env!("CARGO_BIN_EXE_mora"))
+        .output()
+        .unwrap();
+    if !privileged {
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("cannot start the compiler"),
+            "{}",
+            stderr(&output)
+        );
+    }
+}
+
 #[test]
 fn a_link_failure_names_the_missing_toolchain_file_and_cleans_up() {
     let root = project("cli-uninstalled-linker", MANIFEST, HELLO);
