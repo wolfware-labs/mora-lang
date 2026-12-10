@@ -10,19 +10,17 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::fs::{Directory, OpenProblem};
+use crate::fs::Directory;
 
 use super::{entropy, temporary_name};
 
 const KEY_FILE: &str = "cache-key";
 const KEY_BYTES: usize = blake3::KEY_LEN;
 
-type KeyError = io::Error;
-
 pub(super) fn cache_key(
     location: &KeyLocation,
     project: &Directory,
-) -> Result<[u8; KEY_BYTES], KeyError> {
+) -> io::Result<[u8; KEY_BYTES]> {
     cache_key_at(location, project, entropy)
 }
 
@@ -76,7 +74,7 @@ fn cache_key_at(
     location: &KeyLocation,
     project: &Directory,
     fill: impl Fn(&mut [u8]) -> io::Result<()>,
-) -> Result<[u8; KEY_BYTES], KeyError> {
+) -> io::Result<[u8; KEY_BYTES]> {
     let mut directory = unix::trusted_base(&location.base, project)?;
     for name in location.children {
         directory = key_directory(&directory, name.as_ref(), project)?;
@@ -105,7 +103,7 @@ fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::R
     Ok(child)
 }
 
-fn read_key(directory: &Directory) -> Result<[u8; KEY_BYTES], KeyError> {
+fn read_key(directory: &Directory) -> io::Result<[u8; KEY_BYTES]> {
     let (mut file, metadata) = directory.open_file(KEY_FILE.as_ref())?;
     unix::check_private(&file, 0o600)?;
     if metadata.len() != KEY_BYTES as u64 {
@@ -123,7 +121,7 @@ fn create_key(
     directory: &Directory,
     fill: impl Fn(&mut [u8]) -> io::Result<()>,
     write: impl FnOnce(File, &[u8; KEY_BYTES]) -> io::Result<()>,
-) -> Result<[u8; KEY_BYTES], KeyError> {
+) -> io::Result<[u8; KEY_BYTES]> {
     const ATTEMPTS: usize = 8;
     for _ in 0..ATTEMPTS {
         let temporary = temporary_name("key", &fill)?;
@@ -180,24 +178,13 @@ impl Drop for TemporaryKey<'_> {
     }
 }
 
-fn untrusted() -> KeyError {
+fn untrusted() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         "cache key storage is not private",
     )
 }
 
-fn invalid_key() -> KeyError {
+fn invalid_key() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid cache key length")
-}
-
-impl From<OpenProblem> for io::Error {
-    fn from(problem: OpenProblem) -> Self {
-        match problem {
-            OpenProblem::Io(error) => error,
-            OpenProblem::NonRegular => {
-                io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
-            }
-        }
-    }
 }

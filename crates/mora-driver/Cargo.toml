@@ -16,7 +16,7 @@ std-cache-fixture = []
 
 [dependencies]
 blake3.workspace = true
-getrandom = "0.4.3"
+getrandom.workspace = true
 mora-pkg.workspace = true
 mora-check.workspace = true
 mora-codegen.workspace = true
@@ -37,7 +37,7 @@ nix = { workspace = true, features = ["dir", "user"] }
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-permissions = "0.2.4"
+windows-permissions.workspace = true
 
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["observe-queries"] }

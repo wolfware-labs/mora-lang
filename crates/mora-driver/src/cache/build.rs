@@ -14,7 +14,7 @@ use crate::layout::{CacheDirectory, cache_directory};
 
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
 use super::key::{self, KeyLocation};
-use super::{CacheReport, ProducerId};
+use super::{CacheReport, ProducerId, unavailable};
 
 /// The identity and private key location supplied to a single build.
 pub(crate) struct CacheContext {
@@ -24,8 +24,13 @@ pub(crate) struct CacheContext {
 
 impl CacheContext {
     /// The running executable as the producer, and the user's cache folder
-    /// for the key. Hashes the executable, so call it once per build.
-    pub(crate) fn production() -> std::io::Result<Self> {
+    /// for the key, or the reason the cache cannot be used. Hashes the
+    /// executable, so call it once per build.
+    pub(crate) fn production() -> Result<Self, String> {
+        Self::of_this_user().map_err(|error| unavailable("cache identity", &error))
+    }
+
+    fn of_this_user() -> std::io::Result<Self> {
         let keys = KeyLocation::from_environment().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -119,10 +124,7 @@ impl CacheBuild {
     fn unavailable(resource: &str, error: std::io::Error) -> Self {
         Self {
             report: CacheReport {
-                unavailable: Some(format!(
-                    "{resource} unavailable ({})",
-                    mora_diag::terminal_text(&error.to_string())
-                )),
+                unavailable: Some(unavailable(resource, &error)),
                 ..CacheReport::default()
             },
             ..Self::default()

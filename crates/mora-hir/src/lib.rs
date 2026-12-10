@@ -56,7 +56,6 @@ pub use bodies::{
     owner_name,
 };
 pub use captures::{Captured, LocalFunctionCaptures, local_functions};
-#[doc(hidden)]
 pub use codec::{
     CodecError, Decoder, Encoder, LocalDeclaration, StdIds, local_declarations, read_primitive,
     write_primitive,

@@ -10,7 +10,6 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-#[doc(hidden)]
 pub use codec::{StdBodies, StdBody};
 pub use dump::{write_body, write_body_in, write_const, write_mir};
 pub use eval::{ConstValue, diagnostics};

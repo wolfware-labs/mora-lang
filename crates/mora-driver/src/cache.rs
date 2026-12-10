@@ -61,6 +61,15 @@ impl Namespace {
     }
 }
 
+/// Why a cache `resource` cannot be used, for the `--verbose` line (§14.15).
+#[cfg(unix)]
+fn unavailable(resource: &str, error: &std::io::Error) -> String {
+    format!(
+        "{resource} unavailable ({})",
+        mora_diag::terminal_text(&error.to_string())
+    )
+}
+
 #[cfg(unix)]
 pub(crate) fn entropy(bytes: &mut [u8]) -> std::io::Result<()> {
     getrandom::fill(bytes).map_err(std::io::Error::other)
@@ -79,14 +88,25 @@ pub(crate) fn temporary_name(
 /// Whether one disk build consulted and used the standard library cache.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CacheReport {
+    /// 1 when a valid entry gave every standard library body the build used.
     pub hits: u8,
+    /// 1 when there was no entry.
     pub misses: u8,
+    /// 1 when the entry failed a check or lacked a body the build asked for.
     pub rejected: u8,
+    /// Why the cache could not be read or written, for `--verbose`.
     pub unavailable: Option<String>,
 }
 
 #[cfg(windows)]
 pub(crate) enum CacheContext {}
+
+#[cfg(windows)]
+impl CacheContext {
+    pub(crate) fn production() -> Result<Self, String> {
+        Err("not available on this platform".to_owned())
+    }
+}
 
 #[cfg(windows)]
 #[derive(Default)]

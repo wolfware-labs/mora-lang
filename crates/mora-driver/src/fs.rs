@@ -95,6 +95,18 @@ impl From<OpenProblem> for ReadProblem {
 }
 
 #[cfg(unix)]
+impl From<OpenProblem> for io::Error {
+    fn from(problem: OpenProblem) -> Self {
+        match problem {
+            OpenProblem::Io(error) => error,
+            OpenProblem::NonRegular => {
+                io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 impl From<ReadProblem> for io::Error {
     fn from(problem: ReadProblem) -> Self {
         match problem {

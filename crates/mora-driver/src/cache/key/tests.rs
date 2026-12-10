@@ -10,7 +10,7 @@ use mora_test_support::Scratch;
 
 use super::*;
 
-fn cache_key(base: &Path, project: &Directory) -> Result<[u8; 32], KeyError> {
+fn cache_key(base: &Path, project: &Directory) -> io::Result<[u8; 32]> {
     super::cache_key(&KeyLocation::at(base), project)
 }
 
@@ -18,7 +18,7 @@ fn cache_key_with(
     base: &Path,
     project: &Directory,
     fill: impl Fn(&mut [u8]) -> io::Result<()>,
-) -> Result<[u8; 32], KeyError> {
+) -> io::Result<[u8; 32]> {
     cache_key_at(&KeyLocation::at(base), project, fill)
 }
 
@@ -53,7 +53,7 @@ impl Fixture {
         Directory::cache_root(&self.project).unwrap()
     }
 
-    fn create(&self) -> Result<[u8; 32], KeyError> {
+    fn create(&self) -> io::Result<[u8; 32]> {
         cache_key(&self.base, &self.project_anchor())
     }
 }

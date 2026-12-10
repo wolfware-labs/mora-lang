@@ -63,6 +63,7 @@ enum BuildCache {
     Disabled,
     /// Uses the standard library cache of the running executable.
     Production,
+    /// Uses the given development fixture, or no cache when it is `None`.
     #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
     Fixture(Option<CacheFixture>),
 }
@@ -197,41 +198,25 @@ fn compile<'a>(
         ProjectCommand::Run { args, .. } => Some(args.as_slice()),
         _ => None,
     };
+    let request = DiskBuild {
+        target: &target,
+        profile,
+        target_in_path: explicit_target,
+        emit,
+        toolchain: &toolchain,
+        keep_for_run: run.is_some(),
+    };
     let build = match cache {
         #[cfg(test)]
-        BuildCache::Disabled => session.build(
-            &target,
-            profile,
-            explicit_target,
-            emit,
-            &toolchain,
-            run.is_some(),
-        ),
+        BuildCache::Disabled => session.build(request),
         BuildCache::Production => {
-            let (result, report) = session.build_with_std_cache(DiskBuild {
-                target: &target,
-                profile,
-                target_in_path: explicit_target,
-                emit,
-                toolchain: &toolchain,
-                keep_for_run: run.is_some(),
-            });
+            let (result, report) = session.build_with_std_cache(request);
             output.cache_report(&report)?;
             result
         }
         #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
         BuildCache::Fixture(fixture) => {
-            let (result, report) = session.build_with_fixture(
-                DiskBuild {
-                    target: &target,
-                    profile,
-                    target_in_path: explicit_target,
-                    emit,
-                    toolchain: &toolchain,
-                    keep_for_run: run.is_some(),
-                },
-                fixture.as_ref(),
-            );
+            let (result, report) = session.build_with_fixture(request, fixture.as_ref());
             output.cache_report(&report)?;
             result
         }

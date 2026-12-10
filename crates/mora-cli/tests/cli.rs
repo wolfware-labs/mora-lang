@@ -460,7 +460,8 @@ fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
     use std::os::unix::fs::PermissionsExt;
 
     let root = project("cli-std-cache-producers", MANIFEST, HELLO);
-    let other = root.path().with_extension("other-compiler");
+    // Inside the project folder, so it goes with the scratch even when the test fails.
+    let other = root.join("other-compiler");
     std::fs::copy(env!("CARGO_BIN_EXE_mora"), &other).unwrap();
     std::fs::OpenOptions::new()
         .append(true)
@@ -484,7 +485,6 @@ fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
     assert_eq!(line(&other), "std cache: 1 hit, 0 miss, 0 rejected");
     assert_eq!(line(own), "std cache: 0 hit, 0 miss, 1 rejected");
     assert_eq!(line(own), "std cache: 1 hit, 0 miss, 0 rejected");
-    std::fs::remove_file(other).unwrap();
 }
 
 #[test]

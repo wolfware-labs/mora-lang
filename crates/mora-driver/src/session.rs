@@ -39,12 +39,20 @@ struct LoadedProject {
     project: Project,
 }
 
+/// What one disk build of a session generates, links and publishes.
 pub struct DiskBuild<'a> {
+    /// The target to generate code for.
     pub target: &'a Target,
+    /// The profile, completed by the manifest's settings.
     pub profile: ProfileName,
+    /// Whether the outputs go under `target/<target>/<profile>/`, as for an
+    /// explicit `--target`, rather than `target/<profile>/`.
     pub target_in_path: bool,
+    /// An extra artifact to keep beside the executable.
     pub emit: Option<Emit>,
+    /// The linker and runtimes for the target.
     pub toolchain: &'a Toolchain,
+    /// Whether the build keeps a copy of the executable for `mora run`.
     pub keep_for_run: bool,
 }
 
@@ -110,25 +118,9 @@ impl Session {
     /// compiling the standard library from source and touching no cache.
     pub fn build(
         &self,
-        target: &Target,
-        profile: ProfileName,
-        target_in_path: bool,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-        keep_for_run: bool,
+        request: DiskBuild<'_>,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
-        self.build_with_cache(
-            DiskBuild {
-                target,
-                profile,
-                target_in_path,
-                emit,
-                toolchain,
-                keep_for_run,
-            },
-            None,
-        )
-        .0
+        self.build_with_cache(request, None).0
     }
 
     /// Builds like [`Session::build`], reading and publishing the checked
@@ -146,7 +138,7 @@ impl Session {
         if self.loaded.is_none() {
             return self.build_with_cache(request, None);
         }
-        match production_context() {
+        match CacheContext::production() {
             Ok(context) => self.build_with_cache(request, Some(&context)),
             Err(reason) => {
                 let (result, mut report) = self.build_with_cache(request, None);
@@ -284,21 +276,6 @@ impl Session {
             source,
         )
     }
-}
-
-#[cfg(unix)]
-fn production_context() -> Result<CacheContext, String> {
-    CacheContext::production().map_err(|error| {
-        format!(
-            "cache identity unavailable ({})",
-            mora_diag::terminal_text(&error.to_string())
-        )
-    })
-}
-
-#[cfg(windows)]
-fn production_context() -> Result<CacheContext, String> {
-    Err("not available on this platform".to_owned())
 }
 
 /// Checks an already loaded project, including the entry point for an

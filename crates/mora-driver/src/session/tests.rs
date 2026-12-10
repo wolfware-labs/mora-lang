@@ -186,14 +186,14 @@ fn invalid_input_returns_its_diagnostics_without_accessing_cache_storage() {
         let target = Target::host().unwrap();
         let toolchain = Toolchain::at(fixture.scratch.join("missing-toolchain"));
         let context = fixture.context();
-        let source = Session::open(&fixture.root).unwrap().build(
-            &target,
-            ProfileName::Dev,
-            false,
-            None,
-            &toolchain,
-            false,
-        );
+        let source = Session::open(&fixture.root).unwrap().build(DiskBuild {
+            target: &target,
+            profile: ProfileName::Dev,
+            target_in_path: false,
+            emit: None,
+            toolchain: &toolchain,
+            keep_for_run: false,
+        });
         let (cached, report) = Session::open(&fixture.root)
             .unwrap()
             .build_with_cache(request(&target, &toolchain), Some(&context));
@@ -563,16 +563,7 @@ fn ordinary_session_checks_and_builds_keep_the_cache_unused() {
     let session = Session::open(&fixture.root).unwrap();
     assert!(session.check().is_empty());
     assert!(!fixture.root.join("target").exists());
-    let (built, diagnostics) = session
-        .build(
-            &target,
-            ProfileName::Dev,
-            false,
-            Some(Emit::Mir),
-            &toolchain,
-            true,
-        )
-        .unwrap();
+    let (built, diagnostics) = session.build(request(&target, &toolchain)).unwrap();
     assert!(diagnostics.is_empty());
     run_and_read_mir(&built);
     assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
