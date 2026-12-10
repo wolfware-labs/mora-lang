@@ -137,12 +137,25 @@ pub(super) fn check_group_write(
 /// then hold the ACL's mask.
 #[cfg(target_os = "linux")]
 fn has_access_acl(folder: &File) -> io::Result<bool> {
-    use rustix::io::Errno;
+    access_acl_in(rustix::fs::fgetxattr_query(
+        folder,
+        c"system.posix_acl_access",
+    ))
+}
 
-    match rustix::fs::fgetxattr_query(folder, c"system.posix_acl_access") {
+/// What the answer to the access ACL `query` says: only an absent attribute
+/// (`ENODATA`) means no ACL. A file system that cannot hold the attribute
+/// (`EOPNOTSUPP`, as NFSv4 with ACLs of its own) or fails to read it leaves
+/// unknown who may write the folder, which refuses the key.
+#[cfg(target_os = "linux")]
+pub(super) fn access_acl_in(query: rustix::io::Result<usize>) -> io::Result<bool> {
+    match query {
         Ok(_) => Ok(true),
-        Err(Errno::NODATA | Errno::NOTSUP) => Ok(false),
-        Err(error) => Err(io::Error::from_raw_os_error(error.raw_os_error())),
+        Err(rustix::io::Errno::NODATA) => Ok(false),
+        Err(errno) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the folder's ACLs cannot be checked ({errno})"),
+        )),
     }
 }
 

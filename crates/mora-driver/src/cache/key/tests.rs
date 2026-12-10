@@ -501,6 +501,28 @@ fn which_setfacl() -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
+/// Only a file system that says the attribute is absent shows that a folder
+/// has no access ACL: one that cannot hold the attribute (NFSv4 keeps its
+/// own ACLs) or fails to read it says nothing about who may write.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_has_no_acl_only_when_the_attribute_is_absent() {
+    use rustix::io::Errno;
+
+    use super::unix::access_acl_in;
+
+    assert!(!access_acl_in(Err(Errno::NODATA)).unwrap());
+    assert!(access_acl_in(Ok(44)).unwrap());
+    for errno in [Errno::NOTSUP, Errno::ACCESS, Errno::IO] {
+        let error = access_acl_in(Err(errno)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{errno:?}");
+        assert_eq!(
+            error.to_string(),
+            format!("the folder's ACLs cannot be checked ({errno})")
+        );
+    }
+}
+
 #[test]
 fn only_the_effective_group_can_be_the_users_private_group() {
     let effective = nix::unistd::getegid().as_raw();
