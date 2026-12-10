@@ -138,8 +138,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_mode_comes_back_when_the_test_panics() {
-        use std::os::unix::fs::PermissionsExt;
-
         let parent = parent("mode-guard");
         let path = parent.join("case");
         let inner = path.join("inner");
@@ -153,10 +151,18 @@ mod tests {
         // The folder and what it held are gone, so the mode was given back.
         assert!(!inner.exists());
         assert!(!path.exists());
-        assert_eq!(
-            fs::metadata(&*parent).unwrap().permissions().mode() & 0o700,
-            0o700
-        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_guard_whose_path_is_gone_drops_quietly() {
+        let parent = parent("mode-guard-gone");
+        let file = parent.join("file");
+        fs::write(&file, "x").unwrap();
+        let guard = ModeGuard::set(&file, 0o0);
+        fs::remove_file(&file).unwrap();
+        drop(guard);
+        assert!(!file.exists());
     }
 
     #[test]

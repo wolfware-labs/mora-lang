@@ -74,7 +74,6 @@ fn io_error(path: &Path, source: io::Error) -> ProjectIoError {
 
 #[cfg(all(test, unix))]
 mod tests {
-
     use super::*;
 
     #[test]
