@@ -1,20 +1,13 @@
 use std::env;
-use std::ffi::OsString;
 use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output};
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use criterion::Criterion;
-use mora_cli::test_support::run_project_with_fixture;
-use mora_cli::{MessageFormat, OutputOptions, ProjectCommand};
-use mora_driver::test_support::CacheFixture;
-use mora_driver::{Emit, ProfileName};
 use mora_test_support::Scratch;
 
-const WORKER: &str = "--std-cache-fixture-worker";
-const PRODUCER: [u8; 32] = [102; 32];
 const SOURCE: &str = "Console.WriteLine(\"cache fixture\");\nreturn 7;\n";
 const MANIFEST: &str = "
 [project]
@@ -43,13 +36,6 @@ impl Case {
         }
     }
 
-    fn worker_mode(self) -> &'static str {
-        match self {
-            Self::SourceOnly => "source",
-            Self::FirstPopulation | Self::Warm => "cache",
-        }
-    }
-
     fn counters(self) -> &'static str {
         match self {
             Self::SourceOnly => "std cache: 0 hit, 0 miss, 0 rejected",
@@ -60,34 +46,10 @@ impl Case {
 }
 
 pub(super) fn main() {
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
-    if let [switch, mode, key_base] = args.as_slice()
-        && switch == WORKER
-    {
-        let fixture = match mode.to_str() {
-            Some("source") => None,
-            Some("cache") => Some(CacheFixture::new(PRODUCER, PathBuf::from(key_base))),
-            _ => panic!("unknown cache fixture mode: {mode:?}"),
-        };
-        process::exit(run_project_with_fixture(
-            &env::current_dir().unwrap(),
-            ProjectCommand::Build {
-                profile: ProfileName::Release,
-                target: None,
-                emit: Some(Emit::Object),
-            },
-            OutputOptions {
-                format: MessageFormat::Human,
-                color: false,
-                verbose: true,
-            },
-            &mut std::io::stderr(),
-            fixture,
-        ));
-    }
-
     let mut criterion = Criterion::default().configure_from_args();
-    let executable = env::current_exe().unwrap();
+    // The compiler as shipped: its own identity hashes the executable, and
+    // its key is in a home folder of the bench's own.
+    let executable = Path::new(env!("CARGO_BIN_EXE_mora"));
     let override_lib = env::var_os("MORA_LIB").filter(|path| !path.is_empty());
     let lib = crate::support::development_lib(override_lib.as_deref().map(Path::new)).unwrap();
     let mut group = criterion.benchmark_group("std-cache");
@@ -96,16 +58,13 @@ pub(super) fn main() {
             b.iter_custom(|iterations| {
                 let mut measured = Duration::ZERO;
                 for _ in 0..iterations {
-                    let fixture = Fixture::prepare(&executable, &lib, case);
-                    let mut command = fixture.compiler(&executable, &lib, case);
+                    let fixture = Fixture::prepare(executable, &lib, case);
+                    let mut command = fixture.compiler(executable, &lib, case);
                     let start = Instant::now();
                     let result = command.output();
                     measured += start.elapsed();
                     fixture.verify(result.unwrap(), case);
-                    assert_eq!(
-                        fixture.cache.has_entry(&fixture.project).unwrap(),
-                        !matches!(case, Case::SourceOnly)
-                    );
+                    assert_eq!(fixture.has_entry(), !matches!(case, Case::SourceOnly));
                 }
                 measured
             });
@@ -118,8 +77,7 @@ pub(super) fn main() {
 struct Fixture {
     _scratch: Scratch,
     project: PathBuf,
-    keys: PathBuf,
-    cache: CacheFixture,
+    home: PathBuf,
 }
 
 impl Fixture {
@@ -127,18 +85,15 @@ impl Fixture {
         let scratch = Scratch::in_temp("mora-bench-std-cache");
         fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
         let project = scratch.join("consumer");
-        let keys = scratch.join("keys");
+        let home = scratch.join("home");
         fs::create_dir_all(project.join("src")).unwrap();
-        DirBuilder::new().mode(0o700).create(&keys).unwrap();
+        DirBuilder::new().mode(0o700).create(&home).unwrap();
         fs::write(project.join("mora.toml"), MANIFEST).unwrap();
         fs::write(project.join("src/Program.mr"), SOURCE).unwrap();
-        let cache = CacheFixture::new(PRODUCER, keys.clone());
-        cache.prepare_key(&project).unwrap();
         let fixture = Self {
             _scratch: scratch,
             project,
-            keys,
-            cache,
+            home,
         };
 
         // Give every sample the same ordinary artifacts and one fresh-process prebuild.
@@ -151,21 +106,38 @@ impl Fixture {
             .output()
             .unwrap();
         fixture.verify(built, prebuild);
-        assert_eq!(
-            fixture.cache.has_entry(&fixture.project).unwrap(),
-            matches!(case, Case::Warm)
-        );
+        assert_eq!(fixture.has_entry(), matches!(case, Case::Warm));
         fixture
     }
 
+    /// The shipped `mora build`, with the production identity: the key in the
+    /// private home folder, or no home at all for the source-only case.
     fn compiler(&self, executable: &Path, lib: &Path, case: Case) -> Command {
         let mut command = Command::new(executable);
         command
             .current_dir(&self.project)
             .env("MORA_LIB", lib)
-            .args([WORKER, case.worker_mode()])
-            .arg(&self.keys);
+            .args(["--verbose", "--color", "never", "build", "--release"])
+            .args(["--emit", "obj"]);
+        match case {
+            Case::SourceOnly => {
+                command.env_remove("HOME").env_remove("XDG_CACHE_HOME");
+            }
+            Case::FirstPopulation | Case::Warm => {
+                command.env("HOME", &self.home).env_remove("XDG_CACHE_HOME");
+            }
+        }
         command
+    }
+
+    /// Whether the project holds a standard library cache entry.
+    fn has_entry(&self) -> bool {
+        let Ok(namespaces) = fs::read_dir(self.project.join("target/mora/std-cache")) else {
+            return false;
+        };
+        namespaces
+            .map(|namespace| namespace.unwrap().path().join("entry"))
+            .any(|entry| entry.is_file())
     }
 
     fn verify(&self, compiled: Output, case: Case) {
@@ -176,7 +148,19 @@ impl Fixture {
             .lines()
             .filter(|line| line.starts_with("std cache: "))
             .collect();
-        assert_eq!(cache_lines, [case.counters()], "{stderr}");
+        assert_eq!(cache_lines.first(), Some(&case.counters()), "{stderr}");
+        // Without a home the cache has no key folder and says so.
+        assert_eq!(
+            cache_lines.len(),
+            1 + usize::from(matches!(case, Case::SourceOnly)),
+            "{stderr}"
+        );
+        if matches!(case, Case::SourceOnly) {
+            assert!(
+                cache_lines[1].starts_with("std cache: cache identity unavailable"),
+                "{stderr}"
+            );
+        }
         let artifact = self.project.join("target/release");
         assert!(artifact.join("sample.o").is_file());
         let run = Command::new(artifact.join(format!("sample{}", env::consts::EXE_SUFFIX)))
