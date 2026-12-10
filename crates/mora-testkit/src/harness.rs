@@ -181,10 +181,10 @@ fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
             "no free name for a temporary snapshot",
         ));
     };
-    let written = opened.write_all(actual.as_bytes()).and_then(|()| {
-        drop(opened);
-        fs::rename(&path, file)
-    });
+    let written = opened.write_all(actual.as_bytes());
+    // Closed on both paths before the file is renamed or removed.
+    drop(opened);
+    let written = written.and_then(|()| fs::rename(&path, file));
     if written.is_err() {
         let _ = fs::remove_file(&path);
     }
