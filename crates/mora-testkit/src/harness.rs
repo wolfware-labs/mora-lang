@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use mora_diag::{Files, render};
-use mora_span::{LineIndex, SourceText};
+use mora_span::SourceText;
 use mora_syntax::text_diagnostic;
 
 use crate::compiler::Compiler;
@@ -246,9 +246,7 @@ fn read_case(path: &str, file: &Path) -> Result<SourceText, String> {
     SourceText::check_len(len).map_err(text_problem)?;
 
     let mut bytes = Vec::new();
-    file.take(LineIndex::MAX_LEN as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_problem)?;
+    file.take(len).read_to_end(&mut bytes).map_err(io_problem)?;
     SourceText::from_bytes(bytes).map_err(text_problem)
 }
 
