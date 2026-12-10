@@ -12,7 +12,12 @@ use crate::fs::Directory;
 use crate::layout::{CacheDirectory, cache_directory};
 
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, write_entry};
-use super::{CacheBuild, CacheContext, CacheReport, key};
+use super::{CacheBuild, CacheContext, CacheReport, ProducerId, key};
+
+/// The producer identity the cache takes from the executable at `path`.
+pub fn executable_producer(path: &Path) -> io::Result<[u8; 32]> {
+    ProducerId::of_file(path).map(|producer| producer.0)
+}
 
 /// A fixture producer with an explicitly selected private key directory.
 pub struct CacheFixture(pub(crate) CacheContext);

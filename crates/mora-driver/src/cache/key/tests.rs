@@ -10,6 +10,18 @@ use mora_test_support::Scratch;
 
 use super::*;
 
+fn cache_key(base: &Path, project: &Directory) -> Result<[u8; 32], KeyError> {
+    super::cache_key(&KeyLocation::at(base), project)
+}
+
+fn cache_key_with(
+    base: &Path,
+    project: &Directory,
+    fill: impl Fn(&mut [u8]) -> io::Result<()>,
+) -> Result<[u8; 32], KeyError> {
+    cache_key_at(&KeyLocation::at(base), project, fill)
+}
+
 struct Fixture {
     _scratch: Scratch,
     project: PathBuf,

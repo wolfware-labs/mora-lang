@@ -322,6 +322,58 @@ fn a_second_consumer_uses_and_repairs_its_own_entry() {
 }
 
 #[test]
+fn a_different_producer_never_uses_or_replaces_the_entry_of_another() {
+    use crate::cache::test_namespace;
+
+    let fixture = Fixture::new("mora-cache-producers");
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let first = CacheContext::fixture([37; 32], fixture.keys.clone());
+    let second = CacheContext::fixture([38; 32], fixture.keys.clone());
+    let build = |context: &CacheContext| {
+        let (result, report) = Session::open(&fixture.root)
+            .unwrap()
+            .build_with_cache(request(&target, &toolchain), Some(context));
+        result.unwrap();
+        assert_eq!(report.unavailable, None);
+        counts(&report)
+    };
+    let entries = || {
+        let root = fixture.root.join("target/mora/std-cache");
+        let mut entries: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap().path();
+                (entry.clone(), fs::read(entry.join("entry")).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+
+    assert_eq!(build(&first), [0, 1, 0]);
+    let [(directory, entry)] = entries().try_into().unwrap();
+    assert_eq!(directory, stored_entry(&fixture.root).parent().unwrap());
+    // Another producer has a table of its own and leaves the first alone.
+    assert_eq!(build(&second), [0, 1, 0]);
+    let both = entries();
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&(directory.clone(), entry.clone())));
+    assert_eq!(build(&first), [1, 0, 0]);
+    assert_eq!(build(&second), [1, 0, 0]);
+
+    // The producer is also inside the authenticated entry: the first
+    // producer's bytes under the second one's name are refused, and replaced.
+    let name = test_namespace([38; 32]);
+    let planted = fixture.root.join("target/mora/std-cache").join(name);
+    fs::write(planted.join("entry"), &entry).unwrap();
+    assert_eq!(build(&second), [0, 0, 1]);
+    assert_ne!(fs::read(planted.join("entry")).unwrap(), entry);
+    assert_eq!(build(&second), [1, 0, 0]);
+    assert_eq!(build(&first), [1, 0, 0]);
+}
+
+#[test]
 fn an_unusable_cache_directory_preserves_the_ordinary_build() {
     let fixture = Fixture::new("mora-cache-unusable-directory");
     let elsewhere = fixture.scratch.join("elsewhere");

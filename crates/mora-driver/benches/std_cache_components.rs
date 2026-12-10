@@ -10,8 +10,11 @@ mod unix {
     use std::path::{Path, PathBuf};
 
     use criterion::{BatchSize, Criterion};
-    use mora_driver::test_support::{CacheFixture, StdCacheSample};
+    use mora_driver::test_support::{CacheFixture, StdCacheSample, executable_producer};
     use mora_test_support::Scratch;
+
+    /// The size of a release `mora` executable (`ls -l target/release/mora`).
+    const RELEASE_EXECUTABLE_BYTES: usize = 16_445_032;
 
     struct Directories {
         _scratch: Scratch,
@@ -93,6 +96,20 @@ mod unix {
                 );
             });
         }
+
+        // The running executable is hashed once per build. A release `mora`
+        // is 16,445,032 bytes at this commit; the file here has that size.
+        let executable = Directories::new(&parent);
+        let image = executable.project.join("mora");
+        fs::write(&image, vec![0x5a_u8; RELEASE_EXECUTABLE_BYTES]).unwrap();
+        assert_eq!(
+            fs::metadata(&image).unwrap().len(),
+            RELEASE_EXECUTABLE_BYTES as u64
+        );
+        group.bench_function("hash-compiler-executable", |b| {
+            b.iter(|| executable_producer(black_box(&image)).unwrap());
+        });
+        drop(executable);
 
         group.bench_function("publish-entry", |b| {
             b.iter_batched(

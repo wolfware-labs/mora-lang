@@ -11,7 +11,7 @@ pub(crate) use build::{CacheBuild, CacheContext};
 #[cfg(unix)]
 pub(crate) use envelope::MAX_ENTRY;
 #[cfg(all(unix, feature = "std-cache-fixture"))]
-pub use fixture::{CacheFixture, StdCacheSample};
+pub use fixture::{CacheFixture, StdCacheSample, executable_producer};
 #[cfg(unix)]
 mod key;
 #[cfg(test)]
@@ -28,9 +28,32 @@ mod storage_tests;
 mod build_tests;
 
 #[cfg(any(test, unix))]
-/// Identifies the compiler that produced an entry.
+/// Identifies the compiler that produced an entry: the hash of its executable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ProducerId([u8; 32]);
+
+#[cfg(unix)]
+impl ProducerId {
+    const CONTEXT: &'static str = "Mora checked standard library cache producer";
+
+    /// The hash of the file at `path`, streamed in one pass.
+    fn of_file(path: &std::path::Path) -> std::io::Result<Self> {
+        let mut hasher = blake3::Hasher::new_derive_key(Self::CONTEXT);
+        hasher.update_reader(std::fs::File::open(path)?)?;
+        Ok(Self(*hasher.finalize().as_bytes()))
+    }
+
+    /// The hash of the executable that is running, read once per build.
+    fn of_running_executable() -> std::io::Result<Self> {
+        Self::of_file(&std::env::current_exe()?)
+    }
+}
+
+/// The directory name of a fixture producer's entries at the current format.
+#[cfg(all(test, unix))]
+pub(crate) fn test_namespace(producer: [u8; 32]) -> String {
+    envelope::namespace(ProducerId(producer), envelope::FORMAT_VERSION).directory_component()
+}
 
 #[cfg(any(test, unix))]
 /// The cache directory identity derived from the producer and wire format.

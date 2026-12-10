@@ -78,7 +78,7 @@ fn build_and_run(c: &mut Criterion) {
     let override_lib = std::env::var_os("MORA_LIB").filter(|path| !path.is_empty());
     let lib = support::development_lib(override_lib.as_deref().map(Path::new)).unwrap();
     let parent = std::env::temp_dir().canonicalize().unwrap();
-    let root = Scratch::new(parent, "mora-bench-cli-build");
+    let root = Scratch::new(&parent, "mora-bench-cli-build");
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("mora.toml"), "[project]\nname = 'sample'\n").unwrap();
     fs::write(
@@ -87,11 +87,20 @@ fn build_and_run(c: &mut Criterion) {
     )
     .unwrap();
 
+    // Builds keep their cache key in a folder of their own, not the user's.
+    let cache_home = Scratch::new(&parent, "mora-bench-cli-cache-home");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(cache_home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let command = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mora"));
         command
             .current_dir(root.path())
             .env("MORA_LIB", &lib)
+            .env("HOME", cache_home.path())
+            .env("XDG_CACHE_HOME", cache_home.path())
             .args(args);
         command
     };

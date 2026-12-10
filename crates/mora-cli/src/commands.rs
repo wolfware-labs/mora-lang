@@ -9,12 +9,11 @@ use std::process::{Command, ExitStatus};
 
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
-#[cfg(any(test, all(unix, feature = "std-cache-fixture")))]
-use mora_driver::test_support::CacheReport;
 #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
-use mora_driver::test_support::{CacheFixture, DiskBuild};
+use mora_driver::test_support::CacheFixture;
 use mora_driver::{
-    BuildError, BuiltProject, Emit, ProfileName, Session, find_project, on_compiler_stack,
+    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, ProfileName, Session, find_project,
+    on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_target::Target;
@@ -59,7 +58,11 @@ enum Outcome<'a> {
 type CommandError = Box<dyn Error + Send + Sync>;
 
 enum BuildCache {
+    /// Compiles the standard library from source and uses no cache.
+    #[cfg(test)]
     Disabled,
+    /// Uses the standard library cache of the running executable.
+    Production,
     #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
     Fixture(Option<CacheFixture>),
 }
@@ -72,9 +75,17 @@ pub fn run_project(
     options: OutputOptions,
     stderr: &mut (dyn Write + Send),
 ) -> i32 {
-    run_project_with_toolchain(current, command, options, stderr, toolchain)
+    run_project_in_mode(
+        current,
+        command,
+        options,
+        stderr,
+        toolchain,
+        BuildCache::Production,
+    )
 }
 
+#[cfg(test)]
 fn run_project_with_toolchain(
     current: &Path,
     command: ProjectCommand,
@@ -187,6 +198,7 @@ fn compile<'a>(
         _ => None,
     };
     let build = match cache {
+        #[cfg(test)]
         BuildCache::Disabled => session.build(
             &target,
             profile,
@@ -195,6 +207,18 @@ fn compile<'a>(
             &toolchain,
             run.is_some(),
         ),
+        BuildCache::Production => {
+            let (result, report) = session.build_with_std_cache(DiskBuild {
+                target: &target,
+                profile,
+                target_in_path: explicit_target,
+                emit,
+                toolchain: &toolchain,
+                keep_for_run: run.is_some(),
+            });
+            output.cache_report(&report)?;
+            result
+        }
         #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
         BuildCache::Fixture(fixture) => {
             let (result, report) = session.build_with_fixture(
@@ -271,7 +295,6 @@ impl CommandOutput<'_> {
         }
     }
 
-    #[cfg(any(test, all(unix, feature = "std-cache-fixture")))]
     fn cache_report(&mut self, report: &CacheReport) -> io::Result<()> {
         if self.options.verbose {
             self.line(format_args!(

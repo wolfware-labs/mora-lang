@@ -106,7 +106,8 @@ impl Session {
         self.analysis().0
     }
 
-    /// Generates and links the checked project and publishes complete outputs.
+    /// Generates and links the checked project and publishes complete outputs,
+    /// compiling the standard library from source and touching no cache.
     pub fn build(
         &self,
         target: &Target,
@@ -128,6 +129,31 @@ impl Session {
             None,
         )
         .0
+    }
+
+    /// Builds like [`Session::build`], reading and publishing the checked
+    /// standard library in the project's cache (§14.15), and returns what the
+    /// cache did. The entry is authenticated with a key in the user's cache
+    /// folder and is made by this executable only. When the cache cannot be
+    /// used, the build goes on from source and the report says why.
+    pub fn build_with_std_cache(
+        &self,
+        request: DiskBuild<'_>,
+    ) -> (
+        Result<(BuiltProject, Vec<Diagnostic>), BuildError>,
+        CacheReport,
+    ) {
+        if self.loaded.is_none() {
+            return self.build_with_cache(request, None);
+        }
+        match production_context() {
+            Ok(context) => self.build_with_cache(request, Some(&context)),
+            Err(reason) => {
+                let (result, mut report) = self.build_with_cache(request, None);
+                report.unavailable = Some(reason);
+                (result, report)
+            }
+        }
     }
 
     /// Builds using an explicit development fixture and returns its cache counters.
@@ -258,6 +284,21 @@ impl Session {
             source,
         )
     }
+}
+
+#[cfg(unix)]
+fn production_context() -> Result<CacheContext, String> {
+    CacheContext::production().map_err(|error| {
+        format!(
+            "cache identity unavailable ({})",
+            mora_diag::terminal_text(&error.to_string())
+        )
+    })
+}
+
+#[cfg(windows)]
+fn production_context() -> Result<CacheContext, String> {
+    Err("not available on this platform".to_owned())
 }
 
 /// Checks an already loaded project, including the entry point for an

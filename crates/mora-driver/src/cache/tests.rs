@@ -92,3 +92,46 @@ fn the_published_table_is_a_pure_function_of_the_embedded_source() {
     assert!(!encoded[0].is_empty());
     assert!(encoded.windows(2).all(|pair| pair[0] == pair[1]));
 }
+
+#[cfg(unix)]
+mod producer {
+    use std::fs;
+
+    use mora_test_support::Scratch;
+
+    use super::super::ProducerId;
+
+    #[test]
+    fn the_producer_is_the_hash_of_the_executable_bytes() {
+        let scratch = Scratch::in_temp("cache-producer");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = scratch.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let one = write("one", b"an executable image");
+        let same = write("same", b"an executable image");
+        let other = write("other", b"an executable imagE");
+        let longer = write("longer", b"an executable image\0");
+        let empty = write("empty", b"");
+        let id = |path| ProducerId::of_file(path).unwrap();
+        assert_eq!(id(&one), id(&same));
+        for different in [&other, &longer, &empty] {
+            assert_ne!(id(&one), id(different), "{}", different.display());
+        }
+        // Reads past one read buffer, in every chunk.
+        let large: Vec<u8> = (0..3_000_000_u32).map(|n| (n % 251) as u8).collect();
+        let mut changed = large.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert_ne!(id(&write("large", &large)), id(&write("changed", &changed)));
+        assert!(ProducerId::of_file(&scratch.join("absent")).is_err());
+        assert!(ProducerId::of_file(scratch.path()).is_err());
+    }
+
+    #[test]
+    fn the_running_executable_has_a_producer() {
+        let first = ProducerId::of_running_executable().unwrap();
+        assert_eq!(first, ProducerId::of_running_executable().unwrap());
+        assert_ne!(first, ProducerId([0; 32]));
+    }
+}

@@ -19,36 +19,40 @@ const KEY_BYTES: usize = blake3::KEY_LEN;
 
 type KeyError = io::Error;
 
-pub(super) fn cache_key(base: &Path, project: &Directory) -> Result<[u8; KEY_BYTES], KeyError> {
-    cache_key_with(base, project, entropy)
-}
-
-fn cache_key_with(
-    base: &Path,
+pub(super) fn cache_key(
+    location: &KeyLocation,
     project: &Directory,
-    fill: impl Fn(&mut [u8]) -> io::Result<()>,
 ) -> Result<[u8; KEY_BYTES], KeyError> {
-    let location = KeyLocation {
-        base: base.to_owned(),
-        children: &[],
-    };
-    cache_key_at(&location, project, fill)
+    cache_key_at(location, project, entropy)
 }
 
 /// A trusted base candidate and the fixed directories to create below it.
-struct KeyLocation {
+pub(super) struct KeyLocation {
     base: PathBuf,
     children: &'static [&'static str],
 }
 
 impl KeyLocation {
-    #[cfg(all(test, target_os = "linux"))]
+    /// The key folder directly below `base`.
+    pub(super) fn at(base: &Path) -> Self {
+        Self {
+            base: base.to_owned(),
+            children: &[],
+        }
+    }
+
+    /// The per-user cache location the environment names, when it names one.
+    pub(super) fn from_environment() -> Option<Self> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+        Self::select(home.as_deref(), cache.as_deref())
+    }
+
+    /// An absolute `XDG_CACHE_HOME`, else `~/.cache`; both must be absolute.
+    #[cfg(not(target_os = "macos"))]
     fn select(home: Option<&Path>, xdg: Option<&Path>) -> Option<Self> {
         if let Some(base) = xdg.filter(|path| path.is_absolute()) {
-            return Some(Self {
-                base: base.to_owned(),
-                children: &[],
-            });
+            return Some(Self::at(base));
         }
         let base = home.filter(|path| path.is_absolute())?.to_owned();
         Some(Self {
@@ -57,7 +61,8 @@ impl KeyLocation {
         })
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    /// `~/Library/Caches`, with an absolute home.
+    #[cfg(target_os = "macos")]
     fn select(home: Option<&Path>, _cache: Option<&Path>) -> Option<Self> {
         let base = home.filter(|path| path.is_absolute())?.to_owned();
         Some(Self {

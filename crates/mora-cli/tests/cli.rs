@@ -350,13 +350,38 @@ fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scrat
     root
 }
 
+/// A private folder that stands for the user's home and cache folder, so the
+/// builds of these tests keep their cache key out of the real one.
+#[cfg(unix)]
+fn cache_home() -> &'static std::path::Path {
+    use std::os::unix::fs::PermissionsExt;
+
+    static HOME: std::sync::OnceLock<mora_test_support::Scratch> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let name = "cli-cache-home";
+        // Under the system temporary folder, whose parents the key store trusts.
+        let home = mora_test_support::Scratch::in_temp(name);
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        home
+    })
+    .path()
+}
+
 fn project_command(root: &std::path::Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mora"));
+    project_command_of(env!("CARGO_BIN_EXE_mora"), root)
+}
+
+fn project_command_of(program: impl AsRef<std::ffi::OsStr>, root: &std::path::Path) -> Command {
+    let mut command = Command::new(program);
     command
         .current_dir(root)
         .env_remove("MORA_LIB")
         .env_remove("NO_COLOR")
         .env_remove("MORA_BACKTRACE");
+    #[cfg(unix)]
+    command
+        .env("HOME", cache_home())
+        .env("XDG_CACHE_HOME", cache_home());
     command
 }
 
@@ -390,6 +415,75 @@ fn project_check_from_a_subfolder_succeeds_without_output_files() {
     assert!(result.stdout.is_empty());
     assert!(result.stderr.is_empty());
     assert!(!root.join("target").exists());
+}
+
+/// The `std cache:` counters line of a verbose build.
+#[cfg(unix)]
+fn std_cache_line(output: &Output) -> String {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    stderr(output)
+        .lines()
+        .find(|line| line.starts_with("std cache: "))
+        .unwrap_or_else(|| panic!("no std cache line in:\n{}", stderr(output)))
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_build_process_reads_the_cache_the_first_one_wrote() {
+    let root = project("cli-std-cache-processes", MANIFEST, HELLO);
+    let build = || {
+        project_command_with_runtime(&root)
+            .args(["build", "--verbose"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        std_cache_line(&build()),
+        "std cache: 0 hit, 1 miss, 0 rejected"
+    );
+    assert_eq!(
+        std_cache_line(&build()),
+        "std cache: 1 hit, 0 miss, 0 rejected"
+    );
+    let ran = project_command_with_runtime(&root)
+        .args(["run", "--verbose"])
+        .output()
+        .unwrap();
+    assert_eq!(std_cache_line(&ran), "std cache: 1 hit, 0 miss, 0 rejected");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_different_compiler_executable_does_not_read_the_entry_of_another() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = project("cli-std-cache-producers", MANIFEST, HELLO);
+    let other = root.path().with_extension("other-compiler");
+    std::fs::copy(env!("CARGO_BIN_EXE_mora"), &other).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&other)
+        .unwrap()
+        .write_all(b"another build")
+        .unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let line = |program: &std::path::Path| {
+        let output = project_command_of(program, &root)
+            .env("MORA_LIB", support::development_lib(None).unwrap())
+            .args(["build", "--verbose"])
+            .output()
+            .unwrap();
+        std_cache_line(&output)
+    };
+    let own = std::path::Path::new(env!("CARGO_BIN_EXE_mora"));
+    assert_eq!(line(own), "std cache: 0 hit, 1 miss, 0 rejected");
+    assert_eq!(line(&other), "std cache: 0 hit, 1 miss, 0 rejected");
+    assert_eq!(line(&other), "std cache: 1 hit, 0 miss, 0 rejected");
+    assert_eq!(line(own), "std cache: 1 hit, 0 miss, 0 rejected");
+    std::fs::remove_file(other).unwrap();
 }
 
 #[test]

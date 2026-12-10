@@ -1,7 +1,7 @@
 //! The cache decision for one disk build and its selected body source.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use mora_codegen::{BodyKey, BodySource, MirSource};
 use mora_mir::{Mir, StdBodies, StdBody, Waiting};
@@ -13,20 +13,38 @@ use crate::fs::ReadProblem;
 use crate::layout::{CacheDirectory, cache_directory};
 
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
-use super::{CacheReport, ProducerId, key};
+use super::key::{self, KeyLocation};
+use super::{CacheReport, ProducerId};
 
 /// The identity and private key location supplied to a single build.
 pub(crate) struct CacheContext {
     pub(super) producer: ProducerId,
-    pub(super) keys: PathBuf,
+    pub(super) keys: KeyLocation,
+}
+
+impl CacheContext {
+    /// The running executable as the producer, and the user's cache folder
+    /// for the key. Hashes the executable, so call it once per build.
+    pub(crate) fn production() -> std::io::Result<Self> {
+        let keys = KeyLocation::from_environment().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no absolute HOME or XDG_CACHE_HOME",
+            )
+        })?;
+        Ok(Self {
+            producer: ProducerId::of_running_executable()?,
+            keys,
+        })
+    }
 }
 
 #[cfg(any(test, feature = "std-cache-fixture"))]
 impl CacheContext {
-    pub(crate) fn fixture(producer: [u8; 32], keys: PathBuf) -> Self {
+    pub(crate) fn fixture(producer: [u8; 32], keys: std::path::PathBuf) -> Self {
         Self {
             producer: ProducerId(producer),
-            keys,
+            keys: KeyLocation::at(&keys),
         }
     }
 }
