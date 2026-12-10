@@ -112,7 +112,7 @@ fn run(executable: &Path) -> Output {
 #[test]
 fn hello_builds_and_runs_in_both_profiles() {
     for profile in [Profile::dev(), Profile::release()] {
-        let dir = scratch(&format!("hello-{profile:?}"));
+        let dir = scratch(&format!("hello-{}", profile.name.as_str()));
         let executable = build(HELLO, profile, &dir).unwrap();
         assert_eq!(executable.parent(), Some(&*dir));
         let output = run(&executable);
@@ -319,7 +319,7 @@ fn a_windows_executable_imports_only_system_dlls() {
     let target = Target::host().unwrap();
     let toolchain = dev_toolchain(&target);
     for profile in [Profile::dev(), Profile::release()] {
-        let dir = scratch(&format!("imports-{profile:?}"));
+        let dir = scratch(&format!("imports-{}", profile.name.as_str()));
         let executable = build(HELLO, profile, &dir).unwrap();
         let data = fs::read(&executable).unwrap();
         assert_system_imports(&toolchain, &target, &data);

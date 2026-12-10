@@ -18,8 +18,17 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// When `parent` or the folder cannot be created, or the folder exists.
+    /// When `parent` or the folder cannot be created, the folder exists, or
+    /// `name` holds a character Windows rejects in a file name (`<>:"/\|?*`,
+    /// or a control character), so a name built with `{:?}` of a struct
+    /// fails on Linux as it would on Windows.
     pub fn new(parent: impl AsRef<Path>, name: &str) -> Scratch {
+        assert!(
+            !name
+                .chars()
+                .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)),
+            "{name:?} is not a name every platform accepts"
+        );
         let parent = parent.as_ref();
         fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
         Scratch::create(parent.join(format!("{name}-{}", std::process::id())))
@@ -84,6 +93,13 @@ mod tests {
     /// folder, which unit tests have no cargo folder for.
     fn parent(name: &str) -> Scratch {
         Scratch::new(std::env::temp_dir(), &format!("mora-test-support-{name}"))
+    }
+
+    #[test]
+    #[should_panic(expected = "not a name every platform accepts")]
+    fn a_name_windows_rejects_is_refused_on_every_platform() {
+        let parent = parent("refused");
+        let _ = Scratch::new(&*parent, "imports-Profile { name: Dev }");
     }
 
     #[test]
