@@ -480,33 +480,64 @@ fn failed_executable_publication_preserves_the_previous_object() {
     );
 }
 
-#[test]
-fn each_build_names_the_work_folders_kept_for_a_backup() {
-    let root = project("cli-kept-backup", MANIFEST, HELLO);
+/// A project with a work folder that a killed build left with its backup.
+fn project_with_a_kept_folder(name: &str) -> (mora_test_support::Scratch, std::path::PathBuf) {
+    let root = project(name, MANIFEST, HELLO);
     let kept = root.join("target/mora/tmp/999999-1");
     std::fs::create_dir_all(&kept).unwrap();
     std::fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    (root, kept)
+}
+
+/// Checks that `output` names the kept folder `999999-1` in exactly one
+/// `note:` line, and that the folder and its backup are still there.
+fn assert_one_kept_note(output: &Output, kept: &std::path::Path, context: &str) {
+    let text = stderr(output);
+    let notes: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("note: "))
+        .collect();
+    assert_eq!(notes.len(), 1, "{context}: {text}");
+    assert!(notes[0].contains("999999-1"), "{context}: {text}");
+    assert!(
+        notes[0].ends_with(
+            "holds the artifact an earlier build replaced; remove it when it is no \
+             longer needed"
+        ),
+        "{context}: {text}"
+    );
+    assert!(kept.join(".previous").is_file(), "{context}");
+}
+
+#[test]
+fn each_build_names_the_work_folders_kept_for_a_backup() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup");
     for format in ["human", "json", "human"] {
         let built = project_command_with_runtime(&root)
             .args(["--message-format", format, "build"])
             .output()
             .unwrap();
-        let text = stderr(&built);
-        assert_eq!(built.status.code(), Some(0), "{text}");
-        let notes: Vec<&str> = text
-            .lines()
-            .filter(|line| line.starts_with("note: "))
-            .collect();
-        assert_eq!(notes.len(), 1, "{format}: {text}");
-        assert!(notes[0].contains("999999-1"), "{format}: {text}");
-        assert!(
-            notes[0].ends_with(
-                "holds the artifact an earlier build replaced; remove it when it is no \
-                 longer needed"
-            ),
-            "{format}: {text}"
-        );
-        assert!(kept.join(".previous").is_file());
+        assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+        assert_one_kept_note(&built, &kept, format);
+    }
+}
+
+#[test]
+fn a_build_that_fails_after_its_clean_up_still_names_the_kept_folders() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup-failed");
+    // An empty toolchain folder: the build gets past the clean-up and then
+    // fails to link.
+    let lib = root.join("empty-lib");
+    std::fs::create_dir(&lib).unwrap();
+    for format in ["human", "json"] {
+        let failed = project_command(&root)
+            .env("MORA_LIB", &lib)
+            .args(["--message-format", format, "build"])
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+        assert!(stderr(&failed).contains("error: "), "{}", stderr(&failed));
+        assert_one_kept_note(&failed, &kept, format);
     }
 }
 

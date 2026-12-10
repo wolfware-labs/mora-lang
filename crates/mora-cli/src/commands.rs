@@ -147,16 +147,16 @@ fn compile<'a>(
         ProjectCommand::Run { args, .. } => Some(args.as_slice()),
         _ => None,
     };
-    let built = match run {
+    let report = match run {
         Some(_) => session.build_for_run(choice, profile, emit, &toolchain),
         None => session.build(choice, profile, emit, &toolchain),
     };
-    match built {
+    for folder in &report.kept_backups {
+        output.kept_backup(folder)?;
+    }
+    match report.result {
         Ok((build, diagnostics)) => {
             output.diagnostics(session.sources(), &diagnostics)?;
-            for folder in build.kept_backups() {
-                output.kept_backup(folder)?;
-            }
             if output.options.verbose {
                 output.line(format_args!(
                     "built {}",
@@ -233,8 +233,8 @@ impl CommandOutput<'_> {
     }
 
     /// The plain `note:` line, in either message format, on a work folder the
-    /// build kept because it holds the artifact an earlier build replaced
-    /// (§17.3).
+    /// build's clean-up kept because it holds the artifact an earlier build
+    /// replaced (§17.3), whether the build then succeeds or fails.
     fn kept_backup(&mut self, folder: &Path) -> io::Result<()> {
         let folder = folder.to_string_lossy();
         self.line(format_args!(

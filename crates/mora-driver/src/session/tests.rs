@@ -53,6 +53,7 @@ fn a_manifest_name_that_is_not_a_plain_file_name_writes_nothing() {
                 Some(Emit::Mir),
                 &toolchain,
             )
+            .result
             .unwrap_err();
         assert!(
             matches!(&error, BuildError::ProjectName(refused) if refused == name),
@@ -62,4 +63,48 @@ fn a_manifest_name_that_is_not_a_plain_file_name_writes_nothing() {
         assert!(!root.join("target/dev").exists(), "{name}");
         assert!(!root.join("target/mora/escape.mir").exists(), "{name}");
     }
+}
+
+#[test]
+fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
+    let target = Target::host().unwrap();
+    let toolchain = Toolchain::at(std::env::temp_dir().join("mora-no-toolchain"));
+    let (root, session) = session_named("demo", "session-kept-backup");
+    let kept = root.join("target/mora/tmp/999999-1");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Link(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+}
+
+#[test]
+fn a_build_that_stops_before_its_clean_up_reports_no_kept_folder() {
+    let target = Target::host().unwrap();
+    let toolchain = Toolchain::at(std::env::temp_dir().join("mora-no-toolchain"));
+    let (root, session) = session_named("../escape", "session-kept-before");
+    let kept = root.join("target/mora/tmp/999999-1");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::ProjectName(_))),
+        "{:?}",
+        report.result
+    );
+    assert!(report.kept_backups.is_empty());
 }

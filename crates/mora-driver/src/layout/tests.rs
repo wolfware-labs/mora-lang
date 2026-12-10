@@ -435,13 +435,6 @@ fn prepare_names_each_folder_it_keeps_for_a_backup_and_no_other() {
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     assert_eq!(layout.kept_backups(), std::slice::from_ref(&kept));
     assert!(!removed.exists());
-
-    let work = layout.work_dir().unwrap();
-    fs::write(work.path().join("app"), b"executable").unwrap();
-    let built = layout
-        .publish(work, "app", ObjectFormat::Elf, None)
-        .unwrap();
-    assert_eq!(built.kept_backups(), [kept]);
 }
 
 #[test]

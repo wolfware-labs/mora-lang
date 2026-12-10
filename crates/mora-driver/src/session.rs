@@ -34,6 +34,15 @@ pub enum TargetChoice<'a> {
     Explicit(&'a Target),
 }
 
+/// What a build did: its result, and the work folders its clean-up kept
+/// because they hold the artifact an earlier build replaced (§17.3). A build
+/// that stops before the clean-up, such as on a program error, keeps none.
+#[derive(Debug)]
+pub struct BuildReport {
+    pub result: Result<(BuiltProject, Vec<Diagnostic>), BuildError>,
+    pub kept_backups: Vec<PathBuf>,
+}
+
 /// The inputs, database and loading diagnostics for a project command.
 /// Call the commands on the compiler stack.
 pub struct Session {
@@ -109,7 +118,7 @@ impl Session {
         profile: ProfileName,
         emit: Option<Emit>,
         toolchain: &Toolchain,
-    ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+    ) -> BuildReport {
         self.build_as(target, profile, emit, toolchain, Launch::Published)
     }
 
@@ -121,7 +130,7 @@ impl Session {
         profile: ProfileName,
         emit: Option<Emit>,
         toolchain: &Toolchain,
-    ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+    ) -> BuildReport {
         self.build_as(target, profile, emit, toolchain, Launch::Copy)
     }
 
@@ -132,6 +141,25 @@ impl Session {
         emit: Option<Emit>,
         toolchain: &Toolchain,
         launch: Launch,
+    ) -> BuildReport {
+        let mut kept_backups = Vec::new();
+        let result = self.build_into(target, profile, emit, toolchain, launch, &mut kept_backups);
+        BuildReport {
+            result,
+            kept_backups,
+        }
+    }
+
+    /// The body of [`Session::build_as`], which fills `kept_backups` as soon
+    /// as the clean-up has run, so a later failure still reports them.
+    fn build_into(
+        &self,
+        target: TargetChoice<'_>,
+        profile: ProfileName,
+        emit: Option<Emit>,
+        toolchain: &Toolchain,
+        launch: Launch,
+        kept_backups: &mut Vec<PathBuf>,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
         let (target, target_name) = match target {
             TargetChoice::Host(target) => (target, None),
@@ -178,6 +206,7 @@ impl Session {
         };
         let name = &loaded.manifest.name;
         let layout = Layout::prepare(&self.root, profile.name, target_name)?;
+        kept_backups.extend_from_slice(layout.kept_backups());
         let work = layout.work_dir()?;
         link_object(
             name,

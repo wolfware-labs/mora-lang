@@ -49,7 +49,6 @@ pub struct BuildDir {
 pub struct BuiltProject {
     output: PathBuf,
     executable: PathBuf,
-    kept: Vec<PathBuf>,
     _work: BuildDir,
 }
 
@@ -60,13 +59,6 @@ impl BuiltProject {
 
     pub fn executable(&self) -> &Path {
         &self.executable
-    }
-
-    /// The work directories that the build's clean-up kept because they
-    /// hold the artifact an earlier build replaced, as
-    /// [`Layout::kept_backups`].
-    pub fn kept_backups(&self) -> &[PathBuf] {
-        &self.kept
     }
 }
 
@@ -243,7 +235,6 @@ impl Layout {
         Ok(BuiltProject {
             output,
             executable,
-            kept: self.kept.clone(),
             _work: work,
         })
     }
