@@ -17,6 +17,7 @@ pub struct Layout {
     temp: PathBuf,
     lock: PathBuf,
     setup: PathBuf,
+    kept: Vec<PathBuf>,
 }
 
 /// The lock file inside a work directory. A build holds it for as long as it
@@ -48,6 +49,7 @@ pub struct BuildDir {
 pub struct BuiltProject {
     output: PathBuf,
     executable: PathBuf,
+    kept: Vec<PathBuf>,
     _work: BuildDir,
 }
 
@@ -58,6 +60,13 @@ impl BuiltProject {
 
     pub fn executable(&self) -> &Path {
         &self.executable
+    }
+
+    /// The work directories that the build's clean-up kept because they
+    /// hold the artifact an earlier build replaced, as
+    /// [`Layout::kept_backups`].
+    pub fn kept_backups(&self) -> &[PathBuf] {
+        &self.kept
     }
 }
 
@@ -116,7 +125,7 @@ impl Layout {
         let internal = make_directory(&target_dir, "mora")?;
         let temp = make_directory(&internal, "tmp")?;
         let locks = make_directory(&internal, "locks")?;
-        let layout = Self {
+        let mut layout = Self {
             output,
             temp,
             lock: locks.join(match target {
@@ -124,9 +133,18 @@ impl Layout {
                 None => format!("{profile}.lock"),
             }),
             setup: locks.join(SETUP_LOCK),
+            kept: Vec::new(),
         };
-        layout.remove_abandoned_work();
+        layout.kept = layout.remove_abandoned_work();
         Ok(layout)
+    }
+
+    /// The work directories that [`Layout::prepare`] found no build using and
+    /// kept because they hold the artifact an earlier build replaced: one a
+    /// failed restore left, or one a build killed while it published left.
+    /// They stay until the user removes them (§17.3).
+    pub fn kept_backups(&self) -> &[PathBuf] {
+        &self.kept
     }
 
     /// Reserves a work directory using an exclusive create.
@@ -225,6 +243,7 @@ impl Layout {
         Ok(BuiltProject {
             output,
             executable,
+            kept: self.kept.clone(),
             _work: work,
         })
     }
@@ -242,25 +261,34 @@ impl Layout {
 
     /// Removes the work directories of builds that were killed before they
     /// could clean up, such as by an interrupt: every real directory whose
-    /// lock no build holds, unless it holds a backup. It runs under the
-    /// setup lock, so a directory without its lock file is one whose build
-    /// stopped before taking it. Failures are ignored: the next build tries
-    /// again.
-    fn remove_abandoned_work(&self) {
+    /// lock no build holds, unless it holds a backup, and returns those it
+    /// kept for a backup. It runs under the setup lock, so a directory
+    /// without its lock file is one whose build stopped before taking it.
+    /// Failures are ignored: the next build tries again.
+    fn remove_abandoned_work(&self) -> Vec<PathBuf> {
+        let mut kept = Vec::new();
         let Ok(_setup) = Self::hold(&self.setup) else {
-            return;
+            return kept;
         };
         let Ok(entries) = fs::read_dir(&self.temp) else {
-            return;
+            return kept;
         };
         for entry in entries.flatten() {
             let path = entry.path();
             let is_directory = fs::symlink_metadata(&path)
                 .is_ok_and(|metadata| crate::fs::real_directory(&metadata));
-            if is_directory && is_abandoned(&path) {
-                let _ = fs::remove_dir_all(&path);
+            if !is_directory {
+                continue;
+            }
+            match found(&path) {
+                Found::Abandoned => {
+                    let _ = fs::remove_dir_all(&path);
+                }
+                Found::Backup => kept.push(path),
+                Found::Left => {}
             }
         }
+        kept
     }
 
     fn install(
@@ -365,21 +393,38 @@ impl Drop for BuildDir {
             let _ = fs::remove_dir_all(&self.path);
         }
         // Otherwise the directory keeps a backup the error names, and the
-        // backup itself keeps it from the next build's clean-up (`is_abandoned`).
+        // backup itself keeps it from the next build's clean-up (`found`).
     }
 }
 
-/// Whether the work directory at `path` belongs to no build: no build holds
-/// its lock, or it never got a lock file, and it holds no backup. The caller
-/// holds the setup lock, so a directory still being set up is never seen
-/// here without its lock.
-fn is_abandoned(path: &Path) -> bool {
+/// What the clean-up does with a work directory it finds.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// No build holds it and it holds no backup: it is removed.
+    Abandoned,
+    /// No build holds it and it holds a backup: it is kept and named.
+    Backup,
+    /// A build holds it, or its backup cannot be looked up: it is left alone.
+    Left,
+}
+
+/// What to do with the work directory at `path`. It belongs to no build when
+/// no build holds its lock or it never got a lock file. The caller holds the
+/// setup lock, so a directory still being set up is never seen here without
+/// its lock.
+fn found(path: &Path) -> Found {
     let free = match crate::fs::open_existing_lock(&path.join(WORK_LOCK)) {
         Ok(lock) => lock.try_lock().is_ok(),
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
-    free && fs::symlink_metadata(path.join(BACKUP))
-        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    if !free {
+        return Found::Left;
+    }
+    match fs::symlink_metadata(path.join(BACKUP)) {
+        Ok(_) => Found::Backup,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Found::Abandoned,
+        Err(_) => Found::Left,
+    }
 }
 
 fn replace(source: &Path, destination: &Path) -> Result<(), BuildError> {

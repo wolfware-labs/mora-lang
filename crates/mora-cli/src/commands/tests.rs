@@ -122,6 +122,23 @@ fn a_plain_error_quotes_line_separators_and_zero_width_characters() {
     );
 }
 
+#[test]
+fn the_note_on_a_kept_folder_quotes_hidden_characters_in_its_path() {
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    output
+        .kept_backup(Path::new("tmp/a\u{2028}b\u{200b}"))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "note: tmp/a\\u{2028}b\\u{200b} holds the artifact an earlier build replaced; \
+         remove it when it is no longer needed\n"
+    );
+}
+
 struct FailingWriter(io::ErrorKind);
 
 impl Write for FailingWriter {

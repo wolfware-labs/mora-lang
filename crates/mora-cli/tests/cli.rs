@@ -481,6 +481,36 @@ fn failed_executable_publication_preserves_the_previous_object() {
 }
 
 #[test]
+fn each_build_names_the_work_folders_kept_for_a_backup() {
+    let root = project("cli-kept-backup", MANIFEST, HELLO);
+    let kept = root.join("target/mora/tmp/999999-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    for format in ["human", "json", "human"] {
+        let built = project_command_with_runtime(&root)
+            .args(["--message-format", format, "build"])
+            .output()
+            .unwrap();
+        let text = stderr(&built);
+        assert_eq!(built.status.code(), Some(0), "{text}");
+        let notes: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("note: "))
+            .collect();
+        assert_eq!(notes.len(), 1, "{format}: {text}");
+        assert!(notes[0].contains("999999-1"), "{format}: {text}");
+        assert!(
+            notes[0].ends_with(
+                "holds the artifact an earlier build replaced; remove it when it is no \
+                 longer needed"
+            ),
+            "{format}: {text}"
+        );
+        assert!(kept.join(".previous").is_file());
+    }
+}
+
+#[test]
 fn a_build_without_an_emit_keeps_the_last_requested_object() {
     let root = project("cli-retain-object", MANIFEST, "return 7;\n");
     let result = project_command_with_runtime(&root)

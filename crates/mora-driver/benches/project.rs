@@ -104,6 +104,22 @@ fn output(c: &mut Criterion) {
             BatchSize::PerIteration,
         );
     });
+    assert!(prepare().kept_backups().is_empty());
+    // The same prune when eight folders hold a backup, which it keeps and
+    // names on every build until the user removes them (§17.3).
+    let kept_root = Scratch::in_temp("mora-bench-layout-kept");
+    for index in 0..8 {
+        let work = kept_root.join(format!("target/mora/tmp/999999-{index}"));
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".lock"), b"").unwrap();
+        fs::write(work.join(".previous"), b"replaced output").unwrap();
+    }
+    let prepare_kept =
+        || Layout::prepare(black_box(kept_root.path()), ProfileName::Dev, None).unwrap();
+    assert_eq!(prepare_kept().kept_backups().len(), 8);
+    c.bench_function("layout/prepare-kept-backups", |b| {
+        b.iter(|| black_box(prepare_kept()));
+    });
     for (name, emitted, how) in [
         ("layout/publish", None, Layout::publish as Publish),
         (

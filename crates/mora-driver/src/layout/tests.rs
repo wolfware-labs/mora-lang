@@ -423,6 +423,36 @@ fn a_folder_with_a_free_lock_and_no_backup_is_removed_by_the_next_prepare() {
 }
 
 #[test]
+fn prepare_names_each_folder_it_keeps_for_a_backup_and_no_other() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-named");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let removed = left_work_dir(&root, None);
+    // A build that still runs is not named, even while it holds a backup.
+    let running = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let running = running.work_dir().unwrap();
+    fs::write(running.path().join(BACKUP), b"replaced").unwrap();
+
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), std::slice::from_ref(&kept));
+    assert!(!removed.exists());
+
+    let work = layout.work_dir().unwrap();
+    fs::write(work.path().join("app"), b"executable").unwrap();
+    let built = layout
+        .publish(work, "app", ObjectFormat::Elf, None)
+        .unwrap();
+    assert_eq!(built.kept_backups(), [kept]);
+}
+
+#[test]
+fn prepare_names_no_folder_when_none_holds_a_backup() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-none");
+    left_work_dir(&root, None);
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(layout.kept_backups().is_empty());
+}
+
+#[test]
 fn the_publish_lock_is_named_after_the_target_and_profile() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lock-name");
     let name = |profile, target| {

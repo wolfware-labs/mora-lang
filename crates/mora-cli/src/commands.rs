@@ -154,6 +154,9 @@ fn compile<'a>(
     match built {
         Ok((build, diagnostics)) => {
             output.diagnostics(session.sources(), &diagnostics)?;
+            for folder in build.kept_backups() {
+                output.kept_backup(folder)?;
+            }
             if output.options.verbose {
                 output.line(format_args!(
                     "built {}",
@@ -227,6 +230,18 @@ impl CommandOutput<'_> {
     fn error(&mut self, message: &str) -> io::Result<()> {
         let label = error_label(self.options.color);
         self.line(format_args!("{label}: {}", terminal_text(message)))
+    }
+
+    /// The plain `note:` line, in either message format, on a work folder the
+    /// build kept because it holds the artifact an earlier build replaced
+    /// (§17.3).
+    fn kept_backup(&mut self, folder: &Path) -> io::Result<()> {
+        let folder = folder.to_string_lossy();
+        self.line(format_args!(
+            "note: {} holds the artifact an earlier build replaced; remove it when it is no \
+             longer needed",
+            terminal_text(&folder)
+        ))
     }
 
     fn build_error(&mut self, error: BuildError) -> i32 {
