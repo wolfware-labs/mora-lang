@@ -18,9 +18,6 @@ mora-span.workspace = true
 mora-syntax.workspace = true
 salsa.workspace = true
 
-[features]
-observe-queries = ["mora-hir/observe-queries"]
-
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["test-support"] }
 # Reads the deliverable ids of `ROADMAP.md`.

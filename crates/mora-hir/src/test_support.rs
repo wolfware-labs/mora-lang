@@ -1,11 +1,6 @@
 //! A database and helpers for tests, shared with the crates above this one
 //! through the `test-support` feature.
 
-#[cfg(feature = "observe-queries")]
-mod query;
-#[cfg(feature = "observe-queries")]
-pub use query::{QueryExecution, QueryPhase};
-
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};

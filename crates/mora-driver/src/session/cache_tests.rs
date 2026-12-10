@@ -1,13 +1,13 @@
 //! Disk build behavior with an isolated fixture cache.
 
-use std::collections::HashSet;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use mora_hir::body_owners;
-use mora_hir::test_support::{QueryExecution, QueryPhase};
+use mora_hir::{body_owners, infer};
+use mora_mir::{mir, waiting};
 use mora_test_support::Scratch;
+use salsa::Database as _;
 
 use super::*;
 use crate::cache::{CacheContext, CacheReport};
@@ -48,12 +48,9 @@ const APP: &str = r#"
     Console.WriteLine("fixture output");
     return Run(6);
 "#;
-const PHASES: [QueryPhase; 4] = [
-    QueryPhase::Infer,
-    QueryPhase::Waiting,
-    QueryPhase::LoweredLater,
-    QueryPhase::Mir,
-];
+/// The body queries a disk build can bypass when it uses checked MIR, by the
+/// name salsa gives each one.
+const PHASES: [&str; 3] = ["infer", "waiting", "mir"];
 
 struct Fixture {
     scratch: Scratch,
@@ -84,14 +81,15 @@ impl Fixture {
     }
 }
 
-type EventLog = Arc<Mutex<HashSet<salsa::Id>>>;
+/// The queries salsa ran, in order, as the index of the function that ran.
+type EventLog = Arc<Mutex<Vec<salsa::IngredientIndex>>>;
 
 fn observed_database() -> (Database, EventLog) {
     let events = EventLog::default();
     let log = Arc::clone(&events);
     let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
-        if let salsa::EventKind::DidInternValue { key, .. } = event.kind {
-            log.lock().unwrap().insert(key.key_index());
+        if let salsa::EventKind::WillExecute { database_key } = event.kind {
+            log.lock().unwrap().push(database_key.ingredient_index());
         }
     })));
     (Database::with_storage(storage), events)
@@ -102,18 +100,56 @@ fn observed_session(root: &Path) -> (Session, EventLog) {
     (Session::open_with_database(root, db).unwrap(), events)
 }
 
-fn executed(session: &Session, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
-    executed_in(&session.db, frozen, project)
+/// What `ask` returns, or `None` when it panics.
+fn quietly<T>(ask: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).ok()
 }
 
-fn executed_in(db: &Database, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
-    PHASES.map(|phase| {
-        project.files(db).iter().copied().any(|file| {
-            body_owners(db, file).into_iter().any(|owner| {
-                frozen.contains(&QueryExecution::new(db, phase, project, file, owner).identity())
-            })
+/// Which of [`PHASES`] a build ran for at least one body of each of
+/// `projects`, from salsa's own record of the queries it ran.
+///
+/// A query that ran is memoized, so the check asks for every body of a
+/// project after the build and counts the queries that run now: a body whose
+/// query the build ran adds none, so the build ran the phase for it when
+/// fewer queries ran than the project has bodies for that phase. List a
+/// project after the ones it depends on, which the asking then runs too.
+fn executed(db: &Database, events: &EventLog, projects: &[Project]) -> Vec<[bool; 3]> {
+    projects
+        .iter()
+        .map(|&project| {
+            events.lock().unwrap().clear();
+            let mut bodies = [0; 3];
+            for file in project.files(db).iter().copied() {
+                for owner in body_owners(db, file) {
+                    infer(db, project, file, owner);
+                    bodies[0] += 1;
+                    // A program the front end rejects makes these panic.
+                    let waits = quietly(|| waiting(db, project, file, owner).is_some());
+                    bodies[1] += 1;
+                    // The build lowers only a body that waits for nothing.
+                    if waits != Some(true) {
+                        quietly(|| mir(db, project, file, owner));
+                        bodies[2] += 1;
+                    }
+                }
+            }
+            let asked = std::mem::take(&mut *events.lock().unwrap());
+            let ran_now = PHASES.map(|phase| {
+                asked
+                    .iter()
+                    .filter(|&&index| db.ingredient_debug_name(index) == phase)
+                    .count()
+            });
+            let ran_before = [0, 1, 2].map(|phase| {
+                assert!(
+                    ran_now[phase] <= bodies[phase],
+                    "{PHASES:?} {ran_now:?} {bodies:?}"
+                );
+                ran_now[phase] < bodies[phase]
+            });
+            ran_before
         })
-    })
+        .collect()
 }
 
 fn request<'a>(target: &'a Target, toolchain: &'a Toolchain) -> DiskBuild<'a> {
@@ -182,15 +218,14 @@ fn source_cold_and_warm_disk_builds_observe_real_query_execution() {
     assert_eq!(cold_notes, warm_notes);
 
     for (session, events, expected_std) in [
-        (&source, &source_events, [true; 4]),
-        (&cold, &cold_events, [true; 4]),
-        (&warm, &warm_events, [false; 4]),
+        (&source, &source_events, [true; 3]),
+        (&cold, &cold_events, [true; 3]),
+        (&warm, &warm_events, [false; 3]),
     ] {
-        let frozen = std::mem::take(&mut *events.lock().unwrap());
         let std = session.db.unlisted()[0].project;
         let app = session.loaded.as_ref().unwrap().project;
-        assert_eq!(executed(session, &frozen, std), expected_std);
-        assert_eq!(executed(session, &frozen, app), [true; 4]);
+        let ran = executed(&session.db, events, &[std, app]);
+        assert_eq!(ran, [expected_std, [true; 3]]);
     }
 }
 
@@ -492,14 +527,10 @@ fn an_application_error_stops_before_lowering_or_publishing() {
     assert!(matches!(result, Err(BuildError::Program(_))));
     assert_eq!(counts(&report), [0, 1, 0]);
     assert!(!fixture.root.join("target").exists());
-    let frozen = std::mem::take(&mut *events.lock().unwrap());
     let app = session.loaded.as_ref().unwrap().project;
     let std = session.db.unlisted()[0].project;
-    assert_eq!(
-        executed(&session, &frozen, app),
-        [true, false, false, false]
-    );
-    assert_eq!(executed(&session, &frozen, std), [false; 4]);
+    let ran = executed(&session.db, &events, &[std, app]);
+    assert_eq!(ran, [[false; 3], [true, false, false]]);
 }
 
 #[cfg(target_os = "linux")]
@@ -582,10 +613,9 @@ fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
         let output = Command::new(built.executable()).output().unwrap();
         assert_eq!(output.status.code(), Some(7));
         assert_eq!(output.stdout, b"fixture output\n");
-        let frozen = std::mem::take(&mut *events.lock().unwrap());
-        assert_eq!(executed(&session, &frozen, foreign), [true; 4]);
         let std = session.db.unlisted()[0].project;
-        assert_eq!(executed(&session, &frozen, std), [expected[1] == 1; 4]);
+        let ran = executed(&session.db, &events, &[std, foreign]);
+        assert_eq!(ran, [[expected[1] == 1; 3], [true; 3]]);
     }
 }
 
@@ -631,8 +661,10 @@ fn nested_std_declarations_rebind_without_running_body_queries() {
     let second = nested_std(&mut consumer);
     let bytes = StdBodies::encode(&producer, first, 1024 * 1024).unwrap();
     let decoded = StdBodies::decode(&consumer, second, &bytes, 1024 * 1024).unwrap();
-    let cold = std::mem::take(&mut *producer_events.lock().unwrap());
-    let warm = std::mem::take(&mut *consumer_events.lock().unwrap());
+    let before_asking = (
+        producer_events.lock().unwrap().len(),
+        consumer_events.lock().unwrap().len(),
+    );
 
     let file = second.files(&consumer)[0];
     let owner = body_owners(&consumer, file)[0];
@@ -652,8 +684,12 @@ fn nested_std_declarations_rebind_without_running_body_queries() {
             .iter()
             .all(|body| body.span.file == file.id(&consumer))
     );
-    assert_eq!(executed_in(&producer, &cold, first), [true; 4]);
-    assert_eq!(executed_in(&consumer, &warm, second), [false; 4]);
+    assert_ne!(before_asking.0, 0);
+    assert_eq!(executed(&producer, &producer_events, &[first]), [[true; 3]]);
+    assert_eq!(
+        executed(&consumer, &consumer_events, &[second]),
+        [[false; 3]]
+    );
 }
 
 #[test]

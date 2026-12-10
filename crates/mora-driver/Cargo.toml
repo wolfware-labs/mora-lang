@@ -40,8 +40,8 @@ windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 windows-permissions.workspace = true
 
 [dev-dependencies]
-mora-hir = { workspace = true, features = ["observe-queries"] }
-mora-mir = { workspace = true, features = ["observe-queries"] }
+# The test database, which holds helpers and no query code.
+mora-hir = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
 mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
