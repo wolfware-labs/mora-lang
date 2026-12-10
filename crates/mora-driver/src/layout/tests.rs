@@ -494,3 +494,34 @@ fn the_publish_lock_is_named_after_the_target_and_profile() {
     assert_eq!(name(ProfileName::Release, None), "release.lock");
     assert_eq!(name(ProfileName::Dev, Some("custom")), "custom-dev.lock");
 }
+
+/// What §17.3 says of folders the toolchain cannot check: a work folder whose
+/// lock and backup cannot be looked up is left and not named, and an
+/// unreadable `target/mora/tmp` names none, in the read-only scan and in the
+/// clean-up, which then says it did not run.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-unreadable");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let temp = root.join("target/mora/tmp");
+    for (path, scanned, cleaned) in [
+        (kept.clone(), Some(Vec::new()), Some(Vec::new())),
+        (temp, Some(Vec::new()), None),
+    ] {
+        let original = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+        let scan = kept_under(&root);
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).map(|l| l.kept);
+        fs::set_permissions(&path, original).unwrap();
+        assert_eq!(Some(scan), scanned, "{path:?}");
+        assert_eq!(layout.unwrap(), cleaned, "{path:?}");
+        assert!(kept.join(BACKUP).is_file(), "{path:?}");
+    }
+    assert_eq!(kept_under(&root), [kept]);
+}

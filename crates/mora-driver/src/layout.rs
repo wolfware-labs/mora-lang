@@ -34,7 +34,7 @@ const BACKUP: &str = ".previous";
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a
 /// work directory and takes its lock, and while it removes abandoned ones.
 /// A directory without a held lock is then never one still being set up.
-const SETUP_LOCK: &str = "work.lock";
+pub(crate) const SETUP_LOCK: &str = "work.lock";
 
 /// A directory reserved for one build, removed when that build ends.
 #[derive(Debug)]
@@ -431,7 +431,9 @@ enum Found {
     Abandoned,
     /// No build holds it and it holds a backup: it is kept and named.
     Backup,
-    /// A build holds it, or its backup cannot be looked up: it is left alone.
+    /// A build holds it, or its lock cannot be opened for a reason other than
+    /// its absence, or its backup cannot be looked up: it is left alone and
+    /// not named, since what it holds is not known (§17.3).
     Left,
 }
 

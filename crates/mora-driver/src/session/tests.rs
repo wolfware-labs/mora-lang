@@ -157,7 +157,11 @@ fn a_build_whose_clean_up_did_not_run_still_names_the_kept_folders() {
     // A folder where the setup lock goes: the layout prepares, but its
     // clean-up cannot take the lock and does not run, so the empty list it
     // would have returned must not stand for "nothing kept".
-    fs::create_dir_all(root.join("target/mora/locks/work.lock")).unwrap();
+    fs::create_dir_all(
+        root.join("target/mora/locks")
+            .join(crate::layout::SETUP_LOCK),
+    )
+    .unwrap();
     fs::create_dir_all(root.join("target/dev")).unwrap();
     let before = tree(&root);
     let report = session.build(
