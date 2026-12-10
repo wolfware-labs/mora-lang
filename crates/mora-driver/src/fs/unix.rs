@@ -118,7 +118,11 @@ fn kind(mode: nix::libc::mode_t) -> Kind {
 
 pub(super) fn open_lock(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     let flags = OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
-    let file = options.custom_flags(flags.bits()).open(path)?;
+    regular_lock(options.custom_flags(flags.bits()).open(path)?)
+}
+
+/// `file`, an opened lock file, when it is a regular file.
+fn regular_lock(file: File) -> io::Result<File> {
     if !regular(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -203,16 +207,9 @@ impl Directory {
     /// link, and refuses anything but a regular file.
     pub(crate) fn open_lock(&self, name: &OsStr) -> io::Result<File> {
         let flags = FILE_FLAGS | OFlag::O_RDWR | OFlag::O_CREAT;
-        let file = File::from(
+        regular_lock(File::from(
             openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR).map_err(io::Error::from)?,
-        );
-        if !regular(&file.metadata()?) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a regular lock file",
-            ));
-        }
-        Ok(file)
+        ))
     }
 
     pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {

@@ -170,7 +170,9 @@ impl Drop for Work {
         {
             let _ = self.parent.remove_dir(self.name.as_ref());
         }
-        // The lock closes last, so no build takes the folder meanwhile.
+        // Held to the end, though a clean-up that runs once the lock file is
+        // gone finds the folder free and removes it too, which is what this
+        // drop does anyway.
         drop(self.lock.take());
     }
 }
