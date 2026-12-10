@@ -46,6 +46,69 @@ fn launch_waits_for_an_executable_that_is_still_open_for_writing() {
     });
 }
 
+/// An attempt that is always busy, and that fails differently when the
+/// retries do not stop, so that a loop which does not end is a failed
+/// assertion and not a hang.
+fn busy_attempts(calls: &mut u32) -> io::Result<()> {
+    *calls += 1;
+    if *calls > BUSY_TRIES + 5 {
+        return Err(io::Error::other("retried without end"));
+    }
+    Err(io::ErrorKind::ExecutableFileBusy.into())
+}
+
+#[test]
+fn a_start_that_stays_busy_is_tried_exactly_the_tries_allowed_and_then_reported() {
+    let mut calls = 0;
+    let started = std::time::Instant::now();
+    let error = retry_busy(|| busy_attempts(&mut calls)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ExecutableFileBusy);
+    assert_eq!(calls, BUSY_TRIES);
+    // One wait between two tries, none after the last.
+    assert!(started.elapsed() >= BUSY_WAIT * (BUSY_TRIES - 1));
+}
+
+#[test]
+fn a_start_that_works_after_a_busy_one_is_not_tried_again() {
+    let mut calls = 0;
+    let result = retry_busy(|| {
+        calls += 1;
+        if calls < 3 {
+            Err(io::ErrorKind::ExecutableFileBusy.into())
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!(result.unwrap(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn launch_reports_an_executable_that_stays_open_for_writing() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::channel;
+
+    let root = mora_test_support::Scratch::in_temp("cli-launch-always-busy");
+    let program = root.join("program");
+    let mut file = std::fs::File::create(&program).unwrap();
+    file.write_all(b"#!/bin/sh\nexit 3\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The file stays open for writing during the whole call. The call runs
+    // in a thread that is waited for a bounded time, so a retry loop that
+    // does not end fails the test instead of hanging it.
+    let (sender, receiver) = channel();
+    let runner = std::thread::spawn(move || {
+        let _ = sender.send(launch(&program, &[]));
+    });
+    let result = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("launch did not return");
+    runner.join().unwrap();
+    drop(file);
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ExecutableFileBusy);
+}
+
 #[test]
 fn a_plain_error_quotes_line_separators_and_zero_width_characters() {
     let mut written = Vec::new();

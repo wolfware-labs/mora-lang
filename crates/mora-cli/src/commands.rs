@@ -271,16 +271,22 @@ const BUSY_WAIT: Duration = Duration::from_millis(20);
 /// inherit the descriptor of the copy that was just written, so the start is
 /// tried again a few times before the error is reported.
 fn launch(executable: &Path, args: &[OsString]) -> io::Result<i32> {
+    retry_busy(|| Command::new(executable).args(args).status()).map(exit_code_of)
+}
+
+/// Runs `attempt` up to [`BUSY_TRIES`] times, waiting [`BUSY_WAIT`] between
+/// tries, for as long as it fails with `ExecutableFileBusy`.
+fn retry_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut tries = 1;
     loop {
-        match Command::new(executable).args(args).status() {
+        match attempt() {
             Err(error)
                 if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
             {
                 tries += 1;
                 std::thread::sleep(BUSY_WAIT);
             }
-            status => return status.map(exit_code_of),
+            result => return result,
         }
     }
 }
