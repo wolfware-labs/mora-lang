@@ -60,7 +60,7 @@ fn verbose_check_reports_output_failure_and_tolerates_a_closed_pipe() {
 }
 
 fn project(name: &str) -> mora_test_support::Scratch {
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), name);
+    let root = mora_test_support::Scratch::in_temp(name);
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("mora.toml"), "[project]\nname = 'hello'\n").unwrap();
     std::fs::write(root.join("src/Program.mr"), "return 7;\n").unwrap();

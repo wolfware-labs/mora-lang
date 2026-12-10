@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn a_file_handle_is_checked_against_the_entry_that_was_listed() {
-        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "source-entry-changed");
+        let root = mora_test_support::Scratch::in_temp("source-entry-changed");
         let path = root.join("source.mr");
         let old = root.join("old.mr");
         fs::write(&path, b"original").unwrap();

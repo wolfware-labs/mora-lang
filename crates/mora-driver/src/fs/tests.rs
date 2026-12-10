@@ -11,8 +11,7 @@ use super::{
 
 #[test]
 fn source_limit_stops_before_reading_an_extra_file() {
-    let parent = std::env::temp_dir().canonicalize().unwrap();
-    let root = Scratch::new(parent, "discover-file-limit");
+    let root = Scratch::in_temp("discover-file-limit");
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/First.mr"), "return 0;").unwrap();
     fs::write(root.join("src/Second.mr"), "return 0;").unwrap();
@@ -82,7 +81,7 @@ fn the_virtual_and_disk_manifest_limit_is_inclusive() {
 
 #[test]
 fn a_disk_manifest_names_bad_text_and_oversized_input() {
-    let root = Scratch::new(std::env::temp_dir(), "bad-disk-manifest");
+    let root = Scratch::in_temp("bad-disk-manifest");
     let path = root.join("mora.toml");
     let mut db = Database::new();
     fs::write(&path, [0xff]).unwrap();
@@ -101,7 +100,7 @@ fn a_disk_manifest_names_bad_text_and_oversized_input() {
 
 #[test]
 fn a_missing_manifest_keeps_its_path_and_io_cause() {
-    let root = Scratch::new(std::env::temp_dir(), "missing-disk-manifest");
+    let root = Scratch::in_temp("missing-disk-manifest");
     let error = read_manifest(&mut Database::new(), &root).unwrap_err();
     assert_eq!(error.path, root.join("mora.toml"));
     let source = std::error::Error::source(&error).unwrap();
@@ -113,7 +112,7 @@ fn a_missing_manifest_keeps_its_path_and_io_cause() {
 
 #[test]
 fn a_project_without_a_source_directory_discovers_no_files() {
-    let root = Scratch::new(std::env::temp_dir(), "missing-source-directory");
+    let root = Scratch::in_temp("missing-source-directory");
     let found = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 1).unwrap();
     assert!(found.files.is_empty());
     assert!(found.diagnostics.is_empty());
@@ -127,7 +126,7 @@ fn discovery_returns_the_unreadable_path_and_permission_error() {
     if nix::unistd::Uid::effective().is_root() {
         return;
     }
-    let root = Scratch::new(std::env::temp_dir(), "unreadable-inputs");
+    let root = Scratch::in_temp("unreadable-inputs");
     let src = root.join("src");
     let file = src.join("Program.mr");
     fs::create_dir(&src).unwrap();
@@ -147,7 +146,7 @@ fn discovery_returns_the_unreadable_path_and_permission_error() {
 #[cfg(unix)]
 #[test]
 fn discovery_reports_a_sparse_source_over_the_size_limit() {
-    let root = Scratch::new(std::env::temp_dir(), "oversized-disk-source");
+    let root = Scratch::in_temp("oversized-disk-source");
     fs::create_dir(root.join("src")).unwrap();
     let path = root.join("src/TooLarge.mr");
     fs::File::create(path)
@@ -168,7 +167,7 @@ fn discovery_reports_a_sparse_source_over_the_size_limit() {
 #[cfg(unix)]
 #[test]
 fn a_read_failure_from_a_real_handle_keeps_the_io_error() {
-    let root = Scratch::new(std::env::temp_dir(), "a-directory-read");
+    let root = Scratch::in_temp("a-directory-read");
     let dir = fs::File::open(root.path()).unwrap();
     let error = read_bounded(dir, 0, 8).unwrap_err();
     assert!(
@@ -181,11 +180,13 @@ fn a_read_failure_from_a_real_handle_keeps_the_io_error() {
 fn a_manifest_in_a_linked_root_is_not_read() {
     use std::os::unix::fs::symlink;
 
-    let root = Scratch::new(std::env::temp_dir(), "manifest-linked-root");
+    let root = Scratch::in_temp("manifest-linked-root");
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("mora.toml"), "[project]\nname = 'app'\n").unwrap();
     let link = root.join("linked");
+    let (_, valid) = read_manifest(&mut Database::new(), &project).unwrap();
+    valid.unwrap();
     symlink(project, &link).unwrap();
 
     let (_, result) = read_manifest(&mut Database::new(), &link).unwrap();

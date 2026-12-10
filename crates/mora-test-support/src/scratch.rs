@@ -25,6 +25,15 @@ impl Scratch {
         Scratch::create(parent.join(format!("{name}-{}", std::process::id())))
     }
 
+    /// Creates a scratch folder under the resolved system temporary directory.
+    ///
+    /// # Panics
+    ///
+    /// When the temporary directory cannot be resolved or the folder cannot be created.
+    pub fn in_temp(name: &str) -> Scratch {
+        Scratch::new(std::env::temp_dir().canonicalize().unwrap(), name)
+    }
+
     /// The folder `dir`, which must not exist; its parent must.
     ///
     /// # Panics
