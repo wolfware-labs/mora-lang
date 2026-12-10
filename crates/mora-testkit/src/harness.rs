@@ -2,9 +2,10 @@
 //!
 //! The harness follows no links in the test tree. A link or a special file
 //! (a FIFO, say) at the name of a case or a snapshot, and a link on the way
-//! from the root to a suite, is refused when the harness looks at it; a
-//! link at a snapshot's name when `--bless` writes the snapshot is replaced,
-//! never written through. A test tree changed while a suite runs (a folder
+//! from the root to a suite, is refused when the harness looks at it. A
+//! link at a snapshot's name when `--bless` writes the snapshot is never
+//! written through: it is replaced, or the write fails (a link to a folder,
+//! or a Windows junction). A test tree changed while a suite runs (a folder
 //! swapped for a link after the walk, a FIFO put at a case's name after its
 //! check) is outside what the harness defends against.
 
@@ -160,8 +161,9 @@ fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
 }
 
 /// Writes `actual` to a new sibling file, which `create_new` never opens
-/// through a link, then renames it over `file`: a link at `file` when the
-/// rename runs is replaced, not written through. The sibling is removed when
+/// through a link, then renames it over `file`. A link at `file` when the
+/// rename runs is never written through: it is replaced, or the rename fails
+/// (a link to a folder, or a Windows junction). The sibling is removed when
 /// a step fails.
 fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -336,11 +338,13 @@ fn read_text(path: &str, reader: impl Read, len: u64) -> Result<SourceText, Stri
 const LINK_PROBLEM: &str = "it is a link; the harness follows no links";
 
 /// Fails unless the entry at `file` is a regular file when this looks at it
-/// (`symlink_metadata`, which follows no link); callers run it before they
-/// open, write or remove the file. Opening a FIFO blocks until the other end
-/// comes, and a link, dangling or not, may lead outside the tree, where
-/// `--bless` would write. A missing file keeps its `NotFound`. An entry
-/// swapped after this check is outside what the harness defends against.
+/// (`symlink_metadata`, which does not follow a link at `file` itself; the
+/// folders above it are left to [`refuse_links_on_the_way`] and the walk in
+/// [`collect`]); callers run it before they open, write or remove the file.
+/// Opening a FIFO blocks until the other end comes, and a link, dangling or
+/// not, may lead outside the tree, where `--bless` would write. A missing
+/// file keeps its `NotFound`. An entry swapped after this check is outside
+/// what the harness defends against.
 fn check_regular(file: &Path) -> io::Result<()> {
     let kind = fs::symlink_metadata(file)?.file_type();
     let problem = if kind.is_symlink() {
