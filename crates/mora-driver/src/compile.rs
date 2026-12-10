@@ -233,11 +233,20 @@ pub fn build(
     out_dir: &Path,
 ) -> Result<PathBuf, BuildError> {
     let name = project.name(db);
-    if !is_project_name(name) {
-        return Err(BuildError::ProjectName(name.clone()));
-    }
+    check_project_name(name)?;
     let bytes = object(db, project, target, profile)?;
     link_object(name, target, profile.runtime, toolchain, out_dir, &bytes)
+}
+
+/// Refuses a `name` that is not a project name ([`is_project_name`], §17.2)
+/// with [`BuildError::ProjectName`]: a build joins the name into the paths
+/// of the files it writes, so every function that does checks it first.
+pub(crate) fn check_project_name(name: &str) -> Result<(), BuildError> {
+    if is_project_name(name) {
+        Ok(())
+    } else {
+        Err(BuildError::ProjectName(name.to_owned()))
+    }
 }
 
 pub(crate) fn link_object(
@@ -248,9 +257,7 @@ pub(crate) fn link_object(
     out_dir: &Path,
     bytes: &[u8],
 ) -> Result<PathBuf, BuildError> {
-    if !is_project_name(name) {
-        return Err(BuildError::ProjectName(name.to_owned()));
-    }
+    check_project_name(name)?;
     let object = out_dir.join(Artifact::Object.file_name(name));
     std::fs::write(&object, bytes).map_err(|source| BuildError::Write {
         path: object.clone(),

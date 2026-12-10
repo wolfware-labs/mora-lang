@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use mora_codegen::{Backend, Cranelift, MirSource, Program};
 use mora_diag::{Diagnostic, Label, Sources, codes};
 use mora_link::Toolchain;
-use mora_pkg::{Manifest, is_project_name};
+use mora_pkg::Manifest;
 use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
-use crate::compile::{analyze, link_object};
+use crate::compile::{analyze, check_project_name, link_object};
 use crate::layout::Launch;
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, ProfileName, ProjectInput,
@@ -142,9 +142,7 @@ impl Session {
         };
         // The name becomes file names under the output folders, so it is
         // checked before any of them is prepared.
-        if !is_project_name(&loaded.manifest.name) {
-            return Err(BuildError::ProjectName(loaded.manifest.name.clone()));
-        }
+        check_project_name(&loaded.manifest.name)?;
         let (mut diagnostics, program) = self.analyze(loaded);
         if diagnostics.iter().any(Diagnostic::is_error) {
             return Err(BuildError::Program(diagnostics));

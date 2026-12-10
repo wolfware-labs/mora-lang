@@ -5,9 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mora_pkg::is_project_name;
 use mora_target::{ObjectFormat, Target};
 
+use crate::compile::check_project_name;
 use crate::{BuildError, ProfileName};
 
 /// Build outputs for one project, profile and optional explicit target.
@@ -25,8 +25,9 @@ pub struct Layout {
 const WORK_LOCK: &str = ".lock";
 
 /// The file in a work directory that holds the artifact a build replaced,
-/// which a failed restore leaves for the user (§17.3). A work directory that
-/// holds it is never removed as abandoned.
+/// which a failed restore, or a build killed while it publishes, leaves for
+/// the user (§17.3). A work directory that holds it is never removed as
+/// abandoned.
 const BACKUP: &str = ".previous";
 
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a
@@ -187,9 +188,7 @@ impl Layout {
         emitted: Option<Artifact>,
         launch: Launch,
     ) -> Result<BuiltProject, BuildError> {
-        if !is_project_name(project) {
-            return Err(BuildError::ProjectName(project.to_owned()));
-        }
+        check_project_name(project)?;
         if work.path().parent() != Some(&self.temp) {
             return Err(write_error(
                 work.path(),

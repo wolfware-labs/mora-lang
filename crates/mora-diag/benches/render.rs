@@ -10,8 +10,9 @@
 //!   with a file name and messages that hold control, bidirectional and
 //!   zero-width characters, so the escaping of terminal text runs (§17.6).
 //! - `render/hidden-source` times `render` of the same diagnostic over a file
-//!   whose lines hold a C1 control and format characters, so the escaping of
-//!   the snippet text runs (§17.6).
+//!   whose last lines hold a C1 control and format characters, so the
+//!   snippet text is copied with them replaced and the spans are moved onto
+//!   the copy (§17.6).
 //!
 //! The file is about 1,000 lines, the size of a large source file; the
 //! diagnostic points near its end. Line lookups use binary search over the
@@ -126,7 +127,7 @@ fn rendering_hidden_source(c: &mut Criterion) {
 const HIDDEN_PATH: &str = "src/\u{7}Po\u{202e}ol\u{200b}.mr";
 
 /// `text` with a C1 control and format characters in the line the diagnostic
-/// points at, which the rendered snippet shows escaped.
+/// points at, which the rendered snippet shows as U+FFFD.
 fn hidden_source(text: &str) -> String {
     text.replace("_idle.Add(conn);", "\u{200b}_idle.\u{9b}Add(\u{200e}conn);")
 }
@@ -154,7 +155,7 @@ fn check_generated(_: &mut Criterion) {
     let file = files.add("src/Pool.mr", source.as_str());
     let rendered = render(&diagnostic(file, &source), &files, false);
     assert!(
-        rendered.contains(r"\u{200b}_idle.\u{9b}Add(\u{200e}conn);"),
+        rendered.contains("\u{fffd}_idle.\u{fffd}Add(\u{fffd}conn);"),
         "{rendered}"
     );
     let hidden = files.add(HIDDEN_PATH, text.as_str());

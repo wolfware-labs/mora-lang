@@ -304,27 +304,47 @@ fn terminal_text_escapes_every_format_character() {
 /// zero-width space and a line separator.
 const SNIPPET_HIDDEN: [char; 4] = ['\u{9b}', '\u{200e}', '\u{200b}', '\u{2028}'];
 
+/// A diagnostic and a fix on `bad`, in a line where a C1 control, a tag
+/// character and a zero-width space come before it (two, four and three
+/// bytes long), and a replacement that holds a left-to-right mark and a line
+/// separator.
+fn hidden_snippet_diagnostic(files: &mut Files) -> Diagnostic {
+    let text = "let a\u{9b} = \u{e0001}\u{200b}bad;\n";
+    let file = files.add("src/Main.mr", text);
+    let span = span_of(file, text, "bad", 0);
+    Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(Fix::new(
+        "use good",
+        vec![TextEdit::replace(span, "g\u{200e}o\u{2028}od")],
+    ))
+}
+
+#[test]
+fn hidden_characters_in_a_snippet_keep_the_underline_and_the_column_in_place() {
+    let mut files = Files::new();
+    let diagnostic = hidden_snippet_diagnostic(&mut files);
+    let expected = "\
+error[MR0201]: no `bad` here
+ --> src/Main.mr:1:12
+  |
+1 | let a\u{fffd} = \u{fffd}\u{fffd}bad;
+  |            ^^^ here
+  |
+help: use good
+  |
+1 - let a\u{fffd} = \u{fffd}\u{fffd}bad;
+1 + let a\u{fffd} = \u{fffd}\u{fffd}g\u{fffd}o\u{fffd}od;
+  |";
+    assert_eq!(render(&diagnostic, &files, false), expected);
+}
+
 #[test]
 fn source_lines_and_fix_replacements_show_no_hidden_character() {
-    let text = "let a\u{9b}1 = \u{200e}2\u{200b}3\u{2028};\n";
     let mut files = Files::new();
-    let file = files.add("src/Main.mr", text);
-    let span = span_of(file, text, "a", 0);
-    let diagnostic = Diagnostic::error(Code::new(201), "no `a` here", Label::new(span, "here"))
-        .with_fix(Fix::new(
-            "rename it",
-            vec![TextEdit::replace(span, "b\u{9b}\u{200e}c")],
-        ));
+    let diagnostic = hidden_snippet_diagnostic(&mut files);
     for color in [false, true] {
         let rendered = render(&diagnostic, &files, color);
         assert!(!rendered.contains(SNIPPET_HIDDEN), "{rendered:?}");
-        for escaped in [
-            "a\\u{9b}1",
-            "\\u{200e}2\\u{200b}3\\u{2028}",
-            "b\\u{9b}\\u{200e}c",
-        ] {
-            assert!(rendered.contains(escaped), "{escaped}: {rendered:?}");
-        }
+        assert!(rendered.contains('\u{fffd}'), "{rendered:?}");
         assert_eq!(rendered.contains("\x1b["), color, "{rendered:?}");
     }
 }

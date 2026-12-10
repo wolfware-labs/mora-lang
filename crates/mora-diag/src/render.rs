@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::ops::Range;
 
 use annotate_snippets::{AnnotationKind, Group, Level, Patch, Renderer, Snippet};
 use mora_span::{FileId, Span};
@@ -38,12 +39,15 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
             )
             .filter(|(label, _)| label.span.file == file);
         let text = sources.text(file);
-        let annotations = labels.map(|(label, kind)| {
-            kind.span(clamp(text, label.span))
-                .label(label.message.as_deref().map(terminal_text))
-        });
+        let shown = SnippetText::new(text);
+        let annotations: Vec<_> = labels
+            .map(|(label, kind)| {
+                kind.span(shown.range(clamp(text, label.span)))
+                    .label(label.message.as_deref().map(terminal_text))
+            })
+            .collect();
         main = main.element(
-            Snippet::source(text)
+            Snippet::source(shown.text)
                 .path(terminal_text(sources.path(file)))
                 .annotations(annotations),
         );
@@ -57,24 +61,84 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
         let mut group = Group::with_title(Level::HELP.secondary_title(terminal_text(&fix.message)));
         for file in distinct_files(fix.edits.iter().map(|edit| edit.span)) {
             let text = sources.text(file);
-            let patches = fix
+            let shown = SnippetText::new(text);
+            let patches: Vec<_> = fix
                 .edits
                 .iter()
                 .filter(|edit| edit.span.file == file)
-                .map(|edit| Patch::new(clamp(text, edit.span), edit.replacement.as_str()));
+                .map(|edit| {
+                    Patch::new(
+                        shown.range(clamp(text, edit.span)),
+                        SnippetText::new(&edit.replacement).text,
+                    )
+                })
+                .collect();
             group = group.element(
-                Snippet::source(text)
+                Snippet::source(shown.text)
                     .path(terminal_text(sources.path(file)))
                     .patches(patches),
             );
         }
         report.push(group);
     }
-    // The renderer replaces the ASCII controls itself but passes the C1
-    // controls and the format and separator characters of source text and
-    // replacements through. It writes none of them, and its color codes are
-    // ASCII, so escaping every non-ASCII hidden character leaves them intact.
-    escape_terminal(&renderer.render(&report), |c| c.is_ascii()).into_owned()
+    renderer.render(&report)
+}
+
+/// A source text or a fix's replacement as a snippet shows it: each non-ASCII
+/// character that [`is_hidden`] holds for becomes U+FFFD. The renderer
+/// replaces the ASCII controls and the bidirectional controls itself, the
+/// latter with U+FFFD too, but passes the C1 controls and the other format
+/// and separator characters through. One character for one keeps the
+/// character count the `-->` column is taken from and the width the
+/// underlines are laid out by, which an escape several characters long
+/// would shift.
+struct SnippetText<'a> {
+    text: Cow<'a, str>,
+    /// For each replaced character, in order, its end in the original text
+    /// and its end in `text`.
+    ends: Vec<(usize, usize)>,
+}
+
+impl<'a> SnippetText<'a> {
+    fn new(original: &'a str) -> Self {
+        let replaced = |c: char| !c.is_ascii() && is_hidden(c);
+        let Some(first) = original.find(replaced) else {
+            return Self {
+                text: Cow::Borrowed(original),
+                ends: Vec::new(),
+            };
+        };
+        let mut text = String::with_capacity(original.len());
+        text.push_str(&original[..first]);
+        let mut ends = Vec::new();
+        for (at, c) in original[first..].char_indices() {
+            let at = first + at;
+            if replaced(c) {
+                text.push(char::REPLACEMENT_CHARACTER);
+                ends.push((at + c.len_utf8(), text.len()));
+            } else {
+                text.push(c);
+            }
+        }
+        Self {
+            text: Cow::Owned(text),
+            ends,
+        }
+    }
+
+    /// `range` of the original text, as a range of the shown text. Both ends
+    /// lie on character boundaries of the original, as [`clamp`] leaves them.
+    fn range(&self, range: Range<usize>) -> Range<usize> {
+        self.offset(range.start)..self.offset(range.end)
+    }
+
+    fn offset(&self, offset: usize) -> usize {
+        let replaced = self.ends.partition_point(|&(end, _)| end <= offset);
+        match replaced.checked_sub(1).and_then(|last| self.ends.get(last)) {
+            Some(&(end, shown_end)) => shown_end + (offset - end),
+            None => offset,
+        }
+    }
 }
 
 /// The files of `spans`, each once, in the order they first appear. A
