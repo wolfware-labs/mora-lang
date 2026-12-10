@@ -248,6 +248,9 @@ pub(crate) fn link_object(
     out_dir: &Path,
     bytes: &[u8],
 ) -> Result<PathBuf, BuildError> {
+    if !is_project_name(name) {
+        return Err(BuildError::ProjectName(name.to_owned()));
+    }
     let object = out_dir.join(Artifact::Object.file_name(name));
     std::fs::write(&object, bytes).map_err(|source| BuildError::Write {
         path: object.clone(),
@@ -362,6 +365,33 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
+
+    #[test]
+    fn linking_refuses_a_name_that_is_not_a_plain_file_name_before_writing() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "link-bad-name");
+        let out_dir = root.join("out");
+        std::fs::create_dir(&out_dir).unwrap();
+        let target = Target::host().unwrap();
+        let toolchain = Toolchain::at(root.join("lib"));
+        for name in ["../escape", "a/escape", "..", ""] {
+            let error = link_object(
+                name,
+                &target,
+                RuntimeBuild::Release,
+                &toolchain,
+                &out_dir,
+                b"object",
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, BuildError::ProjectName(refused) if refused == name),
+                "{name}: {error:?}"
+            );
+        }
+        let written = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(written(&out_dir), 0);
+        assert_eq!(written(&root), 1);
+    }
 
     #[test]
     fn unsupported_targets_are_not_internal_compiler_failures() {

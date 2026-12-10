@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use mora_codegen::{Backend, Cranelift, MirSource, Program};
 use mora_diag::{Diagnostic, Label, Sources, codes};
 use mora_link::Toolchain;
-use mora_pkg::Manifest;
+use mora_pkg::{Manifest, is_project_name};
 use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
@@ -140,6 +140,11 @@ impl Session {
         let Some(loaded) = &self.loaded else {
             return Err(BuildError::Program(self.diagnostics.clone()));
         };
+        // The name becomes file names under the output folders, so it is
+        // checked before any of them is prepared.
+        if !is_project_name(&loaded.manifest.name) {
+            return Err(BuildError::ProjectName(loaded.manifest.name.clone()));
+        }
         let (mut diagnostics, program) = self.analyze(loaded);
         if diagnostics.iter().any(Diagnostic::is_error) {
             return Err(BuildError::Program(diagnostics));
@@ -250,3 +255,6 @@ fn analyze_loaded<'db>(
     }
     (diagnostics, program)
 }
+
+#[cfg(test)]
+mod tests;
