@@ -131,17 +131,11 @@ impl Iterator for Entries {
     type Item = io::Result<OsString>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        for entry in self.0.by_ref() {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => return Some(Err(error.into())),
-            };
-            let name = entry.file_name().to_bytes();
-            if !matches!(name, b"." | b"..") {
-                return Some(Ok(OsString::from_vec(name.to_vec())));
-            }
-        }
-        None
+        self.0
+            .by_ref()
+            .map(|entry| entry.map(|entry| entry.file_name().to_bytes().to_vec()))
+            .find(|name| !matches!(name.as_deref(), Ok(b"." | b"..")))
+            .map(|name| name.map(OsString::from_vec).map_err(io::Error::from))
     }
 }
 
