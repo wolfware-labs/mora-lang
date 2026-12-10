@@ -396,5 +396,6 @@ fn analyze_loaded<'db>(
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod cache_tests;
