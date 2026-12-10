@@ -330,15 +330,15 @@ impl std::fmt::Display for BuildError {
                 source,
                 backup,
             } => {
-                write!(
-                    f,
-                    "{failed}; cannot restore {}: {source}",
-                    artifact.display()
-                )?;
-                if let Some(backup) = backup {
-                    write!(f, "; previous artifact is at {}", backup.display())?;
+                let artifact = artifact.display();
+                match backup {
+                    Some(backup) => write!(
+                        f,
+                        "{failed}; cannot restore {artifact}: {source}; previous artifact is at {}",
+                        backup.display()
+                    ),
+                    None => write!(f, "{failed}; cannot restore {artifact}: {source}"),
                 }
-                Ok(())
             }
             Self::Link(error) => error.fmt(f),
             Self::ProjectName(name) => write!(f, "invalid project name {name:?}"),
