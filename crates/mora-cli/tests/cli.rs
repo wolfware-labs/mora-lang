@@ -457,6 +457,57 @@ fn a_second_build_process_reads_the_cache_the_first_one_wrote() {
     assert_eq!(std_cache_line(&ran), "std cache: 1 hit, 0 miss, 0 rejected");
 }
 
+/// The `std cache:` lines of a verbose build, in order.
+#[cfg(any(unix, windows))]
+fn std_cache_lines(output: &Output) -> Vec<String> {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    stderr(output)
+        .lines()
+        .filter(|line| line.starts_with("std cache: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_with_no_home_says_why_the_cache_is_unavailable() {
+    let root = project("cli-std-cache-no-home", MANIFEST, HELLO);
+    let output = project_command_with_runtime(&root)
+        .env_remove("HOME")
+        .env_remove("XDG_CACHE_HOME")
+        .args(["build", "--verbose"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        std_cache_lines(&output),
+        [
+            "std cache: 0 hit, 0 miss, 0 rejected",
+            "std cache: cache identity unavailable (no absolute HOME or XDG_CACHE_HOME)",
+        ]
+    );
+    // The build itself went on from source.
+    assert!(root.join("target/dev/hello").exists() || root.join("target/dev/hello.exe").exists());
+    assert!(!root.join("target/mora/std-cache").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_build_says_the_cache_is_not_available_on_this_platform() {
+    let root = project("cli-std-cache-windows", MANIFEST, HELLO);
+    let output = project_command_with_runtime(&root)
+        .args(["build", "--verbose"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        std_cache_lines(&output),
+        [
+            "std cache: 0 hit, 0 miss, 0 rejected",
+            "std cache: not available on this platform",
+        ]
+    );
+    assert!(!root.join("target/mora/std-cache").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
