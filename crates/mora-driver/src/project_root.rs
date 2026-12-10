@@ -39,7 +39,9 @@ fn has_manifest(folder: &Path) -> Result<bool, ProjectIoError> {
     }
 }
 
-/// An ancestor that is a link is judged by its target (§17.3).
+/// An ancestor that is a link is judged by its target (§17.1). A link there
+/// adds no reach: the current directory lies below it, so its own path, which
+/// is searched unconditionally, already resolves through the same link.
 #[cfg(unix)]
 fn qualifies(folder: &Path) -> Result<bool, ProjectIoError> {
     use std::os::unix::fs::MetadataExt;
