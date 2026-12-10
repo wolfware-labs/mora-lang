@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, OffsetIter, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Parser, Tag, TagEnd};
 
 use super::is_expectation;
 use crate::{Code, Severity};
@@ -32,13 +32,18 @@ pub enum Expects {
     Diagnostic(Severity, Code),
 }
 
-/// A top-level ATX heading or a fenced code block.
+/// A top-level ATX heading, a fenced code block or an indented one.
 #[derive(Debug)]
 pub enum MarkdownItem<'a> {
     /// The source line of a heading.
     Heading(&'a str),
     /// A fenced code block, including those ended by a container or EOF.
     Block(CodeBlock),
+    /// An indented code block, which holds no example: only where it is.
+    IndentedBlock {
+        /// The one-based number of its first line.
+        line: usize,
+    },
 }
 
 /// A fenced code block.
@@ -54,7 +59,7 @@ pub struct CodeBlock {
     pub closed: bool,
 }
 
-/// Reads top-level ATX headings and CommonMark fenced code blocks.
+/// Reads top-level ATX headings and CommonMark code blocks.
 pub fn markdown_items(source: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
     let input = parser_input(source);
     let mut events = Parser::new(&input).into_offset_iter();
@@ -63,6 +68,10 @@ pub fn markdown_items(source: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
     let mut previous_opener = 0;
     let mut first_line = 2;
     while let Some((event, span)) = events.next() {
+        if let Event::Start(Tag::CodeBlock(_)) = event {
+            first_line += input[previous_opener..span.start].matches('\n').count();
+            previous_opener = span.start;
+        }
         match event {
             Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => containers += 1,
             Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => containers -= 1,
@@ -75,9 +84,14 @@ pub fn markdown_items(source: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
                     items.push(MarkdownItem::Heading(line));
                 }
             }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
+                // `first_line` counts from the line after a fence; an
+                // indented block starts on its first code line.
+                items.push(MarkdownItem::IndentedBlock {
+                    line: first_line - 1,
+                });
+            }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                first_line += input[previous_opener..span.start].matches('\n').count();
-                previous_opener = span.start;
                 let (text, closed) = fenced_body(source, &input, span, &mut events);
                 items.push(MarkdownItem::Block(CodeBlock {
                     language: info.trim().to_owned(),
@@ -105,7 +119,7 @@ fn parser_input(source: &str) -> Cow<'_, str> {
         let content = line.trim_end_matches(['\r', '\n']);
         let trimmed = content.trim_end_matches([' ', '\t']);
         let trailing = &content[trimmed.len()..];
-        if trailing.contains('\t') && (trimmed.ends_with("```") || trimmed.ends_with("~~~")) {
+        if trimmed.ends_with("```") || trimmed.ends_with("~~~") {
             input.to_mut().replace_range(
                 offset + trimmed.len()..offset + content.len(),
                 &" ".repeat(trailing.len()),
@@ -117,7 +131,10 @@ fn parser_input(source: &str) -> Cow<'_, str> {
 }
 
 /// Reads the code and checks for a fence after its last text span.
-/// Borrowed text uses the original tabs. Synthetic text carries indentation.
+/// Each fragment is cut to the tabs of the original, since the parser's
+/// input has them as spaces after a fence; the indentation it makes up has
+/// an empty span and so no tab. A fragment that is not the input at its
+/// span panics rather than cutting the wrong bytes.
 fn fenced_body(
     source: &str,
     input: &str,
@@ -125,20 +142,23 @@ fn fenced_body(
     events: &mut OffsetIter<'_>,
 ) -> (String, bool) {
     let block = &input[span.clone()];
-    let mut content_end = span.start + block.find('\n').map_or(block.len(), |newline| newline + 1);
+    let mut content_end = span.start + block.split_inclusive('\n').next().map_or(0, str::len);
     let mut body = String::new();
     for (event, text_span) in events {
         match event {
-            Event::Text(CowStr::Borrowed(fragment)) if !text_span.is_empty() => {
+            Event::Text(text) => {
+                assert!(
+                    text_span.is_empty() || *text == input[text_span.clone()],
+                    "code text {text:?} is not the input at {text_span:?}"
+                );
                 let mut from = 0;
                 for (tab, _) in source[text_span.clone()].match_indices('\t') {
-                    body.push_str(&fragment[from..tab]);
+                    body.push_str(&text[from..tab]);
                     body.push('\t');
                     from = tab + 1;
                 }
-                body.push_str(&fragment[from..]);
+                body.push_str(&text[from..]);
             }
-            Event::Text(text) => body.push_str(&text),
             Event::End(TagEnd::CodeBlock) => break,
             _ => continue,
         }
@@ -170,7 +190,7 @@ pub fn extract(path: &str, page: Option<&str>, text: &str) -> Vec<Example> {
                 continue;
             }
             MarkdownItem::Block(block) if block.language == "mora" => block,
-            MarkdownItem::Block(_) => continue,
+            MarkdownItem::Block(_) | MarkdownItem::IndentedBlock { .. } => continue,
         };
         let Some(expects) = block.text.lines().next().and_then(expects) else {
             continue;
@@ -298,6 +318,52 @@ F();
             examples[3].expects,
             Expects::Diagnostic(Severity::Warning, "MR2002".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn an_indented_block_is_reported_by_its_first_line() {
+        // A fenced block's indented lines are its code, not a block.
+        let text = "```mora\n    x\n```\n\n    let y = 1;\n\n> a\n>\n>     z\n";
+        let items: Vec<_> = markdown_items(text).collect();
+        let [
+            MarkdownItem::Block(fenced),
+            MarkdownItem::IndentedBlock { line: indented },
+            MarkdownItem::IndentedBlock { line: quoted },
+        ] = items.as_slice()
+        else {
+            panic!("{items:?}");
+        };
+        assert_eq!(fenced.first_line, 2);
+        assert_eq!((*indented, *quoted), (5, 9));
+    }
+
+    #[test]
+    fn a_tab_ending_a_code_line_stays_a_tab() {
+        // The quote takes one column of the tab, so the rest is rebuilt
+        // as spaces: the text is not a slice of the source.
+        let items: Vec<_> = markdown_items("> ```mora\n>\t// expect: x\t\n> ```\n").collect();
+        let [MarkdownItem::Block(block)] = items.as_slice() else {
+            panic!("{items:?}");
+        };
+        assert_eq!(block.text, "  // expect: x\t\n");
+        assert!(block.closed);
+    }
+
+    #[test]
+    fn a_block_without_code_is_closed_by_its_fence_alone() {
+        for (text, closed) in [
+            ("```mora\n```\n", true),
+            ("```\n", false),
+            // The info string ends in the fence character.
+            ("~~~ a~\n", false),
+        ] {
+            let items: Vec<_> = markdown_items(text).collect();
+            let [MarkdownItem::Block(block)] = items.as_slice() else {
+                panic!("{text:?}: {items:?}");
+            };
+            assert_eq!(block.text, "", "{text:?}");
+            assert_eq!(block.closed, closed, "{text:?}");
+        }
     }
 
     #[test]

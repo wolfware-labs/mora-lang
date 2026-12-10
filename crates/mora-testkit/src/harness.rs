@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use mora_diag::{Files, render};
-use mora_span::{LineIndex, SourceText};
+use mora_span::SourceText;
 use mora_syntax::text_diagnostic;
 
 use crate::compiler::Compiler;
@@ -234,22 +234,38 @@ fn suite(
 
 /// Reads the fixture as source before the harness interprets its directives.
 fn read_case(path: &str, file: &Path) -> Result<SourceText, String> {
-    let io_problem = |error| format!("cannot read the case: {error}");
+    let file = fs::File::open(file).map_err(io_problem)?;
+    let len = file.metadata().map_err(io_problem)?.len();
+    read_text(path, file, len)
+}
+
+/// Reads the case at `path` from `reader`, whose size its metadata gave as
+/// `len`. A reader that holds more (a file that grew after its size was
+/// read, a special file whose size is 0) is refused, not read in part, so
+/// the bytes read are never more than the checked length.
+fn read_text(path: &str, reader: impl Read, len: u64) -> Result<SourceText, String> {
     let text_problem = |error| {
         let mut files = Files::new();
         let file = files.add(path, "");
         render(&text_diagnostic(file, error), &files, false)
     };
-
-    let file = fs::File::open(file).map_err(io_problem)?;
-    let len = file.metadata().map_err(io_problem)?.len();
     SourceText::check_len(len).map_err(text_problem)?;
 
     let mut bytes = Vec::new();
-    file.take(LineIndex::MAX_LEN as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_problem)?;
+    let mut reader = reader.take(len);
+    reader.read_to_end(&mut bytes).map_err(io_problem)?;
+    reader.set_limit(1);
+    if reader.read_to_end(&mut bytes).map_err(io_problem)? != 0 {
+        return Err(format!(
+            "cannot read the case: it holds more than the {len} bytes its size gave"
+        ));
+    }
     SourceText::from_bytes(bytes).map_err(text_problem)
+}
+
+/// Why a case could not be read.
+fn io_problem(error: io::Error) -> String {
+    format!("cannot read the case: {error}")
 }
 
 /// The problems `case` returns, or the message of its panic as the only one.
@@ -391,6 +407,24 @@ mod tests {
             "{problem}"
         );
         assert!(problem.contains(&format!("--> {path}")), "{problem}");
+    }
+
+    #[test]
+    fn a_case_longer_than_its_size_is_not_read_in_part() {
+        // A file that grows after its size is read, or a special file
+        // whose size is 0, holds more than its metadata says.
+        for len in [0, 2] {
+            assert_eq!(
+                read_text("tests/ui/grown.mr", &b"abcd"[..], len),
+                Err(format!(
+                    "cannot read the case: it holds more than the {len} bytes its size gave"
+                ))
+            );
+        }
+        assert_eq!(
+            read_text("tests/ui/whole.mr", &b"abcd"[..], 4).as_deref(),
+            Ok("abcd")
+        );
     }
 
     #[test]

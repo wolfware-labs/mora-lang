@@ -20,31 +20,28 @@ const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
+const ROOT_FLAGS: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_CLOEXEC);
 const FILE_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_NONBLOCK)
     .union(OFlag::O_CLOEXEC);
 
 impl Directory {
+    /// Opens the project folder by its path: the kernel follows links in it and
+    /// above it and needs only search permission on the folders above (§17.3).
     pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
-        let anchor = open(Path::new("/"), DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?;
-        let mut dir = Self(File::from(anchor));
-        for part in path.components() {
-            if !matches!(part, Component::RootDir) {
-                dir = dir.open_dir(part.as_os_str())?;
-            }
-        }
-        Ok(dir)
+        open(path.as_path(), ROOT_FLAGS, Mode::empty())
+            .map(|fd| Self(File::from(fd)))
+            .map_err(directory_problem)
     }
 
     pub(crate) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         openat(&self.0, name, DIR_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
-            .map_err(|error| match error {
-                Errno::ENOTDIR | Errno::ELOOP => OpenProblem::NonRegular,
-                error => io::Error::from(error).into(),
-            })
+            .map_err(directory_problem)
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
@@ -103,6 +100,13 @@ impl Directory {
     }
 }
 
+fn directory_problem(error: Errno) -> OpenProblem {
+    match error {
+        Errno::ENOTDIR | Errno::ELOOP => OpenProblem::NonRegular,
+        error => io::Error::from(error).into(),
+    }
+}
+
 fn kind(mode: nix::libc::mode_t) -> Kind {
     let flags = SFlag::from_bits_truncate(mode);
     match flags & SFlag::S_IFMT {
@@ -138,17 +142,11 @@ impl Iterator for Entries {
     type Item = io::Result<OsString>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        for entry in self.0.by_ref() {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => return Some(Err(error.into())),
-            };
-            let name = entry.file_name().to_bytes();
-            if !matches!(name, b"." | b"..") {
-                return Some(Ok(OsString::from_vec(name.to_vec())));
-            }
-        }
-        None
+        self.0
+            .by_ref()
+            .map(|entry| entry.map(|entry| entry.file_name().to_bytes().to_vec()))
+            .find(|name| !matches!(name.as_deref(), Ok(b"." | b"..")))
+            .map(|name| name.map(OsString::from_vec).map_err(io::Error::from))
     }
 }
 

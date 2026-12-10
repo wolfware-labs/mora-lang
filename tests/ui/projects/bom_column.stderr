@@ -1,0 +1,5 @@
+error[MR0127]: cannot find `y`
+ --> tests/ui/projects/bom_column.mr:1:9
+  |
+1 | let x = y; //~ ERROR MR0127
+  |         ^ not found

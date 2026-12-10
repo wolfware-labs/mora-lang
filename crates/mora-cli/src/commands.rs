@@ -4,16 +4,17 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
 #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
 use mora_driver::test_support::CacheFixture;
 use mora_driver::{
-    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, ProfileName, Session, find_project,
-    on_compiler_stack,
+    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, ProfileName, Session, TargetChoice,
+    find_project, on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_target::Target;
@@ -191,37 +192,49 @@ fn compile<'a>(
         } => (*profile, target.as_deref(), *emit),
         ProjectCommand::Run { profile, .. } => (*profile, None, None),
     };
-    let explicit_target = target.is_some();
-    let target = target.map_or_else(Target::host, Target::resolve)?;
+    let named = target.map(Target::resolve).transpose()?;
+    let host;
+    let choice = match &named {
+        Some(target) => TargetChoice::Explicit(target),
+        None => {
+            host = Target::host()?;
+            TargetChoice::Host(&host)
+        }
+    };
     let toolchain = find_toolchain()?;
     let run = match command {
         ProjectCommand::Run { args, .. } => Some(args.as_slice()),
         _ => None,
     };
     let request = DiskBuild {
-        target: &target,
+        target: choice,
         profile,
-        target_in_path: explicit_target,
         emit,
         toolchain: &toolchain,
         keep_for_run: run.is_some(),
     };
-    let build = match cache {
+    let report = match cache {
         #[cfg(test)]
-        BuildCache::Disabled => session.build(request),
+        BuildCache::Disabled => match run {
+            Some(_) => session.build_for_run(choice, profile, emit, &toolchain),
+            None => session.build(choice, profile, emit, &toolchain),
+        },
         BuildCache::Production => {
-            let (result, report) = session.build_with_std_cache(request);
-            output.cache_report(&report)?;
-            result
+            let (report, cache) = session.build_with_std_cache(request);
+            output.cache_report(&cache)?;
+            report
         }
         #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
         BuildCache::Fixture(fixture) => {
-            let (result, report) = session.build_with_fixture(request, fixture.as_ref());
-            output.cache_report(&report)?;
-            result
+            let (report, cache) = session.build_with_fixture(request, fixture.as_ref());
+            output.cache_report(&cache)?;
+            report
         }
     };
-    match build {
+    for folder in &report.kept_backups {
+        output.kept_backup(folder)?;
+    }
+    match report.result {
         Ok((build, diagnostics)) => {
             output.diagnostics(session.sources(), &diagnostics)?;
             if output.options.verbose {
@@ -244,7 +257,16 @@ fn compile<'a>(
 }
 
 fn toolchain() -> io::Result<Toolchain> {
-    if let Some(lib) = std::env::var_os("MORA_LIB").filter(|path| !path.is_empty()) {
+    toolchain_from(std::env::var_os("MORA_LIB"), std::env::current_exe)
+}
+
+/// The toolchain `lib` (`MORA_LIB`) names, or else the one beside the
+/// executable `executable` finds.
+fn toolchain_from(
+    lib: Option<OsString>,
+    executable: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<Toolchain> {
+    if let Some(lib) = lib.filter(|path| !path.is_empty()) {
         if Path::new(&lib).is_absolute() {
             return Ok(Toolchain::at(lib));
         }
@@ -253,7 +275,7 @@ fn toolchain() -> io::Result<Toolchain> {
             "MORA_LIB must be an absolute path",
         ));
     }
-    Toolchain::beside(&std::env::current_exe()?).ok_or_else(|| {
+    Toolchain::beside(&executable()?).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "cannot find the toolchain beside the executable",
@@ -312,6 +334,18 @@ impl CommandOutput<'_> {
         self.line(format_args!("{label}: {}", terminal_text(message)))
     }
 
+    /// The plain `note:` line, in either message format, on a work folder the
+    /// build's clean-up kept because it holds the artifact an earlier build
+    /// replaced (§17.3), whether the build then succeeds or fails.
+    fn kept_backup(&mut self, folder: &Path) -> io::Result<()> {
+        let folder = folder.to_string_lossy();
+        self.line(format_args!(
+            "note: {} holds the artifact an earlier build replaced; remove it when it is no \
+             longer needed",
+            terminal_text(&folder)
+        ))
+    }
+
     fn build_error(&mut self, error: BuildError) -> i32 {
         match error {
             BuildError::Internal(error) => {
@@ -344,11 +378,34 @@ pub fn report_error(stderr: &mut dyn Write, message: &str, color: bool) -> i32 {
     1
 }
 
+/// How often and how long `launch` waits for an executable that is still open
+/// for writing.
+const BUSY_TRIES: u32 = 10;
+const BUSY_WAIT: Duration = Duration::from_millis(20);
+
+/// Runs the executable. Unix refuses to start a file while any process holds it
+/// open for writing, and a process forked elsewhere in this one can briefly
+/// inherit the descriptor of the copy that was just written, so the start is
+/// tried again a few times before the error is reported.
 fn launch(executable: &Path, args: &[OsString]) -> io::Result<i32> {
-    Command::new(executable)
-        .args(args)
-        .status()
-        .map(exit_code_of)
+    retry_busy(|| Command::new(executable).args(args).status()).map(exit_code_of)
+}
+
+/// Runs `attempt` up to [`BUSY_TRIES`] times, waiting [`BUSY_WAIT`] between
+/// tries, for as long as it fails with `ExecutableFileBusy`.
+fn retry_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 1;
+    loop {
+        match attempt() {
+            Err(error)
+                if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
+            {
+                tries += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// The child's native process status, with Unix signals mapped to 128 plus

@@ -215,3 +215,189 @@ fn a_text_too_large_to_index_shows_its_path_and_no_source_line() {
     assert!(line.contains(r#""file":"src/Huge.mr""#), "{line}");
     assert!(!line.contains("let x"), "{line}");
 }
+
+/// Characters a terminal or a reader of the output would take as layout or
+/// would not show: a line separator and a zero-width space.
+const HIDDEN: [char; 2] = ['\u{2028}', '\u{200b}'];
+
+fn hidden_text_diagnostic(files: &mut Files) -> Diagnostic {
+    let file = files.add("src/B\u{2028}x\u{200b}.mr", "let a = 1;\n");
+    let span = span_of(file, "let a = 1;\n", "a", 0);
+    Diagnostic::error(
+        Code::new(201),
+        "no `m\u{2028}y\u{200b}` here",
+        Label::new(span, "label\u{2028}\u{200b}"),
+    )
+    .with_note("note\u{2028}\u{200b}")
+    .with_fix(Fix::new(
+        "fix\u{2028}\u{200b}",
+        vec![TextEdit::insert(file, span.range.start(), "x")],
+    ))
+}
+
+#[test]
+fn the_terminal_text_shows_no_line_separator_or_zero_width_character() {
+    let mut files = Files::new();
+    let diagnostic = hidden_text_diagnostic(&mut files);
+    for color in [false, true] {
+        let rendered = render(&diagnostic, &files, color);
+        assert!(!rendered.contains(HIDDEN), "{rendered:?}");
+        for escaped in [
+            "m\\u{2028}y\\u{200b}",
+            "B\\u{2028}x\\u{200b}.mr",
+            "label\\u{2028}\\u{200b}",
+            "note\\u{2028}\\u{200b}",
+            "fix\\u{2028}\\u{200b}",
+        ] {
+            assert!(rendered.contains(escaped), "{escaped}: {rendered}");
+        }
+    }
+}
+
+#[test]
+fn the_json_line_shows_no_line_separator_zero_width_or_c1_character() {
+    let mut files = Files::new();
+    let diagnostic = hidden_text_diagnostic(&mut files);
+    let line = to_json_line(&diagnostic, &files);
+    assert!(!line.contains(HIDDEN), "{line:?}");
+    assert!(line.contains("m\\u2028y\\u200b"), "{line}");
+    let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(parsed["message"], "no `m\u{2028}y\u{200b}` here");
+
+    let c1 = Diagnostic::error(
+        Code::new(201),
+        "csi\u{9b}del\u{7f}",
+        Label::unlabeled(Span::file_start(diagnostic.primary.span.file)),
+    );
+    let line = to_json_line(&c1, &files);
+    assert!(!line.contains(['\u{9b}', '\u{7f}']), "{line:?}");
+    assert!(line.contains("csi\\u009bdel\\u007f"), "{line}");
+}
+
+#[test]
+fn terminal_text_escapes_every_format_character() {
+    use mora_diag::terminal_text;
+    for c in [
+        '\u{ad}',
+        '\u{600}',
+        '\u{61c}',
+        '\u{200d}',
+        '\u{2060}',
+        '\u{feff}',
+        '\u{e0001}',
+        '\u{e0041}',
+        '\u{1d173}',
+    ] {
+        let text = format!("a{c}b");
+        let shown = terminal_text(&text);
+        assert!(!shown.contains(c), "{c:?}");
+        assert!(shown.contains(&format!("\\u{{{:x}}}", c as u32)), "{shown}");
+    }
+    assert_eq!(
+        terminal_text("plain \u{e9}\u{1f600} text"),
+        "plain \u{e9}\u{1f600} text"
+    );
+}
+
+/// Characters a terminal acts on or a reader cannot see that the snippet
+/// layout would pass through: a C1 control, a left-to-right mark, a
+/// zero-width space and a line separator.
+const SNIPPET_HIDDEN: [char; 4] = ['\u{9b}', '\u{200e}', '\u{200b}', '\u{2028}'];
+
+/// A diagnostic and a fix on `bad`, in a line where a C1 control, a tag
+/// character and a zero-width space come before it (two, four and three
+/// bytes long), and a replacement that holds a left-to-right mark and a line
+/// separator.
+fn hidden_snippet_diagnostic(files: &mut Files) -> Diagnostic {
+    let text = "let a\u{9b} = \u{e0001}\u{200b}bad;\n";
+    let file = files.add("src/Main.mr", text);
+    let span = span_of(file, text, "bad", 0);
+    Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(Fix::new(
+        "use good",
+        vec![TextEdit::replace(span, "g\u{200e}o\u{2028}od")],
+    ))
+}
+
+#[test]
+fn hidden_characters_in_a_snippet_keep_the_underline_and_the_column_in_place() {
+    let mut files = Files::new();
+    let diagnostic = hidden_snippet_diagnostic(&mut files);
+    let expected = "\
+error[MR0201]: no `bad` here
+ --> src/Main.mr:1:12
+  |
+1 | let a\u{fffd} = \u{fffd}\u{fffd}bad;
+  |            ^^^ here
+  |
+help: use good
+  |
+1 - let a\u{fffd} = \u{fffd}\u{fffd}bad;
+1 + let a\u{fffd} = \u{fffd}\u{fffd}g\u{fffd}o\u{fffd}od;
+  |";
+    assert_eq!(render(&diagnostic, &files, false), expected);
+}
+
+#[test]
+fn source_lines_and_fix_replacements_show_no_hidden_character() {
+    let mut files = Files::new();
+    let diagnostic = hidden_snippet_diagnostic(&mut files);
+    for color in [false, true] {
+        let rendered = render(&diagnostic, &files, color);
+        assert!(!rendered.contains(SNIPPET_HIDDEN), "{rendered:?}");
+        assert!(rendered.contains('\u{fffd}'), "{rendered:?}");
+        assert_eq!(rendered.contains("\x1b["), color, "{rendered:?}");
+    }
+}
+
+#[test]
+fn a_leading_byte_order_mark_is_not_a_column_nor_printed() {
+    let mut files = Files::new();
+    let text = "\u{FEFF}let x = 1;\n";
+    let file = files.add("src/Bom.mr", text);
+    let at = span_of(file, text, "x", 0);
+    let diagnostic = Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
+        .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+    let without = {
+        let mut files = Files::new();
+        let plain = "let x = 1;\n";
+        let file = files.add("src/Bom.mr", plain);
+        let at = span_of(file, plain, "x", 0);
+        let diagnostic =
+            Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
+                .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+        render(&diagnostic, &files, false)
+    };
+    let rendered = render(&diagnostic, &files, false);
+    assert!(rendered.contains("src/Bom.mr:1:5"), "{rendered}");
+    assert!(!rendered.contains('\u{FEFF}'), "{rendered:?}");
+    assert_eq!(rendered, without);
+}
+
+/// After a leading byte order mark, which is left out, a hidden character
+/// still keeps the column and the underline in place; a fix's replacement is
+/// not the start of a file, so its leading mark is a hidden character shown
+/// as U+FFFD, not left out.
+#[test]
+fn a_byte_order_mark_then_a_hidden_character_and_a_replacement_that_starts_with_one() {
+    let mut files = Files::new();
+    let text = "\u{FEFF}let a\u{200b} = bad;\n";
+    let file = files.add("src/Main.mr", text);
+    let span = span_of(file, text, "bad", 0);
+    let diagnostic =
+        Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(
+            Fix::new("use good", vec![TextEdit::replace(span, "\u{FEFF}good")]),
+        );
+    let expected = "\
+error[MR0201]: no `bad` here
+ --> src/Main.mr:1:10
+  |
+1 | let a\u{fffd} = bad;
+  |          ^^^ here
+  |
+help: use good
+  |
+1 - let a\u{fffd} = bad;
+1 + let a\u{fffd} = \u{fffd}good;
+  |";
+    assert_eq!(render(&diagnostic, &files, false), expected);
+}

@@ -25,7 +25,7 @@ use std::borrow::Cow;
 
 use logos::Logos;
 use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
-use mora_span::{FileId, Span, TextError, TextRange, to_text_size};
+use mora_span::{BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, to_text_size};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::SyntaxKind;
@@ -512,7 +512,7 @@ impl<'a> Lexer<'a> {
         if !c.is_ascii() {
             let len = c.len_utf8();
             // A byte order mark is accepted only at the start of the file (§3.1).
-            if c == '\u{FEFF}' && self.pos == 0 {
+            if c == BYTE_ORDER_MARK && self.pos == 0 {
                 self.push(SyntaxKind::Whitespace, len);
             } else {
                 self.error(

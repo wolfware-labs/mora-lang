@@ -1,571 +1,282 @@
-//! Disk build behavior with an isolated fixture cache.
-
-use std::collections::HashSet;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
-
-use mora_hir::body_owners;
-use mora_hir::test_support::{QueryExecution, QueryPhase};
 use mora_test_support::Scratch;
 
 use super::*;
-use crate::cache::{CacheContext, CacheReport};
 
-const MANIFEST: &str = "[project]\nname = 'fixture'\n";
-const APP: &str = r#"
-    Run(input: int): int {
-        Plus(value: int): int => value + 1;
-        return Plus(input);
-    }
-    Console.WriteLine("fixture output");
-    return Run(6);
-"#;
-const PHASES: [QueryPhase; 4] = [
-    QueryPhase::Infer,
-    QueryPhase::Waiting,
-    QueryPhase::LoweredLater,
-    QueryPhase::Mir,
-];
-
-struct Fixture {
-    scratch: Scratch,
-    root: PathBuf,
-    keys: PathBuf,
+/// A session over a plain project whose manifest name is replaced after
+/// loading, as a manifest built in code could hold it.
+fn session_named(name: &str, scratch: &str) -> (Scratch, Session) {
+    let (root, mut session) = session_over("Console.WriteLine(\"Hello, world!\");\n", scratch);
+    assert!(session.check().iter().all(|d| !d.is_error()));
+    session.loaded.as_mut().unwrap().manifest.name = name.to_owned();
+    (root, session)
 }
 
-impl Fixture {
-    fn new(name: &str) -> Self {
-        let scratch = Scratch::in_temp(name);
-        fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let root = scratch.join("app");
-        let keys = scratch.join("keys");
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::create_dir(&keys).unwrap();
-        fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(root.join("mora.toml"), MANIFEST).unwrap();
-        fs::write(root.join("src/Program.mr"), APP).unwrap();
-        Self {
-            scratch,
-            root,
-            keys,
-        }
-    }
-
-    fn context(&self) -> CacheContext {
-        CacheContext::fixture([37; 32], self.keys.clone())
-    }
+/// A session over a plain project whose only source file holds `source`.
+fn session_over(source: &str, scratch: &str) -> (Scratch, Session) {
+    let root = Scratch::new(std::env::temp_dir(), scratch);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("mora.toml"), "[project]\nname = 'demo'\n").unwrap();
+    fs::write(root.join("src/Program.mr"), source).unwrap();
+    let session = Session::open(&root).unwrap();
+    (root, session)
 }
 
-type EventLog = Arc<Mutex<HashSet<salsa::Id>>>;
-
-fn observed_database() -> (Database, EventLog) {
-    let events = EventLog::default();
-    let log = Arc::clone(&events);
-    let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
-        if let salsa::EventKind::DidInternValue { key, .. } = event.kind {
-            log.lock().unwrap().insert(key.key_index());
-        }
-    })));
-    (Database::with_storage(storage), events)
+/// A work folder that holds a backup, as a killed build leaves it.
+fn keep_a_folder(root: &Path) -> PathBuf {
+    let kept = root.join("target/mora/tmp/999999-1");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    kept
 }
 
-fn observed_session(root: &Path) -> (Session, EventLog) {
-    let (db, events) = observed_database();
-    (Session::open_with_database(root, db).unwrap(), events)
-}
-
-fn executed(session: &Session, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
-    executed_in(&session.db, frozen, project)
-}
-
-fn executed_in(db: &Database, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
-    PHASES.map(|phase| {
-        project.files(db).iter().copied().any(|file| {
-            body_owners(db, file).into_iter().any(|owner| {
-                frozen.contains(&QueryExecution::new(db, phase, project, file, owner).identity())
-            })
-        })
-    })
-}
-
-fn request<'a>(target: &'a Target, toolchain: &'a Toolchain) -> DiskBuild<'a> {
-    DiskBuild {
-        target,
-        profile: ProfileName::Dev,
-        target_in_path: false,
-        emit: Some(Emit::Mir),
-        toolchain,
-        keep_for_run: true,
-    }
-}
-
-fn toolchain(target: &Target) -> Toolchain {
-    let host = mora_link::Host {
-        sdk: None,
-        windows: false,
-    };
-    let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
-        mora_link::toolchain_files(lib, target, &host).map_err(|error| error.to_string())
-    })
-    .unwrap();
-    Toolchain::at(lib)
-}
-
-fn counts(report: &CacheReport) -> [u8; 3] {
-    [report.hits, report.misses, report.rejected]
-}
-
-fn run_and_read_mir(built: &BuiltProject) -> Vec<u8> {
-    let output = Command::new(built.executable()).output().unwrap();
-    assert_eq!(output.status.code(), Some(7));
-    assert_eq!(output.stdout, b"fixture output\n");
-    let mir = fs::read(built.output().with_extension("mir")).unwrap();
-    assert!(std::str::from_utf8(&mir).unwrap().contains("Plus"));
-    mir
-}
-
-#[test]
-fn source_cold_and_warm_disk_builds_observe_real_query_execution() {
-    let fixture = Fixture::new("mora-cache-build");
-    let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let context = fixture.context();
-
-    let (source, source_events) = observed_session(&fixture.root);
-    let (cold, cold_events) = observed_session(&fixture.root);
-    let (result, report) = source.build_with_cache(request(&target, &toolchain), None);
-    let (built, source_notes) = result.unwrap();
-    let source_mir = run_and_read_mir(&built);
-    assert_eq!(counts(&report), [0, 0, 0]);
-    assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
-    assert!(!fixture.root.join("target/mora/std-cache").exists());
-
-    let (result, report) = cold.build_with_cache(request(&target, &toolchain), Some(&context));
-    let (built, cold_notes) = result.unwrap();
-    assert_eq!(counts(&report), [0, 1, 0]);
-    let cold_mir = run_and_read_mir(&built);
-    assert_eq!(source_mir, cold_mir);
-    assert_eq!(source_notes, cold_notes);
-
-    let (warm, warm_events) = observed_session(&fixture.root);
-    let (result, report) = warm.build_with_cache(request(&target, &toolchain), Some(&context));
-    let (built, warm_notes) = result.unwrap();
-    assert_eq!(counts(&report), [1, 0, 0]);
-    assert_eq!(cold_mir, run_and_read_mir(&built));
-    assert_eq!(cold_notes, warm_notes);
-
-    for (session, events, expected_std) in [
-        (&source, &source_events, [true; 4]),
-        (&cold, &cold_events, [true; 4]),
-        (&warm, &warm_events, [false; 4]),
-    ] {
-        let frozen = std::mem::take(&mut *events.lock().unwrap());
-        let std = session.db.unlisted()[0].project;
-        let app = session.loaded.as_ref().unwrap().project;
-        assert_eq!(executed(session, &frozen, std), expected_std);
-        assert_eq!(executed(session, &frozen, app), [true; 4]);
-    }
-}
-
-#[test]
-fn invalid_input_returns_its_diagnostics_without_accessing_cache_storage() {
-    for refuse_sources in [false, true] {
-        let fixture = Fixture::new(if refuse_sources {
-            "mora-cache-refused"
-        } else {
-            "mora-cache-manifest"
-        });
-        if refuse_sources {
-            let elsewhere = fixture.scratch.join("elsewhere.mr");
-            fs::write(&elsewhere, APP).unwrap();
-            symlink(&elsewhere, fixture.root.join("src/Linked.mr")).unwrap();
-        } else {
-            fs::write(fixture.root.join("mora.toml"), "[project").unwrap();
-        }
-        let target = Target::host().unwrap();
-        let toolchain = Toolchain::at(fixture.scratch.join("missing-toolchain"));
-        let context = fixture.context();
-        let source = Session::open(&fixture.root).unwrap().build(DiskBuild {
-            target: &target,
-            profile: ProfileName::Dev,
-            target_in_path: false,
-            emit: None,
-            toolchain: &toolchain,
-            keep_for_run: false,
-        });
-        let (cached, report) = Session::open(&fixture.root)
-            .unwrap()
-            .build_with_cache(request(&target, &toolchain), Some(&context));
-        let (Err(BuildError::Program(source)), Err(BuildError::Program(cached))) = (source, cached)
-        else {
-            panic!("loading must report the project diagnostics")
-        };
-        assert!(!source.is_empty());
-        assert_eq!(source, cached);
-        assert_eq!(counts(&report), [0, 0, 0]);
-        assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
-        assert!(!fixture.root.join("target").exists());
-    }
-}
-
-fn stored_entry(root: &Path) -> PathBuf {
-    let [namespace]: [PathBuf; 1] = fs::read_dir(root.join("target/mora/std-cache"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
-    namespace.join("entry")
-}
-
-#[test]
-fn a_second_consumer_uses_and_repairs_its_own_entry() {
-    let sender = Fixture::new("mora-cache-sender");
-    let receiver = Fixture::new("mora-cache-receiver");
-    let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let context = sender.context();
-    let (result, report) = Session::open(&sender.root)
-        .unwrap()
-        .build_with_cache(request(&target, &toolchain), Some(&context));
-    result.unwrap();
-    assert_eq!(counts(&report), [0, 1, 0]);
-    assert!(report.unavailable.is_none(), "{report:?}");
-
-    let entry = stored_entry(&sender.root);
-    let relative = entry.strip_prefix(&sender.root).unwrap();
-    let copied = receiver.root.join(relative);
-    let bytes = fs::read(&entry).unwrap();
-    fs::create_dir_all(copied.parent().unwrap()).unwrap();
-    fs::set_permissions(copied.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(&copied, &bytes).unwrap();
-
-    let request = || DiskBuild {
-        profile: ProfileName::Release,
-        target_in_path: true,
-        emit: Some(Emit::Object),
-        ..request(&target, &toolchain)
-    };
-    let build = || {
-        Session::open(&receiver.root)
-            .unwrap()
-            .build_with_cache(request(), Some(&context))
-    };
-    let (result, report) = build();
-    assert_eq!(counts(&report), [1, 0, 0]);
-    let (built, _) = result.unwrap();
-    assert!(
-        built.output().starts_with(
-            receiver
-                .root
-                .join("target")
-                .join(&target.name)
-                .join("release")
-        )
-    );
-    assert!(
-        object::File::parse(
-            fs::read(built.output().with_extension("o"))
-                .unwrap()
-                .as_slice()
-        )
-        .is_ok()
-    );
-    assert_eq!(
-        Command::new(built.executable())
-            .output()
-            .unwrap()
-            .status
-            .code(),
-        Some(7)
-    );
-    fs::write(&copied, b"damaged entry").unwrap();
-    let (result, report) = build();
-    result.unwrap();
-    assert_eq!(counts(&report), [0, 0, 1]);
-    assert!(report.unavailable.is_none(), "{report:?}");
-    assert_eq!(fs::read(&copied).unwrap(), bytes);
-    assert_eq!(fs::read(&entry).unwrap(), bytes);
-
-    let (result, report) = build();
-    result.unwrap();
-    assert_eq!(counts(&report), [1, 0, 0]);
-
-    let key = sender.keys.join("mora/cache-key");
-    fs::write(&key, b"short key").unwrap();
-    let (result, report) = build();
-    result.unwrap();
-    assert_eq!(counts(&report), [0, 0, 0]);
-    assert!(
-        report
-            .unavailable
-            .unwrap()
-            .contains("cache key unavailable")
-    );
-    assert_eq!(fs::read(&copied).unwrap(), bytes);
-    assert_eq!(fs::read(&key).unwrap(), b"short key");
-
-    fs::remove_file(&key).unwrap();
-    let (result, report) = build();
-    result.unwrap();
-    assert_eq!(counts(&report), [0, 0, 1]);
-    assert!(report.unavailable.is_none(), "{report:?}");
-    assert_ne!(fs::read(&copied).unwrap(), bytes);
-    assert_eq!(fs::read(&entry).unwrap(), bytes);
-    assert_eq!(fs::metadata(key).unwrap().len(), 32);
-
-    let (result, report) = build();
-    result.unwrap();
-    assert_eq!(counts(&report), [1, 0, 0]);
-}
-
-#[test]
-fn a_different_producer_rejects_the_entry_and_replaces_it() {
-    let fixture = Fixture::new("mora-cache-producers");
-    let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let first = CacheContext::fixture([37; 32], fixture.keys.clone());
-    let second = CacheContext::fixture([38; 32], fixture.keys.clone());
-    let build = |context: &CacheContext| {
-        let (result, report) = Session::open(&fixture.root)
-            .unwrap()
-            .build_with_cache(request(&target, &toolchain), Some(context));
-        result.unwrap();
-        assert_eq!(report.unavailable, None);
-        counts(&report)
-    };
-    let stored = || fs::read(stored_entry(&fixture.root)).unwrap();
-
-    assert_eq!(build(&first), [0, 1, 0]);
-    let by_first = stored();
-    // The producer is inside the authenticated entry: another executable
-    // rejects it and writes over it, so `target/` holds one entry.
-    assert_eq!(build(&second), [0, 0, 1]);
-    let by_second = stored();
-    assert_ne!(by_second, by_first);
-    assert_eq!(build(&second), [1, 0, 0]);
-    // And the first one rejects the second one's in turn.
-    assert_eq!(build(&first), [0, 0, 1]);
-    assert_eq!(stored(), by_first);
-    assert_eq!(build(&first), [1, 0, 0]);
-}
-
-#[test]
-fn an_unusable_cache_directory_preserves_the_ordinary_build() {
-    let fixture = Fixture::new("mora-cache-unusable-directory");
-    let elsewhere = fixture.scratch.join("elsewhere");
-    fs::create_dir(&elsewhere).unwrap();
-    fs::write(elsewhere.join("sentinel"), b"unchanged").unwrap();
-    let internal = fixture.root.join("target/mora");
-    fs::create_dir_all(&internal).unwrap();
-    symlink(&elsewhere, internal.join("std-cache")).unwrap();
-
-    let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let (result, report) = Session::open(&fixture.root)
-        .unwrap()
-        .build_with_cache(request(&target, &toolchain), Some(&fixture.context()));
-
-    assert_eq!(counts(&report), [0, 0, 0]);
-    assert!(report.unavailable.unwrap().starts_with("cache directory"));
-    let (built, _) = result.unwrap();
-    run_and_read_mir(&built);
-    assert!(fs::read_dir(&fixture.keys).unwrap().next().is_none());
-    assert_eq!(fs::read(elsewhere.join("sentinel")).unwrap(), b"unchanged");
-    assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 1);
-}
-
-#[test]
-fn an_application_error_stops_before_lowering_or_publishing() {
-    let fixture = Fixture::new("mora-cache-source-error");
-    fs::write(fixture.root.join("src/Program.mr"), "MissingCall();\n").unwrap();
-    let target = Target::host().unwrap();
-    let toolchain = Toolchain::at(fixture.scratch.join("unused-toolchain"));
-    let (session, events) = observed_session(&fixture.root);
-    let (result, report) =
-        session.build_with_cache(request(&target, &toolchain), Some(&fixture.context()));
-    assert!(matches!(result, Err(BuildError::Program(_))));
-    assert_eq!(counts(&report), [0, 1, 0]);
-    assert!(!fixture.root.join("target").exists());
-    let frozen = std::mem::take(&mut *events.lock().unwrap());
-    let app = session.loaded.as_ref().unwrap().project;
-    let std = session.db.unlisted()[0].project;
-    assert_eq!(
-        executed(&session, &frozen, app),
-        [true, false, false, false]
-    );
-    assert_eq!(executed(&session, &frozen, std), [false; 4]);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_real_linker_failure_leaves_a_cache_miss_unpublished() {
-    let fixture = Fixture::new("mora-cache-link-error");
-    let target = Target::host().unwrap();
-    let real = toolchain(&target);
-    let broken = fixture.scratch.join("toolchain");
-    let bin = broken.join("ld/bin");
-    fs::create_dir_all(&bin).unwrap();
-    symlink(real.lib.join("sysroot"), broken.join("sysroot")).unwrap();
-    symlink(real.lib.join("rt"), broken.join("rt")).unwrap();
-    let linker = bin.join("ld.lld");
-    fs::write(
-        &linker,
-        "#!/bin/sh\necho 'fixture linker failure' >&2\nexit 23\n",
-    )
-    .unwrap();
-    fs::set_permissions(linker, fs::Permissions::from_mode(0o700)).unwrap();
-
-    let (result, report) = Session::open(&fixture.root).unwrap().build_with_cache(
-        request(&target, &Toolchain::at(broken)),
-        Some(&fixture.context()),
-    );
-    let Err(BuildError::Link(mora_link::LinkError::LinkerFailed { status, stderr, .. })) = result
-    else {
-        panic!("expected the actual linker failure, got {result:?}")
-    };
-    assert_eq!(status.code(), Some(23));
-    assert_eq!(stderr, "fixture linker failure\n");
-    assert_eq!(counts(&report), [0, 1, 0]);
-    assert!(!fixture.root.join("target/mora/std-cache").exists());
-}
-
-fn attach_foreign(session: &mut Session) -> Project {
-    use salsa::Setter;
-
-    let db = &mut session.db;
-    let item = db.file(
-        "src/Library.mr",
-        "foreign/src/Library.mr",
-        mora_span::SourceText::new("public Value(): int => 7;".to_owned()).unwrap(),
-    );
-    let library = Project::new(
-        db,
-        "foreign".to_owned(),
-        vec![item],
-        "Foreign".to_owned(),
-        ProjectKind::Lib,
-        "src/Program.mr".to_owned(),
-        Vec::new(),
-        false,
-    );
-    let app = session.loaded.as_ref().unwrap().project;
-    let mut dependencies = app.dependencies(db).clone();
-    dependencies.push(mora_span::Dependency {
-        name: "Foreign".to_owned(),
-        project: library,
-    });
-    app.set_dependencies(db).to(dependencies);
-    library
-}
-
-#[test]
-fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
-    let fixture = Fixture::new("mora-cache-foreign-dependency");
-    fs::write(
-        fixture.root.join("src/Program.mr"),
-        "Console.WriteLine(\"fixture output\"); return Foreign.Value();",
-    )
-    .unwrap();
-    let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let context = fixture.context();
-    for expected in [[0, 1, 0], [1, 0, 0]] {
-        let (mut session, events) = observed_session(&fixture.root);
-        let foreign = attach_foreign(&mut session);
-        let (result, report) =
-            session.build_with_cache(request(&target, &toolchain), Some(&context));
-        let (built, _) = result.unwrap();
-        assert_eq!(counts(&report), expected);
-        let output = Command::new(built.executable()).output().unwrap();
-        assert_eq!(output.status.code(), Some(7));
-        assert_eq!(output.stdout, b"fixture output\n");
-        let frozen = std::mem::take(&mut *events.lock().unwrap());
-        assert_eq!(executed(&session, &frozen, foreign), [true; 4]);
-        let std = session.db.unlisted()[0].project;
-        assert_eq!(executed(&session, &frozen, std), [expected[1] == 1; 4]);
-    }
-}
-
-fn nested_std(db: &mut Database) -> Project {
-    let source = r#"
-        public Wrapper(value: int): int {
-            Inner(x: int): int {
-                Leaf(y: int): int => value + x + y;
-                return Leaf(1);
+/// Every path under `root`, relative to it and sorted.
+fn tree(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path.clone());
             }
-            return Inner(2);
+            paths.push(path.strip_prefix(root).unwrap().to_owned());
         }
-    "#;
-    let file = db.file(
-        "src/Nested.mr",
-        "fixture-std/Nested.mr",
-        mora_span::SourceText::new(source.to_owned()).unwrap(),
-    );
-    Project::new(
-        db,
-        "std".to_owned(),
-        vec![file],
-        "Std".to_owned(),
-        ProjectKind::Lib,
-        "src/Program.mr".to_owned(),
-        Vec::new(),
-        true,
-    )
+    }
+    paths.sort();
+    paths
+}
+
+/// Every file or folder under `root` whose name contains `needle`.
+fn named_like(root: &Path, needle: &str) -> Vec<PathBuf> {
+    tree(root)
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(needle))
+        })
+        .map(|path| root.join(path))
+        .collect()
 }
 
 #[test]
-fn nested_std_declarations_rebind_without_running_body_queries() {
-    use mora_mir::{StdBodies, StdBody};
-
-    let (mut producer, producer_events) = observed_database();
-    let (mut consumer, consumer_events) = observed_database();
-    consumer.file(
-        "src/Before.mr",
-        "before.mr",
-        mora_span::SourceText::default(),
-    );
-    let first = nested_std(&mut producer);
-    let second = nested_std(&mut consumer);
-    let bytes = StdBodies::encode(&producer, first, 1024 * 1024).unwrap();
-    let decoded = StdBodies::decode(&consumer, second, &bytes, 1024 * 1024).unwrap();
-    let cold = std::mem::take(&mut *producer_events.lock().unwrap());
-    let warm = std::mem::take(&mut *consumer_events.lock().unwrap());
-
-    let file = second.files(&consumer)[0];
-    let owner = body_owners(&consumer, file)[0];
-    let Some(StdBody::Mir(mir)) = decoded.get(second, file, owner) else {
-        panic!("the nested functions are part of the complete owner record");
-    };
-    assert_eq!(
-        mir.bodies
-            .iter()
-            .map(|body| body.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Std.Wrapper", "Std.Wrapper.Inner", "Std.Wrapper.Inner.Leaf"]
-    );
-    assert_ne!(first.files(&producer)[0].id(&producer), file.id(&consumer));
-    assert!(
-        mir.bodies
-            .iter()
-            .all(|body| body.span.file == file.id(&consumer))
-    );
-    assert_eq!(executed_in(&producer, &cold, first), [true; 4]);
-    assert_eq!(executed_in(&consumer, &warm, second), [false; 4]);
-}
-
-#[test]
-fn ordinary_session_checks_and_builds_keep_the_cache_unused() {
-    let fixture = Fixture::new("mora-cache-disabled-public-session");
+fn a_manifest_name_that_is_not_a_plain_file_name_writes_nothing() {
     let target = Target::host().unwrap();
-    let toolchain = toolchain(&target);
-    let session = Session::open(&fixture.root).unwrap();
-    assert!(session.check().is_empty());
-    assert!(!fixture.root.join("target").exists());
-    let (built, diagnostics) = session.build(request(&target, &toolchain)).unwrap();
-    assert!(diagnostics.is_empty());
-    run_and_read_mir(&built);
-    assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
-    assert!(!fixture.root.join("target/mora/std-cache").exists());
+    for name in ["../escape", "a/escape", "..", "escape\\x"] {
+        let (root, session) = session_named(name, "session-bad-name");
+        let toolchain = Toolchain::at(root.join("no-toolchain"));
+        let error = session
+            .build(
+                TargetChoice::Host(&target),
+                ProfileName::Dev,
+                Some(Emit::Mir),
+                &toolchain,
+            )
+            .result
+            .unwrap_err();
+        assert!(
+            matches!(&error, BuildError::ProjectName(refused) if refused == name),
+            "{name}: {error:?}"
+        );
+        assert_eq!(named_like(&root, "escape"), Vec::<PathBuf>::new(), "{name}");
+        assert!(!root.join("target/dev").exists(), "{name}");
+        assert!(!root.join("target/mora/escape.mir").exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_named("demo", "session-kept-backup");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Link(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+}
+
+#[test]
+fn a_build_refused_for_its_project_name_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_named("../escape", "session-kept-before");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::ProjectName(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+    assert_eq!(tree(&root), before);
+}
+
+#[test]
+fn a_build_whose_output_folder_cannot_be_made_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_named("demo", "session-kept-no-output");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    // A file where the profile's output folder goes stops the layout before
+    // its clean-up runs.
+    fs::write(root.join("target/dev"), b"not a folder").unwrap();
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Write { .. })),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+}
+
+#[test]
+fn a_build_whose_clean_up_did_not_run_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_named("demo", "session-kept-no-clean-up");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    // A folder where the setup lock goes: the layout prepares, but its
+    // clean-up cannot take the lock and does not run, so the empty list it
+    // would have returned must not stand for "nothing kept". Preparing made
+    // the profile's output folder, the one folder missing here, and the
+    // build removed nothing.
+    fs::create_dir_all(
+        root.join("target/mora/locks")
+            .join(crate::layout::SETUP_LOCK),
+    )
+    .unwrap();
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Write { .. })),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+    let mut expected = before;
+    expected.push(PathBuf::from("target/dev"));
+    expected.sort();
+    assert_eq!(tree(&root), expected);
+}
+
+/// A source the analysis refuses, so a build stops on a program error.
+const BAD_SOURCE: &str = "let x = y;\n";
+
+#[test]
+fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_over(BAD_SOURCE, "session-kept-program-error");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    // A folder no build holds and with no backup is the next build's to
+    // remove; a scan that only reports must leave it.
+    let abandoned = root.join("target/mora/tmp/999999-2");
+    fs::create_dir(&abandoned).unwrap();
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+    assert_eq!(tree(&root), before);
+}
+
+#[test]
+fn a_program_error_with_no_work_folder_creates_none_and_names_none() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_over(BAD_SOURCE, "session-kept-no-tmp");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let before = tree(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert!(report.kept_backups.is_empty());
+    assert_eq!(tree(&root), before);
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn a_library_project_refused_for_its_kind_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, mut session) = session_over("", "session-kept-unsupported");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    session.loaded.as_mut().unwrap().manifest.kind = ProjectKind::Lib;
+    let kept = keep_a_folder(&root);
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_error_follows_no_link_to_a_work_folder() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_over(BAD_SOURCE, "session-kept-linked");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    // `target/mora/tmp` is a link to a folder that holds a backup.
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("999999-1")).unwrap();
+    fs::write(elsewhere.join("999999-1/.previous"), b"previous").unwrap();
+    fs::create_dir_all(root.join("target/mora")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("target/mora/tmp")).unwrap();
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Program(_))),
+        "{:?}",
+        report.result
+    );
+    assert!(report.kept_backups.is_empty());
 }

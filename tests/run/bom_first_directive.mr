@@ -1,0 +1,7 @@
+﻿//@ file src/Program.mr
+// expect: 3
+A();
+//@ file src/A.mr
+internal A() {
+    Console.WriteLine(1 + 2);
+}

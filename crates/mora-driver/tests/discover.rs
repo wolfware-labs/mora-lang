@@ -110,23 +110,71 @@ fn source_discovery_refuses_special_files_and_links_in_path_order() {
 
 #[cfg(unix)]
 #[test]
-fn root_source_folder_and_its_ancestors_must_be_real_directories() {
+fn the_source_folder_must_be_a_real_directory() {
+    use std::os::unix::fs::symlink;
+    let root = project("discover-source-link");
+    fs::create_dir_all(root.join("source/src")).unwrap();
+    fs::write(root.join("source/src/Outside.mr"), "return 0;").unwrap();
+    symlink(root.join("source/src"), root.join("src")).unwrap();
+    let (names, errors) = bounded(root.path());
+    assert!(names.is_empty());
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].0, "MR0507");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_project_root_and_the_folders_above_it_may_be_links() {
     use std::os::unix::fs::symlink;
     let root = project("discover-root-links");
     fs::create_dir_all(root.join("source/src")).unwrap();
-    fs::write(root.join("source/src/Outside.mr"), "return 0;").unwrap();
+    fs::write(root.join("source/src/Inside.mr"), "return 0;").unwrap();
     symlink(root.join("source"), root.join("alias")).unwrap();
-    symlink(root.join("source/src"), root.join("src")).unwrap();
-    for folder in [root.path().to_owned(), root.join("alias")] {
-        let (names, errors) = bounded(&folder);
-        assert!(names.is_empty());
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].0, "MR0507");
-    }
     symlink(root.join("source"), root.join("above")).unwrap();
-    let (names, errors) = bounded(&root.join("above/src"));
-    assert!(names.is_empty());
-    assert_eq!(errors[0].0, "MR0507");
+    for folder in [root.join("source"), root.join("alias"), root.join("above")] {
+        let (names, errors) = bounded(&folder);
+        assert_eq!(names, ["src/Inside.mr"], "{}", folder.display());
+        assert!(
+            errors.iter().all(|(code, _)| code != "MR0507"),
+            "{}",
+            folder.display()
+        );
+    }
+    // The project itself is a real folder, reached through a linked folder above it.
+    fs::create_dir_all(root.join("source/app/src")).unwrap();
+    fs::write(root.join("source/app/src/Inside.mr"), "return 0;").unwrap();
+    let (names, errors) = bounded(&root.join("alias/app"));
+    assert_eq!(names, ["src/Inside.mr"]);
+    assert!(errors.iter().all(|(code, _)| code != "MR0507"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_traverse_only_folder_above_the_project_root_is_accepted() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|out| out.stdout == b"0\n")
+    {
+        return;
+    }
+    let outer = project("discover-traverse-only");
+    let root = outer.join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/Inside.mr"), "return 0;").unwrap();
+    /// Gives the folder its normal mode back even when the test fails.
+    struct Restore<'a>(&'a Path);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            fs::set_permissions(self.0, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let _restore = Restore(outer.path());
+    fs::set_permissions(outer.path(), fs::Permissions::from_mode(0o311)).unwrap();
+    let (names, errors) = bounded(&root);
+    assert_eq!(names, ["src/Inside.mr"]);
+    assert!(errors.iter().all(|(code, _)| code != "MR0507"));
 }
 
 #[cfg(unix)]
@@ -145,20 +193,56 @@ fn a_non_unicode_source_name_is_reported_without_opening_it() {
     assert_eq!(errors[0].0, "MR0507");
 }
 
+/// Makes `link` a junction to the folder `target`.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_source_directory_junction_is_refused() {
     let root = project("discover-junction");
     fs::create_dir(root.join("outside")).unwrap();
     fs::write(root.join("outside/Outside.mr"), "return 0;").unwrap();
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(root.join("src"))
-        .arg(root.join("outside"))
-        .status()
-        .unwrap();
-    assert!(status.success());
+    junction(&root.join("src"), &root.join("outside"));
     let (names, errors) = bounded(&root);
     assert!(names.is_empty());
     assert_eq!(errors, [("MR0507".to_owned(), "src".to_owned())]);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_project_may_be_reached_through_a_junction_above_it() {
+    let root = project("discover-junction-above");
+    fs::create_dir_all(root.join("real/app/src")).unwrap();
+    fs::write(root.join("real/app/src/Inside.mr"), "return 0;").unwrap();
+    junction(&root.join("above"), &root.join("real"));
+    let (names, errors) = bounded(&root.join("above/app"));
+    assert_eq!(names, ["src/Inside.mr"]);
+    assert!(
+        errors.iter().all(|(code, _)| code != "MR0507"),
+        "{errors:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn the_project_folder_may_itself_be_a_junction() {
+    let root = project("discover-junction-root");
+    fs::create_dir_all(root.join("real/src")).unwrap();
+    fs::write(root.join("real/src/Inside.mr"), "return 0;").unwrap();
+    junction(&root.join("alias"), &root.join("real"));
+    let (names, errors) = bounded(&root.join("alias"));
+    assert_eq!(names, ["src/Inside.mr"]);
+    assert!(
+        errors.iter().all(|(code, _)| code != "MR0507"),
+        "{errors:?}"
+    );
 }

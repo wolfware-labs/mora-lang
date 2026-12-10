@@ -233,11 +233,20 @@ pub fn build(
     out_dir: &Path,
 ) -> Result<PathBuf, BuildError> {
     let name = project.name(db);
-    if !is_project_name(name) {
-        return Err(BuildError::ProjectName(name.clone()));
-    }
+    check_project_name(name)?;
     let bytes = object(db, project, target, profile)?;
     link_object(name, target, profile.runtime, toolchain, out_dir, &bytes)
+}
+
+/// Refuses a `name` that is not a project name ([`is_project_name`], §17.2)
+/// with [`BuildError::ProjectName`]: a build joins the name into the paths
+/// of the files it writes, so every function that does checks it first.
+pub(crate) fn check_project_name(name: &str) -> Result<(), BuildError> {
+    if is_project_name(name) {
+        Ok(())
+    } else {
+        Err(BuildError::ProjectName(name.to_owned()))
+    }
 }
 
 pub(crate) fn link_object(
@@ -248,6 +257,7 @@ pub(crate) fn link_object(
     out_dir: &Path,
     bytes: &[u8],
 ) -> Result<PathBuf, BuildError> {
+    check_project_name(name)?;
     let object = out_dir.join(Artifact::Object.file_name(name));
     std::fs::write(&object, bytes).map_err(|source| BuildError::Write {
         path: object.clone(),
@@ -320,15 +330,15 @@ impl std::fmt::Display for BuildError {
                 source,
                 backup,
             } => {
-                write!(
-                    f,
-                    "{failed}; cannot restore {}: {source}",
-                    artifact.display()
-                )?;
-                if let Some(backup) = backup {
-                    write!(f, "; previous artifact is at {}", backup.display())?;
+                let artifact = artifact.display();
+                match backup {
+                    Some(backup) => write!(
+                        f,
+                        "{failed}; cannot restore {artifact}: {source}; previous artifact is at {}",
+                        backup.display()
+                    ),
+                    None => write!(f, "{failed}; cannot restore {artifact}: {source}"),
                 }
-                Ok(())
             }
             Self::Link(error) => error.fmt(f),
             Self::ProjectName(name) => write!(f, "invalid project name {name:?}"),
@@ -362,6 +372,33 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
+
+    #[test]
+    fn linking_refuses_a_name_that_is_not_a_plain_file_name_before_writing() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "link-bad-name");
+        let out_dir = root.join("out");
+        std::fs::create_dir(&out_dir).unwrap();
+        let target = Target::host().unwrap();
+        let toolchain = Toolchain::at(root.join("lib"));
+        for name in ["../escape", "a/escape", "..", ""] {
+            let error = link_object(
+                name,
+                &target,
+                RuntimeBuild::Release,
+                &toolchain,
+                &out_dir,
+                b"object",
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, BuildError::ProjectName(refused) if refused == name),
+                "{name}: {error:?}"
+            );
+        }
+        let written = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(written(&out_dir), 0);
+        assert_eq!(written(&root), 1);
+    }
 
     #[test]
     fn unsupported_targets_are_not_internal_compiler_failures() {

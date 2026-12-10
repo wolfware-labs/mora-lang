@@ -20,7 +20,7 @@ pub use layout::{Artifact, BuildDir, BuiltProject, Layout};
 pub use load::{Loaded, ProjectFile, ProjectInput, load};
 pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;
-pub use session::{DiskBuild, Emit, Session, check_loaded};
+pub use session::{BuildReport, DiskBuild, Emit, Session, TargetChoice, check_loaded};
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};
 
 /// Build fixtures used to exercise the disk cache in development.

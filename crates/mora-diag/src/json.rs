@@ -1,6 +1,9 @@
-use mora_span::{FileId, LineIndex, Span, to_text_size};
+use std::fmt::Write;
+
+use mora_span::{FileId, LineIndex, Span, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
+use crate::render::is_hidden;
 use crate::sources::clamp;
 use crate::{Code, Diagnostic, Label, Severity, Sources};
 
@@ -103,14 +106,17 @@ fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u32, u32) {
 }
 
 /// The one-based line and the one-based column of a byte offset of `text`,
-/// counted in characters as the terminal shows them. `None` when the offset
-/// is past the end of the text or inside a character; `lines` is the line
-/// index of `text`.
+/// counted in characters as the terminal shows them, without a leading byte
+/// order mark (§3.1). `None` when the offset is past the end of the text or
+/// inside a character; `lines` is the line index of `text`.
 pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32, u32)> {
     let pos = lines.line_col(to_text_size(offset))?;
     let line_start = offset - pos.col as usize;
+    // A leading byte order mark is accepted and ignored (§3.1): no column.
+    let mark = text.len() - without_bom(text).len();
+    let line_start_shown = if line_start == 0 { mark } else { line_start };
     let chars = text
-        .get(line_start..offset)
+        .get(line_start_shown..offset)
         .map_or(0, |prefix| prefix.chars().count());
     let column = u32::try_from(chars).unwrap_or(u32::MAX);
     Some((pos.line.saturating_add(1), column.saturating_add(1)))
@@ -120,7 +126,30 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32,
 pub fn to_json_line(diagnostic: &Diagnostic, sources: &dyn Sources) -> String {
     let json = JsonDiagnostic::new(diagnostic, sources);
     // Serializing plain structs of strings and integers cannot fail.
-    serde_json::to_string(&json).unwrap_or_default()
+    escape_hidden(serde_json::to_string(&json).unwrap_or_default())
+}
+
+/// Writes the characters a terminal acts on that serde_json leaves raw (the C1
+/// controls, format characters and the line and paragraph separators) as
+/// `\u` escapes. Every one of them is inside a string of the line, where the
+/// escape reads back as the same character.
+fn escape_hidden(line: String) -> String {
+    if !line.contains(is_hidden) {
+        return line;
+    }
+    let mut safe = String::with_capacity(line.len());
+    let mut units = [0u16; 2];
+    for c in line.chars() {
+        if is_hidden(c) {
+            for unit in c.encode_utf16(&mut units) {
+                // Writing to a `String` cannot fail.
+                let _ = write!(safe, "\\u{unit:04x}");
+            }
+        } else {
+            safe.push(c);
+        }
+    }
+    safe
 }
 
 #[cfg(test)]

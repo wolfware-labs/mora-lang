@@ -31,7 +31,6 @@ fn an_overlapping_publication_waits_for_the_first_writer() {
                     "app",
                     ObjectFormat::Elf,
                     Some(Artifact::Object),
-                    false,
                 )
                 .unwrap();
             published.send(()).unwrap();
@@ -71,7 +70,7 @@ fn publishing_refuses_a_linked_lock_file() {
 
     assert!(
         layout
-            .publish(work, "app", ObjectFormat::Elf, None, false)
+            .publish(work, "app", ObjectFormat::Elf, None)
             .is_err()
     );
     assert!(!layout.output.join("app").exists());
@@ -90,33 +89,53 @@ fn work_reservation_reports_a_missing_temp_directory() {
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
 }
 
+const RESERVATION_MARKER: &str = "MORA_TEST_STAGING_COLLISIONS";
+
 #[test]
 fn work_reservation_keeps_existing_build_directories() {
-    let marker = "MORA_TEST_STAGING_COLLISIONS";
-    if std::env::var_os(marker).is_none() {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.env(marker, "1").args([
-            "--exact",
-            "layout::tests::work_reservation_keeps_existing_build_directories",
-        ]);
-        mora_test_support::assert_child_passes(&mut child);
-        return;
-    }
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-reserved");
-    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    for index in 0..257 {
-        let path = layout.temp.join(format!("{}-{index}", std::process::id()));
-        fs::create_dir(path).unwrap();
-    }
-    let Err(BuildError::Write { path, source }) = layout.work_dir() else {
-        panic!("the occupied sequence should exhaust the retry bound");
-    };
-    assert_eq!(path, layout.temp);
-    assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 257);
+    mora_test_support::assert_child_passes(&mut mora_test_support::child_test(
+        "layout::tests::work_reservation_keeps_existing_build_directories_in_a_child",
+        RESERVATION_MARKER,
+    ));
+}
 
+/// Counts reservations from the process's first, so it runs in a child.
+#[test]
+#[ignore = "runs in a child process"]
+fn work_reservation_keeps_existing_build_directories_in_a_child() {
+    mora_test_support::only_in_child(RESERVATION_MARKER, || {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-reserved");
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        for index in 0..257 {
+            let path = layout.temp.join(format!("{}-{index}", std::process::id()));
+            fs::create_dir(path).unwrap();
+        }
+        let Err(BuildError::Write { path, source }) = layout.work_dir() else {
+            panic!("the occupied sequence should exhaust the retry bound");
+        };
+        assert_eq!(path, layout.temp);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 257);
+
+        let work = layout.work_dir().unwrap();
+        assert!(work.path().ends_with(format!("{}-257", std::process::id())));
+    });
+}
+
+#[test]
+fn publishing_for_a_run_keeps_its_own_copy_of_the_executable() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-publish-for-run");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     let work = layout.work_dir().unwrap();
-    assert!(work.path().ends_with(format!("{}-257", std::process::id())));
+    let name = Artifact::Executable(ObjectFormat::Elf).file_name("app");
+    fs::write(work.path().join(&name), b"program").unwrap();
+    let build = layout
+        .publish_for_run(work, "app", ObjectFormat::Elf, None)
+        .unwrap();
+    assert_eq!(build.output(), layout.output.join(&name));
+    assert_ne!(build.executable(), build.output());
+    assert_eq!(fs::read(build.output()).unwrap(), b"program");
+    assert_eq!(fs::read(build.executable()).unwrap(), b"program");
 }
 
 #[test]
@@ -138,7 +157,7 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
         ),
     ] {
         let error = layout
-            .publish(work, "app", ObjectFormat::Elf, sidecar, false)
+            .publish(work, "app", ObjectFormat::Elf, sidecar)
             .unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
@@ -154,13 +173,7 @@ fn publication_refuses_a_directory_in_place_of_an_object() {
     fs::write(work.path().join("app.o"), b"new object").unwrap();
     fs::write(work.path().join("app"), b"new executable").unwrap();
     let error = layout
-        .publish(
-            work,
-            "app",
-            ObjectFormat::Elf,
-            Some(Artifact::Object),
-            false,
-        )
+        .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
         .unwrap_err();
     assert!(
         error.to_string().contains("expected an artifact file"),
@@ -185,13 +198,7 @@ fn a_missing_staged_object_leaves_the_previous_artifacts_in_place() {
         fs::write(work.path().join("app"), b"new executable").unwrap();
         assert!(
             layout
-                .publish(
-                    work,
-                    "app",
-                    ObjectFormat::Elf,
-                    Some(Artifact::Object),
-                    false
-                )
+                .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
                 .is_err()
         );
         assert_eq!(fs::read(&original).unwrap(), b"old executable");
@@ -209,13 +216,7 @@ fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
     fs::write(work.path().join("app"), b"new executable").unwrap();
     assert!(
         layout
-            .publish(
-                work,
-                "app",
-                ObjectFormat::Elf,
-                Some(Artifact::Object),
-                false
-            )
+            .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
             .is_err()
     );
     assert!(layout.output.join("app").is_dir());
@@ -230,13 +231,7 @@ fn publication_reports_an_unreadable_destination() {
     fs::write(&layout.output, "no longer a directory").unwrap();
     let work = layout.work_dir().unwrap();
     let error = layout
-        .publish(
-            work,
-            "app",
-            ObjectFormat::Elf,
-            Some(Artifact::Object),
-            false,
-        )
+        .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
         .unwrap_err();
     let BuildError::Write { path, .. } = error else {
         panic!("{error}");
@@ -306,11 +301,343 @@ fn publishing_does_not_lock_a_fifo() {
     let work = layout.work_dir().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
     let error = layout
-        .publish(work, "app", ObjectFormat::Elf, None, false)
+        .publish(work, "app", ObjectFormat::Elf, None)
         .unwrap_err();
     assert!(
         error.to_string().contains("expected a regular lock file"),
         "{error}"
     );
     assert!(!layout.output.join("app").exists());
+}
+
+#[test]
+fn preparing_removes_a_work_folder_that_no_build_holds() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-stale-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let stale = layout.temp.join("999999-0");
+    fs::create_dir_all(stale.join(".run")).unwrap();
+    fs::write(stale.join(".lock"), b"").unwrap();
+    fs::write(stale.join("app.o"), b"object").unwrap();
+    fs::write(stale.join(".run/app"), b"program").unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!stale.exists());
+}
+
+#[test]
+fn preparing_keeps_a_work_folder_that_a_build_holds() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let held = layout.temp.join("999999-1");
+    fs::create_dir(&held).unwrap();
+    let lock = fs::File::create(held.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let running = layout.work_dir().unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(held.exists());
+    assert!(running.path().exists());
+
+    drop(lock);
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!held.exists());
+    assert!(running.path().exists());
+}
+
+#[test]
+fn preparing_removes_a_folder_whose_build_stopped_before_locking_it() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lockless-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let stopped = layout.temp.join("999999-2");
+    fs::create_dir(&stopped).unwrap();
+    let file = layout.temp.join("note");
+    fs::write(&file, b"kept").unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!stopped.exists());
+    assert!(file.exists());
+}
+
+#[test]
+fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-setup-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let setup = Layout::hold(&layout.setup).unwrap();
+    let starting = layout.temp.join("999999-3");
+    fs::create_dir(&starting).unwrap();
+    let (prepared, preparing) = channel();
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+            prepared.send(()).unwrap();
+        });
+        let before = preparing.recv_timeout(Duration::from_millis(150));
+        assert_eq!(before, Err(RecvTimeoutError::Timeout));
+        assert!(starting.exists());
+        let lock = fs::File::create(starting.join(WORK_LOCK)).unwrap();
+        lock.lock().unwrap();
+        drop(setup);
+        preparing.recv().unwrap();
+        assert!(starting.exists());
+    });
+}
+
+#[test]
+fn a_folder_kept_for_its_backup_survives_the_next_prepare() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let mut work = layout.work_dir().unwrap();
+    let previous = work.path().join(".previous");
+    fs::write(&previous, b"previous object").unwrap();
+    let destination = layout.output.join("app.o");
+    fs::create_dir(&destination).unwrap();
+    let failed = write_error(&destination, io::ErrorKind::NotFound.into());
+    let _ = restore_sidecar(&mut work, destination, Some(previous.clone()), true, failed);
+    drop(work);
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(fs::read(&previous).unwrap(), b"previous object");
+}
+
+/// A work directory whose build let go of its lock, with a `.previous`
+/// backup in it when `backup` holds its bytes, and nothing else written to
+/// mark it.
+fn left_work_dir(root: &Path, backup: Option<&[u8]>) -> PathBuf {
+    let layout = Layout::prepare(root, ProfileName::Dev, None).unwrap();
+    let mut work = layout.work_dir().unwrap();
+    let path = work.path().to_owned();
+    if let Some(bytes) = backup {
+        fs::write(path.join(BACKUP), bytes).unwrap();
+    }
+    work.cleanup = false;
+    drop(work);
+    path
+}
+
+#[test]
+fn a_folder_with_a_backup_and_no_mark_survives_the_next_prepare() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-only");
+    let path = left_work_dir(&root, Some(b"previous object"));
+    // Nothing but the backup itself protects it: no other file marks the folder.
+    let names: Vec<_> = fs::read_dir(&path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(fs::read(path.join(BACKUP)).unwrap(), b"previous object");
+}
+
+#[test]
+fn a_folder_with_a_free_lock_and_no_backup_is_removed_by_the_next_prepare() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-no-backup");
+    let path = left_work_dir(&root, None);
+    assert!(path.exists());
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn prepare_names_each_folder_it_keeps_for_a_backup_and_no_other() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-named");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let removed = left_work_dir(&root, None);
+    // A build that still runs is not named, even while it holds a backup.
+    let running = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let running = running.work_dir().unwrap();
+    fs::write(running.path().join(BACKUP), b"replaced").unwrap();
+
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), Some(std::slice::from_ref(&kept)));
+    assert!(!removed.exists());
+}
+
+#[test]
+fn prepare_names_no_folder_when_none_holds_a_backup() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-none");
+    left_work_dir(&root, None);
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), Some(&[][..]));
+}
+
+#[test]
+fn prepare_says_its_clean_up_did_not_run_when_it_cannot_take_the_setup_lock() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-no-lock");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let setup = root.join("target/mora/locks").join(SETUP_LOCK);
+    fs::remove_file(&setup).unwrap();
+    fs::create_dir(&setup).unwrap();
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    // `None` is not an empty list: nothing was looked at.
+    assert_eq!(layout.kept_backups(), None);
+    assert!(kept.exists());
+}
+
+#[test]
+fn a_scan_for_kept_folders_names_what_prepare_names_and_changes_nothing() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-scan");
+    assert!(kept_under(&root).is_empty());
+    assert!(!root.join("target").exists());
+
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    // A build that still runs is not named, even while it holds a backup.
+    let running = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let running = running.work_dir().unwrap();
+    fs::write(running.path().join(BACKUP), b"replaced").unwrap();
+    let removed = left_work_dir(&root, None);
+
+    assert_eq!(kept_under(&root), std::slice::from_ref(&kept));
+    assert!(removed.exists(), "the scan removed an abandoned folder");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), Some(&[kept][..]));
+}
+
+#[test]
+fn the_publish_lock_is_named_after_the_target_and_profile() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lock-name");
+    let name = |profile, target| {
+        let layout = Layout::prepare(&root, profile, target).unwrap();
+        layout
+            .lock
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(name(ProfileName::Dev, None), "dev.lock");
+    assert_eq!(name(ProfileName::Release, None), "release.lock");
+    assert_eq!(name(ProfileName::Dev, Some("custom")), "custom-dev.lock");
+}
+
+/// What §17.3 says of folders the toolchain cannot check: a work folder whose
+/// lock and backup cannot be looked up is left and not named, and an
+/// unreadable `target/mora/tmp` names none, in the read-only scan and in the
+/// clean-up, which then says it did not run.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-kept-unreadable");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let temp = root.join("target/mora/tmp");
+    for (path, scanned, cleaned) in [
+        (kept.clone(), Some(Vec::new()), Some(Vec::new())),
+        (temp, Some(Vec::new()), None),
+    ] {
+        let original = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+        let scan = kept_under(&root);
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).map(|l| l.kept);
+        fs::set_permissions(&path, original).unwrap();
+        assert_eq!(Some(scan), scanned, "{path:?}");
+        assert_eq!(layout.unwrap(), cleaned, "{path:?}");
+        assert!(kept.join(BACKUP).is_file(), "{path:?}");
+    }
+    assert_eq!(kept_under(&root), [kept]);
+}
+
+#[cfg(unix)]
+const NO_LOCK_MARKER: &str = "MORA_TEST_WORK_FOLDER_ROOT";
+
+/// A work folder whose lock file cannot be created is removed, and the
+/// error names the lock file.
+#[cfg(unix)]
+#[test]
+fn a_work_folder_that_cannot_take_its_lock_is_removed() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-no-lock");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let child = mora_test_support::child_test(
+        "layout::tests::a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child",
+        NO_LOCK_MARKER,
+    );
+    // The umask makes each folder the child creates unwritable, so its
+    // lock file cannot be created; the folders prepared above are not.
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "umask 0277; exec \"$0\" \"$@\""])
+        .arg(child.get_program())
+        .args(child.get_args())
+        .env(NO_LOCK_MARKER, root.path());
+    mora_test_support::assert_child_passes(&mut command);
+    assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "runs in a child process"]
+fn a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child() {
+    // The superuser writes into an unwritable folder, so the lock would be
+    // taken.
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    if let Some(root) = std::env::var_os(NO_LOCK_MARKER) {
+        let layout = Layout::prepare(Path::new(&root), ProfileName::Dev, None).unwrap();
+        let Err(BuildError::Write { path, source }) = layout.work_dir() else {
+            panic!("a folder that cannot hold a lock file should stop the build");
+        };
+        assert_eq!(path.file_name(), Some(WORK_LOCK.as_ref()));
+        assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!path.parent().unwrap().exists());
+    }
+}
+
+/// A folder whose `.previous` name is one byte too long for the system to
+/// look up, though its lock file is not, is left alone and not named: what
+/// it holds is not known (§17.3).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
+    /// The longest path the system takes, with its terminating NUL, which is
+    /// the same on every file system, and a name length well below each file
+    /// system's own limit (255 bytes on most, 143 on eCryptfs).
+    const PATH_MAX: usize = 4096;
+    const PART: usize = 100;
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-long-backup-path");
+    let want = PATH_MAX - 1 - BACKUP.len();
+    let mut path = root.path().to_owned();
+    while path.as_os_str().len() < want {
+        let room = want - path.as_os_str().len() - 1;
+        let mut part = room.min(PART);
+        if room - part == 1 {
+            part -= 1;
+        }
+        path.push("d".repeat(part));
+    }
+    assert_eq!(path.as_os_str().len(), want);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join(WORK_LOCK), b"").unwrap();
+    let looked_up = fs::symlink_metadata(path.join(BACKUP)).unwrap_err();
+    assert_ne!(looked_up.kind(), io::ErrorKind::NotFound);
+    assert!(matches!(found(&path), Found::Left));
+}
+
+/// A clean-up that cannot read `target/mora/tmp` removes no folder an earlier
+/// build left there (§17.3), while the build itself can still reserve its own
+/// work folder when the folder is writable.
+#[cfg(unix)]
+#[test]
+fn a_clean_up_that_cannot_read_the_work_folders_removes_none() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-clean-up-unread");
+    let abandoned = left_work_dir(&root, None);
+    let temp = root.join("target/mora/tmp");
+    let original = fs::metadata(&temp).unwrap().permissions();
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o300)).unwrap();
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let work = layout.work_dir().map(|work| work.path().to_owned());
+    fs::set_permissions(&temp, original).unwrap();
+    assert_eq!(layout.kept_backups(), None);
+    assert!(abandoned.exists());
+    assert_eq!(work.unwrap().parent(), Some(temp.as_path()));
 }

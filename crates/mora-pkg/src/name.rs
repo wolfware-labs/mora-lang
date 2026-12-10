@@ -16,16 +16,20 @@ pub fn is_project_name(name: &str) -> bool {
         && is_portable_file_name(name)
 }
 
-/// The relative entry path, checked before the OS normalizes its components.
-pub(crate) fn entry_path(path: &str) -> Option<&str> {
-    let below_src = path.strip_prefix("src/")?;
+/// Whether `path` is an entry path of the manifest (§17.2): plain file name
+/// components below `src/`, ending in `.mr`, checked as written, before the
+/// OS normalizes its components.
+pub(crate) fn is_entry_path(path: &str) -> bool {
+    let Some(below_src) = path.strip_prefix("src/") else {
+        return false;
+    };
     let plain = |part: &str| {
         !part.is_empty()
             && !part.ends_with(['.', ' '])
             && !part.contains(|c: char| c.is_control() || r#"\:<>"|?*"#.contains(c))
             && !is_reserved_device_name(part)
     };
-    (below_src.ends_with(".mr") && below_src.split('/').all(plain)).then_some(path)
+    below_src.ends_with(".mr") && below_src.split('/').all(plain)
 }
 
 #[cfg(test)]

@@ -10,10 +10,12 @@
 
 use crate::{Code, Severity};
 
-#[cfg(feature = "markdown")]
+// The unit tests build the reader without the feature, so that a test run of
+// this crate alone, as cargo-mutants makes, still checks it.
+#[cfg(any(test, feature = "markdown"))]
 mod markdown;
 
-#[cfg(feature = "markdown")]
+#[cfg(any(test, feature = "markdown"))]
 pub use markdown::{CodeBlock, Example, Expects, MarkdownItem, expects, extract, markdown_items};
 
 /// The marker of an expected line of standard output.

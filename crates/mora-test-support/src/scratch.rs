@@ -31,7 +31,11 @@ impl Scratch {
     ///
     /// When the temporary directory cannot be resolved or the folder cannot be created.
     pub fn in_temp(name: &str) -> Scratch {
-        Scratch::new(std::env::temp_dir().canonicalize().unwrap(), name)
+        let parent = std::env::temp_dir();
+        let resolved = parent
+            .canonicalize()
+            .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+        Scratch::new(resolved, name)
     }
 
     /// The folder `dir`, which must not exist; its parent must.

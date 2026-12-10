@@ -10,14 +10,12 @@ use crate::{ProjectIoError, fs::MANIFEST};
 /// The current directory is always searched, even when it could not be used
 /// as an ancestor. The reader will diagnose a non-regular manifest.
 pub fn find_project(current: &Path) -> Result<PathBuf, ProjectIoError> {
-    let current = std::path::absolute(current).map_err(|source| io_error(current, source))?;
-    let mut ancestors = current.ancestors();
-    let here = ancestors.next().unwrap_or(&current);
-    if has_manifest(here)? {
-        return Ok(here.to_owned());
+    let here = std::path::absolute(current).map_err(|source| io_error(current, source))?;
+    if has_manifest(&here)? {
+        return Ok(here);
     }
-    let mut stopped = here;
-    for ancestor in ancestors {
+    let mut stopped = here.as_path();
+    for ancestor in here.ancestors().skip(1) {
         stopped = ancestor;
         if !qualifies(ancestor)? {
             break;
@@ -53,13 +51,11 @@ fn qualifies(folder: &Path) -> Result<bool, ProjectIoError> {
 
 #[cfg(windows)]
 fn qualifies(folder: &Path) -> Result<bool, ProjectIoError> {
-    let Some(profile) = std::env::var_os("USERPROFILE").filter(|path| !path.is_empty()) else {
+    // Without a user profile folder to compare with, no ancestor qualifies and
+    // the search stops here, as it does for a folder the user does not own.
+    let Some(home) = std::env::home_dir().and_then(|home| home.canonicalize().ok()) else {
         return Ok(false);
     };
-    let profile = PathBuf::from(profile);
-    let home = profile
-        .canonicalize()
-        .map_err(|source| io_error(&profile, source))?;
     let folder_path = folder
         .canonicalize()
         .map_err(|source| io_error(folder, source))?;
@@ -81,16 +77,16 @@ mod tests {
 
     #[test]
     fn a_project_in_an_unsearchable_directory_reports_the_manifest_path() {
-        if nix::unistd::Uid::effective().is_root() {
-            return;
-        }
+        let privileged = nix::unistd::Uid::effective().is_root();
         let root = mora_test_support::Scratch::new(std::env::temp_dir(), "project-unsearchable");
         let original = fs::metadata(root.path()).unwrap().permissions();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o0)).unwrap();
         let result = find_project(root.path());
         fs::set_permissions(root.path(), original).unwrap();
-        let error = result.unwrap_err();
-        assert_eq!(error.path, root.join(MANIFEST));
-        assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+        if !privileged {
+            let error = result.unwrap_err();
+            assert_eq!(error.path, root.join(MANIFEST));
+            assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 }

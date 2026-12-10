@@ -522,7 +522,7 @@ fn project_selects_targets_and_publishes_object_and_mir() {
     let root = project("cli-emit-formats", MANIFEST, "Main(): int { return 7; }\n");
     let target = mora_target::Target::host().unwrap();
     let path = root.join("custom.toml");
-    let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../targets");
+    let host = mora_test_support::repo_root().join("targets");
     std::fs::copy(host.join(format!("{}.toml", target.name)), &path).unwrap();
     for (selected, emit) in [(&*target.name, "obj"), ("custom.toml", "mir")] {
         let built = project_command_with_runtime(&root)
@@ -577,6 +577,112 @@ fn failed_executable_publication_preserves_the_previous_object() {
             .count(),
         0
     );
+}
+
+/// A project with a work folder that a killed build left with its backup.
+fn project_with_a_kept_folder(name: &str) -> (mora_test_support::Scratch, std::path::PathBuf) {
+    let root = project(name, MANIFEST, HELLO);
+    let kept = root.join("target/mora/tmp/999999-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    (root, kept)
+}
+
+/// Checks that `output` names the kept folder `999999-1` in exactly one
+/// `note:` line, and that the folder and its backup are still there.
+fn assert_one_kept_note(output: &Output, kept: &std::path::Path, context: &str) {
+    let text = stderr(output);
+    let notes: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("note: "))
+        .collect();
+    assert_eq!(notes.len(), 1, "{context}: {text}");
+    assert!(notes[0].contains("999999-1"), "{context}: {text}");
+    assert!(
+        notes[0].ends_with(
+            "holds the artifact an earlier build replaced; remove it when it is no \
+             longer needed"
+        ),
+        "{context}: {text}"
+    );
+    assert!(kept.join(".previous").is_file(), "{context}");
+}
+
+#[test]
+fn each_build_names_the_work_folders_kept_for_a_backup() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup");
+    for format in ["human", "json", "human"] {
+        let built = project_command_with_runtime(&root)
+            .args(["--message-format", format, "build"])
+            .output()
+            .unwrap();
+        assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+        assert_one_kept_note(&built, &kept, format);
+    }
+}
+
+#[test]
+fn a_build_that_fails_after_its_clean_up_still_names_the_kept_folders() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup-failed");
+    // An empty toolchain folder: the build gets past the clean-up and then
+    // fails to link.
+    let lib = root.join("empty-lib");
+    std::fs::create_dir(&lib).unwrap();
+    for format in ["human", "json"] {
+        let failed = project_command(&root)
+            .env("MORA_LIB", &lib)
+            .args(["--message-format", format, "build"])
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+        assert!(stderr(&failed).contains("error: "), "{}", stderr(&failed));
+        assert_one_kept_note(&failed, &kept, format);
+    }
+}
+
+#[test]
+fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup-program-error");
+    std::fs::write(root.join("src/Program.mr"), "let x = y;\n").unwrap();
+    let lib = root.join("empty-lib");
+    std::fs::create_dir(&lib).unwrap();
+    for format in ["human", "json"] {
+        let failed = project_command(&root)
+            .env("MORA_LIB", &lib)
+            .args(["--message-format", format, "build"])
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+        assert!(
+            stderr(&failed).contains("MR0"),
+            "{format}: {}",
+            stderr(&failed)
+        );
+        assert_one_kept_note(&failed, &kept, format);
+        // Nothing but the folder the test made is under the build's folders.
+        assert!(!root.join("target/dev").exists(), "{format}");
+    }
+}
+
+#[test]
+fn a_build_refused_before_it_starts_names_no_kept_folder() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup-refused");
+    // An unknown target, and a toolchain folder that is not a full path.
+    let unknown_target = project_command(&root)
+        .args(["build", "--target", "bogus"])
+        .output()
+        .unwrap();
+    let no_toolchain = project_command(&root)
+        .env("MORA_LIB", "relative")
+        .arg("run")
+        .output()
+        .unwrap();
+    for refused in [unknown_target, no_toolchain] {
+        assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+        assert!(stderr(&refused).contains("error: "), "{}", stderr(&refused));
+        assert!(!stderr(&refused).contains("note: "), "{}", stderr(&refused));
+    }
+    assert!(kept.join(".previous").is_file());
 }
 
 #[test]
@@ -792,6 +898,42 @@ fn project_build_refuses_a_relative_toolchain_before_writing() {
 }
 
 #[test]
+fn an_empty_toolchain_folder_variable_means_it_is_unset() {
+    let root = project("cli-empty-toolchain", MANIFEST, HELLO);
+    let unset = project_command(&root).arg("build").output().unwrap();
+    let empty = project_command(&root)
+        .env("MORA_LIB", "")
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(empty.status.code(), unset.status.code());
+    assert_eq!(stderr(&empty), stderr(&unset));
+    assert!(
+        !stderr(&empty).contains("absolute path"),
+        "{}",
+        stderr(&empty)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_manifest_in_a_parent_folder_is_refused() {
+    use std::os::unix::fs::symlink;
+    let root = project("cli-linked-parent-manifest", MANIFEST, HELLO);
+    let real = root.join("real.toml");
+    std::fs::rename(root.join("mora.toml"), &real).unwrap();
+    symlink(&real, root.join("mora.toml")).unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let result = project_command(&child)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert_eq!(diagnostic_codes(&result), ["MR0507"]);
+}
+
+#[test]
 fn project_verbose_output_is_only_on_stderr() {
     let root = project("cli-verbose", MANIFEST, HELLO);
     for format in ["human", "json"] {
@@ -836,6 +978,44 @@ fn project_diagnostics_quote_control_characters_on_the_terminal() {
 
 #[cfg(unix)]
 #[test]
+fn project_diagnostics_quote_line_separators_and_zero_width_characters() {
+    let root = project(
+        "cli-terminal-hidden",
+        MANIFEST,
+        "Helper(): int { return unknown; }\n",
+    );
+    std::fs::rename(
+        root.join("src/Program.mr"),
+        root.join("src/B\u{2028}x\u{200b}.mr"),
+    )
+    .unwrap();
+    let human = project_command(&root)
+        .args(["--color", "never", "--verbose", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(1));
+    assert!(!stderr(&human).contains(['\u{2028}', '\u{200b}']));
+    assert!(
+        stderr(&human).contains("B\\u{2028}x\\u{200b}.mr"),
+        "{}",
+        stderr(&human)
+    );
+
+    let json = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(1));
+    assert!(!stderr(&json).contains(['\u{2028}', '\u{200b}']));
+    assert!(
+        stderr(&json).contains("B\\u2028x\\u200b.mr"),
+        "{}",
+        stderr(&json)
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn project_search_stops_before_an_others_writable_ancestor() {
     use std::os::unix::fs::PermissionsExt;
     let root = project("cli-unsafe-parent", MANIFEST, HELLO);
@@ -854,6 +1034,47 @@ fn project_search_stops_before_an_others_writable_ancestor() {
             .code(),
         Some(0)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_search_passes_an_ancestor_that_only_its_group_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = project("cli-group-writable-parent", MANIFEST, HELLO);
+    let child = root.join("child/deeper");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+    let result = project_command(&child).arg("check").output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+}
+
+#[cfg(windows)]
+#[test]
+fn project_search_stops_at_an_ancestor_outside_the_user_profile() {
+    let root = project("cli-outside-profile", MANIFEST, HELLO);
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let elsewhere = mora_test_support::Scratch::in_temp("cli-profile-elsewhere");
+    let inside = project_command(&child)
+        .env("USERPROFILE", root.path())
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(inside.status.code(), Some(0), "{}", stderr(&inside));
+    let outside = project_command(&child)
+        .env("USERPROFILE", elsewhere.path())
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(outside.status.code(), Some(1), "{}", stderr(&outside));
+    assert!(stderr(&outside).contains("stopped"), "{}", stderr(&outside));
+    let missing = project_command(&child)
+        .env("USERPROFILE", root.join("no-such-profile"))
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("stopped"), "{}", stderr(&missing));
 }
 
 #[cfg(unix)]
@@ -986,6 +1207,31 @@ fn a_removed_current_directory_is_an_actionable_failure() {
         "{}",
         stderr(&output)
     );
+}
+
+/// A process limit of one makes the compiler's thread impossible to start
+/// for any user without the privilege to exceed it. Only Linux counts a
+/// thread against that limit; macOS counts processes alone, so its thread
+/// would start.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_command_says_so_when_the_compiler_thread_cannot_start() {
+    let privileged = Command::new("id").arg("-u").output().unwrap().stdout == b"0\n";
+    let root = project("cli-no-compiler-thread", MANIFEST, HELLO);
+    let output = Command::new("bash")
+        .current_dir(&root)
+        .args(["-c", "ulimit -u 1 && exec \"$0\" check"])
+        .arg(env!("CARGO_BIN_EXE_mora"))
+        .output()
+        .unwrap();
+    if !privileged {
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("cannot start the compiler"),
+            "{}",
+            stderr(&output)
+        );
+    }
 }
 
 #[test]

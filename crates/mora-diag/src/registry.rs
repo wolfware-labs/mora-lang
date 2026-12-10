@@ -214,7 +214,7 @@ registry! {
     MR0506 = 506: "a project manifest that cannot be read",
     MR0507 = 507: "a project file or directory that cannot be read as an ordinary input",
     MR0508 = 508: "a construct this toolchain does not compile yet",
-    MR0509 = 509: "a project with more source files than the toolchain reads",
+    MR0509 = 509: "a project with more files and folders than the toolchain reads",
     MR0510 = 510: "an API that needs a capability the target lacks",
     MR0511 = 511: "an application without an entry point",
     MR0610 = 610: "a macro's members do not match the interfaces in its `adds` clause",

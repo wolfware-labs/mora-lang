@@ -1,5 +1,7 @@
 //! A case and its optional project manifest and source files (§20.1).
 
+use mora_span::without_bom;
+
 /// A case split into the project it describes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Case {
@@ -27,9 +29,12 @@ const FILE: &str = "//@ file";
 pub fn split(path: &str, text: &str) -> Result<Case, String> {
     let mut case = Case::default();
     let mut current: Option<CaseFile> = None;
-    let mut single = String::new();
+    // A leading byte order mark is not part of the first line's directive; it
+    // stays in the entry file's own text.
+    let body = without_bom(text);
+    let mut single = text[..text.len() - body.len()].to_owned();
     let mut preamble_has_code = false;
-    for (number, line) in (1usize..).zip(text.split_inclusive('\n')) {
+    for (number, line) in (1usize..).zip(body.split_inclusive('\n')) {
         let Some(directive) = line.trim_start().strip_prefix("//@") else {
             if let Some(file) = &mut current {
                 file.text.push_str(line);
@@ -169,6 +174,37 @@ mod tests {
     fn problems_name_their_line() {
         let error = split("a.mr", "// one\n// two\n//@ file A.mr\n").unwrap_err();
         assert!(error.starts_with("line 3: "), "{error}");
+    }
+
+    #[test]
+    fn a_leading_bom_does_not_hide_the_first_directive() {
+        // A manifest line first.
+        let case = split("a.mr", "\u{FEFF}//@ manifest [project]\nlet x = 1;\n").unwrap();
+        assert_eq!(case.manifest.as_deref(), Some("[project]\n"));
+
+        // A file line first: the directive still opens the file.
+        let case = split("a.mr", "\u{FEFF}//@ file src/A.mr\nclass A {}\n").unwrap();
+        let files: Vec<_> = case
+            .files
+            .iter()
+            .map(|f| (f.path.as_deref(), f.text.as_str()))
+            .collect();
+        assert_eq!(files, [(Some("src/A.mr"), "class A {}\n")]);
+
+        // A manifest line, then a file line: the error blames the right line.
+        let error = split(
+            "a.mr",
+            "\u{FEFF}//@ manifest [project]\n//@ file src/A.mr\n//@ manifest [x]\n",
+        )
+        .unwrap_err();
+        assert!(error.starts_with("line 3: "), "{error}");
+    }
+
+    #[test]
+    fn the_bom_stays_in_the_entry_files_own_text() {
+        let text = "\u{FEFF}let x = 1;\n";
+        let case = split("a.mr", text).unwrap();
+        assert_eq!(case.files[0].text, text);
     }
 
     #[test]

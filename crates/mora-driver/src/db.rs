@@ -213,6 +213,20 @@ mod tests {
     }
 
     #[test]
+    fn the_std_files_are_numbered_from_zero_in_the_order_they_are_made() {
+        for db in [Database::new(), Database::shared()] {
+            let std = db.unlisted()[0].project;
+            let ids: Vec<u32> = std
+                .files(&db)
+                .iter()
+                .map(|file| file.id(&db).raw())
+                .collect();
+            let expected: Vec<u32> = (0..std_files()).collect();
+            assert_eq!(ids, expected);
+        }
+    }
+
+    #[test]
     fn a_file_comes_after_std_and_shows_its_path() {
         for mut db in [Database::new(), Database::shared()] {
             let file = db.file("src/Program.mr", "tests/ui/a.mr", text("let x = 1;\n"));
