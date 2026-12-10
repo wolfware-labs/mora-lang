@@ -33,6 +33,10 @@ blake3.workspace = true
 getrandom.workspace = true
 nix = { workspace = true, features = ["dir", "user"] }
 
+# A folder's POSIX access ACL, which only Linux keeps as an attribute.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 

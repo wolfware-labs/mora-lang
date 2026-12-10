@@ -118,16 +118,39 @@ pub(super) fn check_user_folder(folder: &File) -> io::Result<()> {
 }
 
 /// Only a group that `private_group` calls the user's own may write
-/// `folder`, which holds `mora/` and passed [`check_user_folder`].
-pub(super) fn check_key_parent(
+/// `folder`, one of the folders from the base down to the one that holds
+/// `mora/`, which passed [`check_user_folder`]; and a folder whose group
+/// bits may be an ACL's mask, letting other users write it, is refused.
+pub(super) fn check_group_write(
     folder: &File,
     private_group: impl Fn(u32) -> bool,
 ) -> io::Result<()> {
     let metadata = folder.metadata()?;
-    if metadata.mode() & 0o020 != 0 && !private_group(metadata.gid()) {
+    if metadata.mode() & 0o020 != 0 && (!private_group(metadata.gid()) || has_access_acl(folder)?) {
         return Err(untrusted());
     }
     Ok(())
+}
+
+/// Whether `folder` has a POSIX access ACL, read through its handle. Its
+/// entries for other users and groups show only as the group bits, which
+/// then hold the ACL's mask.
+#[cfg(target_os = "linux")]
+fn has_access_acl(folder: &File) -> io::Result<bool> {
+    use rustix::io::Errno;
+
+    match rustix::fs::fgetxattr_query(folder, c"system.posix_acl_access") {
+        Ok(_) => Ok(true),
+        Err(Errno::NODATA | Errno::NOTSUP) => Ok(false),
+        Err(error) => Err(io::Error::from_raw_os_error(error.raw_os_error())),
+    }
+}
+
+/// macOS keeps extended ACLs outside the mode bits and the attributes, so
+/// they cannot be seen here (§14.15).
+#[cfg(not(target_os = "linux"))]
+fn has_access_acl(_folder: &File) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// Whether `gid` is the user's private group: the effective group, named

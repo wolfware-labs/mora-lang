@@ -415,8 +415,9 @@ fn group_write_is_allowed_on_the_folders_above_the_private_one() {
 }
 
 #[test]
-fn the_folder_holding_the_key_folder_may_be_group_writable_only_for_a_private_group() {
+fn from_the_base_down_a_folder_is_group_writable_only_for_a_private_group() {
     let dirs = Fixture::new("shared-group");
+    let root = dirs.base.parent().unwrap().to_owned();
     let cache = dirs.base.join(".cache");
     fs::create_dir(&cache).unwrap();
     let location = KeyLocation {
@@ -424,25 +425,80 @@ fn the_folder_holding_the_key_folder_may_be_group_writable_only_for_a_private_gr
         children: &[".cache"],
     };
     let anchor = dirs.project_anchor();
-    // A group with other members, which could move `mora/` away.
+    // A group with other members, which could move a folder on the way to
+    // the key away and put another folder of the user's in its place.
     let shared = |_: u32| false;
+    let private = |_: u32| true;
 
+    // This machine's setup: a home the group cannot write, and a cache
+    // folder the user's private group writes.
+    fs::set_permissions(&dirs.base, Permissions::from_mode(0o750)).unwrap();
     fs::set_permissions(&cache, Permissions::from_mode(0o775)).unwrap();
     assert!(cache_key_for(&location, &anchor, entropy, shared).is_err());
     assert!(!cache.join("mora").exists(), "a key folder was made");
-    assert!(cache_key_for(&location, &anchor, entropy, |_| true).is_ok());
+    assert!(cache_key_for(&location, &anchor, entropy, private).is_ok());
 
-    // Without group write the group does not matter, and folders further up
-    // keep group write whatever their group is.
+    // A home the group can write, above a cache folder it cannot.
     fs::set_permissions(&cache, Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&dirs.base, Permissions::from_mode(0o770)).unwrap();
-    assert!(cache_key_for(&location, &anchor, entropy, shared).is_ok());
+    assert!(cache_key_for(&location, &anchor, entropy, shared).is_err());
+    assert!(cache_key_for(&location, &anchor, entropy, private).is_ok());
 
-    // The same holds when the base itself holds `mora/`.
+    // The same when the base itself holds `mora/`.
     let at_base = KeyLocation::at(&dirs.base);
     assert!(cache_key_for(&at_base, &anchor, entropy, shared).is_err());
     fs::set_permissions(&dirs.base, Permissions::from_mode(0o750)).unwrap();
     assert!(cache_key_for(&at_base, &anchor, entropy, shared).is_ok());
+
+    // A folder above the base keeps the owner rules whatever its group.
+    fs::set_permissions(&root, Permissions::from_mode(0o770)).unwrap();
+    assert!(cache_key_for(&location, &anchor, entropy, shared).is_ok());
+}
+
+/// An access ACL widens the group bits into a mask, so a folder of the
+/// user's private group can still let another user write it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_with_an_access_acl_is_refused_whatever_its_group() {
+    let Some(setfacl) = which_setfacl() else {
+        eprintln!("skipped: setfacl is not installed");
+        return;
+    };
+    let dirs = Fixture::new("acl");
+    let cache = dirs.base.join(".cache");
+    fs::create_dir(&cache).unwrap();
+    fs::set_permissions(&cache, Permissions::from_mode(0o755)).unwrap();
+    let location = KeyLocation {
+        base: dirs.base.clone(),
+        children: &[".cache"],
+    };
+    let anchor = dirs.project_anchor();
+    let private = |_: u32| true;
+    assert!(cache_key_for(&location, &anchor, entropy, private).is_ok());
+    fs::remove_dir_all(cache.join("mora")).unwrap();
+
+    // An entry for the user's own uid needs no other account to exist.
+    let user = nix::unistd::geteuid().as_raw();
+    let status = std::process::Command::new(setfacl)
+        .args(["-m", &format!("u:{user}:rwx")])
+        .arg(&cache)
+        .status()
+        .unwrap();
+    if !status.success() {
+        eprintln!("skipped: this file system takes no ACL");
+        return;
+    }
+    assert_eq!(fs::metadata(&cache).unwrap().mode() & 0o070, 0o070);
+    assert!(cache_key_for(&location, &anchor, entropy, private).is_err());
+    assert!(!cache.join("mora").exists(), "a key folder was made");
+}
+
+#[cfg(target_os = "linux")]
+fn which_setfacl() -> Option<PathBuf> {
+    ["/usr/bin/setfacl", "/bin/setfacl"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.exists())
 }
 
 #[test]
