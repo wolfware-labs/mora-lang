@@ -176,7 +176,9 @@ impl Layout {
         self.publish_as(work, project, format, emitted, Launch::Copy)
     }
 
-    fn publish_as(
+    /// Publishes as [`Layout::publish`] or [`Layout::publish_for_run`] do,
+    /// as `launch` says.
+    pub(crate) fn publish_as(
         &self,
         mut work: BuildDir,
         project: &str,

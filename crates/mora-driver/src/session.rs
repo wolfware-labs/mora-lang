@@ -195,10 +195,7 @@ impl Session {
             let path = work.path().join(Artifact::Mir.file_name(name));
             fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
         }
-        let built = match launch {
-            Launch::Published => layout.publish(work, name, target.object_format, artifact),
-            Launch::Copy => layout.publish_for_run(work, name, target.object_format, artifact),
-        }?;
+        let built = layout.publish_as(work, name, target.object_format, artifact, launch)?;
         Ok((built, diagnostics))
     }
 
