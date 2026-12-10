@@ -542,6 +542,7 @@ fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
     assert_eq!(kept_under(&root), [kept]);
 }
 
+#[cfg(unix)]
 const NO_LOCK_MARKER: &str = "MORA_TEST_WORK_FOLDER_ROOT";
 
 /// A work folder whose lock file cannot be created is removed, and the

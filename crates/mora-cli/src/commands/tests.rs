@@ -460,8 +460,5 @@ fn a_toolchain_beside_the_executable_is_the_lib_folder_next_to_its_bin_folder() 
         Ok(PathBuf::from("/prefix/bin/mora"))
     })
     .unwrap();
-    assert_eq!(
-        toolchain,
-        Toolchain::beside(Path::new("/prefix/bin/mora")).unwrap()
-    );
+    assert_eq!(toolchain.lib, PathBuf::from("/prefix/lib"));
 }
