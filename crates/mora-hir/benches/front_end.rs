@@ -12,7 +12,7 @@
 //!   declare yet, which wait for their milestone, and names nothing
 //!   declares, so both reach the lookup of the prelude. `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
-//!   `def_map-sibling-clashes` puts one file in each of 4,096 sibling folders
+//!   `def_map-sibling-clashes-4096` puts one file in each of 4,096 sibling folders
 //!   that give the same namespace name.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
@@ -419,7 +419,7 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
-    group.bench_function("def_map-sibling-clashes", |b| {
+    group.bench_function("def_map-sibling-clashes-4096", |b| {
         b.iter_batched(
             || lower(generate_with_sibling_clashes()),
             |g| {

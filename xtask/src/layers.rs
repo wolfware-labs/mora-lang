@@ -10,8 +10,8 @@
 //!
 //! The CommonMark parser (`pulldown-cmark`) is for tools and tests: the
 //! `markdown` feature of `mora-diag` is off by default, and a test walks the
-//! normal dependencies of the compiler's binaries and the language server to
-//! check that the parser is not among them.
+//! normal dependencies of every workspace crate but [`TESTKIT`] and [`XTASK`]
+//! to check that the parser is not among them.
 
 use std::fmt;
 
@@ -589,15 +589,21 @@ mod tests {
         assert!(diag["features"]["markdown"].is_array());
     }
 
-    /// The crates shipped to users: none of them may carry the CommonMark parser.
-    const SHIPPED: [&str; 3] = ["mora-cli", "mora-driver", "mora-lsp"];
-
     #[test]
-    fn the_shipped_crates_do_not_depend_on_the_markdown_parser() {
-        for name in SHIPPED {
+    fn no_crate_but_the_tools_depends_on_the_markdown_parser() {
+        let meta = workspace_json();
+        let names: Vec<&str> = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .filter(|name| ![TESTKIT, XTASK].contains(name))
+            .collect();
+        assert!(names.contains(&"mora-cli"), "{names:?}");
+        for name in names {
             // `cargo tree -p` resolves the features of that package alone,
             // not of the workspace, so the testkit's use of the parser is out.
-            let output = std::process::Command::new(env!("CARGO"))
+            let output = std::process::Command::new(crate::tools::cargo())
                 .current_dir(crate::paths::root())
                 .args(["tree", "--locked", "--offline", "-e", "normal"])
                 .args(["--prefix", "none", "-p", name])

@@ -920,6 +920,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        coverage,
+        ignore = "a wall-clock bound; coverage instrumentation slows it"
+    )]
     fn thousands_of_sibling_folders_giving_one_namespace_stay_fast() {
         // The folders `{-,_}^12 x`, 4,096 of them, each give the namespace `X`.
         // A scan of the earlier siblings for every folder takes seconds at
