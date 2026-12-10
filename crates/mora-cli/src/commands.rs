@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
@@ -255,11 +256,28 @@ pub fn report_error(stderr: &mut dyn Write, message: &str, color: bool) -> i32 {
     1
 }
 
+/// How often and how long `launch` waits for an executable that is still open
+/// for writing.
+const BUSY_TRIES: u32 = 10;
+const BUSY_WAIT: Duration = Duration::from_millis(20);
+
+/// Runs the executable. Unix refuses to start a file while any process holds it
+/// open for writing, and a process forked elsewhere in this one can briefly
+/// inherit the descriptor of the copy that was just written, so the start is
+/// tried again a few times before the error is reported.
 fn launch(executable: &Path, args: &[OsString]) -> io::Result<i32> {
-    Command::new(executable)
-        .args(args)
-        .status()
-        .map(exit_code_of)
+    let mut tries = 1;
+    loop {
+        match Command::new(executable).args(args).status() {
+            Err(error)
+                if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
+            {
+                tries += 1;
+                std::thread::sleep(BUSY_WAIT);
+            }
+            status => return status.map(exit_code_of),
+        }
+    }
 }
 
 /// The child's native process status, with Unix signals mapped to 128 plus

@@ -27,6 +27,25 @@ fn launch_preserves_all_windows_status_bits() {
     assert_eq!(status, 305419896);
 }
 
+#[cfg(unix)]
+#[test]
+fn launch_waits_for_an_executable_that_is_still_open_for_writing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = mora_test_support::Scratch::in_temp("cli-launch-busy");
+    let program = root.join("program");
+    let mut file = std::fs::File::create(&program).unwrap();
+    file.write_all(b"#!/bin/sh\nexit 3\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(file);
+        });
+        assert_eq!(launch(&program, &[]).unwrap(), 3);
+    });
+}
+
 struct FailingWriter(io::ErrorKind);
 
 impl Write for FailingWriter {
@@ -71,12 +90,28 @@ fn test_toolchain() -> io::Result<Toolchain> {
     support::development_lib(None).map(Toolchain::at)
 }
 
-struct BuildProgress<F>(F);
+/// A stderr that runs `on_built` when the final `built` line arrives and
+/// keeps every other line, so a failing run can show why it failed.
+struct BuildProgress<F> {
+    on_built: F,
+    lines: String,
+}
+
+impl<F> BuildProgress<F> {
+    fn new(on_built: F) -> Self {
+        Self {
+            on_built,
+            lines: String::new(),
+        }
+    }
+}
 
 impl<F: FnMut() -> io::Result<()>> Write for BuildProgress<F> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.starts_with(b"built ") {
-            (self.0)()?;
+            (self.on_built)()?;
+        } else {
+            self.lines.push_str(&String::from_utf8_lossy(bytes));
         }
         Ok(bytes.len())
     }
@@ -102,23 +137,28 @@ fn final_build_progress_reports_failure_and_preserves_the_run_status_on_a_closed
         (io::ErrorKind::StorageFull, 1),
     ] {
         let mut attempted = false;
-        let mut output = BuildProgress(|| {
+        let mut output = BuildProgress::new(|| {
             attempted = true;
             Err(kind.into())
         });
+        let code = run_project_with_toolchain(
+            &root,
+            ProjectCommand::Run {
+                profile: ProfileName::Dev,
+                args: Vec::new(),
+            },
+            verbose(),
+            &mut output,
+            test_toolchain,
+        );
+        assert_eq!(code, status, "{kind:?}: {}", output.lines);
+        assert!(!output.lines.contains("cannot run"), "{}", output.lines);
+        // Only the failed write itself is reported, and only while stderr is open.
         assert_eq!(
-            run_project_with_toolchain(
-                &root,
-                ProjectCommand::Run {
-                    profile: ProfileName::Dev,
-                    args: Vec::new()
-                },
-                verbose(),
-                &mut output,
-                test_toolchain,
-            ),
-            status,
-            "{kind:?}"
+            output.lines.contains("error: no storage space"),
+            kind == io::ErrorKind::StorageFull,
+            "{}",
+            output.lines
         );
         assert!(attempted);
     }
@@ -128,7 +168,7 @@ fn final_build_progress_reports_failure_and_preserves_the_run_status_on_a_closed
 fn run_launches_its_own_build_when_another_build_publishes_first() {
     let root = project("cli-run-ownership");
     let mut replaced = false;
-    let mut output = BuildProgress(|| {
+    let mut output = BuildProgress::new(|| {
         std::fs::write(root.join("src/Program.mr"), "return 9;\n").unwrap();
         let subsequent = run_project_with_toolchain(
             &root,
@@ -286,7 +326,7 @@ fn a_stopped_child_status_is_neither_an_exit_code_nor_a_termination_signal() {
 fn a_run_reports_failure_if_its_executable_is_gone_at_launch() {
     let root = project("cli-launch-missing-file");
     let mut removed = false;
-    let mut output = BuildProgress(|| {
+    let mut output = BuildProgress::new(|| {
         let mut work = std::fs::read_dir(root.join("target/mora/tmp"))?;
         let dir = work.next().unwrap()?.path();
         assert!(work.next().is_none());
