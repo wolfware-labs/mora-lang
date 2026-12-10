@@ -351,20 +351,24 @@ fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scrat
 }
 
 /// A private folder that stands for the user's home and cache folder, so the
-/// builds of these tests keep their cache key out of the real one.
+/// builds of a test keep their cache key out of the real one. Each test gets
+/// its own, made on first use and removed when the test's thread ends.
 #[cfg(unix)]
-fn cache_home() -> &'static std::path::Path {
+fn cache_home() -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static HOME: std::sync::OnceLock<mora_test_support::Scratch> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| {
-        let name = "cli-cache-home";
-        // Under the system temporary folder, whose parents the key store trusts.
-        let home = mora_test_support::Scratch::in_temp(name);
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        home
-    })
-    .path()
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static HOME: mora_test_support::Scratch = {
+            let key = NEXT.fetch_add(1, Ordering::Relaxed);
+            // Under the system temporary folder, whose parents the key store trusts.
+            let home = mora_test_support::Scratch::in_temp(&format!("cli-cache-home-{key}"));
+            std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            home
+        };
+    }
+    HOME.with(|home| home.path().to_owned())
 }
 
 fn project_command(root: &std::path::Path) -> Command {
