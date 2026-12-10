@@ -384,6 +384,44 @@ fn a_folder_kept_for_its_backup_survives_the_next_prepare() {
     assert_eq!(fs::read(&previous).unwrap(), b"previous object");
 }
 
+/// A work directory whose build let go of its lock, with a `.previous`
+/// backup in it when `backup` holds its bytes, and nothing else written to
+/// mark it.
+fn left_work_dir(root: &Path, backup: Option<&[u8]>) -> PathBuf {
+    let layout = Layout::prepare(root, ProfileName::Dev, None).unwrap();
+    let mut work = layout.work_dir().unwrap();
+    let path = work.path().to_owned();
+    if let Some(bytes) = backup {
+        fs::write(path.join(BACKUP), bytes).unwrap();
+    }
+    work.cleanup = false;
+    drop(work);
+    path
+}
+
+#[test]
+fn a_folder_with_a_backup_and_no_mark_survives_the_next_prepare() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-only");
+    let path = left_work_dir(&root, Some(b"previous object"));
+    // Nothing but the backup itself protects it: no other file marks the folder.
+    let names: Vec<_> = fs::read_dir(&path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(fs::read(path.join(BACKUP)).unwrap(), b"previous object");
+}
+
+#[test]
+fn a_folder_with_a_free_lock_and_no_backup_is_removed_by_the_next_prepare() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-no-backup");
+    let path = left_work_dir(&root, None);
+    assert!(path.exists());
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!path.exists());
+}
+
 #[test]
 fn the_publish_lock_is_named_after_the_target_and_profile() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lock-name");

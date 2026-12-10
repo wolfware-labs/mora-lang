@@ -24,9 +24,10 @@ pub struct Layout {
 /// killed from one that is still in use.
 const WORK_LOCK: &str = ".lock";
 
-/// The file that marks a work directory kept for the backup its build's
-/// error names, written while the build still holds the directory's lock.
-const KEPT: &str = ".kept";
+/// The file in a work directory that holds the artifact a build replaced,
+/// which a failed restore leaves for the user (§17.3). A work directory that
+/// holds it is never removed as abandoned.
+const BACKUP: &str = ".previous";
 
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a
 /// work directory and takes its lock, and while it removes abandoned ones.
@@ -242,7 +243,7 @@ impl Layout {
 
     /// Removes the work directories of builds that were killed before they
     /// could clean up, such as by an interrupt: every real directory whose
-    /// lock no build holds, unless it is kept for a backup. It runs under the
+    /// lock no build holds, unless it holds a backup. It runs under the
     /// setup lock, so a directory without its lock file is one whose build
     /// stopped before taking it. Failures are ignored: the next build tries
     /// again.
@@ -278,7 +279,7 @@ impl Layout {
         let name = artifact.file_name(project);
         let destination = self.output.join(&name);
         let staged = work.path().join(name);
-        let previous = work.path().join(".previous");
+        let previous = work.path().join(BACKUP);
         let saved = match fs::symlink_metadata(&destination) {
             Ok(metadata) if metadata.is_file() || metadata.is_symlink() => {
                 replace(&destination, &previous)?;
@@ -363,18 +364,14 @@ impl Drop for BuildDir {
             // Close the lock first: Windows cannot delete a file that is open.
             drop(self.lock.take());
             let _ = fs::remove_dir_all(&self.path);
-        } else {
-            // The directory keeps a backup the error names. The mark is
-            // written before the lock is let go, so no later build that takes
-            // the lock finds the directory unmarked.
-            let _ = fs::write(self.path.join(KEPT), b"");
-            drop(self.lock.take());
         }
+        // Otherwise the directory keeps a backup the error names, and the
+        // backup itself keeps it from the next build's clean-up (`is_abandoned`).
     }
 }
 
 /// Whether the work directory at `path` belongs to no build: no build holds
-/// its lock, or it never got a lock file, and it keeps no backup. The caller
+/// its lock, or it never got a lock file, and it holds no backup. The caller
 /// holds the setup lock, so a directory still being set up is never seen
 /// here without its lock.
 fn is_abandoned(path: &Path) -> bool {
@@ -382,8 +379,7 @@ fn is_abandoned(path: &Path) -> bool {
         Ok(lock) => lock.try_lock().is_ok(),
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
-    // Read after the lock: a build marks the directory before it lets go.
-    free && fs::symlink_metadata(path.join(KEPT))
+    free && fs::symlink_metadata(path.join(BACKUP))
         .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
