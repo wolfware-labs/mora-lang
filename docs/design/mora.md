@@ -457,7 +457,7 @@ A `Main` declared with another return type, or top-level statements whose first 
 | Panics | 101 | Panic message on stderr, with its location and a backtrace when §11.4 gives them |
 | `Environment.Exit(code)` | `code` | Destructors of live values do not run |
 
-Having both top-level statements and a `Main`, or more than one `Main`, is error `MR0124`. Top-level statements in a library, or in an app's file other than the entry file, are error `MR0125`.
+An app with neither top-level statements in its entry file nor a `Main` has no entry point and is error `MR0511` (§17.2). Having both top-level statements and a `Main`, or more than one `Main`, is error `MR0124`. Top-level statements in a library, or in an app's file other than the entry file, are error `MR0125`.
 
 ### 4.7 Static state
 
@@ -2923,7 +2923,7 @@ test {
 | `mora new <name> [--lib] [--template web]` | Creates a project: `mora.toml`, `src/Program.mr` (or `src/Lib.mr`), `.gitignore`, and for `--template web` the program of §2.2 trimmed to one endpoint |
 | `mora build [--release] [--target T] [--emit obj\|mir\|clif]` | Builds the project into `target/<profile>/<name>[.exe]`, or `target/<target-name>/<profile>/<name>[.exe]` with an explicit target |
 | `mora run [--release] [-- args]` | Builds and runs the native executable, passing through arguments after `--` and the program's exit status |
-| `mora check [--watch]` | Runs every analysis and check without generating code or creating `target/`. `--watch` arrives with the diagnostic stream of §17.6 |
+| `mora check [--watch]` | Runs every analysis and check without generating code or creating `target/`. The warning for files that `mora fmt` would change (§17.7) comes with M7.1 (D-115). `--watch` arrives with the diagnostic stream of §17.6 |
 | `mora test [filter] [--seed <hex>] [--bless]` | Builds and runs `@Test` functions and doc-comment examples (§15.9, §17.5); `--seed` replays a printed seed; `--bless` rewrites snapshot files |
 | `mora fmt [--check]` | Formats every `.mr` file in the project |
 | `mora fix [--code MRnnnn] [--applicability safe\|review]` | Applies the fixes of the project's diagnostics, only `safe` ones unless told otherwise, then checks again (§17.6) |
@@ -2943,7 +2943,7 @@ Exit codes: 0 success, 1 build or test failure or output that could not be writt
 
 Project commands look for `mora.toml` in the current directory, then in each qualifying ancestor. On Unix an ancestor must belong to the effective user and must not be writable by others. Group write permissions are allowed. On Windows the ancestor's canonical path must be inside the canonical user profile. The search stops at the first ineligible directory or at the filesystem root and names where it stopped.
 
-The linker and runtimes normally come from the `lib/` directory of the toolchain that contains the executable in `bin/` (§19.2). An absolute `MORA_LIB` overrides that directory. An empty value uses the default.
+The linker and runtimes normally come from the `lib/` directory of the toolchain that contains the executable in `bin/` (§19.2). An absolute `MORA_LIB` overrides that directory. An empty value uses the default, and a relative one is an error.
 
 `mora run` preserves the child's exit status, including the whole status on Windows. On Unix a signal ends the command with status 128 plus the signal number. `--verbose` writes plain progress lines to stderr in either message format. Compiler diagnostics also go to stderr. Output from the child keeps its own stream.
 
@@ -3002,7 +3002,7 @@ users-api/
 
 Builds use a fresh directory under `target/mora/tmp/` and publish completed artifacts in `target/<profile>/` or, with an explicit target, `target/<target-name>/<profile>/`. The toolchain refuses linked output directories. Builds publishing to the same directory take turns publishing the executable and any requested intermediate. If publication fails, the toolchain restores any artifact it already replaced. An unrequested intermediate remains from the last build that explicitly emitted it. `mora run` starts its own build's executable even if another build has since published to the same path.
 
-The manifest and source files must be regular files. Discovery refuses symbolic links, junctions and other reparse points, special files and filenames outside UTF-8 with `MR0507`. The same rule applies to `src/` and its subdirectories. The reader checks a source file's length before reading it and bounds the read if the file grows (§3.1).
+The manifest and source files must be regular files. Discovery refuses symbolic links, junctions and other reparse points, special files and filenames outside UTF-8 with `MR0507`. The same rule applies to `src/` and its subdirectories. The project's own folder is opened by its path: the folders above it, and the project folder itself, may be links or junctions, and on Unix may allow the user only to pass through them. Nothing below that folder is followed. The reader checks a source file's length before reading it and bounds the read if the file grows (§3.1).
 
 ### 17.4 Profiles
 
@@ -3307,11 +3307,9 @@ A Rust test in `mora-testkit` builds `examples/users-api` with `mora build --rel
 
 `cargo xtask spec-examples` extracts every `mora` code block in this document and in the pages of `docs/errors/` (not the template in its README) whose first line is a run expectation of §20.1 (`// expect: <stdout>`, `// stderr:` or `// exit:`, plain or marked for a profile as `// exit[debug]: 101`), `// error: MRnnnn` or `// warning: MRnnnn`, compiles it, and checks the output or the reported diagnostic. CI runs it on every change, so a spec change that breaks an example fails, and an example cannot drift away from the implementation. `mora test` checks the examples in a project's doc comments by the same rules (§15.9).
 
-Pages for `MR0001`, `MR0003`, `MR0507` and `MR0509` describe failing inputs in a `text` block. These inputs depend on file bytes, file types or the source tree. Their fixed examples still run.
-
 An `// expect:` example passes the run checks of §20.1. An `// error: MRnnnn` or `// warning: MRnnnn` example passes when the compiler reports that code with that severity and no error with another code. Each example has an id: the number of the section it is in, or the code of its error page, then `#` and its position among the examples there, such as `2.1#1` or `MR0300#2`. An example that needs a feature not yet built is listed in `tests/spec-examples.pending` with the roadmap deliverable that makes it pass. The check fails when a listed example passes, when a listed id or deliverable does not exist, and when an unlisted example fails, so the list only shrinks.
 
-A few error pages are about input that cannot be written as Mora source: bytes that are not UTF-8 (`MR0001`) and a file of 4 GiB or more (`MR0003`). Their failing example shows that input in a `text` block, in hex or as a size, which is not compiled; their fixed example is an ordinary one. `cargo xtask error-codes` keeps the fixed list of these codes and accepts a `text` failing example with an explicit closing fence on their pages only (D-161).
+A few error pages are about input that cannot be written as Mora source: bytes that are not UTF-8 (`MR0001`), a file of 4 GiB or more (`MR0003`), a link or special file in the project (`MR0507`) and a project with too many source files (`MR0509`). Their failing example shows that input in a `text` block, in hex, as a size or as a description of the file, which is not compiled; their fixed example is an ordinary one. `cargo xtask error-codes` keeps the fixed list of these codes and accepts a `text` failing example with an explicit closing fence on their pages only (D-161).
 
 ### 20.5 Continuous integration
 
@@ -3540,6 +3538,8 @@ Source: **user** means decided by the project owner in the design discussion; **
 | D-161 | A source text is checked once, before lexing, by one entry point the driver, the language server and the test kit share: bytes that are not UTF-8 are `MR0001` and 4 GiB or more `MR0003`, the size checked first; error pages whose failing input cannot be text (`MR0001`, `MR0003`) show it in a `text` block | user | 3.1, 17.8, 20.4 |
 | D-162 | A body the build reaches that a later milestone lowers is error `MR0508` naming that milestone, the one code for "this toolchain does not compile it yet"; `mora check` finds the same bodies by walking the calls from the entry point, lowering them without generating code, a body nothing reaches is not reported, and a local function is part of the body that declares it | user | 14.7, 17.6 |
 | D-163 | A target description's `linker.args` holds only the arguments listed for its linker flavor, and any other is an error when the description is loaded, before anything is compiled or written, so neither a built-in nor a `--target` description can name an output, a response file, a plugin, a script, a library or another input; the lists name what is allowed, never what is refused | user | 14.14, 19.4 |
+| D-164 | Project commands search the current directory, then each ancestor that qualifies (on Unix owned by the effective user and not writable by others, with group write allowed; on Windows inside the user profile), and stop at the first that does not, naming it; the project's folder is opened by its path, so links, junctions and traverse-only folders at or above it are accepted, while `mora.toml`, `src/` and everything below stay unfollowed | user | 17.1, 17.3 |
+| D-165 | `mora run` passes the program's exit status through: the whole status on Windows, and 128 plus the signal number when a signal ends it on Unix | user | 17.1 |
 
 ## 24. Open questions
 
