@@ -1,3 +1,6 @@
+#[path = "../../tests/support/mod.rs"]
+mod support;
+
 use super::*;
 
 #[cfg(unix)]
@@ -65,10 +68,7 @@ fn project(name: &str) -> mora_test_support::Scratch {
 }
 
 fn test_toolchain() -> io::Result<Toolchain> {
-    let test = std::env::current_exe()?;
-    Ok(Toolchain::at(
-        test.ancestors().nth(3).unwrap().join("sysroot"),
-    ))
+    support::development_lib().map(Toolchain::at)
 }
 
 struct BuildProgress<F>(F);

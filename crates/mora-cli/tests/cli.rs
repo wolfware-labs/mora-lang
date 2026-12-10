@@ -5,6 +5,8 @@
 
 use std::process::{Command, Output, Stdio};
 
+mod support;
+
 fn mora(args: &[&str]) -> Output {
     mora_into(args, Stdio::piped())
 }
@@ -349,15 +351,19 @@ fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scrat
 }
 
 fn project_command(root: &std::path::Path) -> Command {
-    let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .parent()
-        .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_mora"));
     command
         .current_dir(root)
-        .env("MORA_LIB", target.join("sysroot"))
+        .env_remove("MORA_LIB")
         .env_remove("NO_COLOR")
         .env_remove("MORA_BACKTRACE");
+    command
+}
+
+fn project_command_with_runtime(root: &std::path::Path) -> Command {
+    let lib = support::development_lib().unwrap_or_else(|problem| panic!("{problem}"));
+    let mut command = project_command(root);
+    command.env("MORA_LIB", lib);
     command
 }
 
@@ -390,7 +396,7 @@ fn project_check_from_a_subfolder_succeeds_without_output_files() {
 fn project_hello_builds_and_runs_in_both_profiles() {
     let root = project("cli-build-and-run", MANIFEST, HELLO);
     for (profile, flags) in [("dev", &[][..]), ("release", &["--release"][..])] {
-        let built = project_command(&root)
+        let built = project_command_with_runtime(&root)
             .arg("build")
             .args(flags)
             .output()
@@ -401,7 +407,7 @@ fn project_hello_builds_and_runs_in_both_profiles() {
         assert!(executable.is_file(), "{}", executable.display());
         let direct = Command::new(&executable).output().unwrap();
         assert_eq!(stdout(&direct).trim_end(), "Hello, world!");
-        let ran = project_command(&root)
+        let ran = project_command_with_runtime(&root)
             .arg("run")
             .args(flags)
             .output()
@@ -420,7 +426,7 @@ fn project_selects_targets_and_publishes_object_and_mir() {
     let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../targets");
     std::fs::copy(host.join(format!("{}.toml", target.name)), &path).unwrap();
     for (selected, emit) in [(&*target.name, "obj"), ("custom.toml", "mir")] {
-        let built = project_command(&root)
+        let built = project_command_with_runtime(&root)
             .args(["build", "--target", selected, "--emit", emit])
             .output()
             .unwrap();
@@ -443,7 +449,10 @@ fn project_selects_targets_and_publishes_object_and_mir() {
             assert!(mir.contains("Hello.Main"), "{mir}");
         }
     }
-    let result = project_command(&root).arg("run").output().unwrap();
+    let result = project_command_with_runtime(&root)
+        .arg("run")
+        .output()
+        .unwrap();
     assert_eq!(result.status.code(), Some(7), "{}", stderr(&result));
 }
 
@@ -456,7 +465,7 @@ fn failed_executable_publication_preserves_the_previous_object() {
     let object = output.join("hello.o");
     std::fs::write(&object, b"previous object").unwrap();
 
-    let result = project_command(&root)
+    let result = project_command_with_runtime(&root)
         .args(["build", "--emit", "obj"])
         .output()
         .unwrap();
@@ -474,7 +483,7 @@ fn failed_executable_publication_preserves_the_previous_object() {
 #[test]
 fn a_build_without_an_emit_keeps_the_last_requested_object() {
     let root = project("cli-retain-object", MANIFEST, "return 7;\n");
-    let result = project_command(&root)
+    let result = project_command_with_runtime(&root)
         .args(["build", "--emit", "obj"])
         .output()
         .unwrap();
@@ -483,7 +492,10 @@ fn a_build_without_an_emit_keeps_the_last_requested_object() {
     let previous = std::fs::read(&object).unwrap();
 
     std::fs::write(root.join("src/Program.mr"), "return 9;\n").unwrap();
-    let result = project_command(&root).arg("run").output().unwrap();
+    let result = project_command_with_runtime(&root)
+        .arg("run")
+        .output()
+        .unwrap();
     assert_eq!(result.status.code(), Some(9), "{}", stderr(&result));
     assert_eq!(std::fs::read(object).unwrap(), previous);
 }
@@ -522,7 +534,7 @@ fn disk_projects_match_run_fixtures_with_manifest_profiles() {
             source.push('\n');
         }
         let root = project(name, &manifest, &source);
-        let mut command = project_command(&root);
+        let mut command = project_command_with_runtime(&root);
         command.arg("run");
         if release {
             command.arg("--release");
