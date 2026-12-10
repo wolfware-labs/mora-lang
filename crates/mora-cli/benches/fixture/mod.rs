@@ -90,14 +90,13 @@ pub(super) fn main() {
     let executable = env::current_exe().unwrap();
     let override_lib = env::var_os("MORA_LIB").filter(|path| !path.is_empty());
     let lib = crate::support::development_lib(override_lib.as_deref().map(Path::new)).unwrap();
-    let parent = env::temp_dir().canonicalize().unwrap();
     let mut group = criterion.benchmark_group("std-cache");
     for case in Case::ALL {
         group.bench_function(case.name(), |b| {
             b.iter_custom(|iterations| {
                 let mut measured = Duration::ZERO;
                 for _ in 0..iterations {
-                    let fixture = Fixture::prepare(&parent, &executable, &lib, case);
+                    let fixture = Fixture::prepare(&executable, &lib, case);
                     let mut command = fixture.compiler(&executable, &lib, case);
                     let start = Instant::now();
                     let result = command.output();
@@ -124,8 +123,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn prepare(parent: &Path, executable: &Path, lib: &Path, case: Case) -> Self {
-        let scratch = Scratch::new(parent, "mora-bench-std-cache");
+    fn prepare(executable: &Path, lib: &Path, case: Case) -> Self {
+        let scratch = Scratch::in_temp("mora-bench-std-cache");
         fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
         let project = scratch.join("consumer");
         let keys = scratch.join("keys");

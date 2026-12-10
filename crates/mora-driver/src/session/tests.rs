@@ -36,8 +36,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let temp = std::env::temp_dir().canonicalize().unwrap();
-        let scratch = Scratch::new(temp, name);
+        let scratch = Scratch::in_temp(name);
         fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = scratch.join("app");
         let keys = scratch.join("keys");

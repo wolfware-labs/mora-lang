@@ -7,7 +7,7 @@ mod unix {
     use std::fs::{self, DirBuilder, Permissions};
     use std::hint::black_box;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use criterion::{BatchSize, Criterion};
     use mora_driver::test_support::{CacheFixture, StdCacheSample, executable_producer};
@@ -23,8 +23,8 @@ mod unix {
     }
 
     impl Directories {
-        fn new(parent: &Path) -> Self {
-            let scratch = Scratch::new(parent, "mora-std-cache-component");
+        fn new() -> Self {
+            let scratch = Scratch::in_temp("mora-std-cache-component");
             fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
             let project = scratch.join("project");
             fs::create_dir(&project).unwrap();
@@ -61,8 +61,7 @@ mod unix {
             );
         });
 
-        let parent = std::env::temp_dir().canonicalize().unwrap();
-        let keys = Directories::new(&parent);
+        let keys = Directories::new();
         keys.cache.prepare_key(&keys.project).unwrap();
         group.bench_function("read-private-key", |b| {
             b.iter(|| keys.cache.prepare_key(black_box(&keys.project)).unwrap());
@@ -70,14 +69,14 @@ mod unix {
         drop(keys);
         group.bench_function("create-private-key", |b| {
             b.iter_batched_ref(
-                || Directories::new(&parent),
+                Directories::new,
                 |dirs| dirs.cache.prepare_key(black_box(&dirs.project)).unwrap(),
                 BatchSize::PerIteration,
             );
         });
 
         for (name, rejected) in [("read-valid", false), ("read-rejected", true)] {
-            let dirs = Directories::new(&parent);
+            let dirs = Directories::new();
             let mut entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
             if rejected {
                 entry.damage_tag();
@@ -99,7 +98,7 @@ mod unix {
 
         // The running executable is hashed once per build. A release `mora`
         // is 16,445,032 bytes at this commit; the file here has that size.
-        let executable = Directories::new(&parent);
+        let executable = Directories::new();
         let image = executable.project.join("mora");
         fs::write(&image, vec![0x5a_u8; RELEASE_EXECUTABLE_BYTES]).unwrap();
         assert_eq!(
@@ -114,7 +113,7 @@ mod unix {
         group.bench_function("publish-entry", |b| {
             b.iter_batched(
                 || {
-                    let dirs = Directories::new(&parent);
+                    let dirs = Directories::new();
                     let entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
                     (dirs, entry)
                 },
