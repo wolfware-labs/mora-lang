@@ -2120,7 +2120,7 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 | `mora-target` | Target descriptions (§19.4): triple, pointer width, endianness, alignments, object format, linker flavor, platform capabilities, `@Cfg` values | `serde`, `toml` |
 | `mora-rt-core` | Portable runtime core, `no_std` (§13.1) | none |
 | `mora-rt` | Hosted platform layer for Linux, macOS and Windows (§13.1) | `mio`, `httparse`, `backtrace`, `libc`, `windows-sys` |
-| `mora-driver` | Projects, profiles, targets, the build graph, standard library loading and its cache (§14.15) | `nix` (Unix), `windows-sys` (Windows), `blake3`, `getrandom` |
+| `mora-driver` | Projects, profiles, targets, the build graph, standard library loading and its cache (§14.15) | `nix`, `blake3`, `getrandom` (Unix), `windows-sys` (Windows) |
 | `mora-pkg` | Project manifest; lockfile and local path dependencies from M3.14, fetching post-MVP | `toml`, `toml_parser`, `semver` |
 | `mora-fmt` | Formatter on the syntax tree | |
 | `mora-lsp` | Language server on the shared database | `lsp-server`, `lsp-types` |

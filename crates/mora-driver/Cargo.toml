@@ -15,8 +15,6 @@ workspace = true
 std-cache-fixture = []
 
 [dependencies]
-blake3.workspace = true
-getrandom.workspace = true
 mora-pkg.workspace = true
 mora-check.workspace = true
 mora-codegen.workspace = true
@@ -31,12 +29,16 @@ mora-target.workspace = true
 salsa.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+blake3.workspace = true
+getrandom.workspace = true
 nix = { workspace = true, features = ["dir", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+# The tests of the entry format run on Windows too; the cache itself does not.
+blake3.workspace = true
 windows-permissions.workspace = true
 
 [dev-dependencies]
