@@ -39,7 +39,9 @@ pub(crate) fn real_directory(metadata: &Metadata) -> bool {
 
 pub(crate) const MANIFEST: &str = "mora.toml";
 const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
-const MAX_FILES: usize = 65_536;
+/// The most entries (files, folders, links and the rest) that discovery visits
+/// under `src/`. A tree of refused entries is bounded by it as well.
+const MAX_ENTRIES: usize = 65_536;
 
 /// A project path that the driver could not access.
 #[derive(Debug)]
@@ -181,7 +183,7 @@ pub fn discover(
     root: &Path,
     manifest: FileId,
 ) -> Result<Discovery, ProjectIoError> {
-    discover_with_limit(db, root, manifest, MAX_FILES)
+    discover_with_limit(db, root, manifest, MAX_ENTRIES)
 }
 
 fn discover_with_limit(
@@ -209,13 +211,22 @@ fn discover_with_limit(
     let mut pending =
         vec![Walk::new(src, "src".to_owned()).map_err(|source| show_io(Path::new("src"), source))?];
     let mut refused = Vec::new();
-    let mut count = 0;
+    let mut visited = 0;
     while let Some(parent) = pending.last_mut() {
         let Some(entry) = parent.entries.next() else {
             pending.pop();
             continue;
         };
         let name = entry.map_err(|err| show_io(Path::new(&parent.relative), err))?;
+        if visited == limit {
+            found.diagnostics.push(Diagnostic::error(
+                codes::MR0509,
+                format!("a project may have at most {limit} files and folders under src"),
+                Label::unlabeled(Span::file_start(manifest)),
+            ));
+            break;
+        }
+        visited += 1;
         let relative = format!("{}/{}", parent.relative, name.to_string_lossy());
         let full = Path::new(&relative);
         let Some(text_name) = name.to_str() else {
@@ -237,15 +248,6 @@ fn discover_with_limit(
                 Err(problem) => Err(problem.into()),
             },
             Kind::Regular if text_name.ends_with(".mr") && !text_name.ends_with(".tests.mr") => {
-                if count == limit {
-                    found.diagnostics.push(Diagnostic::error(
-                        codes::MR0509,
-                        format!("a project may have at most {limit} source files"),
-                        Label::unlabeled(Span::file_start(manifest)),
-                    ));
-                    break;
-                }
-                count += 1;
                 read_regular(&parent.dir, &name, LineIndex::MAX_LEN as u64)
             }
             Kind::Regular => continue,

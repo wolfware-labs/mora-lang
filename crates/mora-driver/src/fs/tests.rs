@@ -6,7 +6,8 @@ use mora_span::{FileId, SourceText};
 use mora_test_support::Scratch;
 
 use super::{
-    Database, MAX_MANIFEST_LEN, discover_with_limit, parse_manifest, read_bounded, read_manifest,
+    Database, MAX_ENTRIES, MAX_MANIFEST_LEN, discover_with_limit, parse_manifest, read_bounded,
+    read_manifest,
 };
 
 #[test]
@@ -177,7 +178,7 @@ fn a_read_failure_from_a_real_handle_keeps_the_io_error() {
 
 #[cfg(unix)]
 #[test]
-fn a_manifest_in_a_linked_root_is_not_read() {
+fn a_manifest_in_a_linked_root_is_read() {
     use std::os::unix::fs::symlink;
 
     let root = Scratch::in_temp("manifest-linked-root");
@@ -190,5 +191,59 @@ fn a_manifest_in_a_linked_root_is_not_read() {
     symlink(project, &link).unwrap();
 
     let (_, result) = read_manifest(&mut Database::new(), &link).unwrap();
-    assert_eq!(result.unwrap_err()[0].code.to_string(), "MR0507");
+    result.unwrap();
+}
+
+#[test]
+fn the_entry_limit_is_65_536() {
+    assert_eq!(MAX_ENTRIES, 65_536);
+}
+
+fn discover_entries(root: &Scratch, limit: usize) -> super::Discovery {
+    let mut db = Database::new();
+    let manifest = db
+        .file("mora.toml", "mora.toml", SourceText::default())
+        .id(&db);
+    discover_with_limit(&mut db, root, manifest, limit).unwrap()
+}
+
+#[test]
+fn folders_count_against_the_limit() {
+    let root = Scratch::in_temp("discover-folder-limit");
+    for name in ["A", "B", "C", "D"] {
+        fs::create_dir_all(root.join("src").join(name)).unwrap();
+    }
+    assert!(discover_entries(&root, 4).diagnostics.is_empty());
+    let found = discover_entries(&root, 3);
+    let codes: Vec<_> = found
+        .diagnostics
+        .iter()
+        .map(|d| d.code.to_string())
+        .collect();
+    assert_eq!(codes, ["MR0509"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn refused_entries_count_against_the_limit_and_stop_the_walk() {
+    use std::os::unix::fs::symlink;
+    let root = Scratch::in_temp("discover-link-limit");
+    fs::create_dir(root.join("src")).unwrap();
+    for index in 0..10 {
+        symlink("missing", root.join(format!("src/L{index}.mr"))).unwrap();
+    }
+    let found = discover_entries(&root, 4);
+    let codes: Vec<_> = found
+        .diagnostics
+        .iter()
+        .map(|d| d.code.to_string())
+        .collect();
+    assert_eq!(codes.iter().filter(|code| *code == "MR0509").count(), 1);
+    assert_eq!(codes.iter().filter(|code| *code == "MR0507").count(), 4);
+    assert!(
+        discover_entries(&root, 10)
+            .diagnostics
+            .iter()
+            .all(|d| d.code.to_string() == "MR0507")
+    );
 }
