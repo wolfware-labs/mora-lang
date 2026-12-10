@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -119,6 +119,11 @@ pub fn ui_suite(
 
 /// Compares `actual` with the snapshot in `file`, or with `bless` writes it
 /// there; an empty `actual` means no snapshot file. Returns the problems.
+///
+/// The read checks that `file` is no link, by its path; a link put there
+/// after the check is only read through, which changes nothing. The write
+/// never goes through one ([`write_snapshot`]), and removing a link removes
+/// the link.
 fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
     let snapshot = match check_regular(file).and_then(|()| fs::read_to_string(file)) {
         Ok(snapshot) => Some(snapshot),
@@ -137,12 +142,53 @@ fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
             Ok(())
         }
     } else {
-        fs::write(file, actual)
+        write_snapshot(file, actual)
     };
     match written {
         Ok(()) => Vec::new(),
         Err(error) => vec![format!("cannot bless the snapshot: {error}")],
     }
+}
+
+/// Writes `actual` to `file`, replacing a link there instead of writing
+/// through it, even one put there after the check of the file: the text goes
+/// to a new sibling file, which `create_new` never opens through a link, and
+/// a rename then replaces `file`. The sibling is removed when a step fails.
+fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let mut temp = None;
+    // A name left by an earlier run (a pid is reused) is skipped.
+    for _ in 0..100 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = file.with_file_name(format!("{name}.bless-{}-{n}", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(opened) => {
+                temp = Some((path, opened));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let Some((path, mut opened)) = temp else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free name for a temporary snapshot",
+        ));
+    };
+    let written = opened.write_all(actual.as_bytes()).and_then(|()| {
+        drop(opened);
+        fs::rename(&path, file)
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&path);
+    }
+    written
 }
 
 /// Runs the run cases in `root/dir`: every `.mr` file below it, with the
@@ -670,6 +716,48 @@ mod tests {
         for dir in ["tests/ui", "./tests/ui", "tests/missing"] {
             assert!(refuse_links_on_the_way(&root, dir).is_ok(), "{dir}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_swapped_for_a_link_before_the_write_is_replaced_not_written_through() {
+        use std::os::unix::fs::symlink;
+
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-swapped");
+        let outside = root.join("outside.stderr");
+        fs::write(&outside, "kept").unwrap();
+        let file = root.join("case.stderr");
+        // The state after the check saw a regular file, and before the write.
+        symlink(&outside, &file).unwrap();
+
+        write_snapshot(&file, "text").unwrap();
+
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "kept");
+        assert!(
+            !fs::symlink_metadata(&file)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "text");
+        // The outside file and the snapshot, no temp file.
+        assert_eq!(fs::read_dir(&*root).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_failed_snapshot_write_leaves_no_temp_file() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-failed");
+        let file = root.join("case.stderr");
+        // A folder with something in it cannot be replaced by a file.
+        fs::create_dir_all(file.join("inner")).unwrap();
+
+        assert!(write_snapshot(&file, "text").is_err());
+
+        let names: Vec<_> = fs::read_dir(&*root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["case.stderr"]);
     }
 
     #[test]
