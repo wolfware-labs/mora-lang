@@ -39,11 +39,12 @@ fn has_manifest(folder: &Path) -> Result<bool, ProjectIoError> {
     }
 }
 
+/// An ancestor that is a link is judged by its target (§17.3).
 #[cfg(unix)]
 fn qualifies(folder: &Path) -> Result<bool, ProjectIoError> {
     use std::os::unix::fs::MetadataExt;
 
-    let metadata = fs::symlink_metadata(folder).map_err(|source| io_error(folder, source))?;
+    let metadata = fs::metadata(folder).map_err(|source| io_error(folder, source))?;
     Ok(metadata.is_dir()
         && metadata.uid() == nix::unistd::Uid::effective().as_raw()
         && metadata.mode() & 0o002 == 0)
@@ -88,5 +89,30 @@ mod tests {
             assert_eq!(error.path, root.join(MANIFEST));
             assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[test]
+    fn a_link_ancestor_is_searched_through_its_target() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "project-linked-ancestor");
+        let real = root.join("real-project");
+        fs::create_dir_all(real.join("src")).unwrap();
+        fs::write(real.join(MANIFEST), "").unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        assert_eq!(find_project(&alias.join("src")).unwrap(), alias);
+    }
+
+    #[test]
+    fn a_link_ancestor_whose_target_others_can_write_stops_the_search() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "project-linked-open");
+        let real = root.join("real-project");
+        fs::create_dir_all(real.join("src")).unwrap();
+        fs::write(real.join(MANIFEST), "").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o777)).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let error = find_project(&alias.join("src")).unwrap_err();
+        assert_eq!(error.path, alias);
+        assert_eq!(error.source.kind(), io::ErrorKind::NotFound);
     }
 }
