@@ -314,3 +314,69 @@ fn publishing_does_not_lock_a_fifo() {
     );
     assert!(!layout.output.join("app").exists());
 }
+
+#[test]
+fn preparing_removes_a_work_folder_that_no_build_holds() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-stale-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let stale = layout.temp.join("999999-0");
+    fs::create_dir_all(stale.join(".run")).unwrap();
+    fs::write(stale.join(".lock"), b"").unwrap();
+    fs::write(stale.join("app.o"), b"object").unwrap();
+    fs::write(stale.join(".run/app"), b"program").unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!stale.exists());
+}
+
+#[test]
+fn preparing_keeps_a_work_folder_that_a_build_holds() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let held = layout.temp.join("999999-1");
+    fs::create_dir(&held).unwrap();
+    let lock = fs::File::create(held.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let running = layout.work_dir().unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(held.exists());
+    assert!(running.path().exists());
+
+    drop(lock);
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert!(!held.exists());
+    assert!(running.path().exists());
+}
+
+#[test]
+fn preparing_keeps_a_folder_that_has_no_lock_file() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lockless-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let other = layout.temp.join("999999-2");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("app"), b"kept").unwrap();
+    let file = layout.temp.join("note");
+    fs::write(&file, b"kept").unwrap();
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(fs::read(other.join("app")).unwrap(), b"kept");
+    assert!(file.exists());
+}
+
+#[test]
+fn a_folder_kept_for_its_backup_survives_the_next_prepare() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let mut work = layout.work_dir().unwrap();
+    let previous = work.path().join(".previous");
+    fs::write(&previous, b"previous object").unwrap();
+    let destination = layout.output.join("app.o");
+    fs::create_dir(&destination).unwrap();
+    let failed = write_error(&destination, io::ErrorKind::NotFound.into());
+    let _ = restore_sidecar(&mut work, destination, Some(previous.clone()), true, failed);
+    drop(work);
+
+    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(fs::read(&previous).unwrap(), b"previous object");
+}

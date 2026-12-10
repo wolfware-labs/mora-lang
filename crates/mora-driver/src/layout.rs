@@ -18,11 +18,17 @@ pub struct Layout {
     lock: PathBuf,
 }
 
+/// The lock file inside a work directory. A build holds it for as long as it
+/// uses the directory, so a later build can tell a directory whose build was
+/// killed from one that is still in use.
+const WORK_LOCK: &str = ".lock";
+
 /// A directory reserved for one build, removed when that build ends.
 #[derive(Debug)]
 pub struct BuildDir {
     path: PathBuf,
     cleanup: bool,
+    lock: Option<File>,
 }
 
 /// A published build and any executable reserved for its own invocation.
@@ -89,6 +95,7 @@ impl Layout {
         let internal = make_directory(&target_dir, "mora")?;
         let temp = make_directory(&internal, "tmp")?;
         let locks = make_directory(&internal, "locks")?;
+        remove_abandoned_work(&temp);
         let lock = locks.join(format!("{}-{profile}.lock", target.unwrap_or("")));
         Ok(Self { output, temp, lock })
     }
@@ -102,12 +109,7 @@ impl Layout {
             let index = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = self.temp.join(format!("{}-{index}", std::process::id()));
             match fs::create_dir(&path) {
-                Ok(()) => {
-                    return Ok(BuildDir {
-                        path,
-                        cleanup: true,
-                    });
-                }
+                Ok(()) => return BuildDir::hold(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(write_error(&path, source)),
             }
@@ -250,6 +252,26 @@ fn restore_sidecar(
 }
 
 impl BuildDir {
+    /// Takes the lock of a directory that was just created.
+    fn hold(path: PathBuf) -> Result<Self, BuildError> {
+        let lock_path = path.join(WORK_LOCK);
+        let held = crate::fs::open_lock(&lock_path).and_then(|lock| {
+            lock.lock()?;
+            Ok(lock)
+        });
+        match held {
+            Ok(lock) => Ok(Self {
+                path,
+                cleanup: true,
+                lock: Some(lock),
+            }),
+            Err(source) => {
+                let _ = fs::remove_dir_all(&path);
+                Err(write_error(&lock_path, source))
+            }
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -257,8 +279,40 @@ impl BuildDir {
 
 impl Drop for BuildDir {
     fn drop(&mut self) {
+        // Close the lock first: Windows cannot delete a file that is open.
+        drop(self.lock.take());
         if self.cleanup {
             let _ = fs::remove_dir_all(&self.path);
+        } else {
+            // The directory keeps a backup the error names. Without its lock
+            // file no later build takes it for an abandoned one.
+            let _ = fs::remove_file(self.path.join(WORK_LOCK));
+        }
+    }
+}
+
+/// Removes the work directories of builds that were killed before they could
+/// clean up, such as by an interrupt. Only a real directory whose lock file
+/// exists and is free is removed, so a directory a running build holds, one
+/// that is still being set up and one that is not a work directory stay.
+/// Failures are ignored: the next build tries again.
+fn remove_abandoned_work(temp: &Path) {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_directory =
+            fs::symlink_metadata(&path).is_ok_and(|metadata| crate::fs::real_directory(&metadata));
+        if !is_directory {
+            continue;
+        }
+        let Ok(lock) = crate::fs::open_existing_lock(&path.join(WORK_LOCK)) else {
+            continue;
+        };
+        if lock.try_lock().is_ok() {
+            drop(lock);
+            let _ = fs::remove_dir_all(&path);
         }
     }
 }

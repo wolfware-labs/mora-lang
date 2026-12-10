@@ -79,6 +79,23 @@ fn output(c: &mut Criterion) {
     };
 
     c.bench_function("layout/prepare", |b| b.iter(|| black_box(prepare())));
+    // The build's own prune: each iteration finds eight work folders left by
+    // killed builds, as a run interrupted several times would leave.
+    c.bench_function("layout/prepare-abandoned-work", |b| {
+        b.iter_batched(
+            || {
+                for index in 0..8 {
+                    let work = root.join(format!("target/mora/tmp/999999-{index}"));
+                    fs::create_dir_all(work.join(".run")).unwrap();
+                    fs::write(work.join(".lock"), b"").unwrap();
+                    fs::write(work.join("sample.o"), b"completed output").unwrap();
+                    fs::write(work.join(".run/sample"), b"completed output").unwrap();
+                }
+            },
+            |()| black_box(prepare()),
+            BatchSize::PerIteration,
+        );
+    });
     for (name, emitted, keep_for_run) in [
         ("layout/publish", None, false),
         ("layout/publish-obj", Some(Artifact::Object), false),

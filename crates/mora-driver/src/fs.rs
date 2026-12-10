@@ -26,6 +26,13 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     platform::open_lock(path, &mut options)
 }
 
+/// Opens a lock file that must already exist.
+pub(crate) fn open_existing_lock(path: &Path) -> io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    platform::open_lock(path, &mut options)
+}
+
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
 }
