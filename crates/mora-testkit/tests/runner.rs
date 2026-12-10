@@ -137,6 +137,97 @@ fn each_profile_runs_with_its_runtime() {
     assert!(!release.stderr.contains("backtrace:"), "{}", release.stderr);
 }
 
+const PROFILE_OVERFLOW: &str =
+    "let max = 2147483647;\nlet one = 1;\nConsole.WriteLine(max + one);\n";
+
+fn check_public_profile(name: &str, text: &str, profile: Profile, expected: &mora_testkit::Output) {
+    let dir = run_dir(name);
+    let compiler = with_aot(&dir);
+    for backend in [Backend::Aot, Backend::Jit] {
+        let output = compiler.run("a.mr", text, backend, profile).unwrap();
+        assert_eq!(output.exit, expected.exit, "{backend:?}: {output:?}");
+        assert_eq!(
+            output.stdout.replace("\r\n", "\n"),
+            expected.stdout,
+            "{backend:?}"
+        );
+        assert_eq!(
+            output.stderr.replace("\r\n", "\n"),
+            expected.stderr,
+            "{backend:?}"
+        );
+    }
+}
+
+#[test]
+fn public_profile_keeps_caller_overflow_checks_without_a_manifest() {
+    let mut profile = Profile::release();
+    profile.settings.optimize = mora_codegen::Optimize::None;
+    profile.settings.overflow_checks = true;
+    let expected = mora_testkit::Output {
+        stdout: String::new(),
+        stderr: "panic at src/Program.mr:3:19: arithmetic overflow: 2147483647 + 1\n".into(),
+        exit: 101,
+    };
+    check_public_profile(
+        "profile-caller-overflow",
+        PROFILE_OVERFLOW,
+        profile,
+        &expected,
+    );
+}
+
+#[test]
+fn public_profile_keeps_caller_runtime_without_a_manifest() {
+    let profile = Profile {
+        runtime: mora_target::RuntimeBuild::Release,
+        ..Profile::dev()
+    };
+    let expected = mora_testkit::Output {
+        stdout: String::new(),
+        stderr: "panic at src/Program.mr:1:1: caller selected its runtime\n".into(),
+        exit: 101,
+    };
+    check_public_profile(
+        "profile-caller-runtime",
+        "panic(\"caller selected its runtime\");\n",
+        profile,
+        &expected,
+    );
+}
+
+#[test]
+fn public_profile_manifest_overrides_written_fields_and_keeps_the_others() {
+    let mut profile = Profile::dev();
+    profile.settings.overflow_checks = false;
+    let text = format!(
+        "//@ manifest [project]\n//@ manifest name='app'\n//@ manifest [profile.dev]\n//@ manifest runtime='release'\n{PROFILE_OVERFLOW}panic(\"manifest selected its runtime\");\n"
+    );
+    let expected = mora_testkit::Output {
+        stdout: "-2147483648\n".into(),
+        stderr: "panic at src/Program.mr:8:1: manifest selected its runtime\n".into(),
+        exit: 101,
+    };
+    check_public_profile("profile-manifest-precedence", &text, profile, &expected);
+}
+
+#[test]
+fn public_profile_manifest_overflow_overrides_the_caller_without_changing_the_runtime() {
+    let profile = Profile {
+        runtime: mora_target::RuntimeBuild::Release,
+        ..Profile::dev()
+    };
+    let text = format!(
+        "//@ manifest [project]\n//@ manifest name='app'\n//@ manifest [profile.dev]\n//@ manifest overflow-checks=false\n{PROFILE_OVERFLOW}panic(\"caller kept its runtime\");\n"
+    );
+    let expected = mora_testkit::Output {
+        stdout: "-2147483648\n".into(),
+        stderr: "panic at src/Program.mr:8:1: caller kept its runtime\n".into(),
+        exit: 101,
+    };
+    check_public_profile("profile-manifest-overflow", &text, profile, &expected);
+}
+
 #[test]
 fn a_program_with_errors_is_not_run() {
     let checked = front_end()

@@ -7,9 +7,12 @@
 //! `jit-runner-debug` for debug. The manifest can override the runtime
 //! a profile uses (§17.4).
 //!
-//! The protocol is `jit-runner <shown path> <profile>`, the profile being
-//! `debug` or `release`, with the text of the case on standard input. The
-//! runner's standard output and error and its exit code are the program's,
+//! A direct invocation takes `jit-runner <shown path> <profile>` and reads
+//! the case from standard input. The harness appends the resolved runtime,
+//! optimization level and overflow setting after the profile name to keep
+//! the runner and its caller on the same settings.
+//!
+//! The runner's standard output and error and its exit code are the program's,
 //! unless the program has errors that only code generation finds: then it
 //! exits with [`COMPILE_ERROR_EXIT`] and writes [`COMPILE_ERROR_PREFIX`] and
 //! the diagnostics. A runner refuses a profile whose runtime it does not
@@ -24,8 +27,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cargo_metadata::Message;
-use mora_codegen::JitProgram;
+use mora_codegen::{JitProgram, Optimize, Settings};
 use mora_driver::Profile;
+use mora_target::RuntimeBuild;
 
 use crate::Aot;
 use crate::compiler::{
@@ -76,8 +80,8 @@ impl Runners {
     /// The runner that runs programs built in `profile`.
     pub fn of(&self, profile: Profile) -> &Path {
         match profile.runtime {
-            mora_target::RuntimeBuild::Debug => &self.debug,
-            mora_target::RuntimeBuild::Release => &self.release,
+            RuntimeBuild::Debug => &self.debug,
+            RuntimeBuild::Release => &self.release,
         }
     }
 
@@ -156,22 +160,63 @@ fn built_executable(stdout: &[u8], name: &str) -> Option<PathBuf> {
         })
 }
 
-/// Runs the program of the case on standard input, shown as the path in the
-/// first argument and built in the profile the second names, and exits with
-/// its exit code. Without both arguments it exits with a usage error.
+enum RunnerProfile {
+    FromCase(Profile),
+    Resolved(Profile),
+}
+
+impl RunnerProfile {
+    fn parse(name: &str, settings: &[String]) -> Option<Self> {
+        let named = profile_named(name)?;
+        match settings {
+            [] => Some(Self::FromCase(named)),
+            [runtime, optimize, overflow_checks] => {
+                let runtime = match runtime.as_str() {
+                    "debug" => RuntimeBuild::Debug,
+                    "release" => RuntimeBuild::Release,
+                    _ => return None,
+                };
+                let optimize = match optimize.as_str() {
+                    "none" => Optimize::None,
+                    "speed" => Optimize::Speed,
+                    _ => return None,
+                };
+                let settings = Settings {
+                    optimize,
+                    overflow_checks: overflow_checks.parse().ok()?,
+                };
+                Some(Self::Resolved(Profile {
+                    name: named.name,
+                    settings,
+                    runtime,
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Runs the case on standard input and exits with the program's status.
+/// The first argument gives its path. The second names its profile, which
+/// uses the case's settings in a direct invocation.
 ///
 /// The program is compiled on a thread with the compiler's stack and runs
 /// on the main thread, where an executable built ahead of time runs it too
 /// (§13.10).
 pub fn main() -> ! {
-    let mut args = std::env::args().skip(1);
-    let (Some(path), Some(profile)) = (args.next(), args.next().as_deref().and_then(profile_named))
-    else {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let parsed = match args.as_slice() {
+        [path, name, settings @ ..] => {
+            RunnerProfile::parse(name, settings).map(|profile| (path, profile))
+        }
+        _ => None,
+    };
+    let Some((path, profile)) = parsed else {
         fail("usage: jit-runner <path> <debug|release>, with the program on standard input")
     };
     let mut text = String::new();
     let built = match std::io::stdin().read_to_string(&mut text) {
-        Ok(_) => build_quietly(&path, &text, profile, mora_rt::DEBUG),
+        Ok(_) => build_quietly(path, &text, profile, mora_rt::DEBUG),
         Err(error) => Err(BuildError::Internal(format!(
             "cannot read the program: {error}"
         ))),
@@ -188,7 +233,7 @@ pub fn main() -> ! {
 /// A mismatch means the caller started the wrong runner.
 fn runtime_problem(profile: Profile, debug_runtime: bool) -> Option<String> {
     let runtime = |debug: bool| if debug { "debug" } else { "release" };
-    let needed = profile.runtime == mora_target::RuntimeBuild::Debug;
+    let needed = profile.runtime == RuntimeBuild::Debug;
     (needed != debug_runtime).then(|| {
         format!(
             "the {} profile runs on the {} runtime, and this runner links the {} runtime",
@@ -215,7 +260,7 @@ fn compile_error(checked: &Checked) -> ! {
 fn build_quietly(
     path: &str,
     text: &str,
-    profile: Profile,
+    profile: RunnerProfile,
     debug_runtime: bool,
 ) -> Result<JitProgram, BuildError> {
     without_panic_output(|| build_jit(path, text, profile, Some(debug_runtime)))
@@ -237,18 +282,18 @@ fn build_and_run(path: &str, text: &str) -> Result<i32, BuildError> {
     Ok(build(path, text, Profile::dev())?.run_main())
 }
 
-/// Analyzes `text` as `path` and compiles it in `profile`, on a thread with
+/// Analyzes `text` as `path` and compiles it with the resolved `profile`, on a thread with
 /// the compiler's stack. The errors of code generation that are
 /// the program's, such as a type too large, join the front end's. A panic of
 /// the compiler is an error, not a crash.
 pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgram, BuildError> {
-    build_jit(path, text, profile, None)
+    build_jit(path, text, RunnerProfile::Resolved(profile), None)
 }
 
 fn build_jit(
     path: &str,
     text: &str,
-    profile: Profile,
+    profile: RunnerProfile,
     debug_runtime: Option<bool>,
 ) -> Result<JitProgram, BuildError> {
     caught(|| {
@@ -265,11 +310,14 @@ fn build_jit(
 /// error, loading's included, is not compiled.
 fn compile(
     analysis: Result<Analysis, Checked>,
-    profile: Profile,
+    profile: RunnerProfile,
     debug_runtime: Option<bool>,
 ) -> Result<JitProgram, BuildError> {
     let analysis = error_free(analysis).map_err(BuildError::Program)?;
-    let profile = analysis.profile(profile);
+    let profile = match profile {
+        RunnerProfile::FromCase(profile) => analysis.profile(profile),
+        RunnerProfile::Resolved(profile) => profile,
+    };
     if let Some(debug_runtime) = debug_runtime
         && let Some(problem) = runtime_problem(profile, debug_runtime)
     {
@@ -288,7 +336,7 @@ pub(crate) fn build_executable(
     profile: Profile,
     aot: &Aot,
     out_dir: &Path,
-) -> Result<(PathBuf, mora_target::RuntimeBuild), BuildError> {
+) -> Result<(PathBuf, RuntimeBuild), BuildError> {
     caught(|| {
         FrontEnd::new().analyzed(path, text, |analysis| {
             let analysis = error_free(analysis).map_err(BuildError::Program)?;
@@ -428,7 +476,30 @@ pub(crate) fn spawn(mut command: Command, input: &str, timeout: Duration) -> End
 /// `profile`, as [`program_command`] starts it.
 fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
     let mut command = program_command(runner);
-    command.args([path, profile_name(profile)]);
+    let Profile {
+        name: _,
+        runtime,
+        settings: Settings {
+            optimize,
+            overflow_checks,
+        },
+    } = profile;
+    let runtime = match runtime {
+        RuntimeBuild::Debug => "debug",
+        RuntimeBuild::Release => "release",
+    };
+    let optimize = match optimize {
+        Optimize::None => "none",
+        Optimize::Speed => "speed",
+    };
+    let overflow_checks = if overflow_checks { "true" } else { "false" };
+    command.args([
+        path,
+        profile_name(profile),
+        runtime,
+        optimize,
+        overflow_checks,
+    ]);
     command
 }
 
@@ -613,6 +684,55 @@ mod tests {
             Some(PathBuf::from("/t/jit-runner-debug"))
         );
         assert_eq!(built_executable(stdout.as_bytes(), "other"), None);
+    }
+
+    #[test]
+    fn the_runner_command_transmits_every_profile_setting() {
+        for base in PROFILES {
+            for runtime in [RuntimeBuild::Debug, RuntimeBuild::Release] {
+                for optimize in [Optimize::None, Optimize::Speed] {
+                    for overflow_checks in [false, true] {
+                        let profile = Profile {
+                            runtime,
+                            settings: Settings {
+                                optimize,
+                                overflow_checks,
+                            },
+                            ..base
+                        };
+                        let command = runner_command(Path::new("jit-runner"), "a.mr", profile);
+                        let args: Vec<_> = command
+                            .get_args()
+                            .map(|arg| arg.to_str().unwrap().to_owned())
+                            .collect();
+                        let [path, name, settings @ ..] = args.as_slice() else {
+                            panic!("missing runner arguments: {args:?}")
+                        };
+                        assert_eq!(path, "a.mr");
+                        let Some(RunnerProfile::Resolved(decoded)) =
+                            RunnerProfile::parse(name, settings)
+                        else {
+                            panic!("the runner did not accept {args:?}");
+                        };
+                        assert_eq!(decoded, profile);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_runner_refuses_incomplete_or_invalid_settings() {
+        for settings in [
+            &["debug"][..],
+            &["debug", "none", "invalid"],
+            &["debug", "invalid", "true"],
+            &["invalid", "speed", "false"],
+            &["release", "speed", "false", "extra"],
+        ] {
+            let settings: Vec<_> = settings.iter().map(|value| (*value).to_owned()).collect();
+            assert!(RunnerProfile::parse("release", &settings).is_none());
+        }
     }
 
     #[test]
@@ -933,9 +1053,9 @@ mod tests {
         let file = format!("//@ file src/{HOOK_MARK}.mr\n");
         let twice = format!("{file}{file}");
         assert_gives_the_hook_back(|| {
-            assert!(build_quietly("a.mr", "return 3;\n", Profile::dev(), true).is_ok());
-            let Err(BuildError::Internal(reason)) =
-                build_quietly("a.mr", &twice, Profile::dev(), true)
+            let profile = || RunnerProfile::FromCase(Profile::dev());
+            assert!(build_quietly("a.mr", "return 3;\n", profile(), true).is_ok());
+            let Err(BuildError::Internal(reason)) = build_quietly("a.mr", &twice, profile(), true)
             else {
                 panic!("not an internal error");
             };
