@@ -423,7 +423,7 @@ fn project_selects_targets_and_publishes_object_and_mir() {
     let root = project("cli-emit-formats", MANIFEST, "Main(): int { return 7; }\n");
     let target = mora_target::Target::host().unwrap();
     let path = root.join("custom.toml");
-    let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../targets");
+    let host = mora_test_support::repo_root().join("targets");
     std::fs::copy(host.join(format!("{}.toml", target.name)), &path).unwrap();
     for (selected, emit) in [(&*target.name, "obj"), ("custom.toml", "mir")] {
         let built = project_command_with_runtime(&root)
