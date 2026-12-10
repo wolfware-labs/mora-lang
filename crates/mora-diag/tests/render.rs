@@ -215,3 +215,86 @@ fn a_text_too_large_to_index_shows_its_path_and_no_source_line() {
     assert!(line.contains(r#""file":"src/Huge.mr""#), "{line}");
     assert!(!line.contains("let x"), "{line}");
 }
+
+/// Characters a terminal or a reader of the output would take as layout or
+/// would not show: a line separator and a zero-width space.
+const HIDDEN: [char; 2] = ['\u{2028}', '\u{200b}'];
+
+fn hidden_text_diagnostic(files: &mut Files) -> Diagnostic {
+    let file = files.add("src/B\u{2028}x\u{200b}.mr", "let a = 1;\n");
+    let span = span_of(file, "let a = 1;\n", "a", 0);
+    Diagnostic::error(
+        Code::new(201),
+        "no `m\u{2028}y\u{200b}` here",
+        Label::new(span, "label\u{2028}\u{200b}"),
+    )
+    .with_note("note\u{2028}\u{200b}")
+    .with_fix(Fix::new(
+        "fix\u{2028}\u{200b}",
+        vec![TextEdit::insert(file, span.range.start(), "x")],
+    ))
+}
+
+#[test]
+fn the_terminal_text_shows_no_line_separator_or_zero_width_character() {
+    let mut files = Files::new();
+    let diagnostic = hidden_text_diagnostic(&mut files);
+    for color in [false, true] {
+        let rendered = render(&diagnostic, &files, color);
+        assert!(!rendered.contains(HIDDEN), "{rendered:?}");
+        for escaped in [
+            "m\\u{2028}y\\u{200b}",
+            "B\\u{2028}x\\u{200b}.mr",
+            "label\\u{2028}\\u{200b}",
+            "note\\u{2028}\\u{200b}",
+            "fix\\u{2028}\\u{200b}",
+        ] {
+            assert!(rendered.contains(escaped), "{escaped}: {rendered}");
+        }
+    }
+}
+
+#[test]
+fn the_json_line_shows_no_line_separator_zero_width_or_c1_character() {
+    let mut files = Files::new();
+    let diagnostic = hidden_text_diagnostic(&mut files);
+    let line = to_json_line(&diagnostic, &files);
+    assert!(!line.contains(HIDDEN), "{line:?}");
+    assert!(line.contains("m\\u2028y\\u200b"), "{line}");
+    let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(parsed["message"], "no `m\u{2028}y\u{200b}` here");
+
+    let c1 = Diagnostic::error(
+        Code::new(201),
+        "csi\u{9b}del\u{7f}",
+        Label::unlabeled(Span::file_start(diagnostic.primary.span.file)),
+    );
+    let line = to_json_line(&c1, &files);
+    assert!(!line.contains(['\u{9b}', '\u{7f}']), "{line:?}");
+    assert!(line.contains("csi\\u009bdel\\u007f"), "{line}");
+}
+
+#[test]
+fn terminal_text_escapes_every_format_character() {
+    use mora_diag::terminal_text;
+    for c in [
+        '\u{ad}',
+        '\u{600}',
+        '\u{61c}',
+        '\u{200d}',
+        '\u{2060}',
+        '\u{feff}',
+        '\u{e0001}',
+        '\u{e0041}',
+        '\u{1d173}',
+    ] {
+        let text = format!("a{c}b");
+        let shown = terminal_text(&text);
+        assert!(!shown.contains(c), "{c:?}");
+        assert!(shown.contains(&format!("\\u{{{:x}}}", c as u32)), "{shown}");
+    }
+    assert_eq!(
+        terminal_text("plain \u{e9}\u{1f600} text"),
+        "plain \u{e9}\u{1f600} text"
+    );
+}

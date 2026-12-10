@@ -46,6 +46,19 @@ fn launch_waits_for_an_executable_that_is_still_open_for_writing() {
     });
 }
 
+#[test]
+fn a_plain_error_quotes_line_separators_and_zero_width_characters() {
+    let mut written = Vec::new();
+    assert_eq!(
+        report_error(&mut written, "bad\u{2028}name\u{200b}", false),
+        1
+    );
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "error: bad\\u{2028}name\\u{200b}\n"
+    );
+}
+
 struct FailingWriter(io::ErrorKind);
 
 impl Write for FailingWriter {

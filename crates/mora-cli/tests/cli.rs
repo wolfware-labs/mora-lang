@@ -773,6 +773,44 @@ fn project_diagnostics_quote_control_characters_on_the_terminal() {
 
 #[cfg(unix)]
 #[test]
+fn project_diagnostics_quote_line_separators_and_zero_width_characters() {
+    let root = project(
+        "cli-terminal-hidden",
+        MANIFEST,
+        "Helper(): int { return unknown; }\n",
+    );
+    std::fs::rename(
+        root.join("src/Program.mr"),
+        root.join("src/B\u{2028}x\u{200b}.mr"),
+    )
+    .unwrap();
+    let human = project_command(&root)
+        .args(["--color", "never", "--verbose", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(1));
+    assert!(!stderr(&human).contains(['\u{2028}', '\u{200b}']));
+    assert!(
+        stderr(&human).contains("B\\u{2028}x\\u{200b}.mr"),
+        "{}",
+        stderr(&human)
+    );
+
+    let json = project_command(&root)
+        .args(["--message-format", "json", "check"])
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(1));
+    assert!(!stderr(&json).contains(['\u{2028}', '\u{200b}']));
+    assert!(
+        stderr(&json).contains("B\\u2028x\\u200b.mr"),
+        "{}",
+        stderr(&json)
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn project_search_stops_before_an_others_writable_ancestor() {
     use std::os::unix::fs::PermissionsExt;
     let root = project("cli-unsafe-parent", MANIFEST, HELLO);

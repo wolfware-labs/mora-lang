@@ -40,7 +40,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
         let text = sources.text(file);
         let annotations = labels.map(|(label, kind)| {
             kind.span(clamp(text, label.span))
-                .label(label.message.as_deref())
+                .label(label.message.as_deref().map(terminal_text))
         });
         main = main.element(
             Snippet::source(text)
@@ -85,27 +85,63 @@ fn distinct_files(spans: impl IntoIterator<Item = Span>) -> Vec<FileId> {
     files
 }
 
-/// Escapes control characters in text shown outside a source snippet.
+/// Escapes the characters of `text` that a terminal acts on or a reader cannot
+/// see, in text shown outside a source snippet: control characters, format
+/// characters (zero-width and bidirectional controls among them) and the line
+/// and paragraph separators.
 pub fn terminal_text(text: &str) -> Cow<'_, str> {
     escape_terminal(text, |_| false)
 }
 
 fn escape_terminal(text: &str, preserve: impl Fn(char) -> bool) -> Cow<'_, str> {
-    let control = |c: char| {
-        !preserve(c)
-            && (c.is_control()
-                || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-    };
-    if !text.contains(control) {
+    let hidden = |c: char| !preserve(c) && is_hidden(c);
+    if !text.contains(hidden) {
         return Cow::Borrowed(text);
     }
     let mut safe = String::with_capacity(text.len());
     for c in text.chars() {
-        if control(c) {
+        if !hidden(c) {
+            safe.push(c);
+        } else if c.is_control() {
             safe.extend(c.escape_debug());
         } else {
-            safe.push(c);
+            safe.extend(c.escape_unicode());
         }
     }
     Cow::Owned(safe)
+}
+
+/// Whether a terminal acts on `c` or a reader cannot see it: general category
+/// Cc, Cf, Zl or Zp.
+pub(crate) fn is_hidden(c: char) -> bool {
+    c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// General category Cf as of Unicode 16, which this list was checked against. The standard library has no
+/// category tables; a later Unicode version that adds a Cf character needs it added here.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
