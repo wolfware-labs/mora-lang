@@ -125,11 +125,11 @@ fn fenced_body(
     events: &mut OffsetIter<'_>,
 ) -> (String, bool) {
     let block = &input[span.clone()];
-    let mut content_end = span.start + block.find('\n').map_or(block.len(), |newline| newline + 1);
+    let mut content_end = span.start + block.split_inclusive('\n').next().map_or(0, str::len);
     let mut body = String::new();
     for (event, text_span) in events {
         match event {
-            Event::Text(CowStr::Borrowed(fragment)) if !text_span.is_empty() => {
+            Event::Text(CowStr::Borrowed(fragment)) => {
                 let mut from = 0;
                 for (tab, _) in source[text_span.clone()].match_indices('\t') {
                     body.push_str(&fragment[from..tab]);
@@ -298,6 +298,35 @@ F();
             examples[3].expects,
             Expects::Diagnostic(Severity::Warning, "MR2002".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn a_tab_ending_a_code_line_stays_a_tab() {
+        // The quote takes one column of the tab, so the rest is rebuilt
+        // as spaces: the text is not a slice of the source.
+        let items: Vec<_> = markdown_items("> ```mora\n>\t// expect: x\t\n> ```\n").collect();
+        let [MarkdownItem::Block(block)] = items.as_slice() else {
+            panic!("{items:?}");
+        };
+        assert_eq!(block.text, "  // expect: x\t\n");
+        assert!(block.closed);
+    }
+
+    #[test]
+    fn a_block_without_code_is_closed_by_its_fence_alone() {
+        for (text, closed) in [
+            ("```mora\n```\n", true),
+            ("```\n", false),
+            // The info string ends in the fence character.
+            ("~~~ a~\n", false),
+        ] {
+            let items: Vec<_> = markdown_items(text).collect();
+            let [MarkdownItem::Block(block)] = items.as_slice() else {
+                panic!("{text:?}: {items:?}");
+            };
+            assert_eq!(block.text, "", "{text:?}");
+            assert_eq!(block.closed, closed, "{text:?}");
+        }
     }
 
     #[test]
