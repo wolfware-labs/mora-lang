@@ -11,7 +11,7 @@ use crate::Database;
 use crate::fs::Directory;
 use crate::layout::{CacheDirectory, cache_directory};
 
-use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, write_entry};
+use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
 use super::{CacheBuild, CacheContext, CacheReport, ProducerId, key};
 
 /// The producer identity the cache takes from the executable at `path`.
@@ -73,6 +73,10 @@ impl StagedEntry {
     }
 }
 
+/// The producer and key under which fuzzing reads entries; both are public.
+pub(super) const FUZZ_PRODUCER: ProducerId = ProducerId([0x46; 32]);
+pub(super) const FUZZ_KEY: [u8; 32] = [0x4b; 32];
+
 /// An independent database with the shipped standard library loaded.
 pub struct StdCacheSample {
     db: Database,
@@ -94,5 +98,27 @@ impl StdCacheSample {
 
     pub fn decode(&self, payload: &[u8]) -> Result<StdBodies, CodecError> {
         StdBodies::decode(&self.db, self.project, payload, MAX_PAYLOAD)
+    }
+
+    /// Reads `data` the way a build reads a stored entry, as a fixed producer
+    /// with a fixed key, and says whether it was accepted. An even first byte
+    /// frames and authenticates the rest as a payload, so that arbitrary
+    /// bytes reach the decoder; an odd one reads the rest as the entry.
+    pub fn accepts_entry_bytes(&self, data: &[u8]) -> bool {
+        let Some((mode, rest)) = data.split_first() else {
+            return false;
+        };
+        let entry = if mode % 2 == 0 {
+            match write_entry(FUZZ_PRODUCER, &FUZZ_KEY, rest) {
+                Ok(entry) => entry,
+                Err(_) => return false,
+            }
+        } else {
+            rest.to_vec()
+        };
+        read_entry(FUZZ_PRODUCER, &FUZZ_KEY, entry, |payload| {
+            StdBodies::decode(&self.db, self.project, payload, MAX_PAYLOAD)
+        })
+        .is_ok()
     }
 }

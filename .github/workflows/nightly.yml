@@ -61,6 +61,36 @@ jobs:
           path: fuzz/artifacts/
           retention-days: 14
 
+  # The standard library cache reader never panics, whatever bytes it is given
+  # as an entry or as an authenticated payload (§14.15), for 5 minutes of
+  # generated input.
+  fuzz-std-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-fuzz
+      - name: Check the lockfile
+        working-directory: fuzz
+        run: cargo +"$FUZZ_TOOLCHAIN" fetch --locked
+      # See fuzz-parse for the target.
+      - name: fuzz
+        working-directory: fuzz
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu std_cache -- -max_total_time=300
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fuzz-std-cache-artifacts
+          path: fuzz/artifacts/
+          retention-days: 14
+
   # A frame that only Cranelift finds too large is `MR0156`, not a panic
   # (§13.5). Its test compiles a call with 9,000 arguments, which takes
   # minutes in the test profile, so `cargo test` skips it and it runs here.

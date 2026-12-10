@@ -135,3 +135,32 @@ mod producer {
         assert_ne!(first, ProducerId([0; 32]));
     }
 }
+
+#[cfg(all(unix, feature = "std-cache-fixture"))]
+mod untrusted_entries {
+    use super::super::StdCacheSample;
+    use super::super::envelope::{MAX_PAYLOAD, write_entry};
+    use super::super::fixture::{FUZZ_KEY, FUZZ_PRODUCER};
+
+    #[test]
+    fn the_untrusted_entry_reader_accepts_only_what_a_build_would() {
+        let sample = StdCacheSample::default();
+        let payload = sample.encode().unwrap();
+        let with_mode = |mode: u8, bytes: &[u8]| [&[mode], bytes].concat();
+
+        // An even first byte frames and authenticates the rest as a payload.
+        assert!(sample.accepts_entry_bytes(&with_mode(0, &payload)));
+        assert!(!sample.accepts_entry_bytes(&with_mode(0, &payload[..payload.len() - 1])));
+        assert!(!sample.accepts_entry_bytes(&with_mode(2, &[0, 0, 0])));
+        assert!(!sample.accepts_entry_bytes(&with_mode(0, &vec![0; MAX_PAYLOAD + 1])));
+        // An odd one reads the rest as the stored entry.
+        let entry = write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).unwrap();
+        assert!(sample.accepts_entry_bytes(&with_mode(1, &entry)));
+        let mut forged = entry;
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        assert!(!sample.accepts_entry_bytes(&with_mode(1, &forged)));
+        assert!(!sample.accepts_entry_bytes(&[]));
+        assert!(!sample.accepts_entry_bytes(&[1]));
+    }
+}
