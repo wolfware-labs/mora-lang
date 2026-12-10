@@ -234,6 +234,11 @@ fn suite(
 
 /// Reads the fixture as source before the harness interprets its directives.
 fn read_case(path: &str, file: &Path) -> Result<SourceText, String> {
+    // Opening a FIFO blocks until a writer comes, so the kind is checked
+    // before `open`. `metadata` follows links, as `collect` does.
+    if !fs::metadata(file).map_err(io_problem)?.is_file() {
+        return Err("cannot read the case: it is not a regular file".to_owned());
+    }
     let file = fs::File::open(file).map_err(io_problem)?;
     let len = file.metadata().map_err(io_problem)?.len();
     read_text(path, file, len)
@@ -407,6 +412,36 @@ mod tests {
             "{problem}"
         );
         assert!(problem.contains(&format!("--> {path}")), "{problem}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fixture_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir =
+            mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-fifo-fixture");
+        let fifo = dir.join("pipe.mr");
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success(), "mkfifo failed: {made}");
+
+        // Opening a FIFO for reading blocks until a writer comes, so a
+        // regression would hang here: bound the wait.
+        let (sender, receiver) = mpsc::channel();
+        let path = fifo.clone();
+        thread::spawn(move || {
+            let _ = sender.send(read_case("tests/ui/pipe.mr", &path).err());
+        });
+        let problem = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("read_case hangs on a FIFO fixture");
+
+        assert_eq!(
+            problem.as_deref(),
+            Some("cannot read the case: it is not a regular file")
+        );
     }
 
     #[test]
