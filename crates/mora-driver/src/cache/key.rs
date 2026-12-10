@@ -78,7 +78,7 @@ fn cache_key_at(
     let mut directory = unix::trusted_base(&location.base, project)?;
     for name in location.children {
         directory = key_directory(&directory, name.as_ref(), project)?;
-        directory.check_cache_parent()?;
+        unix::check_user_folder(directory.handle())?;
     }
     let private = key_directory(&directory, OsStr::new("mora"), project)?;
     unix::check_private(private.handle(), 0o700)?;

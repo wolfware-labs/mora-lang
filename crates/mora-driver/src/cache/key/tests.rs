@@ -344,3 +344,68 @@ fn a_moved_project_remains_excluded_from_key_storage() {
     assert!(cache_key(&moved, &anchor).is_err());
     assert!(!moved.join("mora").exists());
 }
+
+#[test]
+fn group_write_is_allowed_on_the_folders_above_the_private_one() {
+    let dirs = Fixture::new("group-write");
+    let root = dirs.base.parent().unwrap().to_owned();
+    let cache = dirs.base.join(".cache");
+    fs::create_dir(&cache).unwrap();
+    // A home folder others cannot enter, with a cache folder the group writes.
+    fs::set_permissions(&dirs.base, Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(&cache, Permissions::from_mode(0o775)).unwrap();
+    let location = KeyLocation {
+        base: dirs.base.clone(),
+        children: &[".cache"],
+    };
+    let anchor = dirs.project_anchor();
+    let first = cache_key_at(&location, &anchor, entropy).unwrap();
+    assert!(
+        first == cache_key_at(&location, &anchor, entropy).unwrap(),
+        "the second read did not find the key"
+    );
+    // The base and a folder above it may be group-writable too.
+    fs::set_permissions(&dirs.base, Permissions::from_mode(0o770)).unwrap();
+    fs::set_permissions(&root, Permissions::from_mode(0o770)).unwrap();
+    assert!(first == cache_key_at(&location, &anchor, entropy).unwrap());
+    // The key folder and the key themselves stay exactly private.
+    let folder = cache.join("mora");
+    assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+    let key = folder.join("cache-key");
+    assert_eq!(fs::metadata(&key).unwrap().mode() & 0o777, 0o600);
+    fs::set_permissions(&folder, Permissions::from_mode(0o770)).unwrap();
+    assert!(cache_key_at(&location, &anchor, entropy).is_err());
+    fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&key, Permissions::from_mode(0o660)).unwrap();
+    assert!(cache_key_at(&location, &anchor, entropy).is_err());
+}
+
+#[test]
+fn a_folder_that_others_can_write_is_refused_wherever_it_is() {
+    for (name, mode) in [("other", 0o757), ("world", 0o777)] {
+        // The cache folder below the home folder.
+        let dirs = Fixture::new(&format!("{name}-cache"));
+        let cache = dirs.base.join(".cache");
+        fs::create_dir(&cache).unwrap();
+        fs::set_permissions(&cache, Permissions::from_mode(mode)).unwrap();
+        let location = KeyLocation {
+            base: dirs.base.clone(),
+            children: &[".cache"],
+        };
+        assert!(cache_key_at(&location, &dirs.project_anchor(), entropy).is_err());
+        assert!(!cache.join("mora").exists(), "{name}");
+
+        // The base itself.
+        let dirs = Fixture::new(&format!("{name}-base"));
+        fs::set_permissions(&dirs.base, Permissions::from_mode(mode)).unwrap();
+        assert!(dirs.create().is_err(), "{name}");
+        assert!(!dirs.base.join("mora").exists(), "{name}");
+
+        // A folder above the base, with no sticky bit.
+        let dirs = Fixture::new(&format!("{name}-parent"));
+        let root = dirs.base.parent().unwrap();
+        fs::set_permissions(root, Permissions::from_mode(mode)).unwrap();
+        assert!(dirs.create().is_err(), "{name}");
+        assert!(!dirs.base.join("mora").exists(), "{name}");
+    }
+}

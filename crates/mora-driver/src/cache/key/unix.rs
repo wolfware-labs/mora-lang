@@ -74,19 +74,21 @@ pub(super) fn trusted_base_with(
         }
         let child = current.open_dir(&name)?;
         let owner = child.handle().metadata()?.uid();
+        // Others may not write a folder above the base unless it is sticky,
+        // and nobody else may have the folder: the group may write, as for
+        // a project's ancestors (D-164), but only the user or root owns what
+        // it holds.
+        let shared = parent.mode() & 0o022 != 0;
         if same_directory(&child, project)?
             || !(parent.uid() == user || parent.uid() == 0)
-            || (parent.mode() & 0o022 != 0
-                && (parent.mode() & 0o1000 == 0 || (owner != user && owner != 0)))
+            || (shared && owner != user && owner != 0)
+            || (parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0)
         {
             return Err(untrusted());
         }
         current = child;
     }
-    let base = current.handle().metadata()?;
-    if base.uid() != user || base.mode() & 0o022 != 0 {
-        return Err(untrusted());
-    }
+    check_user_folder(current.handle())?;
     Ok(current)
 }
 
@@ -94,6 +96,15 @@ pub(super) fn same_directory(first: &Directory, second: &Directory) -> io::Resul
     let first = first.handle().metadata()?;
     let second = second.handle().metadata()?;
     Ok((first.dev(), first.ino()) == (second.dev(), second.ino()))
+}
+
+/// `folder` is the user's and no other user may write it; the group may.
+pub(super) fn check_user_folder(folder: &File) -> io::Result<()> {
+    let metadata = folder.metadata()?;
+    if metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o002 != 0 {
+        return Err(untrusted());
+    }
+    Ok(())
 }
 
 pub(super) fn check_private(file: &File, mode: u32) -> io::Result<()> {
