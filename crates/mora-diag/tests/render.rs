@@ -298,3 +298,33 @@ fn terminal_text_escapes_every_format_character() {
         "plain \u{e9}\u{1f600} text"
     );
 }
+
+/// Characters a terminal acts on or a reader cannot see that the snippet
+/// layout would pass through: a C1 control, a left-to-right mark, a
+/// zero-width space and a line separator.
+const SNIPPET_HIDDEN: [char; 4] = ['\u{9b}', '\u{200e}', '\u{200b}', '\u{2028}'];
+
+#[test]
+fn source_lines_and_fix_replacements_show_no_hidden_character() {
+    let text = "let a\u{9b}1 = \u{200e}2\u{200b}3\u{2028};\n";
+    let mut files = Files::new();
+    let file = files.add("src/Main.mr", text);
+    let span = span_of(file, text, "a", 0);
+    let diagnostic = Diagnostic::error(Code::new(201), "no `a` here", Label::new(span, "here"))
+        .with_fix(Fix::new(
+            "rename it",
+            vec![TextEdit::replace(span, "b\u{9b}\u{200e}c")],
+        ));
+    for color in [false, true] {
+        let rendered = render(&diagnostic, &files, color);
+        assert!(!rendered.contains(SNIPPET_HIDDEN), "{rendered:?}");
+        for escaped in [
+            "a\\u{9b}1",
+            "\\u{200e}2\\u{200b}3\\u{2028}",
+            "b\\u{9b}\\u{200e}c",
+        ] {
+            assert!(rendered.contains(escaped), "{escaped}: {rendered:?}");
+        }
+        assert_eq!(rendered.contains("\x1b["), color, "{rendered:?}");
+    }
+}

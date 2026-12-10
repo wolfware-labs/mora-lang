@@ -70,7 +70,11 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
         }
         report.push(group);
     }
-    renderer.render(&report)
+    // The renderer replaces the ASCII controls itself but passes the C1
+    // controls and the format and separator characters of source text and
+    // replacements through. It writes none of them, and its color codes are
+    // ASCII, so escaping every non-ASCII hidden character leaves them intact.
+    escape_terminal(&renderer.render(&report), |c| c.is_ascii()).into_owned()
 }
 
 /// The files of `spans`, each once, in the order they first appear. A

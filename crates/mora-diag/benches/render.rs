@@ -9,6 +9,9 @@
 //! - `render/control-chars` and `json/control-chars` time the same two
 //!   with a file name and messages that hold control, bidirectional and
 //!   zero-width characters, so the escaping of terminal text runs (§17.6).
+//! - `render/hidden-source` times `render` of the same diagnostic over a file
+//!   whose lines hold a C1 control and format characters, so the escaping of
+//!   the snippet text runs (§17.6).
 //!
 //! The file is about 1,000 lines, the size of a large source file; the
 //! diagnostic points near its end. Line lookups use binary search over the
@@ -108,9 +111,25 @@ fn rendering(c: &mut Criterion) {
     });
 }
 
+fn rendering_hidden_source(c: &mut Criterion) {
+    let text = hidden_source(&text());
+    let mut files = Files::new();
+    let file = files.add("src/Pool.mr", text.as_str());
+    let diagnostic = diagnostic(file, &text);
+    c.bench_function("render/hidden-source", |b| {
+        b.iter(|| black_box(render(black_box(&diagnostic), &files, false).len()));
+    });
+}
+
 /// A file name with a bell, a right-to-left override and a zero-width
 /// space, which the terminal layout and the JSON line both escape.
 const HIDDEN_PATH: &str = "src/\u{7}Po\u{202e}ol\u{200b}.mr";
+
+/// `text` with a C1 control and format characters in the line the diagnostic
+/// points at, which the rendered snippet shows escaped.
+fn hidden_source(text: &str) -> String {
+    text.replace("_idle.Add(conn);", "\u{200b}_idle.\u{9b}Add(\u{200e}conn);")
+}
 
 /// The diagnostic of [`diagnostic`], with hidden characters in its message
 /// and its label as well.
@@ -131,6 +150,13 @@ fn check_generated(_: &mut Criterion) {
     assert!(rendered.contains("_idle.Add(conn);"), "{rendered}");
     assert!(rendered.contains("--> src/Pool.mr:"), "{rendered}");
 
+    let source = hidden_source(&text);
+    let file = files.add("src/Pool.mr", source.as_str());
+    let rendered = render(&diagnostic(file, &source), &files, false);
+    assert!(
+        rendered.contains(r"\u{200b}_idle.\u{9b}Add(\u{200e}conn);"),
+        "{rendered}"
+    );
     let hidden = files.add(HIDDEN_PATH, text.as_str());
     let diagnostic = hidden_diagnostic(hidden, &text);
     let rendered = render(&diagnostic, &files, false);
@@ -144,5 +170,11 @@ fn check_generated(_: &mut Criterion) {
     assert!(line.contains(r"\u0085\u2028\ufeff"), "{line}");
 }
 
-criterion_group!(benches, check_generated, files, rendering);
+criterion_group!(
+    benches,
+    check_generated,
+    files,
+    rendering,
+    rendering_hidden_source
+);
 criterion_main!(benches);
