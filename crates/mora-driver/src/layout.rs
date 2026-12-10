@@ -16,12 +16,22 @@ pub struct Layout {
     output: PathBuf,
     temp: PathBuf,
     lock: PathBuf,
+    setup: PathBuf,
 }
 
 /// The lock file inside a work directory. A build holds it for as long as it
 /// uses the directory, so a later build can tell a directory whose build was
 /// killed from one that is still in use.
 const WORK_LOCK: &str = ".lock";
+
+/// The file that marks a work directory kept for the backup its build's
+/// error names, written while the build still holds the directory's lock.
+const KEPT: &str = ".kept";
+
+/// The lock, in `target/mora/locks/`, that a build holds while it creates a
+/// work directory and takes its lock, and while it removes abandoned ones.
+/// A directory without a held lock is then never one still being set up.
+const SETUP_LOCK: &str = "work.lock";
 
 /// A directory reserved for one build, removed when that build ends.
 #[derive(Debug)]
@@ -95,9 +105,14 @@ impl Layout {
         let internal = make_directory(&target_dir, "mora")?;
         let temp = make_directory(&internal, "tmp")?;
         let locks = make_directory(&internal, "locks")?;
-        remove_abandoned_work(&temp);
-        let lock = locks.join(format!("{}-{profile}.lock", target.unwrap_or("")));
-        Ok(Self { output, temp, lock })
+        let layout = Self {
+            output,
+            temp,
+            lock: locks.join(format!("{}-{profile}.lock", target.unwrap_or(""))),
+            setup: locks.join(SETUP_LOCK),
+        };
+        layout.remove_abandoned_work();
+        Ok(layout)
     }
 
     /// Reserves a work directory using an exclusive create.
@@ -105,6 +120,7 @@ impl Layout {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const ATTEMPTS: usize = 256;
 
+        let _setup = Self::hold(&self.setup)?;
         for _ in 0..ATTEMPTS {
             let index = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = self.temp.join(format!("{}-{index}", std::process::id()));
@@ -176,11 +192,37 @@ impl Layout {
     }
 
     fn lock(&self) -> Result<File, BuildError> {
-        let file =
-            crate::fs::open_lock(&self.lock).map_err(|error| write_error(&self.lock, error))?;
-        file.lock()
-            .map_err(|error| write_error(&self.lock, error))?;
+        Self::hold(&self.lock)
+    }
+
+    /// Opens the lock file at `path` and waits until this build holds it.
+    fn hold(path: &Path) -> Result<File, BuildError> {
+        let file = crate::fs::open_lock(path).map_err(|error| write_error(path, error))?;
+        file.lock().map_err(|error| write_error(path, error))?;
         Ok(file)
+    }
+
+    /// Removes the work directories of builds that were killed before they
+    /// could clean up, such as by an interrupt: every real directory whose
+    /// lock no build holds, unless it is kept for a backup. It runs under the
+    /// setup lock, so a directory without its lock file is one whose build
+    /// stopped before taking it. Failures are ignored: the next build tries
+    /// again.
+    fn remove_abandoned_work(&self) {
+        let Ok(_setup) = Self::hold(&self.setup) else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&self.temp) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_directory = fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| crate::fs::real_directory(&metadata));
+            if is_directory && is_abandoned(&path) {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
     }
 
     fn install(
@@ -279,42 +321,32 @@ impl BuildDir {
 
 impl Drop for BuildDir {
     fn drop(&mut self) {
-        // Close the lock first: Windows cannot delete a file that is open.
-        drop(self.lock.take());
         if self.cleanup {
+            // Close the lock first: Windows cannot delete a file that is open.
+            drop(self.lock.take());
             let _ = fs::remove_dir_all(&self.path);
         } else {
-            // The directory keeps a backup the error names. Without its lock
-            // file no later build takes it for an abandoned one.
-            let _ = fs::remove_file(self.path.join(WORK_LOCK));
+            // The directory keeps a backup the error names. The mark is
+            // written before the lock is let go, so no later build that takes
+            // the lock finds the directory unmarked.
+            let _ = fs::write(self.path.join(KEPT), b"");
+            drop(self.lock.take());
         }
     }
 }
 
-/// Removes the work directories of builds that were killed before they could
-/// clean up, such as by an interrupt. Only a real directory whose lock file
-/// exists and is free is removed, so a directory a running build holds, one
-/// that is still being set up and one that is not a work directory stay.
-/// Failures are ignored: the next build tries again.
-fn remove_abandoned_work(temp: &Path) {
-    let Ok(entries) = fs::read_dir(temp) else {
-        return;
+/// Whether the work directory at `path` belongs to no build: no build holds
+/// its lock, or it never got a lock file, and it keeps no backup. The caller
+/// holds the setup lock, so a directory still being set up is never seen
+/// here without its lock.
+fn is_abandoned(path: &Path) -> bool {
+    let free = match crate::fs::open_existing_lock(&path.join(WORK_LOCK)) {
+        Ok(lock) => lock.try_lock().is_ok(),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_directory =
-            fs::symlink_metadata(&path).is_ok_and(|metadata| crate::fs::real_directory(&metadata));
-        if !is_directory {
-            continue;
-        }
-        let Ok(lock) = crate::fs::open_existing_lock(&path.join(WORK_LOCK)) else {
-            continue;
-        };
-        if lock.try_lock().is_ok() {
-            drop(lock);
-            let _ = fs::remove_dir_all(&path);
-        }
-    }
+    // Read after the lock: a build marks the directory before it lets go.
+    free && fs::symlink_metadata(path.join(KEPT))
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 fn replace(source: &Path, destination: &Path) -> Result<(), BuildError> {

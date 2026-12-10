@@ -90,33 +90,37 @@ fn work_reservation_reports_a_missing_temp_directory() {
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
 }
 
+const RESERVATION_MARKER: &str = "MORA_TEST_STAGING_COLLISIONS";
+
 #[test]
 fn work_reservation_keeps_existing_build_directories() {
-    let marker = "MORA_TEST_STAGING_COLLISIONS";
-    if std::env::var_os(marker).is_none() {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.env(marker, "1").args([
-            "--exact",
-            "layout::tests::work_reservation_keeps_existing_build_directories",
-        ]);
-        mora_test_support::assert_child_passes(&mut child);
-        return;
-    }
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-reserved");
-    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    for index in 0..257 {
-        let path = layout.temp.join(format!("{}-{index}", std::process::id()));
-        fs::create_dir(path).unwrap();
-    }
-    let Err(BuildError::Write { path, source }) = layout.work_dir() else {
-        panic!("the occupied sequence should exhaust the retry bound");
-    };
-    assert_eq!(path, layout.temp);
-    assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 257);
+    mora_test_support::assert_child_passes(&mut mora_test_support::child_test(
+        "layout::tests::work_reservation_keeps_existing_build_directories_in_a_child",
+        RESERVATION_MARKER,
+    ));
+}
 
-    let work = layout.work_dir().unwrap();
-    assert!(work.path().ends_with(format!("{}-257", std::process::id())));
+/// Counts reservations from the process's first, so it runs in a child.
+#[test]
+#[ignore = "runs in a child process"]
+fn work_reservation_keeps_existing_build_directories_in_a_child() {
+    mora_test_support::only_in_child(RESERVATION_MARKER, || {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-reserved");
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        for index in 0..257 {
+            let path = layout.temp.join(format!("{}-{index}", std::process::id()));
+            fs::create_dir(path).unwrap();
+        }
+        let Err(BuildError::Write { path, source }) = layout.work_dir() else {
+            panic!("the occupied sequence should exhaust the retry bound");
+        };
+        assert_eq!(path, layout.temp);
+        assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 257);
+
+        let work = layout.work_dir().unwrap();
+        assert!(work.path().ends_with(format!("{}-257", std::process::id())));
+    });
 }
 
 #[test]
@@ -350,18 +354,42 @@ fn preparing_keeps_a_work_folder_that_a_build_holds() {
 }
 
 #[test]
-fn preparing_keeps_a_folder_that_has_no_lock_file() {
+fn preparing_removes_a_folder_whose_build_stopped_before_locking_it() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lockless-work");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    let other = layout.temp.join("999999-2");
-    fs::create_dir(&other).unwrap();
-    fs::write(other.join("app"), b"kept").unwrap();
+    let stopped = layout.temp.join("999999-2");
+    fs::create_dir(&stopped).unwrap();
     let file = layout.temp.join("note");
     fs::write(&file, b"kept").unwrap();
 
     Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    assert_eq!(fs::read(other.join("app")).unwrap(), b"kept");
+    assert!(!stopped.exists());
     assert!(file.exists());
+}
+
+#[test]
+fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-setup-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let setup = Layout::hold(&layout.setup).unwrap();
+    let starting = layout.temp.join("999999-3");
+    fs::create_dir(&starting).unwrap();
+    let (prepared, preparing) = channel();
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+            prepared.send(()).unwrap();
+        });
+        let before = preparing.recv_timeout(Duration::from_millis(150));
+        assert_eq!(before, Err(RecvTimeoutError::Timeout));
+        assert!(starting.exists());
+        let lock = fs::File::create(starting.join(WORK_LOCK)).unwrap();
+        lock.lock().unwrap();
+        drop(setup);
+        preparing.recv().unwrap();
+        assert!(starting.exists());
+    });
 }
 
 #[test]
