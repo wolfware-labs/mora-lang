@@ -34,10 +34,10 @@ pub enum TargetChoice<'a> {
     Explicit(&'a Target),
 }
 
-/// What a build did: its result, and the work folders its clean-up kept
-/// because they hold the artifact an earlier build replaced (§17.3). A build
-/// that stops on a program error names them too, from a scan that changes
-/// nothing; one refused for its project name names none.
+/// What a build did: its result, and the work folders kept because they hold
+/// the artifact an earlier build replaced (§17.3). Every build names them: one
+/// that stops before its clean-up runs finds them with a scan that changes
+/// nothing.
 #[derive(Debug)]
 pub struct BuildReport {
     pub result: Result<(BuiltProject, Vec<Diagnostic>), BuildError>,
@@ -143,17 +143,17 @@ impl Session {
         toolchain: &Toolchain,
         launch: Launch,
     ) -> BuildReport {
-        let mut kept_backups = Vec::new();
-        let result = self.build_into(target, profile, emit, toolchain, launch, &mut kept_backups);
+        let mut cleaned_up = None;
+        let result = self.build_into(target, profile, emit, toolchain, launch, &mut cleaned_up);
         BuildReport {
             result,
-            kept_backups,
+            kept_backups: cleaned_up.unwrap_or_else(|| kept_under(&self.root)),
         }
     }
 
-    /// The body of [`Session::build_as`], which fills `kept_backups` as soon
-    /// as the clean-up has run, or when a program error stops the build
-    /// before it, so a later failure still reports them.
+    /// The body of [`Session::build_as`], which sets `cleaned_up` to the
+    /// folders the clean-up kept as soon as it has run, so a later failure
+    /// still reports them. It stays `None` when the build stops before.
     fn build_into(
         &self,
         target: TargetChoice<'_>,
@@ -161,21 +161,21 @@ impl Session {
         emit: Option<Emit>,
         toolchain: &Toolchain,
         launch: Launch,
-        kept_backups: &mut Vec<PathBuf>,
+        cleaned_up: &mut Option<Vec<PathBuf>>,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
         let (target, target_name) = match target {
             TargetChoice::Host(target) => (target, None),
             TargetChoice::Explicit(target) => (target, Some(target.name.as_str())),
         };
         let Some(loaded) = &self.loaded else {
-            return Err(self.program_error(self.diagnostics.clone(), kept_backups));
+            return Err(BuildError::Program(self.diagnostics.clone()));
         };
         // The name becomes file names under the output folders, so it is
         // checked before any of them is prepared.
         check_project_name(&loaded.manifest.name)?;
         let (mut diagnostics, program) = self.analyze(loaded);
         if diagnostics.iter().any(Diagnostic::is_error) {
-            return Err(self.program_error(diagnostics, kept_backups));
+            return Err(BuildError::Program(diagnostics));
         }
         let (message, artifact) = match (loaded.manifest.kind, emit) {
             (ProjectKind::Lib, _) => (
@@ -196,7 +196,7 @@ impl Session {
                 message,
                 Label::unlabeled(loaded.manifest.name_span),
             ));
-            return Err(self.program_error(diagnostics, kept_backups));
+            return Err(BuildError::Program(diagnostics));
         }
         let program = program.ok_or(BuildError::Internal(
             mora_codegen::CodegenError::NoEntryPoint,
@@ -208,7 +208,7 @@ impl Session {
         };
         let name = &loaded.manifest.name;
         let layout = Layout::prepare(&self.root, profile.name, target_name)?;
-        kept_backups.extend_from_slice(layout.kept_backups());
+        *cleaned_up = Some(layout.kept_backups().to_vec());
         let work = layout.work_dir()?;
         link_object(
             name,
@@ -231,18 +231,6 @@ impl Session {
         }
         let built = layout.publish_as(work, name, target.object_format, artifact, launch)?;
         Ok((built, diagnostics))
-    }
-
-    /// A program error, which stops the build before its layout is prepared:
-    /// the work folders kept for a backup are still named, from a scan that
-    /// changes nothing (§17.3).
-    fn program_error(
-        &self,
-        diagnostics: Vec<Diagnostic>,
-        kept_backups: &mut Vec<PathBuf>,
-    ) -> BuildError {
-        *kept_backups = kept_under(&self.root);
-        BuildError::Program(diagnostics)
     }
 
     fn analysis(&self) -> (Vec<Diagnostic>, Option<Program<'_>>) {

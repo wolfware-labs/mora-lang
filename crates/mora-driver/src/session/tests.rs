@@ -48,23 +48,14 @@ fn tree(root: &Path) -> Vec<PathBuf> {
 
 /// Every file or folder under `root` whose name contains `needle`.
 fn named_like(root: &Path, needle: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path
-                .file_name()
+    tree(root)
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
                 .is_some_and(|name| name.to_string_lossy().contains(needle))
-            {
-                found.push(path.clone());
-            }
-            if path.is_dir() {
-                pending.push(path);
-            }
-        }
-    }
-    found
+        })
+        .map(|path| root.join(path))
+        .collect()
 }
 
 #[test]
@@ -97,9 +88,7 @@ fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
     let target = Target::host().unwrap();
     let (root, session) = session_named("demo", "session-kept-backup");
     let toolchain = Toolchain::at(root.join("no-toolchain"));
-    let kept = root.join("target/mora/tmp/999999-1");
-    fs::create_dir_all(&kept).unwrap();
-    fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    let kept = keep_a_folder(&root);
     let report = session.build(
         TargetChoice::Host(&target),
         ProfileName::Dev,
@@ -115,13 +104,12 @@ fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
 }
 
 #[test]
-fn a_build_that_stops_before_its_clean_up_reports_no_kept_folder() {
+fn a_build_refused_for_its_project_name_still_names_the_kept_folders() {
     let target = Target::host().unwrap();
     let (root, session) = session_named("../escape", "session-kept-before");
     let toolchain = Toolchain::at(root.join("no-toolchain"));
-    let kept = root.join("target/mora/tmp/999999-1");
-    fs::create_dir_all(&kept).unwrap();
-    fs::write(kept.join(".previous"), b"previous executable").unwrap();
+    let kept = keep_a_folder(&root);
+    let before = tree(&root);
     let report = session.build(
         TargetChoice::Host(&target),
         ProfileName::Dev,
@@ -133,7 +121,31 @@ fn a_build_that_stops_before_its_clean_up_reports_no_kept_folder() {
         "{:?}",
         report.result
     );
-    assert!(report.kept_backups.is_empty());
+    assert_eq!(report.kept_backups, [kept]);
+    assert_eq!(tree(&root), before);
+}
+
+#[test]
+fn a_build_whose_output_folder_cannot_be_made_still_names_the_kept_folders() {
+    let target = Target::host().unwrap();
+    let (root, session) = session_named("demo", "session-kept-no-output");
+    let toolchain = Toolchain::at(root.join("no-toolchain"));
+    let kept = keep_a_folder(&root);
+    // A file where the profile's output folder goes stops the layout before
+    // its clean-up runs.
+    fs::write(root.join("target/dev"), b"not a folder").unwrap();
+    let report = session.build(
+        TargetChoice::Host(&target),
+        ProfileName::Dev,
+        None,
+        &toolchain,
+    );
+    assert!(
+        matches!(report.result, Err(BuildError::Write { .. })),
+        "{:?}",
+        report.result
+    );
+    assert_eq!(report.kept_backups, [kept]);
 }
 
 /// A source the analysis refuses, so a build stops on a program error.

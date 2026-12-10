@@ -8,11 +8,13 @@ use std::path::Path;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_driver::{
-    Artifact, Database, Layout, ProfileName, Session, discover, find_project, on_compiler_stack,
+    Artifact, BuildError, Database, Layout, ProfileName, Session, TargetChoice, discover,
+    find_project, on_compiler_stack,
 };
+use mora_link::Toolchain;
 use mora_pkg::Manifest;
 use mora_span::{FileId, SourceText};
-use mora_target::{ObjectFormat, RuntimeBuild};
+use mora_target::{ObjectFormat, RuntimeBuild, Target};
 use mora_test_support::Scratch;
 
 const MANIFEST: &str = "[project]\nname = 'sample'\n";
@@ -172,6 +174,38 @@ fn session(c: &mut Criterion) {
     assert_eq!(check(root.path()), 0);
     c.bench_function("session/hello", |b| {
         b.iter(|| black_box(check(black_box(root.path()))))
+    });
+
+    // A build that stops on a program error before it prepares the layout,
+    // with eight work folders that hold a backup: it still finds and names
+    // them, with a scan that changes nothing (§17.3).
+    let failing = Scratch::in_temp("mora-bench-session-kept");
+    fs::create_dir(failing.join("src")).unwrap();
+    fs::write(failing.join("mora.toml"), MANIFEST).unwrap();
+    fs::write(failing.join("src/Program.mr"), "let x = y;\n").unwrap();
+    for index in 0..8 {
+        let work = failing.join(format!("target/mora/tmp/999999-{index}"));
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".previous"), b"replaced output").unwrap();
+    }
+    let host = Target::host().unwrap();
+    let toolchain = Toolchain::at(failing.join("no-toolchain"));
+    let build_failing = || {
+        on_compiler_stack(|| {
+            let report = Session::open(black_box(failing.path())).unwrap().build(
+                TargetChoice::Host(&host),
+                ProfileName::Dev,
+                None,
+                &toolchain,
+            );
+            assert!(matches!(report.result, Err(BuildError::Program(_))));
+            report.kept_backups.len()
+        })
+        .unwrap()
+    };
+    assert_eq!(build_failing(), 8);
+    c.bench_function("session/program-error-kept-backups", |b| {
+        b.iter(|| black_box(build_failing()))
     });
 
     let settings =
