@@ -215,3 +215,27 @@ fn a_text_too_large_to_index_shows_its_path_and_no_source_line() {
     assert!(line.contains(r#""file":"src/Huge.mr""#), "{line}");
     assert!(!line.contains("let x"), "{line}");
 }
+
+#[test]
+fn a_leading_byte_order_mark_is_not_a_column_nor_printed() {
+    let mut files = Files::new();
+    let text = "\u{FEFF}let x = 1;\n";
+    let file = files.add("src/Bom.mr", text);
+    let at = span_of(file, text, "x", 0);
+    let diagnostic = Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
+        .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+    let without = {
+        let mut files = Files::new();
+        let plain = "let x = 1;\n";
+        let file = files.add("src/Bom.mr", plain);
+        let at = span_of(file, plain, "x", 0);
+        let diagnostic =
+            Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
+                .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+        render(&diagnostic, &files, false)
+    };
+    let rendered = render(&diagnostic, &files, false);
+    assert!(rendered.contains("src/Bom.mr:1:5"), "{rendered}");
+    assert!(!rendered.contains('\u{FEFF}'), "{rendered:?}");
+    assert_eq!(rendered, without);
+}

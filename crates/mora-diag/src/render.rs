@@ -1,7 +1,7 @@
 use annotate_snippets::{AnnotationKind, Group, Level, Patch, Renderer, Snippet};
 use mora_span::{FileId, Span};
 
-use crate::sources::clamp;
+use crate::sources::{clamp_shown, without_bom};
 use crate::{Diagnostic, Severity, Sources};
 
 /// Renders a diagnostic in the terminal layout of §17.6, with ANSI colors
@@ -35,9 +35,10 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
                     .map(|l| (l, AnnotationKind::Context)),
             )
             .filter(|(label, _)| label.span.file == file);
-        let text = sources.text(file);
+        let full = sources.text(file);
+        let (text, left_out) = without_bom(full);
         let annotations = labels.map(|(label, kind)| {
-            kind.span(clamp(text, label.span))
+            kind.span(clamp_shown(full, label.span, left_out))
                 .label(label.message.as_deref())
         });
         main = main.element(
@@ -54,12 +55,18 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
     for fix in &diagnostic.fixes {
         let mut group = Group::with_title(Level::HELP.secondary_title(fix.message.as_str()));
         for file in distinct_files(fix.edits.iter().map(|edit| edit.span)) {
-            let text = sources.text(file);
+            let full = sources.text(file);
+            let (text, left_out) = without_bom(full);
             let patches = fix
                 .edits
                 .iter()
                 .filter(|edit| edit.span.file == file)
-                .map(|edit| Patch::new(clamp(text, edit.span), edit.replacement.as_str()));
+                .map(|edit| {
+                    Patch::new(
+                        clamp_shown(full, edit.span, left_out),
+                        edit.replacement.as_str(),
+                    )
+                });
             group = group.element(
                 Snippet::source(text)
                     .path(sources.path(file))

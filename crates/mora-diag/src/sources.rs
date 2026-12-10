@@ -91,3 +91,18 @@ pub(crate) fn clamp(text: &str, span: Span) -> Range<usize> {
     let start = text.floor_char_boundary(span.range.start().into()).min(end);
     start..end
 }
+
+/// `text` without a leading byte order mark, which §3.1 accepts and ignores,
+/// and the byte length of what was left out. The mark is no column and is not
+/// shown in a source line.
+pub(crate) fn without_bom(text: &str) -> (&str, usize) {
+    text.strip_prefix('\u{FEFF}')
+        .map_or((text, 0), |rest| (rest, text.len() - rest.len()))
+}
+
+/// [`clamp`], moved onto the text without its leading byte order mark
+/// ([`without_bom`]): `left_out` is the length of the mark.
+pub(crate) fn clamp_shown(text: &str, span: Span, left_out: usize) -> Range<usize> {
+    let range = clamp(text, span);
+    range.start.saturating_sub(left_out)..range.end.saturating_sub(left_out)
+}
