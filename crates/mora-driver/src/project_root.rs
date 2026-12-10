@@ -51,13 +51,11 @@ fn qualifies(folder: &Path) -> Result<bool, ProjectIoError> {
 
 #[cfg(windows)]
 fn qualifies(folder: &Path) -> Result<bool, ProjectIoError> {
-    let Some(profile) = std::env::var_os("USERPROFILE").filter(|path| !path.is_empty()) else {
+    // Without a user profile folder to compare with, no ancestor qualifies and
+    // the search stops here, as it does for a folder the user does not own.
+    let Some(home) = std::env::home_dir().and_then(|home| home.canonicalize().ok()) else {
         return Ok(false);
     };
-    let profile = PathBuf::from(profile);
-    let home = profile
-        .canonicalize()
-        .map_err(|source| io_error(&profile, source))?;
     let folder_path = folder
         .canonicalize()
         .map_err(|source| io_error(folder, source))?;

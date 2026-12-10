@@ -863,6 +863,13 @@ fn project_search_stops_at_an_ancestor_outside_the_user_profile() {
         .unwrap();
     assert_eq!(outside.status.code(), Some(1), "{}", stderr(&outside));
     assert!(stderr(&outside).contains("stopped"), "{}", stderr(&outside));
+    let missing = project_command(&child)
+        .env("USERPROFILE", root.join("no-such-profile"))
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("stopped"), "{}", stderr(&missing));
 }
 
 #[cfg(unix)]
