@@ -327,9 +327,10 @@ fn examples(path: &str, text: &str) -> Vec<Use> {
 const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 
 /// A page has a title naming its code, the sections of [`SECTIONS`] in
-/// order, every code block on it closed by its fence, and an executable
-/// example in each example section, except that the failing example of a
-/// code whose input is `not_text` is a `text` block and no `mora` one.
+/// order, only fenced code blocks, each closed by its fence, and an
+/// executable example in each example section, except that the failing
+/// example of a code whose input is `not_text` is a `text` block and no
+/// `mora` one.
 fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     let title = format!("# {code}: ");
     if !text
@@ -341,14 +342,20 @@ fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
     }
     let items: Vec<MarkdownItem<'_>> = expectations::markdown_items(text).collect();
     for item in &items {
-        if let MarkdownItem::Block(block) = item
-            && !block.closed
-        {
+        match item {
             // `first_line` is the line after the opening fence.
-            return Err(format!(
-                "the code block on line {} has no closing fence",
-                block.first_line - 1
-            ));
+            MarkdownItem::Block(block) if !block.closed => {
+                return Err(format!(
+                    "the code block on line {} has no closing fence",
+                    block.first_line - 1
+                ));
+            }
+            MarkdownItem::IndentedBlock { line } => {
+                return Err(format!(
+                    "the code block on line {line} is indented; use a fenced block"
+                ));
+            }
+            MarkdownItem::Heading(_) | MarkdownItem::Block(_) => {}
         }
     }
     let sections = sections(items);
@@ -418,6 +425,7 @@ fn sections(items: Vec<MarkdownItem<'_>>) -> Vec<(&str, Vec<CodeBlock>)> {
                     blocks.push(block);
                 }
             }
+            MarkdownItem::IndentedBlock { .. } => {}
         }
     }
     sections
@@ -882,6 +890,28 @@ A file that is not UTF-8 is error `MR0001`.
             assert_eq!(
                 check_page(MR0001.code, &page, false),
                 Err(unclosed_reason(&page, "> ```text")),
+                "{page:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_indented_block_anywhere_on_the_page_fails_it() {
+        let indented = "    let x = 1;\n\n";
+        let title = PAGE.find('\n').unwrap() + 1;
+        let closer = PAGE.find("```\n").unwrap() + "```\n".len();
+        let pages = [
+            format!("{}\n{indented}{}", &PAGE[..title], &PAGE[title..]),
+            format!("{}\n{indented}{}", &PAGE[..closer], &PAGE[closer..]),
+            format!("{}\n{indented}", PAGE),
+        ];
+        for page in pages {
+            let line = page[..page.find(indented).unwrap()].lines().count() + 1;
+            assert_eq!(
+                check_page(MR0001.code, &page, false),
+                Err(format!(
+                    "the code block on line {line} is indented; use a fenced block"
+                )),
                 "{page:?}"
             );
         }

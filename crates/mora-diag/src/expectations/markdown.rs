@@ -32,13 +32,18 @@ pub enum Expects {
     Diagnostic(Severity, Code),
 }
 
-/// A top-level ATX heading or a fenced code block.
+/// A top-level ATX heading, a fenced code block or an indented one.
 #[derive(Debug)]
 pub enum MarkdownItem<'a> {
     /// The source line of a heading.
     Heading(&'a str),
     /// A fenced code block, including those ended by a container or EOF.
     Block(CodeBlock),
+    /// An indented code block, which holds no example: only where it is.
+    IndentedBlock {
+        /// The one-based number of its first line.
+        line: usize,
+    },
 }
 
 /// A fenced code block.
@@ -54,7 +59,7 @@ pub struct CodeBlock {
     pub closed: bool,
 }
 
-/// Reads top-level ATX headings and CommonMark fenced code blocks.
+/// Reads top-level ATX headings and CommonMark code blocks.
 pub fn markdown_items(source: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
     let input = parser_input(source);
     let mut events = Parser::new(&input).into_offset_iter();
@@ -63,6 +68,10 @@ pub fn markdown_items(source: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
     let mut previous_opener = 0;
     let mut first_line = 2;
     while let Some((event, span)) = events.next() {
+        if let Event::Start(Tag::CodeBlock(_)) = event {
+            first_line += input[previous_opener..span.start].matches('\n').count();
+            previous_opener = span.start;
+        }
         match event {
             Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => containers += 1,
             Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => containers -= 1,
@@ -75,9 +84,14 @@ pub fn markdown_items(source: &str) -> impl Iterator<Item = MarkdownItem<'_>> {
                     items.push(MarkdownItem::Heading(line));
                 }
             }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
+                // `first_line` counts from the line after a fence; an
+                // indented block starts on its first code line.
+                items.push(MarkdownItem::IndentedBlock {
+                    line: first_line - 1,
+                });
+            }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                first_line += input[previous_opener..span.start].matches('\n').count();
-                previous_opener = span.start;
                 let (text, closed) = fenced_body(source, &input, span, &mut events);
                 items.push(MarkdownItem::Block(CodeBlock {
                     language: info.trim().to_owned(),
@@ -176,7 +190,7 @@ pub fn extract(path: &str, page: Option<&str>, text: &str) -> Vec<Example> {
                 continue;
             }
             MarkdownItem::Block(block) if block.language == "mora" => block,
-            MarkdownItem::Block(_) => continue,
+            MarkdownItem::Block(_) | MarkdownItem::IndentedBlock { .. } => continue,
         };
         let Some(expects) = block.text.lines().next().and_then(expects) else {
             continue;
@@ -304,6 +318,23 @@ F();
             examples[3].expects,
             Expects::Diagnostic(Severity::Warning, "MR2002".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn an_indented_block_is_reported_by_its_first_line() {
+        // A fenced block's indented lines are its code, not a block.
+        let text = "```mora\n    x\n```\n\n    let y = 1;\n\n> a\n>\n>     z\n";
+        let items: Vec<_> = markdown_items(text).collect();
+        let [
+            MarkdownItem::Block(fenced),
+            MarkdownItem::IndentedBlock { line: indented },
+            MarkdownItem::IndentedBlock { line: quoted },
+        ] = items.as_slice()
+        else {
+            panic!("{items:?}");
+        };
+        assert_eq!(fenced.first_line, 2);
+        assert_eq!((*indented, *quoted), (5, 9));
     }
 
     #[test]
