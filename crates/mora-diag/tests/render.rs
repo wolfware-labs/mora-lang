@@ -372,3 +372,32 @@ fn a_leading_byte_order_mark_is_not_a_column_nor_printed() {
     assert!(!rendered.contains('\u{FEFF}'), "{rendered:?}");
     assert_eq!(rendered, without);
 }
+
+/// After a leading byte order mark, which is left out, a hidden character
+/// still keeps the column and the underline in place; a fix's replacement is
+/// not the start of a file, so its leading mark is a hidden character shown
+/// as U+FFFD, not left out.
+#[test]
+fn a_byte_order_mark_then_a_hidden_character_and_a_replacement_that_starts_with_one() {
+    let mut files = Files::new();
+    let text = "\u{FEFF}let a\u{200b} = bad;\n";
+    let file = files.add("src/Main.mr", text);
+    let span = span_of(file, text, "bad", 0);
+    let diagnostic =
+        Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(
+            Fix::new("use good", vec![TextEdit::replace(span, "\u{FEFF}good")]),
+        );
+    let expected = "\
+error[MR0201]: no `bad` here
+ --> src/Main.mr:1:10
+  |
+1 | let a\u{fffd} = bad;
+  |          ^^^ here
+  |
+help: use good
+  |
+1 - let a\u{fffd} = bad;
+1 + let a\u{fffd} = \u{fffd}good;
+  |";
+    assert_eq!(render(&diagnostic, &files, false), expected);
+}
