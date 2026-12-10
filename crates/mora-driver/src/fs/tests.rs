@@ -146,6 +146,26 @@ fn discovery_returns_the_unreadable_path_and_permission_error() {
 
 #[cfg(unix)]
 #[test]
+fn discovery_returns_the_path_of_a_source_folder_it_cannot_open() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let privileged = nix::unistd::Uid::effective().is_root();
+    let root = Scratch::in_temp("unopenable-source-folder");
+    let folder = root.join("src/inner");
+    fs::create_dir_all(&folder).unwrap();
+    let original = fs::metadata(&folder).unwrap().permissions();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o0)).unwrap();
+    let result = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 4);
+    fs::set_permissions(&folder, original).unwrap();
+    if !privileged {
+        let error = result.unwrap_err();
+        assert_eq!(error.path, folder);
+        assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn discovery_reports_a_sparse_source_over_the_size_limit() {
     let root = Scratch::in_temp("oversized-disk-source");
     fs::create_dir(root.join("src")).unwrap();
