@@ -1,0 +1,199 @@
+//! A per-user integrity key stored outside the project.
+
+mod unix;
+
+#[cfg(all(test, unix))]
+mod tests;
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::fs::{Directory, OpenProblem};
+
+use super::{entropy, temporary_name};
+
+const KEY_FILE: &str = "cache-key";
+const KEY_BYTES: usize = blake3::KEY_LEN;
+
+type KeyError = io::Error;
+
+pub(super) fn cache_key(base: &Path, project: &Path) -> Result<[u8; KEY_BYTES], KeyError> {
+    cache_key_with(base, project, entropy)
+}
+
+fn cache_key_with(
+    base: &Path,
+    project: &Path,
+    fill: impl Fn(&mut [u8]) -> io::Result<()>,
+) -> Result<[u8; KEY_BYTES], KeyError> {
+    let root = Directory::cache_root(project)?;
+    let location = KeyLocation {
+        base: base.to_owned(),
+        children: &[],
+    };
+    cache_key_at(&location, &root, fill)
+}
+
+/// A trusted base candidate and the fixed directories to create below it.
+struct KeyLocation {
+    base: PathBuf,
+    children: &'static [&'static str],
+}
+
+impl KeyLocation {
+    #[cfg(target_os = "linux")]
+    fn select(home: Option<&Path>, xdg: Option<&Path>) -> Option<Self> {
+        if let Some(base) = xdg.filter(|path| path.is_absolute()) {
+            return Some(Self {
+                base: base.to_owned(),
+                children: &[],
+            });
+        }
+        let base = home.filter(|path| path.is_absolute())?.to_owned();
+        Some(Self {
+            base,
+            children: &[".cache"],
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn select(home: Option<&Path>, _cache: Option<&Path>) -> Option<Self> {
+        let base = home.filter(|path| path.is_absolute())?.to_owned();
+        Some(Self {
+            base,
+            children: &["Library", "Caches"],
+        })
+    }
+}
+
+fn cache_key_at(
+    location: &KeyLocation,
+    project: &Directory,
+    fill: impl Fn(&mut [u8]) -> io::Result<()>,
+) -> Result<[u8; KEY_BYTES], KeyError> {
+    let mut directory = unix::trusted_base(&location.base, project)?;
+    for name in location.children {
+        directory = key_directory(&directory, name.as_ref(), project)?;
+        directory.check_cache_parent()?;
+    }
+    let private = key_directory(&directory, OsStr::new("mora"), project)?;
+    unix::check_private(private.handle(), 0o700)?;
+    match read_key(&private) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            create_key(&private, fill, write_complete_key)
+        }
+        result => result,
+    }
+}
+
+fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::Result<Directory> {
+    match parent.make_dir(name) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let child = parent.open_dir(name)?;
+    if unix::same_directory(&child, project)? {
+        return Err(untrusted());
+    }
+    Ok(child)
+}
+
+fn read_key(directory: &Directory) -> Result<[u8; KEY_BYTES], KeyError> {
+    let (mut file, metadata) = directory.open_file(KEY_FILE.as_ref())?;
+    unix::check_private(&file, 0o600)?;
+    if metadata.len() != KEY_BYTES as u64 {
+        return Err(invalid_key());
+    }
+    let mut bytes = [0; KEY_BYTES];
+    file.read_exact(&mut bytes)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(invalid_key());
+    }
+    Ok(bytes)
+}
+
+fn create_key(
+    directory: &Directory,
+    fill: impl Fn(&mut [u8]) -> io::Result<()>,
+    write: impl FnOnce(File, &[u8; KEY_BYTES]) -> io::Result<()>,
+) -> Result<[u8; KEY_BYTES], KeyError> {
+    const ATTEMPTS: usize = 8;
+    for _ in 0..ATTEMPTS {
+        let temporary = temporary_name("key", &fill)?;
+        let file = match directory.make_file(temporary.as_ref()) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let temporary = TemporaryKey {
+            name: temporary,
+            parent: directory,
+        };
+        prepare_key(file, &fill, write)?;
+        let installed = directory.install_file(temporary.name.as_ref(), KEY_FILE.as_ref());
+        drop(temporary);
+        match installed {
+            Ok(()) => return read_key(directory),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return read_key(directory);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "cannot reserve a temporary cache key",
+    ))
+}
+
+fn prepare_key(
+    file: File,
+    fill: impl FnOnce(&mut [u8]) -> io::Result<()>,
+    write: impl FnOnce(File, &[u8; KEY_BYTES]) -> io::Result<()>,
+) -> io::Result<()> {
+    unix::check_private(&file, 0o600)?;
+    let mut bytes = [0; KEY_BYTES];
+    fill(&mut bytes)?;
+    write(file, &bytes)
+}
+
+fn write_complete_key(mut file: File, bytes: &[u8; KEY_BYTES]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+struct TemporaryKey<'a> {
+    name: String,
+    parent: &'a Directory,
+}
+
+impl Drop for TemporaryKey<'_> {
+    fn drop(&mut self) {
+        let _ = self.parent.remove_file(self.name.as_ref());
+    }
+}
+
+fn untrusted() -> KeyError {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "cache key storage is not private",
+    )
+}
+
+fn invalid_key() -> KeyError {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid cache key length")
+}
+
+impl From<OpenProblem> for io::Error {
+    fn from(problem: OpenProblem) -> Self {
+        match problem {
+            OpenProblem::Io(error) => error,
+            OpenProblem::NonRegular => {
+                io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
+            }
+        }
+    }
+}

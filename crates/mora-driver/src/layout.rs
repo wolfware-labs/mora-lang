@@ -10,6 +10,17 @@ use mora_target::{ObjectFormat, Target};
 
 use crate::{BuildError, ProfileName};
 
+#[cfg(all(test, unix))]
+mod cache;
+
+#[cfg(all(test, unix))]
+pub(crate) fn cache_directory(
+    root: &Path,
+    namespace: crate::cache::Namespace,
+) -> Result<cache::CacheDirectory, crate::fs::ReadProblem> {
+    cache::CacheDirectory::open(root, namespace)
+}
+
 /// Build outputs for one project, profile and optional explicit target.
 #[derive(Debug)]
 pub struct Layout {

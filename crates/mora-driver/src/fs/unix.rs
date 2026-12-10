@@ -14,7 +14,7 @@ use nix::sys::stat::{Mode, SFlag, fstatat};
 
 use super::{Kind, OpenProblem};
 
-pub(super) struct Directory(File);
+pub(crate) struct Directory(File);
 
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
@@ -38,7 +38,7 @@ impl Directory {
         Ok(dir)
     }
 
-    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
+    pub(crate) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         openat(&self.0, name, DIR_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
             .map_err(|error| match error {
@@ -47,7 +47,7 @@ impl Directory {
             })
     }
 
-    pub(super) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
+    pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
         let before = self.stat(name)?;
         if kind(before.st_mode) != Kind::Regular {
             return Err(OpenProblem::NonRegular);
@@ -138,6 +138,85 @@ impl Iterator for Entries {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+impl Directory {
+    pub(crate) fn cache_root(path: &Path) -> Result<Self, OpenProblem> {
+        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+            return Err(OpenProblem::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an absolute directory path without parent components",
+            )));
+        }
+        Self::root(path)
+    }
+
+    pub(crate) fn handle(&self) -> &File {
+        &self.0
+    }
+
+    pub(crate) fn check_cache_parent(&self) -> io::Result<()> {
+        let metadata = self.0.metadata()?;
+        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "cache directory is shared",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_directory(&self, name: &OsStr, held: &Self) -> bool {
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "stat field widths vary by Unix platform"
+        )]
+        let identity = |stat: nix::sys::stat::FileStat| (stat.st_dev as u64, stat.st_ino as u64);
+        self.stat(name)
+            .ok()
+            .zip(held.0.metadata().ok())
+            .is_some_and(|(stat, file)| {
+                kind(stat.st_mode) == Kind::Directory && identity(stat) == (file.dev(), file.ino())
+            })
+    }
+
+    pub(crate) fn make_dir(&self, name: &OsStr) -> io::Result<()> {
+        use nix::sys::stat::mkdirat;
+        mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)
+    }
+
+    pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {
+        let flags = FILE_FLAGS | OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
+        openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR)
+            .map(File::from)
+            .map_err(io::Error::from)
+    }
+
+    pub(crate) fn install_file(&self, source: &OsStr, destination: &OsStr) -> io::Result<()> {
+        nix::unistd::linkat(&self.0, source, &self.0, destination, AtFlags::empty())
+            .map_err(io::Error::from)
+    }
+
+    pub(crate) fn replace_file(
+        &self,
+        source: &OsStr,
+        destination_dir: &Directory,
+        destination: &OsStr,
+    ) -> io::Result<()> {
+        nix::fcntl::renameat(&self.0, source, &destination_dir.0, destination)
+            .map_err(io::Error::from)
+    }
+
+    pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        use nix::unistd::{UnlinkatFlags, unlinkat};
+        unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir).map_err(io::Error::from)
+    }
+
+    pub(crate) fn remove_dir(&self, name: &OsStr) -> io::Result<()> {
+        use nix::unistd::{UnlinkatFlags, unlinkat};
+        unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
     }
 }
 

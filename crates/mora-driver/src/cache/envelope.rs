@@ -8,7 +8,7 @@ const MAGIC: [u8; 8] = *b"MORA-ST\0";
 pub(super) const FORMAT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 48;
 const TAG_LEN: usize = blake3::OUT_LEN;
-pub(super) const MAX_ENTRY: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_ENTRY: usize = 64 * 1024 * 1024;
 pub(super) const MAX_PAYLOAD: usize = MAX_ENTRY - HEADER_LEN - TAG_LEN;
 
 #[derive(Debug, PartialEq, Eq)]

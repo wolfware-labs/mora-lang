@@ -1,0 +1,264 @@
+//! User key storage on Unix.
+
+use std::fs::{self, Permissions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use mora_test_support::Scratch;
+
+use super::*;
+
+struct Fixture {
+    _scratch: Scratch,
+    project: PathBuf,
+    base: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let scratch = Scratch::new(std::env::temp_dir(), &format!("mora-key-{name}"));
+        let root = scratch.path().canonicalize().unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let project = root.join("project");
+        let base = root.join("user");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, Permissions::from_mode(0o700)).unwrap();
+        Self {
+            _scratch: scratch,
+            project,
+            base,
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.base.join("mora").join("cache-key")
+    }
+
+    fn create(&self) -> Result<[u8; 32], KeyError> {
+        cache_key(&self.base, &self.project)
+    }
+}
+
+#[test]
+fn creates_a_private_key_and_reads_existing_bytes_unchanged() {
+    let dirs = Fixture::new("create");
+    let first = dirs.create().unwrap();
+    assert!(first == dirs.create().unwrap(), "existing key was replaced");
+    assert!(
+        fs::read(dirs.path()).unwrap() == first,
+        "stored key did not match"
+    );
+    let file = fs::metadata(dirs.path()).unwrap();
+    let folder = fs::metadata(dirs.base.join("mora")).unwrap();
+    let uid = nix::unistd::geteuid().as_raw();
+    assert_eq!(file.uid(), uid);
+    assert_eq!(file.mode() & 0o777, 0o600);
+    assert_eq!(folder.uid(), uid);
+    assert_eq!(folder.mode() & 0o777, 0o700);
+}
+
+#[test]
+fn preexisting_insecure_incomplete_and_overlong_keys_are_untouched() {
+    let dirs = Fixture::new("unsafe");
+    dirs.create().unwrap();
+    for (mode, bytes) in [
+        (0o644, vec![1; 32]),
+        (0o600, vec![2; 31]),
+        (0o600, vec![3; 33]),
+    ] {
+        let path = dirs.path();
+        fs::write(&path, &bytes).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        assert!(dirs.create().is_err(), "{mode:o}, {} bytes", bytes.len());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn linked_and_project_local_storage_is_rejected_before_key_creation() {
+    let dirs = Fixture::new("location");
+    let local = dirs.project.join("user");
+    fs::create_dir(&local).unwrap();
+    fs::set_permissions(&local, Permissions::from_mode(0o700)).unwrap();
+    assert!(cache_key(&local, &dirs.project).is_err());
+    assert!(!local.join("mora").exists());
+    let linked = dirs.base.join("linked");
+    symlink(&local, &linked).unwrap();
+    assert!(cache_key(&linked, &dirs.project).is_err());
+    assert!(!local.join("mora").exists());
+    assert!(cache_key(Path::new("user"), &dirs.project).is_err());
+}
+
+#[test]
+fn linked_key_and_shared_base_keep_existing_data_untouched() {
+    let dirs = Fixture::new("shared");
+    dirs.create().unwrap();
+    let original = dirs.path();
+    let stored = dirs.base.join("separate");
+    fs::rename(&original, &stored).unwrap();
+    let previous = fs::read(&stored).unwrap();
+    symlink(&stored, &original).unwrap();
+    assert!(dirs.create().is_err());
+    assert!(
+        fs::read(&stored).unwrap() == previous,
+        "linked key target changed"
+    );
+    fs::set_permissions(&dirs.base, Permissions::from_mode(0o777)).unwrap();
+    assert!(dirs.create().is_err());
+    assert_eq!(fs::read_link(original).unwrap(), stored);
+}
+
+#[test]
+fn failed_entropy_cleans_only_its_exclusive_sibling() {
+    let dirs = Fixture::new("entropy");
+    let private = dirs.base.join("mora");
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, Permissions::from_mode(0o700)).unwrap();
+    let orphan = private.join("key-incomplete");
+    fs::write(&orphan, b"an older attempt").unwrap();
+    let deny_key = |bytes: &mut [u8]| {
+        if bytes.len() == 32 {
+            return Err(io::Error::other("entropy unavailable"));
+        }
+        bytes.fill(7);
+        Ok(())
+    };
+    assert!(cache_key_with(&dirs.base, &dirs.project, deny_key).is_err());
+    assert!(!dirs.path().exists());
+    let entries: Vec<_> = fs::read_dir(private)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries, std::slice::from_ref(&orphan));
+    assert_eq!(fs::read(orphan).unwrap(), b"an older attempt");
+    assert_eq!(dirs.create().unwrap().len(), 32);
+}
+
+#[test]
+fn cache_key_process_fixture() {
+    let Some(base) = std::env::var_os("MORA_KEY_TEST_BASE") else {
+        return;
+    };
+    let project = std::env::var_os("MORA_KEY_TEST_PROJECT").unwrap();
+    cache_key(Path::new(&base), Path::new(&project)).unwrap();
+}
+
+#[test]
+fn concurrent_processes_share_one_complete_key() {
+    let dirs = Fixture::new("concurrent");
+    let test = std::env::current_exe().unwrap();
+    let start = || {
+        Command::new(&test)
+            .args(["--exact", "cache::key::tests::cache_key_process_fixture"])
+            .env("MORA_KEY_TEST_BASE", &dirs.base)
+            .env("MORA_KEY_TEST_PROJECT", &dirs.project)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start();
+    let second = start();
+    for output in [
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    ] {
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+    }
+    let folder = dirs.base.join("mora");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    assert!(
+        fs::read(dirs.path()).unwrap() == dirs.create().unwrap(),
+        "winner was replaced"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relative_xdg_directory_uses_the_absolute_home_cache() {
+    let dirs = Fixture::new("xdg");
+    let relative = Path::new("config/cache");
+    let selected = KeyLocation::select(Some(&dirs.base), Some(relative)).unwrap();
+    let key = cache_key_at(
+        &selected,
+        &Directory::cache_root(&dirs.project).unwrap(),
+        entropy,
+    )
+    .unwrap();
+    assert!(
+        fs::read(dirs.base.join(".cache/mora/cache-key")).unwrap() == key,
+        "fallback key did not match"
+    );
+    assert!(KeyLocation::select(Some(Path::new("relative")), Some(relative)).is_none());
+    let selected = KeyLocation::select(None, Some(&dirs.base)).unwrap();
+    assert_eq!(selected.base, dirs.base);
+    assert!(selected.children.is_empty());
+}
+
+#[test]
+fn an_error_after_partial_key_output_never_installs_a_winner() {
+    let dirs = Fixture::new("partial");
+    let directory = dirs.base.join("mora");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
+    let pinned = Directory::cache_root(&directory).unwrap();
+    let partial = |mut file: std::fs::File, bytes: &[u8; 32]| {
+        file.write_all(&bytes[..4])?;
+        Err(io::Error::other("temporary file write failed"))
+    };
+    assert!(create_key(&pinned, entropy, partial).is_err());
+    assert!(!dirs.path().exists());
+    assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_uses_the_absolute_home_library_cache() {
+    let dirs = Fixture::new("macos-home");
+    let selected = KeyLocation::select(Some(&dirs.base), Some(Path::new("/unchecked"))).unwrap();
+    let key = cache_key_at(
+        &selected,
+        &Directory::cache_root(&dirs.project).unwrap(),
+        entropy,
+    )
+    .unwrap();
+    assert!(
+        fs::read(dirs.base.join("Library/Caches/mora/cache-key")).unwrap() == key,
+        "home key did not match"
+    );
+    assert!(KeyLocation::select(Some(Path::new("relative")), None).is_none());
+}
+
+#[test]
+fn moving_a_pinned_key_directory_cannot_redirect_installation_or_cleanup() {
+    let dirs = Fixture::new("pinned");
+    let original = dirs.base.join("mora");
+    let moved = dirs.base.join("moved");
+    fs::create_dir(&original).unwrap();
+    fs::set_permissions(&original, Permissions::from_mode(0o700)).unwrap();
+    let pinned = Directory::cache_root(&original).unwrap();
+    let move_before_install = |file, key: &[u8; 32]| {
+        write_complete_key(file, key)?;
+        fs::rename(&original, &moved)?;
+        fs::create_dir(&original)?;
+        fs::write(original.join("sentinel"), b"replacement tree")
+    };
+    let key = create_key(&pinned, entropy, move_before_install).unwrap();
+    assert!(
+        fs::read(moved.join("cache-key")).unwrap() == key,
+        "key escaped the pinned parent"
+    );
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(original.join("sentinel")).unwrap(),
+        b"replacement tree"
+    );
+    assert!(!original.join("cache-key").exists());
+}

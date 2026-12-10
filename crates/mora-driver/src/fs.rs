@@ -18,7 +18,8 @@ mod platform;
 #[path = "fs/windows.rs"]
 mod platform;
 
-use platform::{Directory, Entries};
+pub(crate) use platform::Directory;
+use platform::Entries;
 
 pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
@@ -61,7 +62,7 @@ pub struct Discovery {
 }
 
 #[derive(Debug)]
-enum OpenProblem {
+pub(crate) enum OpenProblem {
     Io(io::Error),
     NonRegular,
 }
@@ -73,13 +74,13 @@ impl From<io::Error> for OpenProblem {
 }
 
 #[derive(Debug)]
-enum ReadProblem {
+pub(crate) enum ReadProblem {
     Io(io::Error),
     Refused(Refusal),
 }
 
 #[derive(Debug)]
-enum Refusal {
+pub(crate) enum Refusal {
     NonRegular,
     TooLong(u64),
 }
@@ -288,7 +289,11 @@ impl Walk {
     }
 }
 
-fn read_regular(dir: &Directory, name: &OsStr, limit: u64) -> Result<Vec<u8>, ReadProblem> {
+pub(crate) fn read_regular(
+    dir: &Directory,
+    name: &OsStr,
+    limit: u64,
+) -> Result<Vec<u8>, ReadProblem> {
     let (file, metadata) = dir.open_file(name)?;
     read_bounded(file, metadata.len(), limit)
 }

@@ -14,7 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::{Kind, OpenProblem};
 
-pub(super) struct Directory {
+pub(crate) struct Directory {
     path: PathBuf,
     held: Arc<Held>,
 }
