@@ -491,6 +491,62 @@ fn every_damaged_entry_is_rejected_and_replaced_without_touching_anything_else()
 }
 
 #[test]
+fn an_entry_that_is_a_folder_or_unreadable_is_reported_and_left_alone() {
+    let fixture = Fixture::new("mora-cache-unreadable-entry");
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let context = fixture.context();
+    let build = || {
+        let (result, report) = Session::open(&fixture.root)
+            .unwrap()
+            .build_with_cache(request(&target, &toolchain), Some(&context));
+        let (built, _) = result.unwrap();
+        run_and_read_mir(&built);
+        report
+    };
+    assert_eq!(counts(&build()), [0, 1, 0]);
+    let entry = stored_entry(&fixture.root);
+    let good = fs::read(&entry).unwrap();
+
+    // A folder, which no rename of a file can replace.
+    fs::remove_file(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+    fs::write(entry.join("kept"), b"the user's file").unwrap();
+    let report = build();
+    assert_eq!(counts(&report), [0, 0, 1]);
+    assert!(
+        report
+            .unavailable
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("cannot publish cache entry")),
+        "{report:?}"
+    );
+    assert_eq!(fs::read(entry.join("kept")).unwrap(), b"the user's file");
+    fs::remove_dir_all(&entry).unwrap();
+
+    // A file its owner cannot read; a superuser reads it anyway.
+    if !nix::unistd::geteuid().is_root() {
+        fs::write(&entry, &good).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o000)).unwrap();
+        let report = build();
+        assert_eq!(counts(&report), [0, 0, 0]);
+        assert!(
+            report
+                .unavailable
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("cache entry unavailable")),
+            "{report:?}"
+        );
+        assert_eq!(
+            fs::metadata(&entry).unwrap().permissions().mode() & 0o777,
+            0
+        );
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&entry).unwrap(), good);
+    }
+}
+
+#[test]
 fn an_unusable_cache_directory_preserves_the_ordinary_build() {
     let fixture = Fixture::new("mora-cache-unusable-directory");
     let elsewhere = fixture.scratch.join("elsewhere");
