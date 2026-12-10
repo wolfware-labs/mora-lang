@@ -97,6 +97,7 @@ impl Directory {
         let mut entries = Entries {
             held: Arc::clone(&self.held),
             buffer: vec![0; BUFFER_WORDS],
+            filled: 0,
             offset: 0,
             pending: false,
             restart: true,
@@ -221,6 +222,8 @@ const BUFFER_WORDS: usize = 2048;
 pub(super) struct Entries {
     held: Arc<Held>,
     buffer: Vec<u64>,
+    /// How many bytes of `buffer` the last read filled.
+    filled: usize,
     /// The byte offset of the next record in `buffer`.
     offset: usize,
     /// Whether `buffer` still holds records.
@@ -254,7 +257,10 @@ impl Entries {
         match status {
             STATUS_NO_MORE_FILES | STATUS_NO_SUCH_FILE => Ok(false),
             status if status < 0 => Err(status_error(status)),
+            // A read that filled nothing has no record to walk.
+            _ if block.Information == 0 => Ok(false),
             _ => {
+                self.filled = block.Information;
                 self.offset = 0;
                 self.pending = true;
                 Ok(true)
@@ -263,27 +269,52 @@ impl Entries {
     }
 }
 
+/// The `FILE_NAMES_INFORMATION` record at byte `offset` of the first `filled`
+/// bytes of `buffer`: the offset from it of the next record, 0 for the last,
+/// and its name. The record is checked to lie inside those bytes, on a record
+/// boundary, before any of it is read, so a short or malformed read is an
+/// error and never a read past what the system wrote.
+fn record_at(buffer: &[u64], filled: usize, offset: usize) -> io::Result<(usize, &[u16])> {
+    const HEADER: usize = std::mem::offset_of!(FILE_NAMES_INFORMATION, FileName);
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "malformed directory record");
+    let filled = filled.min(std::mem::size_of_val(buffer));
+    let aligned = offset.is_multiple_of(align_of::<FILE_NAMES_INFORMATION>());
+    if !aligned || offset.checked_add(HEADER).is_none_or(|end| end > filled) {
+        return Err(malformed());
+    }
+    let base = buffer.as_ptr().cast::<u8>();
+    // SAFETY: the header's bytes lie inside `buffer` and `offset` is aligned
+    // for the record, as checked above; `buffer` is initialized.
+    let (next, bytes) = unsafe {
+        let record = base.add(offset).cast::<FILE_NAMES_INFORMATION>();
+        (
+            (*record).NextEntryOffset as usize,
+            (*record).FileNameLength as usize,
+        )
+    };
+    let name = offset + HEADER;
+    if !bytes.is_multiple_of(2) || name.checked_add(bytes).is_none_or(|end| end > filled) {
+        return Err(malformed());
+    }
+    // SAFETY: the name's bytes lie inside `buffer`, as checked above, and
+    // start 2-aligned, since the record is 4-aligned and its header 12 bytes.
+    let units = unsafe { std::slice::from_raw_parts(base.add(name).cast::<u16>(), bytes / 2) };
+    Ok((next, units))
+}
+
 impl Iterator for Entries {
     type Item = io::Result<OsString>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if self.pending {
-                let base = self.buffer.as_ptr().cast::<u8>();
-                // SAFETY: `offset` is the start of a record that the system
-                // wrote inside `buffer`, aligned to 8 bytes, with its name
-                // of `FileNameLength` bytes after the header.
-                let (next, name) = unsafe {
-                    let record = base.add(self.offset).cast::<FILE_NAMES_INFORMATION>();
-                    let length = (*record).FileNameLength as usize / 2;
-                    let units = std::slice::from_raw_parts(
-                        (&raw const (*record).FileName).cast::<u16>(),
-                        length,
-                    );
-                    (
-                        (*record).NextEntryOffset as usize,
-                        OsString::from_wide(units),
-                    )
+                let (next, name) = match record_at(&self.buffer, self.filled, self.offset) {
+                    Ok((next, units)) => (next, OsString::from_wide(units)),
+                    Err(error) => {
+                        self.pending = false;
+                        self.done = true;
+                        return Some(Err(error));
+                    }
                 };
                 if next == 0 {
                     self.pending = false;
@@ -368,6 +399,68 @@ mod tests {
             assert!(dir.open_file(name).is_err(), "{name:?}");
             assert!(dir.kind(name).is_err(), "{name:?}");
         }
+    }
+
+    /// A buffer of `FILE_NAMES_INFORMATION` records: each given as its
+    /// next-record offset, its name length in bytes and its name, placed at
+    /// the given byte offsets.
+    fn records(entries: &[(usize, u32, u32, &str)]) -> Vec<u64> {
+        let mut bytes = vec![0u8; BUFFER_WORDS * size_of::<u64>()];
+        for &(at, next, length, name) in entries {
+            bytes[at..at + 4].copy_from_slice(&next.to_le_bytes());
+            bytes[at + 8..at + 12].copy_from_slice(&length.to_le_bytes());
+            for (index, unit) in name.encode_utf16().enumerate() {
+                let start = at + 12 + index * 2;
+                bytes[start..start + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+        }
+        let (words, []) = bytes.as_chunks::<8>() else {
+            unreachable!("the buffer is a whole number of words");
+        };
+        words.iter().map(|word| u64::from_le_bytes(*word)).collect()
+    }
+
+    #[test]
+    fn a_record_inside_the_filled_bytes_is_read() {
+        let buffer = records(&[(0, 24, 4, "ab"), (24, 0, 2, "c")]);
+        let (next, name) = record_at(&buffer, 38, 0).unwrap();
+        assert_eq!(
+            (next, String::from_utf16(name).unwrap()),
+            (24, "ab".to_owned())
+        );
+        let (next, name) = record_at(&buffer, 38, 24).unwrap();
+        assert_eq!(
+            (next, String::from_utf16(name).unwrap()),
+            (0, "c".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_record_outside_the_filled_bytes_or_misaligned_is_malformed() {
+        let buffer = records(&[(0, 0, 4, "ab")]);
+        for (filled, offset) in [
+            // The header is cut short.
+            (11, 0),
+            // The name runs past the filled bytes.
+            (15, 0),
+            // Nothing was filled.
+            (0, 0),
+            // Not on a record boundary.
+            (16, 2),
+            // Past the buffer itself.
+            (usize::MAX, BUFFER_WORDS * size_of::<u64>()),
+        ] {
+            let error = record_at(&buffer, filled, offset).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::InvalidData,
+                "{filled} {offset}"
+            );
+        }
+        let odd = records(&[(0, 0, 3, "ab")]);
+        assert!(record_at(&odd, 16, 0).is_err());
+        let huge = records(&[(0, 0, u32::MAX, "")]);
+        assert!(record_at(&huge, usize::MAX, 0).is_err());
     }
 
     #[test]
