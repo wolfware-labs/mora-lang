@@ -97,6 +97,16 @@ impl StdCacheSample {
         StdBodies::decode(&self.db, self.project, payload, MAX_PAYLOAD)
     }
 
+    /// The inputs a fuzzer starts from, in the form [`Self::accepts_entry_bytes`]
+    /// reads: the shipped standard library's payload to be framed, and the
+    /// whole entry for it, each after its mode byte.
+    pub fn fuzz_seeds(&self) -> Result<[Vec<u8>; 2], CodecError> {
+        let payload = self.encode()?;
+        let entry =
+            write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).map_err(|_| CodecError::Limit)?;
+        Ok([[&[0][..], &payload].concat(), [&[1][..], &entry].concat()])
+    }
+
     /// Reads `data` the way a build reads a stored entry, as a fixed producer
     /// with a fixed key, and says whether it was accepted. An even first byte
     /// frames and authenticates the rest as a payload, so that arbitrary

@@ -58,3 +58,7 @@ harness = false
 [[bench]]
 name = "std_cache_components"
 harness = false
+
+[[example]]
+name = "std_cache_seeds"
+required-features = ["std-cache-fixture"]

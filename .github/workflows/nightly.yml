@@ -79,10 +79,17 @@ jobs:
       - name: Check the lockfile
         working-directory: fuzz
         run: cargo +"$FUZZ_TOOLCHAIN" fetch --locked
+      # An entry the reader accepts is what mutations of a valid one reach
+      # the decoder from: a payload to frame and a whole entry, both made
+      # from the shipped standard library (see the example's header).
+      - name: Seed the corpus
+        run: |
+          mkdir -p fuzz/corpus/std_cache
+          cargo +"$FUZZ_TOOLCHAIN" run --locked -p mora-driver --example std_cache_seeds --features std-cache-fixture -- fuzz/seeds/std_cache
       # See fuzz-parse for the target.
       - name: fuzz
         working-directory: fuzz
-        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu std_cache -- -max_total_time=300
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu std_cache corpus/std_cache seeds/std_cache -- -max_total_time=300
       - name: Keep the failing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

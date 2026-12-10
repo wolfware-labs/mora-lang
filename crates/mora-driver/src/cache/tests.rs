@@ -249,6 +249,22 @@ mod untrusted_entries {
     use super::super::fixture::{FUZZ_KEY, FUZZ_PRODUCER};
 
     #[test]
+    fn the_fuzz_seeds_are_what_the_fuzz_reader_accepts() {
+        let sample = StdCacheSample::default();
+        let payload = sample.encode().unwrap();
+        let seeds = sample.fuzz_seeds().unwrap();
+        // A payload to frame, then a whole entry, each after its mode byte.
+        let entry = write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).unwrap();
+        assert_eq!(
+            seeds,
+            [[&[0][..], &payload].concat(), [&[1][..], &entry].concat()]
+        );
+        for seed in &seeds {
+            assert!(sample.accepts_entry_bytes(seed));
+        }
+    }
+
+    #[test]
     fn the_untrusted_entry_reader_accepts_only_what_a_build_would() {
         let sample = StdCacheSample::default();
         let payload = sample.encode().unwrap();
