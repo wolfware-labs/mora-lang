@@ -181,6 +181,7 @@ fn suite(
 ) -> io::Result<Report> {
     let mut cases = Vec::new();
     let mut links = Vec::new();
+    refuse_links_on_the_way(root, dir)?;
     collect(&root.join(dir), &mut cases, &mut links)?;
     cases.sort();
     let cases: Vec<(String, PathBuf)> = cases
@@ -306,6 +307,31 @@ pub fn guarded(case: impl FnOnce() -> Vec<String>) -> Vec<String> {
         let message = panic_text(&*payload).unwrap_or_else(|| "a non-string payload".to_owned());
         vec![format!("panicked: {message}")]
     })
+}
+
+/// Fails when a folder of `dir` below `root` is a link (or a Windows
+/// junction), as a missing suite folder fails: `read_dir` would follow it,
+/// and `--bless` would write in the folder it leads to. The ancestors of
+/// `root` are not looked at, since a temp folder may sit behind a link (a
+/// macOS one is under `/var`, a link to `/private/var`).
+fn refuse_links_on_the_way(root: &Path, dir: &str) -> io::Result<()> {
+    let mut folder = root.to_path_buf();
+    let mut shown = String::new();
+    for part in Path::new(dir).components() {
+        folder.push(part);
+        if !shown.is_empty() {
+            shown.push('/');
+        }
+        shown.push_str(&part.as_os_str().to_string_lossy());
+        // A missing folder is left to `read_dir`, which names it.
+        if fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{shown}: {LINK_PROBLEM}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Every `.mr` file below `dir` goes to `cases`, and every link to `links`.
