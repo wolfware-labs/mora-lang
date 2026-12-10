@@ -518,7 +518,9 @@ fn a_junction_under_a_suite_is_reported_and_its_target_not_run() {
         "junction-outside",
     );
     fs::write(outside.join("escaped.mr"), "fail MR0300 //~ ERROR MR0300\n").unwrap();
-    let junction = root.join("tests/ui/folder");
+    // Native separators throughout, since `cmd` hands the path to `mklink`
+    // as written.
+    let junction = root.join("tests").join("ui").join("folder");
     let made = std::process::Command::new("cmd")
         .arg("/C")
         .arg("mklink")
@@ -531,6 +533,8 @@ fn a_junction_under_a_suite_is_reported_and_its_target_not_run() {
 
     let report = ui(&root, &Options::default());
 
+    // Only `own.mr` ran: the case behind the junction was not entered.
+    assert_eq!(report.passed, 1, "{:?}", report.failures);
     assert_eq!(
         report.failures,
         [(

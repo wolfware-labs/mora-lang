@@ -4,7 +4,7 @@ use std::any::Any;
 use std::fs;
 use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -172,7 +172,8 @@ pub fn run_suite(
 }
 
 /// Finds the cases and runs `case` on each, on as many threads as there are
-/// cores. A panic fails its case only.
+/// cores. A panic fails its case only. `dir` lies below `root`: a `..`, an
+/// absolute path or a link on the way fails the whole run.
 fn suite(
     root: &Path,
     dir: &str,
@@ -313,16 +314,27 @@ pub fn guarded(case: impl FnOnce() -> Vec<String>) -> Vec<String> {
 /// junction), as a missing suite folder fails: `read_dir` would follow it,
 /// and `--bless` would write in the folder it leads to. The ancestors of
 /// `root` are not looked at, since a temp folder may sit behind a link (a
-/// macOS one is under `/var`, a link to `/private/var`).
+/// macOS one is under `/var`, a link to `/private/var`). So `dir` must lie
+/// below `root`: an absolute path or a `..` would reach past what is checked.
 fn refuse_links_on_the_way(root: &Path, dir: &str) -> io::Result<()> {
     let mut folder = root.to_path_buf();
     let mut shown = String::new();
     for part in Path::new(dir).components() {
-        folder.push(part);
+        let name = match part {
+            Component::Normal(name) => name,
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{dir}: a suite folder is a path below the root, with no `..`"),
+                ));
+            }
+        };
+        folder.push(name);
         if !shown.is_empty() {
             shown.push('/');
         }
-        shown.push_str(&part.as_os_str().to_string_lossy());
+        shown.push_str(&name.to_string_lossy());
         // A missing folder is left to `read_dir`, which names it.
         if fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
             return Err(io::Error::new(
@@ -638,6 +650,25 @@ mod tests {
                 ["cannot read the snapshot: it is a link; the harness follows no links"]
             );
             assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+        }
+    }
+
+    #[test]
+    fn a_suite_folder_must_lie_below_the_root() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-suite-dir");
+        fs::create_dir_all(root.join("tests/ui")).unwrap();
+        let absolute = root.join("tests").to_string_lossy().into_owned();
+
+        for dir in ["../tests", "tests/../../tests", absolute.as_str()] {
+            let error = refuse_links_on_the_way(&root, dir).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{dir}");
+            assert_eq!(
+                error.to_string(),
+                format!("{dir}: a suite folder is a path below the root, with no `..`")
+            );
+        }
+        for dir in ["tests/ui", "./tests/ui", "tests/missing"] {
+            assert!(refuse_links_on_the_way(&root, dir).is_ok(), "{dir}");
         }
     }
 
