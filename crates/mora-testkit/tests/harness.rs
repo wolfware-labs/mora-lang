@@ -485,6 +485,9 @@ fn a_link_on_the_way_to_a_suite_is_refused_and_blessing_changes_nothing_outside(
             let up = outside.join("up");
             fs::create_dir_all(up.join("ui")).unwrap();
             fs::write(up.join("ui/case.mr"), "print a\n").unwrap();
+            // Stale, so a harness that followed the link and blessed would
+            // remove it.
+            fs::write(up.join("ui/case.stderr"), "stale\n").unwrap();
             up
         } else {
             outside.to_path_buf()
@@ -505,7 +508,10 @@ fn a_link_on_the_way_to_a_suite_is_refused_and_blessing_changes_nothing_outside(
         for (file, text) in files {
             assert_eq!(fs::read_to_string(file).unwrap(), text, "{name}");
         }
-        assert!(!target.join("ui/case.stderr").exists(), "{name}");
+        if link == "tests" {
+            let snapshot = target.join("ui/case.stderr");
+            assert_eq!(fs::read_to_string(snapshot).unwrap(), "stale\n", "{name}");
+        }
     }
 }
 
