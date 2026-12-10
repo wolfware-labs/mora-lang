@@ -4,7 +4,7 @@ use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use mora_test_support::Scratch;
 
@@ -200,28 +200,26 @@ fn failed_entropy_cleans_only_its_exclusive_sibling() {
     assert_eq!(dirs.create().unwrap().len(), 32);
 }
 
+/// Tells [`cache_key_in_child`] it runs in the child process.
+const KEY_CHILD: &str = "MORA_KEY_TEST_CHILD";
+
 #[test]
-fn cache_key_process_fixture() {
-    let Some(base) = std::env::var_os("MORA_KEY_TEST_BASE") else {
-        return;
-    };
-    let project = std::env::var_os("MORA_KEY_TEST_PROJECT").unwrap();
-    let project = Directory::cache_root(Path::new(&project)).unwrap();
-    let key = cache_key(Path::new(&base), &project).unwrap();
-    println!("key hash {}", blake3::hash(&key).to_hex());
+#[ignore = "runs in a child process"]
+fn cache_key_in_child() {
+    mora_test_support::only_in_child(KEY_CHILD, || {
+        let base = std::env::var_os("MORA_KEY_TEST_BASE").unwrap();
+        let project = std::env::var_os("MORA_KEY_TEST_PROJECT").unwrap();
+        let project = Directory::cache_root(Path::new(&project)).unwrap();
+        let key = cache_key(Path::new(&base), &project).unwrap();
+        println!("key hash {}", blake3::hash(&key).to_hex());
+    });
 }
 
 #[test]
 fn concurrent_processes_share_one_complete_key() {
     let dirs = Fixture::new("concurrent");
-    let test = std::env::current_exe().unwrap();
     let start = || {
-        Command::new(&test)
-            .args([
-                "--exact",
-                "cache::key::tests::cache_key_process_fixture",
-                "--nocapture",
-            ])
+        mora_test_support::child_test("cache::key::tests::cache_key_in_child", KEY_CHILD)
             .env("MORA_KEY_TEST_BASE", &dirs.base)
             .env("MORA_KEY_TEST_PROJECT", &dirs.project)
             .stdout(Stdio::piped())
@@ -241,7 +239,7 @@ fn concurrent_processes_share_one_complete_key() {
         assert!(stdout.contains("1 passed"), "{output:?}");
         let hash = stdout
             .lines()
-            .find_map(|line| line.strip_prefix("key hash "))
+            .find_map(|line| line.split_once("key hash ").map(|(_, hash)| hash))
             .unwrap_or_else(|| panic!("a child printed no key hash: {output:?}"));
         obtained.push(hash.to_owned());
     }

@@ -180,10 +180,9 @@ impl Pending {
         let bytes = write_entry(self.producer, &self.key, &payload)
             .map_err(|_| "checked standard library entry exceeds the cache bounds".to_owned())?;
         self.directory.publish(&bytes).map_err(|problem| {
-            let error = std::io::Error::from(problem);
             format!(
                 "cannot publish cache entry ({})",
-                mora_diag::terminal_text(&error.to_string())
+                std::io::Error::from(problem)
             )
         })
     }

@@ -436,13 +436,10 @@ fn a_real_linker_failure_leaves_a_cache_miss_unpublished() {
     fs::create_dir_all(&bin).unwrap();
     symlink(real.lib.join("sysroot"), broken.join("sysroot")).unwrap();
     symlink(real.lib.join("rt"), broken.join("rt")).unwrap();
-    let linker = bin.join("ld.lld");
-    fs::write(
-        &linker,
-        "#!/bin/sh\necho 'fixture linker failure' >&2\nexit 23\n",
-    )
-    .unwrap();
-    fs::set_permissions(linker, fs::Permissions::from_mode(0o700)).unwrap();
+    mora_test_support::write_script(
+        &bin.join("ld.lld"),
+        "echo 'fixture linker failure' >&2\nexit 23\n",
+    );
 
     let (result, report) = Session::open(&fixture.root).unwrap().build_with_cache(
         request(&target, &Toolchain::at(broken)),

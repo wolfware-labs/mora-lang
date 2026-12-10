@@ -208,7 +208,7 @@ impl Session {
         self.build_as(request, fixture.map(|fixture| &fixture.0))
     }
 
-    pub(crate) fn build_as(
+    fn build_as(
         &self,
         request: DiskBuild<'_>,
         context: Option<&CacheContext>,

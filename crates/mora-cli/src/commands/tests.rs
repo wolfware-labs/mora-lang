@@ -139,6 +139,26 @@ fn the_note_on_a_kept_folder_quotes_hidden_characters_in_its_path() {
     );
 }
 
+#[test]
+fn the_reason_the_cache_is_unavailable_quotes_hidden_characters() {
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    output
+        .cache_report(&CacheReport {
+            unavailable: Some("cache entry unavailable (a\u{1b}[2Jb\u{2028}c\u{200b})".into()),
+            ..CacheReport::default()
+        })
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "std cache: 0 hit, 0 miss, 0 rejected\n\
+         std cache: cache entry unavailable (a\\u{1b}[2Jb\\u{2028}c\\u{200b})\n"
+    );
+}
+
 struct FailingWriter(io::ErrorKind);
 
 impl Write for FailingWriter {

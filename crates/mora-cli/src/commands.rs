@@ -309,7 +309,7 @@ impl CommandOutput<'_> {
                 report.hits, report.misses, report.rejected
             ))?;
             if let Some(reason) = &report.unavailable {
-                self.line(format_args!("std cache: {reason}"))?;
+                self.line(format_args!("std cache: {}", terminal_text(reason)))?;
             }
         }
         Ok(())

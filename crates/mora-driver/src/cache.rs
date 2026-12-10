@@ -64,10 +64,7 @@ impl Namespace {
 /// Why a cache `resource` cannot be used, for the `--verbose` line (§14.15).
 #[cfg(unix)]
 fn unavailable(resource: &str, error: &std::io::Error) -> String {
-    format!(
-        "{resource} unavailable ({})",
-        mora_diag::terminal_text(&error.to_string())
-    )
+    format!("{resource} unavailable ({error})")
 }
 
 #[cfg(unix)]
@@ -94,7 +91,8 @@ pub struct CacheReport {
     pub misses: u8,
     /// 1 when the entry failed a check or lacked a body the build asked for.
     pub rejected: u8,
-    /// Why the cache could not be read or written, for `--verbose`.
+    /// Why the cache could not be read or written, for `--verbose`, as plain
+    /// text that the command escapes for the terminal.
     pub unavailable: Option<String>,
 }
 
