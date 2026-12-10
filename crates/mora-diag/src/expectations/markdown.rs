@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, CowStr, Event, OffsetIter, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Parser, Tag, TagEnd};
 
 use super::is_expectation;
 use crate::{Code, Severity};
@@ -105,7 +105,7 @@ fn parser_input(source: &str) -> Cow<'_, str> {
         let content = line.trim_end_matches(['\r', '\n']);
         let trimmed = content.trim_end_matches([' ', '\t']);
         let trailing = &content[trimmed.len()..];
-        if trailing.contains('\t') && (trimmed.ends_with("```") || trimmed.ends_with("~~~")) {
+        if trimmed.ends_with("```") || trimmed.ends_with("~~~") {
             input.to_mut().replace_range(
                 offset + trimmed.len()..offset + content.len(),
                 &" ".repeat(trailing.len()),
@@ -117,7 +117,9 @@ fn parser_input(source: &str) -> Cow<'_, str> {
 }
 
 /// Reads the code and checks for a fence after its last text span.
-/// Borrowed text uses the original tabs. Synthetic text carries indentation.
+/// Each fragment is cut to the tabs of the original, since the parser's
+/// input has them as spaces after a fence; the indentation it makes up has
+/// an empty span and so no tab.
 fn fenced_body(
     source: &str,
     input: &str,
@@ -129,16 +131,15 @@ fn fenced_body(
     let mut body = String::new();
     for (event, text_span) in events {
         match event {
-            Event::Text(CowStr::Borrowed(fragment)) => {
+            Event::Text(text) => {
                 let mut from = 0;
                 for (tab, _) in source[text_span.clone()].match_indices('\t') {
-                    body.push_str(&fragment[from..tab]);
+                    body.push_str(&text[from..tab]);
                     body.push('\t');
                     from = tab + 1;
                 }
-                body.push_str(&fragment[from..]);
+                body.push_str(&text[from..]);
             }
-            Event::Text(text) => body.push_str(&text),
             Event::End(TagEnd::CodeBlock) => break,
             _ => continue,
         }
