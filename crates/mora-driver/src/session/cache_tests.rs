@@ -140,14 +140,13 @@ fn executed(db: &Database, events: &EventLog, projects: &[Project]) -> Vec<[bool
                     .filter(|&&index| db.ingredient_debug_name(index) == phase)
                     .count()
             });
-            let ran_before = [0, 1, 2].map(|phase| {
+            [0, 1, 2].map(|phase| {
                 assert!(
                     ran_now[phase] <= bodies[phase],
                     "{PHASES:?} {ran_now:?} {bodies:?}"
                 );
                 ran_now[phase] < bodies[phase]
-            });
-            ran_before
+            })
         })
         .collect()
 }
