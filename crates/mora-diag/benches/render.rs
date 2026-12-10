@@ -6,6 +6,9 @@
 //!   label, a note and a fix, the terminal layout of §17.6, without color.
 //! - `json/line` times `to_json_line` of the same diagnostic, one line of
 //!   `--message-format json`.
+//! - `render/control-chars` and `json/control-chars` time the same two
+//!   with a file name and messages that hold control, bidirectional and
+//!   zero-width characters, so the escaping of terminal text runs (§17.6).
 //!
 //! The file is about 1,000 lines, the size of a large source file; the
 //! diagnostic points near its end. Line lookups use binary search over the
@@ -94,6 +97,28 @@ fn rendering(c: &mut Criterion) {
     c.bench_function("json/line", |b| {
         b.iter(|| black_box(to_json_line(black_box(&diagnostic), &files).len()));
     });
+
+    let hidden = files.add(HIDDEN_PATH, text.as_str());
+    let diagnostic = hidden_diagnostic(hidden, &text);
+    c.bench_function("render/control-chars", |b| {
+        b.iter(|| black_box(render(black_box(&diagnostic), &files, false).len()));
+    });
+    c.bench_function("json/control-chars", |b| {
+        b.iter(|| black_box(to_json_line(black_box(&diagnostic), &files).len()));
+    });
+}
+
+/// A file name with a bell, a right-to-left override and a zero-width
+/// space, which the terminal layout and the JSON line both escape.
+const HIDDEN_PATH: &str = "src/\u{7}Po\u{202e}ol\u{200b}.mr";
+
+/// The diagnostic of [`diagnostic`], with hidden characters in its message
+/// and its label as well.
+fn hidden_diagnostic(file: FileId, text: &str) -> Diagnostic {
+    let mut diagnostic = diagnostic(file, text);
+    diagnostic.message.push_str(" \u{85}\u{2028}\u{feff}");
+    diagnostic.primary.message = Some("stored \u{1b}[2Jhere".to_owned());
+    diagnostic
 }
 
 /// The diagnostic shows the lines it points at, so the benchmarks measure
@@ -105,6 +130,18 @@ fn check_generated(_: &mut Criterion) {
     let rendered = render(&diagnostic(file, &text), &files, false);
     assert!(rendered.contains("_idle.Add(conn);"), "{rendered}");
     assert!(rendered.contains("--> src/Pool.mr:"), "{rendered}");
+
+    let hidden = files.add(HIDDEN_PATH, text.as_str());
+    let diagnostic = hidden_diagnostic(hidden, &text);
+    let rendered = render(&diagnostic, &files, false);
+    assert!(
+        rendered.contains(r"src/\u{7}Po\u{202e}ol\u{200b}.mr"),
+        "{rendered}"
+    );
+    assert!(rendered.contains(r"\u{1b}[2Jhere"), "{rendered}");
+    let line = to_json_line(&diagnostic, &files);
+    assert!(line.contains(r"Po\u202eol\u200b.mr"), "{line}");
+    assert!(line.contains(r"\u0085\u2028\ufeff"), "{line}");
 }
 
 criterion_group!(benches, check_generated, files, rendering);

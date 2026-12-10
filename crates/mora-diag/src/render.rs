@@ -117,8 +117,9 @@ pub(crate) fn is_hidden(c: char) -> bool {
     c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
-/// General category Cf as of Unicode 16, which this list was checked against. The standard library has no
-/// category tables; a later Unicode version that adds a Cf character needs it added here.
+/// General category Cf as of Unicode 16, which this list was checked
+/// against. The standard library has no category tables; a later Unicode
+/// version that adds a Cf character needs it added here.
 fn is_format(c: char) -> bool {
     matches!(
         c,
