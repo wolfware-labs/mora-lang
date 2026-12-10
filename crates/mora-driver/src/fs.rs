@@ -15,6 +15,10 @@ use crate::{Database, ProjectFile};
 #[path = "fs/unix.rs"]
 mod platform;
 #[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "opens each child relative to its folder's handle through the NT calls"
+)]
 #[path = "fs/windows.rs"]
 mod platform;
 

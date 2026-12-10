@@ -77,7 +77,7 @@ The specification, its examples and the golden files under `tests/` define how M
 
 ## Code rules
 
-- `unsafe` Rust is allowed only in `mora-rt-core`, `mora-rt`, `mora-codegen` (calling JIT-compiled code) and `mora-macro` (running macros). Every `unsafe` block carries a `// SAFETY:` comment.
+- `unsafe` Rust is allowed only in `mora-rt-core`, `mora-rt`, `mora-codegen` (calling JIT-compiled code) and `mora-macro` (running macros), and in `mora-driver`'s Windows file module `fs/windows.rs` (opening each project folder's children relative to its handle). Every `unsafe` block carries a `// SAFETY:` comment.
 - `unwrap()` and `expect()` are denied in product code. Tests, benchmarks, `mora-testkit` and `xtask` may use them. An `expect` in product code that encodes an invariant needs `#[allow(clippy::expect_used)]` and a comment stating the invariant.
 - No code outside `mora-target`, `mora-link` and the backends may branch on a target name, and no code outside `mora-target` may assume a pointer width or byte order (§19.4).
 - Every compiler diagnostic has a registered `MR` code and a page in `docs/errors/` (§17.6).
