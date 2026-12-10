@@ -7,6 +7,11 @@
 //! `mora-test-support` as a dev-dependency, only `mora-testkit` takes
 //! `mora-test-support` as a dependency, and nothing may depend on `xtask`,
 //! whose own edges are not restricted.
+//!
+//! The CommonMark parser (`pulldown-cmark`) is for tools and tests: the
+//! `markdown` feature of `mora-diag` is off by default, and a test walks the
+//! normal dependencies of the compiler's binaries and the language server to
+//! check that the parser is not among them.
 
 use std::fmt;
 
@@ -569,5 +574,42 @@ mod tests {
             v.to_string(),
             "mora-extra: crate has no layer in xtask/src/layers.rs"
         );
+    }
+
+    #[test]
+    fn markdown_is_not_a_default_feature_of_the_diagnostics_crate() {
+        let meta = workspace_json();
+        let diag = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "mora-diag")
+            .unwrap();
+        assert_eq!(diag["features"]["default"], json!([]));
+        assert!(diag["features"]["markdown"].is_array());
+    }
+
+    /// The crates shipped to users: none of them may carry the CommonMark parser.
+    const SHIPPED: [&str; 3] = ["mora-cli", "mora-driver", "mora-lsp"];
+
+    #[test]
+    fn the_shipped_crates_do_not_depend_on_the_markdown_parser() {
+        for name in SHIPPED {
+            // `cargo tree -p` resolves the features of that package alone,
+            // not of the workspace, so the testkit's use of the parser is out.
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(crate::paths::root())
+                .args(["tree", "--locked", "--offline", "-e", "normal"])
+                .args(["--prefix", "none", "-p", name])
+                .output()
+                .expect("run cargo tree");
+            assert!(output.status.success(), "cargo tree -p {name} failed");
+            let tree = String::from_utf8(output.stdout).unwrap();
+            let found: Vec<_> = tree
+                .lines()
+                .filter(|line| line.starts_with("pulldown-cmark "))
+                .collect();
+            assert!(found.is_empty(), "{name} depends on {found:?}");
+        }
     }
 }

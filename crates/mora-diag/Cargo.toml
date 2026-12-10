@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
-default = ["markdown"]
+default = []
 markdown = ["dep:pulldown-cmark"]
 
 [dev-dependencies]
