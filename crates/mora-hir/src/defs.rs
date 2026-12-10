@@ -920,6 +920,33 @@ mod tests {
     }
 
     #[test]
+    fn thousands_of_sibling_folders_giving_one_namespace_stay_fast() {
+        // The folders `{-,_}^12 x`, 4,096 of them, each give the namespace `X`.
+        // A scan of the earlier siblings for every folder takes seconds at
+        // this size; the linear pass takes milliseconds. The limit is
+        // generous so a slow machine passes, and far below the quadratic time.
+        let files: Vec<(String, &str)> = (0..1u32 << 12)
+            .map(|bits| {
+                let separators: String = (0..12)
+                    .map(|bit| if bits >> bit & 1 == 0 { '-' } else { '_' })
+                    .collect();
+                (format!("src/{separators}x/A.mr"), "")
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), *text))
+            .collect();
+        let db = TestDb::new();
+        let project = app(&db, &files);
+        let started = std::time::Instant::now();
+        let problems = def_map(&db, project).folder_problems().len();
+        let took = started.elapsed();
+        assert_eq!(problems, 4_095);
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+    }
+
+    #[test]
     fn entry_points() {
         let db = TestDb::new();
         let entry = |files: &[(&str, &str)]| {

@@ -12,7 +12,7 @@
 //!   declare yet, which wait for their milestone, and names nothing
 //!   declares, so both reach the lookup of the prelude. `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
-//!   `def_map-sibling-clashes` puts one file in each of 27 sibling folders
+//!   `def_map-sibling-clashes` puts one file in each of 4,096 sibling folders
 //!   that give the same namespace name.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
@@ -247,17 +247,21 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
     }))
 }
 
+/// The folders per [`generate_with_sibling_clashes`]: `2^12` names, each of
+/// twelve separators (`-` or `_`) and a final `x`, which all give the
+/// namespace `X`. At this size a scan of the earlier siblings for each folder
+/// shows as seconds; the linear pass takes milliseconds.
+const CLASH_SIBLINGS: usize = 1 << 12;
+
+/// One empty file in each of [`CLASH_SIBLINGS`] sibling folders that give one
+/// namespace name.
 fn generate_with_sibling_clashes() -> Generated {
-    let mut sources = Vec::new();
-    for cafe in ["Caf\u{e9}", "caf\u{e9}", "cafe\u{301}"] {
-        for http in ["Http", "-http", "_http"] {
-            for client in ["Client", "-client", "_client"] {
-                let path = format!("src/{cafe}{http}{client}/Client.mr");
-                sources.push((path, String::new()));
-            }
-        }
-    }
-    generate_project(sources)
+    generate_project((0..CLASH_SIBLINGS).map(|bits| {
+        let separators: String = (0..12)
+            .map(|bit| if bits >> bit & 1 == 0 { '-' } else { '_' })
+            .collect();
+        (format!("src/{separators}x/Clash.mr"), String::new())
+    }))
 }
 
 /// The entry file and the given sources, with the embedded standard library
@@ -609,15 +613,14 @@ fn check_generated(_: &mut Criterion) {
 fn check_sibling_clashes(_: &mut Criterion) {
     let g = generate_with_sibling_clashes();
     let problems = def_map(&g.db, g.project).folder_problems();
-    assert_eq!(problems.len(), 26);
-    let mut nfc_matches = 0;
+    // The first folder makes the namespace and every later one clashes with it.
+    assert_eq!(problems.len(), CLASH_SIBLINGS - 1);
     for problem in problems {
         let FolderProblem::Clash { same_in_nfc, .. } = problem else {
             panic!("unexpected folder problem: {problem:?}");
         };
-        nfc_matches += usize::from(same_in_nfc.is_some());
+        assert_eq!(same_in_nfc, &None);
     }
-    assert_eq!(nfc_matches, 18);
 }
 
 /// The project with [`mistakes_text`] added reports each mistake once in
