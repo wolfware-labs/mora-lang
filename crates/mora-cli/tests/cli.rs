@@ -566,6 +566,27 @@ fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
 }
 
 #[test]
+fn a_build_refused_before_it_starts_names_no_kept_folder() {
+    let (root, kept) = project_with_a_kept_folder("cli-kept-backup-refused");
+    // An unknown target, and a toolchain folder that is not a full path.
+    let unknown_target = project_command(&root)
+        .args(["build", "--target", "bogus"])
+        .output()
+        .unwrap();
+    let no_toolchain = project_command(&root)
+        .env("MORA_LIB", "relative")
+        .arg("run")
+        .output()
+        .unwrap();
+    for refused in [unknown_target, no_toolchain] {
+        assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+        assert!(stderr(&refused).contains("error: "), "{}", stderr(&refused));
+        assert!(!stderr(&refused).contains("note: "), "{}", stderr(&refused));
+    }
+    assert!(kept.join(".previous").is_file());
+}
+
+#[test]
 fn a_build_without_an_emit_keeps_the_last_requested_object() {
     let root = project("cli-retain-object", MANIFEST, "return 7;\n");
     let result = project_command_with_runtime(&root)
