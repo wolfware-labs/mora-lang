@@ -179,6 +179,12 @@ mod tests {
     }
 
     #[test]
+    fn a_text_displays_as_its_string() {
+        let text = SourceText::new("let x = 1;\n".to_owned()).unwrap();
+        assert_eq!(text.to_string(), "let x = 1;\n");
+    }
+
+    #[test]
     fn invalid_utf8_names_the_first_bad_byte() {
         let error = SourceText::from_bytes(b"let \xFF = 1;".to_vec()).unwrap_err();
         assert_eq!(error, TextError::NotUtf8 { valid_up_to: 4 });
