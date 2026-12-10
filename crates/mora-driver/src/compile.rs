@@ -281,14 +281,23 @@ pub enum BuildError {
     /// The program's own errors, which the front end or code generation
     /// reported, with the other diagnostics of the project.
     Program(Vec<Diagnostic>),
-    /// A failure of the compiler or of the target.
+    /// A failure of the compiler.
     Internal(CodegenError),
+    /// The backend does not support the selected target.
+    UnsupportedTarget(CodegenError),
     /// The object file could not be written.
     Write {
         /// The object file.
         path: PathBuf,
         /// The I/O error.
         source: io::Error,
+    },
+    /// An earlier artifact could not be restored after publication failed.
+    Restore {
+        failed: Box<Self>,
+        artifact: PathBuf,
+        source: io::Error,
+        backup: Option<PathBuf>,
     },
     /// The executable could not be linked.
     Link(LinkError),
@@ -303,8 +312,24 @@ impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Program(_) => f.write_str("the project reported diagnostics"),
-            Self::Internal(error) => error.fmt(f),
+            Self::Internal(error) | Self::UnsupportedTarget(error) => error.fmt(f),
             Self::Write { path, source } => write!(f, "cannot write {}: {source}", path.display()),
+            Self::Restore {
+                failed,
+                artifact,
+                source,
+                backup,
+            } => {
+                write!(
+                    f,
+                    "{failed}; cannot restore {}: {source}",
+                    artifact.display()
+                )?;
+                if let Some(backup) = backup {
+                    write!(f, "; previous artifact is at {}", backup.display())?;
+                }
+                Ok(())
+            }
             Self::Link(error) => error.fmt(f),
             Self::ProjectName(name) => write!(f, "invalid project name {name:?}"),
         }
@@ -323,6 +348,9 @@ impl BuildError {
                 diagnostics.push(diagnostic);
                 BuildError::Program(diagnostics)
             }
+            None if matches!(error, CodegenError::UnsupportedTarget { .. }) => {
+                BuildError::UnsupportedTarget(error)
+            }
             None => BuildError::Internal(error),
         }
     }
@@ -334,6 +362,18 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
+
+    #[test]
+    fn unsupported_targets_are_not_internal_compiler_failures() {
+        let error = BuildError::from_codegen(
+            Vec::new(),
+            CodegenError::UnsupportedTarget {
+                target: "example".to_owned(),
+                reason: "unsupported in the backend".to_owned(),
+            },
+        );
+        assert!(!matches!(error, BuildError::Internal(_)), "{error}");
+    }
 
     /// `text` as `src/Program.mr`, alone in an app.
     fn program(db: &TestDb, text: &str) -> mora_span::Project {

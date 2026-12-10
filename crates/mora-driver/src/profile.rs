@@ -1,7 +1,7 @@
 //! The project command build profiles (§17.4).
 
 use mora_codegen::{Optimize, Settings};
-use mora_pkg::ProfileKeys;
+use mora_pkg::{Manifest, ProfileKeys};
 use mora_target::RuntimeBuild;
 
 /// The profile selected by a project command.
@@ -12,6 +12,14 @@ pub enum ProfileName {
 }
 
 impl ProfileName {
+    /// The default settings for this named profile.
+    pub const fn defaults(self) -> Profile {
+        match self {
+            Self::Dev => Profile::dev(),
+            Self::Release => Profile::release(),
+        }
+    }
+
     /// The name used in the manifest and output path.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -50,6 +58,14 @@ impl Profile {
             },
             runtime: RuntimeBuild::Release,
         }
+    }
+
+    /// Applies the manifest settings for this named profile.
+    pub fn with_manifest(self, manifest: &Manifest) -> Self {
+        self.with(match self.name {
+            ProfileName::Dev => &manifest.dev,
+            ProfileName::Release => &manifest.release,
+        })
     }
 
     /// Applies the settings the manifest writes for this profile.

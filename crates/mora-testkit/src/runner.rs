@@ -3,10 +3,9 @@
 //! `jit-runner` process of its own and reads what it printed. An executable
 //! built ahead of time runs through the same helpers.
 //!
-//! A program built in the debug profile runs with the debug runtime and one
-//! built in the release profile with the release runtime (§13.2), so each
-//! profile has a runner of its own, [`Runners`]: `jit-runner`, and
-//! `jit-runner-debug`, the same program with the debug runtime.
+//! Each runtime has a runner (§13.2): `jit-runner` for release and
+//! `jit-runner-debug` for debug. The manifest can override the runtime
+//! a profile uses (§17.4).
 //!
 //! The protocol is `jit-runner <shown path> <profile>`, the profile being
 //! `debug` or `release`, with the text of the case on standard input. The
@@ -170,12 +169,9 @@ pub fn main() -> ! {
     else {
         fail("usage: jit-runner <path> <debug|release>, with the program on standard input")
     };
-    if let Some(problem) = runtime_problem(profile, mora_rt::DEBUG) {
-        fail(&problem)
-    }
     let mut text = String::new();
     let built = match std::io::stdin().read_to_string(&mut text) {
-        Ok(_) => build_quietly(&path, &text, profile),
+        Ok(_) => build_quietly(&path, &text, profile, mora_rt::DEBUG),
         Err(error) => Err(BuildError::Internal(format!(
             "cannot read the program: {error}"
         ))),
@@ -188,9 +184,8 @@ pub fn main() -> ! {
 }
 
 /// Why a runner that links the debug runtime when `debug_runtime` holds,
-/// the release runtime otherwise, cannot run a program built in `profile`:
-/// each profile runs on its own runtime (§13.2), so a mismatch means the
-/// caller started the wrong runner.
+/// the release runtime otherwise, cannot run a program built in `profile`.
+/// A mismatch means the caller started the wrong runner.
 fn runtime_problem(profile: Profile, debug_runtime: bool) -> Option<String> {
     let runtime = |debug: bool| if debug { "debug" } else { "release" };
     let needed = profile.runtime == mora_target::RuntimeBuild::Debug;
@@ -217,8 +212,13 @@ fn compile_error(checked: &Checked) -> ! {
 /// once, by `fail`, and the default hook would repeat it. The hook comes
 /// back before the program runs, so a panic of the runtime's own code
 /// prints its message.
-fn build_quietly(path: &str, text: &str, profile: Profile) -> Result<JitProgram, BuildError> {
-    without_panic_output(|| build(path, text, profile))
+fn build_quietly(
+    path: &str,
+    text: &str,
+    profile: Profile,
+    debug_runtime: bool,
+) -> Result<JitProgram, BuildError> {
+    without_panic_output(|| build_jit(path, text, profile, Some(debug_runtime)))
 }
 
 /// Reports `reason` as an internal error and exits.
@@ -242,7 +242,20 @@ fn build_and_run(path: &str, text: &str) -> Result<i32, BuildError> {
 /// the program's, such as a type too large, join the front end's. A panic of
 /// the compiler is an error, not a crash.
 pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgram, BuildError> {
-    caught(|| FrontEnd::new().analyzed(path, text, |analysis| compile(analysis, profile)))
+    build_jit(path, text, profile, None)
+}
+
+fn build_jit(
+    path: &str,
+    text: &str,
+    profile: Profile,
+    debug_runtime: Option<bool>,
+) -> Result<JitProgram, BuildError> {
+    caught(|| {
+        FrontEnd::new().analyzed(path, text, |analysis| {
+            compile(analysis, profile, debug_runtime)
+        })
+    })
 }
 
 /// Compiles the analysis of [`build`] in `profile` with
@@ -253,8 +266,15 @@ pub(crate) fn build(path: &str, text: &str, profile: Profile) -> Result<JitProgr
 fn compile(
     analysis: Result<Analysis, Checked>,
     profile: Profile,
+    debug_runtime: Option<bool>,
 ) -> Result<JitProgram, BuildError> {
     let analysis = error_free(analysis).map_err(BuildError::Program)?;
+    let profile = analysis.profile(profile);
+    if let Some(debug_runtime) = debug_runtime
+        && let Some(problem) = runtime_problem(profile, debug_runtime)
+    {
+        return Err(BuildError::Internal(problem));
+    }
     mora_driver::jit(&analysis.db, analysis.project, &profile)
         .map_err(|error| from_driver(error, analysis.checked))
 }
@@ -268,10 +288,11 @@ pub(crate) fn build_executable(
     profile: Profile,
     aot: &Aot,
     out_dir: &Path,
-) -> Result<PathBuf, BuildError> {
+) -> Result<(PathBuf, mora_target::RuntimeBuild), BuildError> {
     caught(|| {
         FrontEnd::new().analyzed(path, text, |analysis| {
             let analysis = error_free(analysis).map_err(BuildError::Program)?;
+            let profile = analysis.profile(profile);
             mora_driver::build(
                 &analysis.db,
                 analysis.project,
@@ -280,6 +301,7 @@ pub(crate) fn build_executable(
                 &aot.toolchain,
                 out_dir,
             )
+            .map(|executable| (executable, profile.runtime))
             .map_err(|error| from_driver(error, analysis.checked))
         })
     })
@@ -292,11 +314,15 @@ fn from_driver(error: mora_driver::BuildError, checked: Checked) -> BuildError {
             diagnostics,
             ..checked
         }),
-        mora_driver::BuildError::Internal(error) => BuildError::Internal(error.to_string()),
+        mora_driver::BuildError::Internal(error)
+        | mora_driver::BuildError::UnsupportedTarget(error) => {
+            BuildError::Internal(error.to_string())
+        }
         mora_driver::BuildError::Write { path, source } => {
             BuildError::Internal(format!("{}: {source}", path.display()))
         }
         mora_driver::BuildError::Link(error) => BuildError::Internal(error.to_string()),
+        mora_driver::BuildError::Restore { .. } => BuildError::Internal(error.to_string()),
         mora_driver::BuildError::ProjectName(name) => {
             BuildError::Internal(format!("not a project name: {name:?}"))
         }
@@ -907,8 +933,9 @@ mod tests {
         let file = format!("//@ file src/{HOOK_MARK}.mr\n");
         let twice = format!("{file}{file}");
         assert_gives_the_hook_back(|| {
-            assert!(build_quietly("a.mr", "return 3;\n", Profile::dev()).is_ok());
-            let Err(BuildError::Internal(reason)) = build_quietly("a.mr", &twice, Profile::dev())
+            assert!(build_quietly("a.mr", "return 3;\n", Profile::dev(), true).is_ok());
+            let Err(BuildError::Internal(reason)) =
+                build_quietly("a.mr", &twice, Profile::dev(), true)
             else {
                 panic!("not an internal error");
             };

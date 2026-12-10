@@ -1,10 +1,10 @@
 //! Handle-relative project discovery on Unix.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path};
 
 use nix::dir::{Dir, OwningIter};
@@ -91,6 +91,18 @@ fn kind(mode: nix::libc::mode_t) -> Kind {
         SFlag::S_IFDIR => Kind::Directory,
         _ => Kind::Other,
     }
+}
+
+pub(super) fn open_lock(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let flags = OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
+    let file = options.custom_flags(flags.bits()).open(path)?;
+    if !regular(&file.metadata()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular lock file",
+        ));
+    }
+    Ok(file)
 }
 
 pub(super) fn real_directory(metadata: &Metadata) -> bool {

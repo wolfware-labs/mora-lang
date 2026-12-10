@@ -20,6 +20,12 @@ mod platform;
 
 use platform::{Directory, Entries};
 
+pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    platform::open_lock(path, &mut options)
+}
+
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
 }

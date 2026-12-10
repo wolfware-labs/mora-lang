@@ -3,8 +3,8 @@
 //! Every case runs through the JIT and through an executable built ahead of
 //! time with the development toolchain, which `cargo xtask sysroot` and
 //! `cargo xtask runtime` install; without it the suite fails at once. The
-//! JIT runs each profile's programs in a runner with that profile's
-//! runtime, and the suite builds the debug one first ([`Runners::build`]).
+//! JIT selects the runner using each program's runtime. The suite builds
+//! the debug runner first ([`Runners::build`]).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

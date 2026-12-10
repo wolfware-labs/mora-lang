@@ -369,6 +369,11 @@ impl Target {
         }
     }
 
+    /// Checks a target name used as a path component and linker argument.
+    pub fn validate_name(name: &str) -> Result<(), String> {
+        check_component("name", name, &['-', '_'], "`-` and `_`")
+    }
+
     /// Parses and checks a description.
     pub fn parse(text: &str) -> Result<Target, String> {
         let target: Target = toml::from_str(text).map_err(|err| err.to_string())?;
@@ -395,7 +400,7 @@ impl Target {
         // `name` and `triple` become path components (`lib/rt/<name>/`) and
         // linker arguments on every host, so `check_component` holds them to
         // what a path component may be on each of them.
-        check_component("name", &self.name, &['-', '_'], "`-` and `_`")?;
+        Self::validate_name(&self.name)?;
         for (key, value) in [("os", &self.os), ("arch", &self.arch)] {
             if !is_name(value, &['_']) {
                 return Err(format!(

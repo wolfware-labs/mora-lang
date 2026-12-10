@@ -8,10 +8,10 @@ use std::path::Path;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_driver::{
-    Artifact, Database, Layout, Profile, Session, discover, find_project, on_compiler_stack,
+    Artifact, Database, Layout, ProfileName, Session, discover, find_project, on_compiler_stack,
 };
-use mora_pkg::ProfileKeys;
-use mora_span::SourceText;
+use mora_pkg::Manifest;
+use mora_span::{FileId, SourceText};
 use mora_target::{ObjectFormat, RuntimeBuild};
 use mora_test_support::Scratch;
 
@@ -55,37 +55,55 @@ fn sources(c: &mut Criterion) {
 
 fn output(c: &mut Criterion) {
     let root = scratch("mora-bench-layout");
-    let prepare = || Layout::prepare(black_box(root.path()), "dev", None).unwrap();
+    let prepare = || Layout::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
     let layout = prepare();
-    let artifact = Artifact::Executable(ObjectFormat::Elf);
-    let setup = |artifact: Artifact| {
+    let setup = |emitted: Option<Artifact>| {
         let work = layout.work_dir().unwrap();
-        fs::write(
-            work.path().join(artifact.file_name("sample")),
-            b"completed output",
-        )
-        .unwrap();
+        for artifact in [Some(Artifact::Executable(ObjectFormat::Elf)), emitted]
+            .into_iter()
+            .flatten()
+        {
+            fs::write(
+                work.path().join(artifact.file_name("sample")),
+                b"completed output",
+            )
+            .unwrap();
+        }
         work
     };
-    let publish = |work: &mora_driver::BuildDir, artifact| {
-        layout.publish(work, black_box("sample"), artifact).unwrap()
+    let publish = |work, emitted, keep_for_run| {
+        layout
+            .publish(
+                work,
+                black_box("sample"),
+                ObjectFormat::Elf,
+                emitted,
+                keep_for_run,
+            )
+            .unwrap()
     };
-    let published = publish(&setup(artifact), artifact);
-    assert_eq!(published, root.join("target/dev/sample"));
-    assert_eq!(fs::read(published).unwrap(), b"completed output");
 
     c.bench_function("layout/prepare", |b| b.iter(|| black_box(prepare())));
-    for (name, artifact) in [
-        ("layout/publish", artifact),
-        ("layout/publish-obj", Artifact::Object),
-        ("layout/publish-mir", Artifact::Mir),
+    for (name, emitted, keep_for_run) in [
+        ("layout/publish", None, false),
+        ("layout/publish-obj", Some(Artifact::Object), false),
+        ("layout/publish-mir", Some(Artifact::Mir), false),
+        ("layout/publish-for-run", None, true),
     ] {
-        let published = publish(&setup(artifact), artifact);
-        assert_eq!(fs::read(published).unwrap(), b"completed output");
+        let published = publish(setup(emitted), emitted, keep_for_run);
+        assert_eq!(published.output(), root.join("target/dev/sample"));
+        assert_eq!(
+            fs::read(published.executable()).unwrap(),
+            b"completed output"
+        );
+        if let Some(artifact) = emitted {
+            let sidecar = root.join("target/dev").join(artifact.file_name("sample"));
+            assert_eq!(fs::read(sidecar).unwrap(), b"completed output");
+        }
         c.bench_function(name, |b| {
-            b.iter_batched_ref(
-                || setup(artifact),
-                |work| black_box(publish(work, artifact)),
+            b.iter_batched(
+                || setup(emitted),
+                |work| black_box(publish(work, emitted, keep_for_run)),
                 BatchSize::PerIteration,
             );
         });
@@ -116,12 +134,14 @@ fn session(c: &mut Criterion) {
         b.iter(|| black_box(check(black_box(root.path()))))
     });
 
-    let overrides = ProfileKeys {
-        overflow_checks: Some(false),
-        runtime: Some(RuntimeBuild::Release),
-        ..ProfileKeys::default()
+    let settings =
+        format!("{MANIFEST}\n[profile.dev]\noverflow-checks = false\nruntime = 'release'\n");
+    let manifest = Manifest::parse(&SourceText::new(settings).unwrap(), FileId::new(0)).unwrap();
+    let apply = || {
+        ProfileName::Dev
+            .defaults()
+            .with_manifest(black_box(&manifest))
     };
-    let apply = || Profile::dev().with(black_box(&overrides));
     let profile = apply();
     assert_eq!(profile.runtime, RuntimeBuild::Release);
     assert!(!profile.settings.overflow_checks);

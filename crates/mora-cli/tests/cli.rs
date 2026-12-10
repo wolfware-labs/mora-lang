@@ -448,6 +448,104 @@ fn project_selects_targets_and_publishes_object_and_mir() {
 }
 
 #[test]
+fn failed_executable_publication_preserves_the_previous_object() {
+    let root = project("cli-publish-failure", MANIFEST, HELLO);
+    let output = root.join("target/dev");
+    let executable = output.join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(&executable).unwrap();
+    let object = output.join("hello.o");
+    std::fs::write(&object, b"previous object").unwrap();
+
+    let result = project_command(&root)
+        .args(["build", "--emit", "obj"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert!(executable.is_dir());
+    assert!(std::fs::read(object).unwrap() == b"previous object");
+    assert_eq!(
+        std::fs::read_dir(root.join("target/mora/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_build_without_an_emit_keeps_the_last_requested_object() {
+    let root = project("cli-retain-object", MANIFEST, "return 7;\n");
+    let result = project_command(&root)
+        .args(["build", "--emit", "obj"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    let object = root.join("target/dev/hello.o");
+    let previous = std::fs::read(&object).unwrap();
+
+    std::fs::write(root.join("src/Program.mr"), "return 9;\n").unwrap();
+    let result = project_command(&root).arg("run").output().unwrap();
+    assert_eq!(result.status.code(), Some(9), "{}", stderr(&result));
+    assert_eq!(std::fs::read(object).unwrap(), previous);
+}
+
+#[test]
+fn disk_projects_match_run_fixtures_with_manifest_profiles() {
+    for (name, case, release, backtrace) in [
+        (
+            "overflow",
+            include_str!("../../../tests/run/manifest_overflow.mr"),
+            true,
+            false,
+        ),
+        (
+            "runtime-dev",
+            include_str!("../../../tests/run/manifest_runtime.mr"),
+            false,
+            false,
+        ),
+        (
+            "runtime-release",
+            include_str!("../../../tests/run/manifest_runtime.mr"),
+            true,
+            true,
+        ),
+    ] {
+        let mut manifest = String::new();
+        let mut source = String::new();
+        for line in case.lines() {
+            if let Some(value) = line.strip_prefix("//@ manifest ") {
+                manifest.push_str(value);
+                manifest.push('\n');
+            } else {
+                source.push_str(line);
+            }
+            source.push('\n');
+        }
+        let root = project(name, &manifest, &source);
+        let mut command = project_command(&root);
+        command.arg("run");
+        if release {
+            command.arg("--release");
+        }
+        let result = command.output().unwrap();
+        let stderr = stderr(&result);
+        let panic = if name == "overflow" {
+            "panic at src/Program.mr:10:11: arithmetic overflow: 2147483647 + 1"
+        } else {
+            "panic at src/Program.mr:9:1: selected runtime"
+        };
+        assert_eq!(result.status.code(), Some(101), "{stderr}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(stderr.lines().next(), Some(panic));
+        assert_eq!(
+            stderr.lines().any(|line| line == "backtrace:"),
+            backtrace,
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn project_check_reports_namespace_and_source_diagnostics_together() {
     let root = project(
         "cli-namespace",

@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use mora_diag::{Diagnostic, Sources};
 use mora_driver::{Database, ProjectFile, ProjectInput};
+use mora_pkg::Manifest;
 use mora_span::{FileId, Project, ProjectKind, SourceFile, SourceText};
+use mora_target::RuntimeBuild;
 
-use crate::case;
-use crate::{Aot, Profile, Runners};
+use crate::{Aot, Profile, Runners, case};
 
 /// What the harnesses need from a compiler. The driver implements it once it
 /// can compile; the self-tests implement it with a fake.
@@ -32,6 +33,18 @@ pub trait Compiler: Sync {
         backend: Backend,
         profile: Profile,
     ) -> Result<Output, Checked>;
+
+    /// Runs the case and reports the runtime selected for it.
+    fn run_with_runtime(
+        &self,
+        path: &str,
+        text: &str,
+        backend: Backend,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
+        self.run(path, text, backend, profile)
+            .map(|output| (output, profile.runtime))
+    }
 
     /// Compiles `text` as the file `path` and returns the text form of its
     /// HIR, or the diagnostics when it reports an error. A compiler that
@@ -107,6 +120,15 @@ pub(crate) struct Analysis {
     pub(crate) db: Database,
     pub(crate) project: Project,
     pub(crate) checked: Checked,
+    manifest: Option<Manifest>,
+}
+
+impl Analysis {
+    pub(crate) fn profile(&self, profile: Profile) -> Profile {
+        self.manifest
+            .as_ref()
+            .map_or(profile, |manifest| profile.with_manifest(manifest))
+    }
 }
 
 impl Default for FrontEnd {
@@ -232,6 +254,7 @@ impl FrontEnd {
                     db,
                     project,
                     checked,
+                    manifest: config,
                 })
             }
             Err(diagnostics) => Err(checked(diagnostics)),
@@ -265,6 +288,17 @@ impl Compiler for FrontEnd {
         backend: Backend,
         profile: Profile,
     ) -> Result<Output, Checked> {
+        self.run_with_runtime(path, text, backend, profile)
+            .map(|(output, _)| output)
+    }
+
+    fn run_with_runtime(
+        &self,
+        path: &str,
+        text: &str,
+        backend: Backend,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
         match backend {
             Backend::Jit => self.run_jit(path, text, profile),
             Backend::Aot => self.run_aot(path, text, profile),
@@ -286,14 +320,21 @@ impl Compiler for FrontEnd {
 
 impl FrontEnd {
     /// Runs the program in a process of the runner of `profile`.
-    fn run_jit(&self, path: &str, text: &str, profile: Profile) -> Result<Output, Checked> {
+    fn run_jit(
+        &self,
+        path: &str,
+        text: &str,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
         let Some(runners) = &self.runners else {
             unimplemented!("this front end has no runner");
         };
         // The analysis is dropped on the compiler's thread.
-        self.analyzed(path, text, |analysis| error_free(analysis).map(drop))?;
+        let profile = self.analyzed(path, text, |analysis| {
+            error_free(analysis).map(|analysis| analysis.profile(profile))
+        })?;
         match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
-            Ok(output) => Ok(output),
+            Ok(output) => Ok((output, profile.runtime)),
             // The program has errors only code generation finds. The build
             // that finds them again here gives them as diagnostics.
             Err(shown) => match crate::runner::build(path, text, profile) {
@@ -305,21 +346,23 @@ impl FrontEnd {
 
     /// Builds the program ahead of time into a folder of its own, runs the
     /// executable and removes the folder.
-    fn run_aot(&self, path: &str, text: &str, profile: Profile) -> Result<Output, Checked> {
+    fn run_aot(
+        &self,
+        path: &str,
+        text: &str,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
         let Some(aot) = &self.aot else {
             unimplemented!("this front end has no toolchain");
         };
         let dir = aot.build_dir(profile);
         match crate::runner::build_executable(path, text, profile, aot, dir.path()) {
-            Ok(executable) => {
+            Ok((executable, runtime)) => {
                 let command = crate::runner::program_command(&executable);
                 // The program's standard input is empty, as under the JIT,
                 // where the runner has read the case from it.
-                Ok(crate::runner::finished(crate::runner::spawn(
-                    command,
-                    "",
-                    self.timeout,
-                )))
+                let ended = crate::runner::spawn(command, "", self.timeout);
+                Ok((crate::runner::finished(ended), runtime))
             }
             Err(crate::runner::BuildError::Program(checked)) => Err(checked),
             Err(crate::runner::BuildError::Internal(reason)) => panic!("{reason}"),

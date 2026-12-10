@@ -26,17 +26,33 @@ fn commands(c: &mut Criterion) {
         color: false,
         verbose: false,
     };
-    let check = || {
+    let check = |options| {
         run_project(
             black_box(root.path()),
             ProjectCommand::Check,
-            opts,
+            options,
             &mut io::sink(),
         )
     };
-    assert_eq!(check(), 0);
+    let verbose = OutputOptions {
+        verbose: true,
+        ..opts
+    };
+    assert_eq!(check(opts), 0);
+    assert_eq!(check(verbose), 0);
     assert!(!root.join("target").exists());
-    c.bench_function("commands/check-hello", |b| b.iter(|| black_box(check())));
+    c.bench_function("commands/check-hello", |b| {
+        b.iter(|| black_box(check(opts)))
+    });
+    c.bench_function("commands/check-hello-verbose", |b| {
+        b.iter(|| black_box(check(verbose)))
+    });
+
+    fs::write(root.join("src/Program.mr"), "return unknown;\n").unwrap();
+    assert_eq!(check(verbose), 1);
+    c.bench_function("commands/check-diagnostics", |b| {
+        b.iter(|| black_box(check(verbose)))
+    });
 
     #[cfg(unix)]
     let status = {

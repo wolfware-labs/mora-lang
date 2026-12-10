@@ -1,0 +1,3 @@
+top-level {
+    panic{fn Std.panic}("selected runtime");
+}

@@ -12,8 +12,8 @@ use mora_target::Target;
 
 use crate::compile::{analyze, link_object};
 use crate::{
-    Artifact, BuildError, Database, Layout, Profile, ProfileName, ProjectInput, ProjectIoError,
-    discover, load, read_manifest,
+    Artifact, BuildError, BuiltProject, Database, Layout, ProfileName, ProjectInput,
+    ProjectIoError, discover, load, read_manifest,
 };
 
 /// The optional extra artifact from `mora build`.
@@ -100,7 +100,8 @@ impl Session {
         target_in_path: bool,
         emit: Option<Emit>,
         toolchain: &Toolchain,
-    ) -> Result<(PathBuf, Vec<Diagnostic>), BuildError> {
+        keep_for_run: bool,
+    ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
         let (mut diagnostics, program) = self.analysis();
         if diagnostics.iter().any(Diagnostic::is_error) {
             return Err(BuildError::Program(diagnostics));
@@ -134,17 +135,14 @@ impl Session {
         let program = program.ok_or(BuildError::Internal(
             mora_codegen::CodegenError::NoEntryPoint,
         ))?;
-        let profile = match profile {
-            ProfileName::Dev => Profile::dev().with(&loaded.manifest.dev),
-            ProfileName::Release => Profile::release().with(&loaded.manifest.release),
-        };
+        let profile = profile.defaults().with_manifest(&loaded.manifest);
         let bytes = match Cranelift.object(&program, target, &profile.settings) {
             Ok(bytes) => bytes,
             Err(error) => return Err(BuildError::from_codegen(diagnostics, error)),
         };
         let name = &loaded.manifest.name;
         let target_name = target_in_path.then_some(target.name.as_str());
-        let layout = Layout::prepare(&self.root, profile.name.as_str(), target_name)?;
+        let layout = Layout::prepare(&self.root, profile.name, target_name)?;
         let work = layout.work_dir()?;
         link_object(
             name,
@@ -165,11 +163,8 @@ impl Session {
             let path = work.path().join(Artifact::Mir.file_name(name));
             fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
         }
-        if let Some(artifact) = artifact {
-            layout.publish(&work, name, artifact)?;
-        }
-        let output = layout.publish(&work, name, Artifact::Executable(target.object_format))?;
-        Ok((output, diagnostics))
+        let built = layout.publish(work, name, target.object_format, artifact, keep_for_run)?;
+        Ok((built, diagnostics))
     }
 
     fn analysis(&self) -> (Vec<Diagnostic>, Option<Program<'_>>) {

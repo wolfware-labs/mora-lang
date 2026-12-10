@@ -23,3 +23,218 @@ fn launch_preserves_all_windows_status_bits() {
     let status = launch(Path::new("cmd.exe"), &args).unwrap();
     assert_eq!(status, 305419896);
 }
+
+struct FailingWriter(io::ErrorKind);
+
+impl Write for FailingWriter {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn verbose_check_reports_output_failure_and_tolerates_a_closed_pipe() {
+    let root = project("cli-verbose-check");
+    for (kind, status) in [
+        (io::ErrorKind::BrokenPipe, 0),
+        (io::ErrorKind::StorageFull, 1),
+    ] {
+        assert_eq!(
+            run_project(
+                &root,
+                ProjectCommand::Check,
+                verbose(),
+                &mut FailingWriter(kind)
+            ),
+            status,
+            "{kind:?}"
+        );
+    }
+}
+
+fn project(name: &str) -> mora_test_support::Scratch {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), name);
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("mora.toml"), "[project]\nname = 'hello'\n").unwrap();
+    std::fs::write(root.join("src/Program.mr"), "return 7;\n").unwrap();
+    root
+}
+
+fn test_toolchain() -> io::Result<Toolchain> {
+    let test = std::env::current_exe()?;
+    Ok(Toolchain::at(
+        test.ancestors().nth(3).unwrap().join("sysroot"),
+    ))
+}
+
+struct BuildProgress<F>(F);
+
+impl<F: FnMut() -> io::Result<()>> Write for BuildProgress<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.starts_with(b"built ") {
+            (self.0)()?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn verbose() -> OutputOptions {
+    OutputOptions {
+        format: MessageFormat::Human,
+        color: false,
+        verbose: true,
+    }
+}
+
+#[test]
+fn final_build_progress_reports_failure_and_preserves_the_run_status_on_a_closed_pipe() {
+    let root = project("cli-verbose-build");
+    for (kind, status) in [
+        (io::ErrorKind::BrokenPipe, 7),
+        (io::ErrorKind::StorageFull, 1),
+    ] {
+        let mut attempted = false;
+        let mut output = BuildProgress(|| {
+            attempted = true;
+            Err(kind.into())
+        });
+        assert_eq!(
+            run_project_with_toolchain(
+                &root,
+                ProjectCommand::Run {
+                    profile: ProfileName::Dev,
+                    args: Vec::new()
+                },
+                verbose(),
+                &mut output,
+                test_toolchain,
+            ),
+            status,
+            "{kind:?}"
+        );
+        assert!(attempted);
+    }
+}
+
+#[test]
+fn run_launches_its_own_build_when_another_build_publishes_first() {
+    let root = project("cli-run-ownership");
+    let mut replaced = false;
+    let mut output = BuildProgress(|| {
+        std::fs::write(root.join("src/Program.mr"), "return 9;\n").unwrap();
+        let subsequent = run_project_with_toolchain(
+            &root,
+            ProjectCommand::Build {
+                profile: ProfileName::Dev,
+                target: None,
+                emit: Some(Emit::Object),
+            },
+            OutputOptions {
+                verbose: false,
+                ..verbose()
+            },
+            &mut Vec::new(),
+            test_toolchain,
+        );
+        assert_eq!(subsequent, 0);
+        replaced = true;
+        Ok(())
+    });
+    assert_eq!(
+        run_project_with_toolchain(
+            &root,
+            ProjectCommand::Run {
+                profile: ProfileName::Dev,
+                args: Vec::new()
+            },
+            verbose(),
+            &mut output,
+            test_toolchain,
+        ),
+        7
+    );
+    assert!(replaced);
+    let installed = root.join(format!("target/dev/hello{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(Command::new(installed).status().unwrap().code(), Some(9));
+    assert_eq!(
+        std::fs::read_dir(root.join("target/mora/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn reported_build_failures_keep_their_exit_classes() {
+    use mora_codegen::CodegenError;
+
+    for (error, status, message) in [
+        (
+            BuildError::Internal(CodegenError::Cranelift("backend fault".into())),
+            101,
+            "internal compiler error: code generation failed: backend fault",
+        ),
+        (
+            BuildError::UnsupportedTarget(CodegenError::UnsupportedTarget {
+                target: "example".into(),
+                reason: "missing backend".into(),
+            }),
+            1,
+            "the target `example` is not supported: missing backend",
+        ),
+        (
+            BuildError::Write {
+                path: "target".into(),
+                source: io::Error::other("output failed"),
+            },
+            1,
+            "cannot write target: output failed",
+        ),
+    ] {
+        let mut stderr = Vec::new();
+        let mut output = CommandOutput {
+            stderr: Some(&mut stderr),
+            options: verbose(),
+        };
+        assert_eq!(output.build_error(error), status);
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            format!("error: {message}\n")
+        );
+    }
+}
+
+#[test]
+fn closed_verbose_output_keeps_the_project_diagnostic_status() {
+    let root = project("cli-verbose-diagnostics");
+    std::fs::write(root.join("src/Program.mr"), "return unknown;\n").unwrap();
+    let mut writer = FailingAfterClose { attempts: 0 };
+    assert_eq!(
+        run_project(&root, ProjectCommand::Check, verbose(), &mut writer),
+        1
+    );
+    assert_eq!(writer.attempts, 1);
+}
+
+struct FailingAfterClose {
+    attempts: usize,
+}
+
+impl Write for FailingAfterClose {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.attempts += 1;
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

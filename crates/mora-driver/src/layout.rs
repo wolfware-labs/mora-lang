@@ -1,25 +1,47 @@
 //! Project build output and per-build temporary directories (§17.3).
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_pkg::is_project_name;
-use mora_target::{ObjectFormat, is_portable_file_name};
+use mora_target::{ObjectFormat, Target};
 
-use crate::BuildError;
+use crate::{BuildError, ProfileName};
 
 /// Build outputs for one project, profile and optional explicit target.
 #[derive(Debug)]
 pub struct Layout {
     output: PathBuf,
     temp: PathBuf,
+    lock: PathBuf,
 }
 
 /// A directory reserved for one build, removed when that build ends.
 #[derive(Debug)]
-pub struct BuildDir(PathBuf);
+pub struct BuildDir {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+/// A published build and any executable reserved for its own invocation.
+#[derive(Debug)]
+pub struct BuiltProject {
+    output: PathBuf,
+    executable: PathBuf,
+    _work: BuildDir,
+}
+
+impl BuiltProject {
+    pub fn output(&self) -> &Path {
+        &self.output
+    }
+
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+}
 
 /// The files that can be published from a completed build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,30 +67,20 @@ impl Artifact {
 impl Layout {
     /// Prepares the final output and temporary directories beneath `root`.
     /// Every directory component must be a real directory.
-    pub fn prepare(root: &Path, profile: &str, target: Option<&str>) -> Result<Self, BuildError> {
-        if let Some(target) = target
-            && !is_target_name(target)
-        {
-            return Err(write_error(
-                root,
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid target name {target:?}"),
-                ),
-            ));
-        }
-        if !matches!(profile, "dev" | "release") {
-            return Err(write_error(
-                root,
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid profile {profile:?}"),
-                ),
-            ));
+    pub fn prepare(
+        root: &Path,
+        profile: ProfileName,
+        target: Option<&str>,
+    ) -> Result<Self, BuildError> {
+        if let Some(target) = target {
+            Target::validate_name(target).map_err(|reason| {
+                write_error(root, io::Error::new(io::ErrorKind::InvalidInput, reason))
+            })?;
         }
 
         require_directory(root).map_err(|source| write_error(root, source))?;
         let target_dir = make_directory(root, "target")?;
+        let profile = profile.as_str();
         let output = match target {
             Some(target) => make_directory(&target_dir, target)?,
             None => target_dir.clone(),
@@ -76,7 +88,9 @@ impl Layout {
         let output = make_directory(&output, profile)?;
         let internal = make_directory(&target_dir, "mora")?;
         let temp = make_directory(&internal, "tmp")?;
-        Ok(Self { output, temp })
+        let locks = make_directory(&internal, "locks")?;
+        let lock = locks.join(format!("{}-{profile}.lock", target.unwrap_or("")));
+        Ok(Self { output, temp, lock })
     }
 
     /// Reserves a work directory using an exclusive create.
@@ -88,7 +102,12 @@ impl Layout {
             let index = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = self.temp.join(format!("{}-{index}", std::process::id()));
             match fs::create_dir(&path) {
-                Ok(()) => return Ok(BuildDir(path)),
+                Ok(()) => {
+                    return Ok(BuildDir {
+                        path,
+                        cleanup: true,
+                    });
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(write_error(&path, source)),
             }
@@ -102,15 +121,18 @@ impl Layout {
         ))
     }
 
-    /// Atomically installs a completed file from this layout's work directory.
+    /// Publishes the executable and any requested sidecar as one writer.
+    /// A run keeps its own executable until the returned build is dropped.
     pub fn publish(
         &self,
-        work: &BuildDir,
-        name: &str,
-        artifact: Artifact,
-    ) -> Result<PathBuf, BuildError> {
-        if !is_project_name(name) {
-            return Err(BuildError::ProjectName(name.to_owned()));
+        mut work: BuildDir,
+        project: &str,
+        format: ObjectFormat,
+        emitted: Option<Artifact>,
+        keep_for_run: bool,
+    ) -> Result<BuiltProject, BuildError> {
+        if !is_project_name(project) {
+            return Err(BuildError::ProjectName(project.to_owned()));
         }
         if work.path().parent() != Some(&self.temp) {
             return Err(write_error(
@@ -121,32 +143,118 @@ impl Layout {
                 ),
             ));
         }
-        let name = artifact.file_name(name);
+        if matches!(emitted, Some(Artifact::Executable(_))) {
+            return Err(write_error(
+                work.path(),
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected an object file or MIR",
+                ),
+            ));
+        }
+
+        let name = Artifact::Executable(format).file_name(project);
         let source = work.path().join(&name);
-        let destination = self.output.join(name);
-        fs::rename(source, &destination).map_err(|error| write_error(&destination, error))?;
-        Ok(destination)
+        let output = self.output.join(&name);
+        let executable = if keep_for_run {
+            let run = make_directory(work.path(), ".run")?.join(&name);
+            fs::copy(&source, &run).map_err(|error| write_error(&run, error))?;
+            run
+        } else {
+            output.clone()
+        };
+
+        let _lock = self.lock()?;
+        self.install(&mut work, project, emitted, &source, &output)?;
+        Ok(BuiltProject {
+            output,
+            executable,
+            _work: work,
+        })
+    }
+
+    fn lock(&self) -> Result<File, BuildError> {
+        let file =
+            crate::fs::open_lock(&self.lock).map_err(|error| write_error(&self.lock, error))?;
+        file.lock()
+            .map_err(|error| write_error(&self.lock, error))?;
+        Ok(file)
+    }
+
+    fn install(
+        &self,
+        work: &mut BuildDir,
+        project: &str,
+        emitted: Option<Artifact>,
+        source: &Path,
+        output: &Path,
+    ) -> Result<(), BuildError> {
+        let Some(artifact) = emitted else {
+            return replace(source, output);
+        };
+
+        let name = artifact.file_name(project);
+        let destination = self.output.join(&name);
+        let staged = work.path().join(name);
+        let previous = work.path().join(".previous");
+        let saved = match fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.is_file() || metadata.is_symlink() => {
+                replace(&destination, &previous)?;
+                true
+            }
+            Ok(_) => {
+                return Err(write_error(
+                    &destination,
+                    io::Error::new(io::ErrorKind::InvalidInput, "expected an artifact file"),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(write_error(&destination, error)),
+        };
+
+        let (failed, installed) = match replace(&staged, &destination) {
+            Ok(()) => match replace(source, output) {
+                Ok(()) => return Ok(()),
+                Err(error) => (error, true),
+            },
+            Err(error) => (error, false),
+        };
+        let restore = if saved {
+            fs::rename(&previous, &destination)
+        } else if installed {
+            fs::remove_file(&destination)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = restore {
+            work.cleanup = !saved;
+            return Err(BuildError::Restore {
+                failed: Box::new(failed),
+                artifact: destination,
+                source: error,
+                backup: saved.then_some(previous),
+            });
+        }
+        Err(failed)
     }
 }
 
 impl BuildDir {
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl Drop for BuildDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if self.cleanup {
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
 }
 
-fn is_target_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
-        && is_portable_file_name(name)
+fn replace(source: &Path, destination: &Path) -> Result<(), BuildError> {
+    fs::rename(source, destination).map_err(|error| write_error(destination, error))
 }
 
 fn make_directory(base: &Path, name: &str) -> Result<PathBuf, BuildError> {
@@ -179,3 +287,6 @@ fn write_error(path: &Path, source: io::Error) -> BuildError {
         source,
     }
 }
+
+#[cfg(test)]
+mod tests;

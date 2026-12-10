@@ -104,6 +104,20 @@ fn kind(metadata: &Metadata) -> Kind {
     }
 }
 
+pub(super) fn open_lock(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let file = options
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !regular(&file.metadata()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular lock file",
+        ));
+    }
+    Ok(file)
+}
+
 pub(super) fn real_directory(metadata: &Metadata) -> bool {
     kind(metadata) == Kind::Directory
 }

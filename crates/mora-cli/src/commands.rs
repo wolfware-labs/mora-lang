@@ -2,13 +2,16 @@
 
 use std::error::Error;
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
-use mora_driver::{BuildError, Emit, ProfileName, Session, find_project, on_compiler_stack};
+use mora_driver::{
+    BuildError, BuiltProject, Emit, ProfileName, Session, find_project, on_compiler_stack,
+};
 use mora_link::Toolchain;
 use mora_target::Target;
 
@@ -45,7 +48,8 @@ pub struct OutputOptions {
 enum Outcome {
     Success,
     Diagnostics,
-    Run(PathBuf),
+    Run(BuiltProject),
+    BuildFailure(BuildError),
 }
 
 type CommandError = Box<dyn Error + Send + Sync>;
@@ -58,52 +62,68 @@ pub fn run_project(
     options: OutputOptions,
     stderr: &mut (dyn Write + Send),
 ) -> i32 {
-    let result = on_compiler_stack(|| compile(current, &command, options, stderr));
+    run_project_with_toolchain(current, command, options, stderr, toolchain)
+}
+
+fn run_project_with_toolchain(
+    current: &Path,
+    command: ProjectCommand,
+    options: OutputOptions,
+    stderr: &mut (dyn Write + Send),
+    find_toolchain: impl FnOnce() -> io::Result<Toolchain> + Send,
+) -> i32 {
+    let mut output = CommandOutput {
+        stderr: Some(stderr),
+        options,
+    };
+    let result = on_compiler_stack(|| compile(current, &command, &mut output, find_toolchain));
     match result {
         Ok(Ok(Outcome::Success)) => 0,
         Ok(Ok(Outcome::Diagnostics)) => 1,
-        Ok(Ok(Outcome::Run(executable))) => {
+        Ok(Ok(Outcome::BuildFailure(error))) => output.build_error(error),
+        Ok(Ok(Outcome::Run(build))) => {
             let ProjectCommand::Run { args, .. } = command else {
                 unreachable!("only run starts the executable");
             };
-            match launch(&executable, &args) {
+            match launch(build.executable(), &args) {
                 Ok(code) => code,
-                Err(error) => report_error(
-                    stderr,
-                    &format!("cannot run {}: {error}", executable.display()),
-                    options.color,
-                ),
+                Err(error) => {
+                    let _ =
+                        output.error(&format!("cannot run {}: {error}", build.output().display()));
+                    1
+                }
             }
         }
-        Ok(Err(error)) => report_error(stderr, &error.to_string(), options.color),
-        Err(error) => report_error(
-            stderr,
-            &format!("cannot start the compiler: {error}"),
-            options.color,
-        ),
+        Ok(Err(error)) => {
+            let _ = output.error(&error.to_string());
+            1
+        }
+        Err(error) => {
+            let _ = output.error(&format!("cannot start the compiler: {error}"));
+            1
+        }
     }
 }
 
 fn compile(
     current: &Path,
     command: &ProjectCommand,
-    options: OutputOptions,
-    stderr: &mut dyn Write,
+    output: &mut CommandOutput<'_>,
+    find_toolchain: impl FnOnce() -> io::Result<Toolchain>,
 ) -> Result<Outcome, CommandError> {
     let root = find_project(current)?;
     let session = Session::open(&root)?;
-    if options.verbose {
-        let _ = writeln!(
-            stderr,
+    if output.options.verbose {
+        output.line(format_args!(
             "checked project inputs: {} source files",
             session.source_count()
-        );
+        ))?;
     }
     let (profile, target, emit) = match command {
         ProjectCommand::Check => {
             let diagnostics = session.check();
             let failed = diagnostics.iter().any(Diagnostic::is_error);
-            write_diagnostics(stderr, session.sources(), &diagnostics, options)?;
+            output.diagnostics(session.sources(), &diagnostics)?;
             return Ok(if failed {
                 Outcome::Diagnostics
             } else {
@@ -119,27 +139,28 @@ fn compile(
     };
     let explicit_target = target.is_some();
     let target = target.map_or_else(Target::host, Target::resolve)?;
-    let toolchain = toolchain()?;
-    match session.build(&target, profile, explicit_target, emit, &toolchain) {
-        Ok((executable, diagnostics)) => {
-            write_diagnostics(stderr, session.sources(), &diagnostics, options)?;
-            if options.verbose {
-                let _ = writeln!(
-                    stderr,
+    let toolchain = find_toolchain()?;
+    let run = matches!(command, ProjectCommand::Run { .. });
+    match session.build(&target, profile, explicit_target, emit, &toolchain, run) {
+        Ok((build, diagnostics)) => {
+            output.diagnostics(session.sources(), &diagnostics)?;
+            if output.options.verbose {
+                output.line(format_args!(
                     "built {}",
-                    terminal_text(&executable.to_string_lossy())
-                );
+                    terminal_text(&build.output().to_string_lossy())
+                ))?;
             }
-            Ok(match command {
-                ProjectCommand::Run { .. } => Outcome::Run(executable),
-                _ => Outcome::Success,
+            Ok(if run {
+                Outcome::Run(build)
+            } else {
+                Outcome::Success
             })
         }
         Err(BuildError::Program(diagnostics)) => {
-            write_diagnostics(stderr, session.sources(), &diagnostics, options)?;
+            output.diagnostics(session.sources(), &diagnostics)?;
             Ok(Outcome::Diagnostics)
         }
-        Err(error) => Err(Box::new(error)),
+        Err(error) => Ok(Outcome::BuildFailure(error)),
     }
 }
 
@@ -161,34 +182,73 @@ fn toolchain() -> io::Result<Toolchain> {
     })
 }
 
-fn write_diagnostics(
-    stderr: &mut dyn Write,
-    sources: &dyn Sources,
-    diagnostics: &[Diagnostic],
+struct CommandOutput<'a> {
+    stderr: Option<&'a mut (dyn Write + Send)>,
     options: OutputOptions,
-) -> io::Result<()> {
-    for diagnostic in diagnostics {
-        let line = match options.format {
-            MessageFormat::Human => render(diagnostic, sources, options.color),
-            MessageFormat::Json => to_json_line(diagnostic, sources),
+}
+
+impl CommandOutput<'_> {
+    fn line(&mut self, line: fmt::Arguments<'_>) -> io::Result<()> {
+        let Some(stderr) = &mut self.stderr else {
+            return Ok(());
         };
         match writeln!(stderr, "{line}") {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
-            result => result?,
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                self.stderr = None;
+                Ok(())
+            }
+            result => result,
         }
     }
-    Ok(())
+
+    fn diagnostics(&mut self, sources: &dyn Sources, diagnostics: &[Diagnostic]) -> io::Result<()> {
+        for diagnostic in diagnostics {
+            if self.stderr.is_none() {
+                break;
+            }
+            let line = match self.options.format {
+                MessageFormat::Human => render(diagnostic, sources, self.options.color),
+                MessageFormat::Json => to_json_line(diagnostic, sources),
+            };
+            self.line(format_args!("{line}"))?;
+        }
+        Ok(())
+    }
+
+    fn error(&mut self, message: &str) -> io::Result<()> {
+        let label = error_label(self.options.color);
+        self.line(format_args!("{label}: {}", terminal_text(message)))
+    }
+
+    fn build_error(&mut self, error: BuildError) -> i32 {
+        match error {
+            BuildError::Internal(error) => {
+                match self.error(&format!("internal compiler error: {error}")) {
+                    Ok(()) => 101,
+                    Err(_) => 1,
+                }
+            }
+            error => {
+                let _ = self.error(&error.to_string());
+                1
+            }
+        }
+    }
+}
+
+fn error_label(color: bool) -> &'static str {
+    if color {
+        "\x1b[1;31merror\x1b[0m"
+    } else {
+        "error"
+    }
 }
 
 /// Writes a terminal-safe plain error and returns failure status 1.
 /// A failed error write has no remaining stream to report it on.
 pub fn report_error(stderr: &mut dyn Write, message: &str, color: bool) -> i32 {
-    let error = if color {
-        "\x1b[1;31merror\x1b[0m"
-    } else {
-        "error"
-    };
-    let _ = writeln!(stderr, "{error}: {}", terminal_text(message));
+    let label = error_label(color);
+    let _ = writeln!(stderr, "{label}: {}", terminal_text(message));
     1
 }
 

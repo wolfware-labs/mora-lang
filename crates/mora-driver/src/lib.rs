@@ -14,7 +14,7 @@ mod stack;
 pub use compile::{BuildError, build, check, jit, object, std_dependency};
 pub use db::Database;
 pub use fs::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};
-pub use layout::{Artifact, BuildDir, Layout};
+pub use layout::{Artifact, BuildDir, BuiltProject, Layout};
 pub use load::{Loaded, ProjectFile, ProjectInput, load};
 pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;
