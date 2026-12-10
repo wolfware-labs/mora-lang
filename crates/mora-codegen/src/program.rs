@@ -117,9 +117,10 @@ pub struct Program<'db> {
 impl<'db> Program<'db> {
     /// Collects the bodies reachable from the entry point of `project`, and
     /// the imports they call, each once, in the order they are first met,
-    /// with the MIR `source` gives. The walk goes on past a body that
-    /// waits for a later milestone, so that it meets every such body the
-    /// entry point reaches, except those only a waiting body calls.
+    /// with the MIR `source` gives. The walk stops at a body that waits for
+    /// a later milestone: it is recorded, and a body only it calls is not
+    /// reached (§14.7), so that one is reported once the body no longer
+    /// waits. Every waiting body a walk of non-waiting bodies reaches is met.
     ///
     /// # Errors
     ///
