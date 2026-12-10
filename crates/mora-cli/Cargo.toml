@@ -29,6 +29,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+mora-cli = { path = ".", features = ["std-cache-fixture"] }
 mora-codegen.workspace = true
 mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
@@ -41,4 +42,3 @@ harness = false
 [[bench]]
 name = "std_cache"
 harness = false
-required-features = ["std-cache-fixture"]

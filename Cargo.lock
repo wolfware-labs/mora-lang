@@ -950,6 +950,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "criterion",
+ "mora-cli",
  "mora-codegen",
  "mora-diag",
  "mora-driver",
@@ -1005,6 +1006,7 @@ dependencies = [
  "mora-check",
  "mora-codegen",
  "mora-diag",
+ "mora-driver",
  "mora-hir",
  "mora-link",
  "mora-mir",

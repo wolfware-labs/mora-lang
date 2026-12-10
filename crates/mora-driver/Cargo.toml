@@ -34,13 +34,16 @@ salsa.workspace = true
 nix = { workspace = true, features = ["dir", "user"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-permissions = "0.2.4"
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-permissions = "0.2.4"
 
 [dev-dependencies]
 mora-hir = { workspace = true, features = ["observe-queries"] }
 mora-mir = { workspace = true, features = ["observe-queries"] }
 criterion.workspace = true
+mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
 object.workspace = true
 
@@ -55,4 +58,3 @@ harness = false
 [[bench]]
 name = "std_cache_components"
 harness = false
-required-features = ["std-cache-fixture"]

@@ -208,13 +208,13 @@ mod tests {
     #[test]
     fn bench_command_enables_the_discovered_targets_required_features() {
         let root = crate::paths::root();
-        let metadata = metadata_command(&root).exec().unwrap();
-        let targets = bench_compare::targets(&metadata);
-        let target = targets
-            .iter()
-            .find(|target| target.package == "mora-cli" && target.name == "std_cache")
-            .unwrap();
-        let command = bench_command(&root, &root, &root, &root, target, "--baseline-lenient");
+        let target = BenchTarget {
+            package: "mora-cli".into(),
+            name: "std_cache".into(),
+            source: "crates/mora-cli/benches/std_cache.rs".into(),
+            required_features: vec!["std-cache-fixture".into()],
+        };
+        let command = bench_command(&root, &root, &root, &root, &target, "--baseline-lenient");
         let args: Vec<_> = command.get_args().collect();
         assert!(
             args.windows(3)
