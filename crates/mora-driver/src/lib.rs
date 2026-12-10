@@ -12,7 +12,7 @@ mod project_root;
 mod session;
 mod stack;
 
-pub use cache::CacheReport;
+pub use cache::{CacheReport, pin_running_executable};
 pub use compile::{BuildError, build, check, jit, object, std_dependency};
 pub use db::Database;
 pub use fs::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};

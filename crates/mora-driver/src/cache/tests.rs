@@ -128,6 +128,112 @@ mod producer {
         assert!(ProducerId::of_file(scratch.path()).is_err());
     }
 
+    /// Tells [`running_executable_producer_in_child`] it runs in the child.
+    const CHILD: &str = "MORA_PRODUCER_TEST_CHILD";
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn running_executable_producer_in_child() {
+        use std::io::Write;
+
+        mora_test_support::only_in_child(CHILD, || {
+            let flag =
+                std::path::PathBuf::from(std::env::var_os("MORA_PRODUCER_TEST_FLAG").unwrap());
+            if std::env::var_os("MORA_PRODUCER_TEST_PIN").is_some() {
+                crate::pin_running_executable();
+            }
+            let mut out = std::io::stdout();
+            writeln!(out, "child ready").unwrap();
+            out.flush().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !flag.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the parent never answered"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let id = ProducerId::of_running_executable().unwrap();
+            writeln!(out, "child producer {}", blake3::Hash::from(id.0).to_hex()).unwrap();
+        });
+    }
+
+    /// Starts a hard link of the test binary, renames another file over the
+    /// link, and returns what the child hashed beside the original's hash.
+    fn replaced_while_running(pin_first: bool) -> (String, String) {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let exe = std::env::current_exe().unwrap();
+        // Next to the test binary, so a link to it needs no copy of its bytes.
+        let scratch = Scratch::new(
+            exe.parent().unwrap(),
+            &format!("producer-replaced-{pin_first}"),
+        );
+        let copy = scratch.join("running");
+        fs::hard_link(&exe, &copy).unwrap();
+        let flag = scratch.join("renamed");
+        let template = mora_test_support::child_test(
+            "cache::tests::producer::running_executable_producer_in_child",
+            CHILD,
+        );
+        let mut command = Command::new(&copy);
+        command.args(template.get_args());
+        for (name, value) in template.get_envs() {
+            command.env(name, value.unwrap());
+        }
+        if pin_first {
+            command.env("MORA_PRODUCER_TEST_PIN", "1");
+        }
+        let mut child = command
+            .env("MORA_PRODUCER_TEST_FLAG", &flag)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let started = lines.find(|line| {
+            line.as_ref()
+                .is_ok_and(|line| line.ends_with("child ready"))
+        });
+        assert!(started.is_some(), "the child never started");
+
+        let original = ProducerId::of_file(&exe).unwrap();
+        let other = scratch.join("other");
+        fs::write(&other, b"a different image").unwrap();
+        fs::rename(&other, &copy).unwrap();
+        assert_ne!(ProducerId::of_file(&copy).unwrap(), original);
+        fs::write(&flag, b"").unwrap();
+
+        let reported = lines
+            .find_map(|line| {
+                let line = line.unwrap();
+                let (_, hash) = line.split_once("child producer ")?;
+                Some(hash.to_owned())
+            })
+            .expect("the child reported no producer");
+        assert!(child.wait().unwrap().success());
+        (
+            reported,
+            blake3::Hash::from(original.0).to_hex().to_string(),
+        )
+    }
+
+    /// Where the image is read at the first hash, long after the rename:
+    /// only a handle that names the inode can still find the original.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_replaced_executable_keeps_the_identity_of_the_running_image() {
+        let (reported, original) = replaced_while_running(false);
+        assert_eq!(reported, original);
+    }
+
+    /// Where the path is read once, up front, as on systems with no procfs.
+    #[test]
+    fn a_replaced_executable_keeps_its_identity_when_the_image_was_pinned_first() {
+        let (reported, original) = replaced_while_running(true);
+        assert_eq!(reported, original);
+    }
+
     #[test]
     fn the_running_executable_has_a_producer() {
         let first = ProducerId::of_running_executable().unwrap();
