@@ -7,7 +7,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
-use nix::unistd::geteuid;
+use nix::unistd::{Gid, Group, User, getegid, geteuid};
 
 use crate::fs::Directory;
 
@@ -115,6 +115,37 @@ pub(super) fn check_user_folder(folder: &File) -> io::Result<()> {
         return Err(untrusted());
     }
     Ok(())
+}
+
+/// Only a group that `private_group` calls the user's own may write
+/// `folder`, which holds `mora/` and passed [`check_user_folder`].
+pub(super) fn check_key_parent(
+    folder: &File,
+    private_group: impl Fn(u32) -> bool,
+) -> io::Result<()> {
+    let metadata = folder.metadata()?;
+    if metadata.mode() & 0o020 != 0 && !private_group(metadata.gid()) {
+        return Err(untrusted());
+    }
+    Ok(())
+}
+
+/// Whether `gid` is the user's private group: the effective group, named
+/// after the user, listing no member but the user. A group that lists no
+/// member can still be the primary group of other users (`users`), which
+/// its name tells apart; the password database itself is not searched for
+/// other users with this primary group. A lookup that fails says no.
+pub(super) fn is_private_group(gid: u32) -> bool {
+    if gid != getegid().as_raw() {
+        return false;
+    }
+    let (Ok(Some(group)), Ok(Some(user))) = (
+        Group::from_gid(Gid::from_raw(gid)),
+        User::from_uid(geteuid()),
+    ) else {
+        return false;
+    };
+    group.name == user.name && group.mem.iter().all(|member| *member == user.name)
 }
 
 pub(super) fn check_private(file: &File, mode: u32) -> io::Result<()> {

@@ -390,25 +390,65 @@ fn group_write_is_allowed_on_the_folders_above_the_private_one() {
         children: &[".cache"],
     };
     let anchor = dirs.project_anchor();
-    let first = cache_key_at(&location, &anchor, entropy).unwrap();
+    // The group of the cache folder is the user's own.
+    let private = |_: u32| true;
+    let key_at = || cache_key_for(&location, &anchor, entropy, private);
+    let first = key_at().unwrap();
     assert!(
-        first == cache_key_at(&location, &anchor, entropy).unwrap(),
+        first == key_at().unwrap(),
         "the second read did not find the key"
     );
     // The base and a folder above it may be group-writable too.
     fs::set_permissions(&dirs.base, Permissions::from_mode(0o770)).unwrap();
     fs::set_permissions(&root, Permissions::from_mode(0o770)).unwrap();
-    assert!(first == cache_key_at(&location, &anchor, entropy).unwrap());
+    assert!(first == key_at().unwrap());
     // The key folder and the key themselves stay exactly private.
     let folder = cache.join("mora");
     assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
     let key = folder.join("cache-key");
     assert_eq!(fs::metadata(&key).unwrap().mode() & 0o777, 0o600);
     fs::set_permissions(&folder, Permissions::from_mode(0o770)).unwrap();
-    assert!(cache_key_at(&location, &anchor, entropy).is_err());
+    assert!(key_at().is_err());
     fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&key, Permissions::from_mode(0o660)).unwrap();
-    assert!(cache_key_at(&location, &anchor, entropy).is_err());
+    assert!(key_at().is_err());
+}
+
+#[test]
+fn the_folder_holding_the_key_folder_may_be_group_writable_only_for_a_private_group() {
+    let dirs = Fixture::new("shared-group");
+    let cache = dirs.base.join(".cache");
+    fs::create_dir(&cache).unwrap();
+    let location = KeyLocation {
+        base: dirs.base.clone(),
+        children: &[".cache"],
+    };
+    let anchor = dirs.project_anchor();
+    // A group with other members, which could move `mora/` away.
+    let shared = |_: u32| false;
+
+    fs::set_permissions(&cache, Permissions::from_mode(0o775)).unwrap();
+    assert!(cache_key_for(&location, &anchor, entropy, shared).is_err());
+    assert!(!cache.join("mora").exists(), "a key folder was made");
+    assert!(cache_key_for(&location, &anchor, entropy, |_| true).is_ok());
+
+    // Without group write the group does not matter, and folders further up
+    // keep group write whatever their group is.
+    fs::set_permissions(&cache, Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&dirs.base, Permissions::from_mode(0o770)).unwrap();
+    assert!(cache_key_for(&location, &anchor, entropy, shared).is_ok());
+
+    // The same holds when the base itself holds `mora/`.
+    let at_base = KeyLocation::at(&dirs.base);
+    assert!(cache_key_for(&at_base, &anchor, entropy, shared).is_err());
+    fs::set_permissions(&dirs.base, Permissions::from_mode(0o750)).unwrap();
+    assert!(cache_key_for(&at_base, &anchor, entropy, shared).is_ok());
+}
+
+#[test]
+fn only_the_effective_group_can_be_the_users_private_group() {
+    let effective = nix::unistd::getegid().as_raw();
+    assert!(!super::unix::is_private_group(effective.wrapping_add(1)));
 }
 
 #[test]

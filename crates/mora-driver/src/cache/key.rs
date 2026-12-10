@@ -75,11 +75,25 @@ fn cache_key_at(
     project: &Directory,
     fill: impl Fn(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<[u8; KEY_BYTES]> {
+    cache_key_for(location, project, fill, unix::is_private_group)
+}
+
+/// [`cache_key_at`] with `private_group` deciding whether a group is the
+/// user's own, so a test can stand in for a group with other members.
+fn cache_key_for(
+    location: &KeyLocation,
+    project: &Directory,
+    fill: impl Fn(&mut [u8]) -> io::Result<()>,
+    private_group: impl Fn(u32) -> bool,
+) -> io::Result<[u8; KEY_BYTES]> {
     let mut directory = unix::trusted_base(&location.base, project)?;
     for name in location.children {
         directory = key_directory(&directory, name.as_ref(), project)?;
         unix::check_user_folder(directory.handle())?;
     }
+    // A group that can write this folder could move `mora/` away and put
+    // another folder of the user's in its place, holding a key it knows.
+    unix::check_key_parent(directory.handle(), private_group)?;
     let private = key_directory(&directory, OsStr::new("mora"), project)?;
     unix::check_private(private.handle(), 0o700)?;
     match read_key(&private) {
