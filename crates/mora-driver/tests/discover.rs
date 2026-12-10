@@ -193,20 +193,56 @@ fn a_non_unicode_source_name_is_reported_without_opening_it() {
     assert_eq!(errors[0].0, "MR0507");
 }
 
+/// Makes `link` a junction to the folder `target`.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_source_directory_junction_is_refused() {
     let root = project("discover-junction");
     fs::create_dir(root.join("outside")).unwrap();
     fs::write(root.join("outside/Outside.mr"), "return 0;").unwrap();
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(root.join("src"))
-        .arg(root.join("outside"))
-        .status()
-        .unwrap();
-    assert!(status.success());
+    junction(&root.join("src"), &root.join("outside"));
     let (names, errors) = bounded(&root);
     assert!(names.is_empty());
     assert_eq!(errors, [("MR0507".to_owned(), "src".to_owned())]);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_project_may_be_reached_through_a_junction_above_it() {
+    let root = project("discover-junction-above");
+    fs::create_dir_all(root.join("real/app/src")).unwrap();
+    fs::write(root.join("real/app/src/Inside.mr"), "return 0;").unwrap();
+    junction(&root.join("above"), &root.join("real"));
+    let (names, errors) = bounded(&root.join("above/app"));
+    assert_eq!(names, ["src/Inside.mr"]);
+    assert!(
+        errors.iter().all(|(code, _)| code != "MR0507"),
+        "{errors:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn the_project_folder_may_itself_be_a_junction() {
+    let root = project("discover-junction-root");
+    fs::create_dir_all(root.join("real/src")).unwrap();
+    fs::write(root.join("real/src/Inside.mr"), "return 0;").unwrap();
+    junction(&root.join("alias"), &root.join("real"));
+    let (names, errors) = bounded(&root.join("alias"));
+    assert_eq!(names, ["src/Inside.mr"]);
+    assert!(
+        errors.iter().all(|(code, _)| code != "MR0507"),
+        "{errors:?}"
+    );
 }
