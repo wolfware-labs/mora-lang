@@ -5,6 +5,7 @@ use std::sync::Arc;
 use mora_hir::{CodecError, Decoder, ItemKind, Milestone, StdIds, read_primitive};
 use mora_span::FileId;
 
+use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
@@ -20,7 +21,7 @@ pub(super) fn waiting(
     let what = input.text()?;
     let milestone = Milestone::new(input.byte()?, input.byte()?);
     let span = ids.read_span(input)?;
-    if span.file != file || what.is_empty() || what.len() > 1024 {
+    if span.file != file || what.is_empty() || what.len() > MAX_WAITING_WHAT {
         return Err(CodecError::Invalid);
     }
     Ok(Waiting {

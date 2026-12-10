@@ -404,3 +404,46 @@ fn program_cache_rejects_evaluation_reads_and_invalid_checked_references() {
         ));
     }
 }
+
+#[test]
+fn a_waiting_record_the_reader_rejects_is_not_written() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[
+        ("src/Fixture.mr", "public Later(values: int[]): int => 0;"),
+        ("src/Other.mr", "public Other(): int => 1;"),
+    ]);
+    let file = project.files(&db)[0];
+    let other = project.files(&db)[1];
+    let owner = body_owners(&db, file)[0];
+    let wait = waiting(&db, project, file, owner)
+        .clone()
+        .expect("the owner waits");
+    let ids = StdIds::new(&db, project).unwrap();
+    let write = |wait: &Waiting| {
+        let mut out = Encoder::new(4096);
+        encode::waiting(&ids, &mut out, file.id(&db), wait).map(|()| out.finish())
+    };
+    let bytes = write(&wait).unwrap();
+    let mut input = Decoder::new(&bytes, 4096).unwrap();
+    assert_eq!(
+        decode::waiting(&ids, &mut input, file.id(&db)).unwrap(),
+        wait
+    );
+
+    let mut longest = wait.clone();
+    longest.what = "x".repeat(MAX_WAITING_WHAT);
+    assert!(write(&longest).is_ok());
+    let mut too_long = wait.clone();
+    too_long.what = "x".repeat(MAX_WAITING_WHAT + 1);
+    let mut empty = wait.clone();
+    empty.what = String::new();
+    let mut elsewhere = wait.clone();
+    elsewhere.span.file = other.id(&db);
+    for (name, invalid) in [
+        ("too long", too_long),
+        ("empty", empty),
+        ("another file", elsewhere),
+    ] {
+        assert_eq!(write(&invalid), Err(CodecError::Invalid), "{name}");
+    }
+}

@@ -14,6 +14,9 @@ use mora_span::{Db, Project, SourceFile};
 
 use crate::{Mir, Waiting, mir, waiting};
 
+/// The longest `what` of a waiting record, in bytes.
+const MAX_WAITING_WHAT: usize = 1024;
+
 /// One checked owner from the standard library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StdBody {
@@ -47,7 +50,7 @@ impl StdBodies {
             StdIds::write_owner(&mut writer, owner)?;
             if let Some(wait) = waiting(db, project, file, owner) {
                 writer.byte(0)?;
-                encode::waiting(&ids, &mut writer, wait)?;
+                encode::waiting(&ids, &mut writer, file.id(db), wait)?;
             } else {
                 writer.byte(1)?;
                 let mir = mir(db, project, file, owner);

@@ -1,7 +1,9 @@
 //! Encoding the checked MIR and milestone records.
 
 use mora_hir::{CodecError, Encoder, ItemKind, StdIds, write_primitive};
+use mora_span::FileId;
 
+use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
@@ -12,8 +14,12 @@ use crate::{
 pub(super) fn waiting(
     ids: &StdIds<'_>,
     out: &mut Encoder,
+    file: FileId,
     wait: &Waiting,
 ) -> Result<(), CodecError> {
+    if wait.span.file != file || wait.what.is_empty() || wait.what.len() > MAX_WAITING_WHAT {
+        return Err(CodecError::Invalid);
+    }
     out.text(&wait.what)?;
     out.byte(wait.milestone.phase)?;
     out.byte(wait.milestone.number)?;
