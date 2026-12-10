@@ -4,6 +4,46 @@ use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
+/// Lowers the mode of a folder or file for a test and gives the old mode back
+/// when it drops, a panic of the test included.
+///
+/// Declare it after the [`Scratch`] that holds the path: values drop in the
+/// reverse order, so the mode is back before the folder is removed, and a
+/// test that fails midway still leaves a tree that can be deleted.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct ModeGuard {
+    path: PathBuf,
+    original: fs::Permissions,
+}
+
+#[cfg(unix)]
+impl ModeGuard {
+    /// Sets the mode of `path` to `mode`, keeping the old one.
+    ///
+    /// # Panics
+    ///
+    /// When the mode of `path` cannot be read or set.
+    pub fn set(path: impl AsRef<Path>, mode: u32) -> ModeGuard {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = path.as_ref().to_owned();
+        let original = fs::metadata(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        ModeGuard { path, original }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.path, self.original.clone());
+    }
+}
+
 /// A new, empty folder of one test's own, removed with what it holds when
 /// the value drops, a panic of the test included.
 ///
@@ -93,6 +133,30 @@ mod tests {
     /// folder, which unit tests have no cargo folder for.
     fn parent(name: &str) -> Scratch {
         Scratch::new(std::env::temp_dir(), &format!("mora-test-support-{name}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_comes_back_when_the_test_panics() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = parent("mode-guard");
+        let path = parent.join("case");
+        let inner = path.join("inner");
+        let ended = std::panic::catch_unwind(|| {
+            let dir = Scratch::create(path.clone());
+            fs::create_dir(dir.join("inner")).unwrap();
+            let _guard = ModeGuard::set(&*dir, 0o0);
+            panic!("the test fails");
+        });
+        assert!(ended.is_err());
+        // The folder and what it held are gone, so the mode was given back.
+        assert!(!inner.exists());
+        assert!(!path.exists());
+        assert_eq!(
+            fs::metadata(&*parent).unwrap().permissions().mode() & 0o700,
+            0o700
+        );
     }
 
     #[test]

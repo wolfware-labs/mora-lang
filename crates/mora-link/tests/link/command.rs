@@ -564,13 +564,11 @@ fn a_folder_in_place_of_the_libs_file_is_listed_without_libraries() {
 #[cfg(unix)]
 #[test]
 fn the_toolchain_files_report_an_unreadable_libs_file() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = fake::scratch("toolchain-files-unreadable");
     let target = builtin("x86_64-linux");
     let lib = dir.join("lib");
     let path = fake::write_libs(&lib, &target, fake::MUSL_LIBS);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(&path, 0o000);
     // A user who reads every file anyway, as root does, cannot test this.
     if fs::read(&path).is_ok() {
         return;

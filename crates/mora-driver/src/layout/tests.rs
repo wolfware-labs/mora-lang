@@ -518,8 +518,6 @@ fn the_publish_lock_is_named_after_the_target_and_profile() {
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
-    use std::os::unix::fs::PermissionsExt;
-
     if nix::unistd::Uid::effective().is_root() {
         return;
     }
@@ -530,11 +528,10 @@ fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
         (kept.clone(), Some(Vec::new()), Some(Vec::new())),
         (temp, Some(Vec::new()), None),
     ] {
-        let original = fs::metadata(&path).unwrap().permissions();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+        let mode = mora_test_support::ModeGuard::set(&path, 0o0);
         let scan = kept_under(&root);
         let layout = Layout::prepare(&root, ProfileName::Dev, None).map(|l| l.kept);
-        fs::set_permissions(&path, original).unwrap();
+        drop(mode);
         assert_eq!(Some(scan), scanned, "{path:?}");
         assert_eq!(layout.unwrap(), cleaned, "{path:?}");
         assert!(kept.join(BACKUP).is_file(), "{path:?}");
@@ -624,19 +621,16 @@ fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
 #[cfg(unix)]
 #[test]
 fn a_clean_up_that_cannot_read_the_work_folders_removes_none() {
-    use std::os::unix::fs::PermissionsExt;
-
     if nix::unistd::Uid::effective().is_root() {
         return;
     }
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-clean-up-unread");
     let abandoned = left_work_dir(&root, None);
     let temp = root.join("target/mora/tmp");
-    let original = fs::metadata(&temp).unwrap().permissions();
-    fs::set_permissions(&temp, fs::Permissions::from_mode(0o300)).unwrap();
+    let mode = mora_test_support::ModeGuard::set(&temp, 0o300);
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     let work = layout.work_dir().map(|work| work.path().to_owned());
-    fs::set_permissions(&temp, original).unwrap();
+    drop(mode);
     assert_eq!(layout.kept_backups(), None);
     assert!(abandoned.exists());
     assert_eq!(work.unwrap().parent(), Some(temp.as_path()));

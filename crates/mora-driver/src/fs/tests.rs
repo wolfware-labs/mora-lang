@@ -122,8 +122,6 @@ fn a_project_without_a_source_directory_discovers_no_files() {
 #[cfg(unix)]
 #[test]
 fn discovery_returns_the_unreadable_path_and_permission_error() {
-    use std::os::unix::fs::PermissionsExt;
-
     if nix::unistd::Uid::effective().is_root() {
         return;
     }
@@ -134,10 +132,9 @@ fn discovery_returns_the_unreadable_path_and_permission_error() {
     fs::write(&file, "return 0;").unwrap();
 
     for path in [src, file] {
-        let original = fs::metadata(&path).unwrap().permissions();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+        let mode = mora_test_support::ModeGuard::set(&path, 0o0);
         let result = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 1);
-        fs::set_permissions(&path, original).unwrap();
+        drop(mode);
         let error = result.unwrap_err();
         assert_eq!(error.path, path);
         assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
@@ -147,16 +144,13 @@ fn discovery_returns_the_unreadable_path_and_permission_error() {
 #[cfg(unix)]
 #[test]
 fn discovery_returns_the_path_of_a_source_folder_it_cannot_open() {
-    use std::os::unix::fs::PermissionsExt;
-
     let privileged = nix::unistd::Uid::effective().is_root();
     let root = Scratch::in_temp("unopenable-source-folder");
     let folder = root.join("src/inner");
     fs::create_dir_all(&folder).unwrap();
-    let original = fs::metadata(&folder).unwrap().permissions();
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o0)).unwrap();
+    let mode = mora_test_support::ModeGuard::set(&folder, 0o0);
     let result = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 4);
-    fs::set_permissions(&folder, original).unwrap();
+    drop(mode);
     if !privileged {
         let error = result.unwrap_err();
         assert_eq!(error.path, folder);

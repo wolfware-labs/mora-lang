@@ -17,6 +17,8 @@ mod toolchain;
 pub use child::{assert_child_passes, child_test, only_in_child};
 pub use repo::repo_root;
 pub use roadmap::{roadmap_ids, workspace_roadmap_ids};
+#[cfg(unix)]
+pub use scratch::ModeGuard;
 pub use scratch::Scratch;
 #[cfg(unix)]
 pub use script::write_script;

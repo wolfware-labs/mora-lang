@@ -74,7 +74,6 @@ fn io_error(path: &Path, source: io::Error) -> ProjectIoError {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -82,10 +81,9 @@ mod tests {
     fn a_project_in_an_unsearchable_directory_reports_the_manifest_path() {
         let privileged = nix::unistd::Uid::effective().is_root();
         let root = mora_test_support::Scratch::new(std::env::temp_dir(), "project-unsearchable");
-        let original = fs::metadata(root.path()).unwrap().permissions();
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o0)).unwrap();
+        let mode = mora_test_support::ModeGuard::set(root.path(), 0o0);
         let result = find_project(root.path());
-        fs::set_permissions(root.path(), original).unwrap();
+        drop(mode);
         if !privileged {
             let error = result.unwrap_err();
             assert_eq!(error.path, root.join(MANIFEST));
@@ -110,7 +108,7 @@ mod tests {
         let real = root.join("real-project");
         fs::create_dir_all(real.join("src")).unwrap();
         fs::write(real.join(MANIFEST), "").unwrap();
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o777)).unwrap();
+        let _mode = mora_test_support::ModeGuard::set(&real, 0o777);
         let alias = root.join("alias");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         let error = find_project(&alias.join("src")).unwrap_err();
