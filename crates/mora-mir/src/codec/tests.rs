@@ -97,6 +97,38 @@ fn incomplete_overlong_and_oversized_tables_are_rejected() {
 }
 
 #[test]
+fn flipping_any_bit_of_an_authentic_payload_never_panics() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Fixture.mr",
+        "public F(value: int): int => value + 1; public Later(values: int[]): int => 0;",
+    )]);
+    let limit = 1024 * 1024;
+    let payload = StdBodies::encode(&db, project, limit).unwrap();
+    assert!(StdBodies::decode(&db, project, &payload, limit).is_ok());
+    let mut rejected = 0;
+    for index in 0..payload.len() {
+        for bit in 0..8 {
+            let mut flipped = payload.clone();
+            flipped[index] ^= 1 << bit;
+            // A flip may land on a value the table allows, so only a panic fails.
+            if StdBodies::decode(&db, project, &flipped, limit).is_err() {
+                rejected += 1;
+            }
+        }
+    }
+    assert!(
+        rejected > 0,
+        "no flip of {} bytes was rejected",
+        payload.len()
+    );
+    eprintln!(
+        "{rejected} of {} single-bit changes were rejected",
+        payload.len() * 8
+    );
+}
+
+#[test]
 fn owner_table_rejects_wrong_project_and_absent_or_misordered_owners() {
     let db = TestDb::isolated();
     let source = "public F(): int => 1; public G(): int => 2;";
