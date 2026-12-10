@@ -180,7 +180,8 @@ fn suite(
     case: impl Fn(&str, &Path, &str) -> Vec<String> + Sync,
 ) -> io::Result<Report> {
     let mut cases = Vec::new();
-    collect(&root.join(dir), &mut cases)?;
+    let mut links = Vec::new();
+    collect(&root.join(dir), &mut cases, &mut links)?;
     cases.sort();
     let cases: Vec<(String, PathBuf)> = cases
         .into_iter()
@@ -229,6 +230,15 @@ fn suite(
             report.failures.push((path, problems.join("\n")));
         }
     }
+    // A link fails the suite under its own path, so a misplaced one is seen
+    // and not silently left out of the run.
+    for link in links {
+        let path = shown(root, &link);
+        if options.selects(&path) {
+            report.failures.push((path, LINK_PROBLEM.to_owned()));
+        }
+    }
+    report.failures.sort();
     Ok(report)
 }
 
@@ -264,18 +274,25 @@ fn read_text(path: &str, reader: impl Read, len: u64) -> Result<SourceText, Stri
     SourceText::from_bytes(bytes).map_err(text_problem)
 }
 
-/// Fails unless `file` is a regular file, before anything opens it: opening
-/// a FIFO blocks until the other end comes. `metadata` follows links, as
-/// `collect` does, and a missing file keeps its `NotFound`.
+/// What a link under a suite, or one standing for a case or snapshot, is
+/// told.
+const LINK_PROBLEM: &str = "it is a link; the harness follows no links";
+
+/// Fails unless `file` is a regular file, before anything opens, writes or
+/// removes it: opening a FIFO blocks until the other end comes, and a link,
+/// dangling or not, leads outside the tree, where `--bless` would write. The
+/// harness follows no links, so this looks at the entry itself
+/// (`symlink_metadata`); a missing file keeps its `NotFound`.
 fn check_regular(file: &Path) -> io::Result<()> {
-    if fs::metadata(file)?.is_file() {
-        Ok(())
+    let kind = fs::symlink_metadata(file)?.file_type();
+    let problem = if kind.is_symlink() {
+        "it is a link"
+    } else if kind.is_file() {
+        return Ok(());
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "it is not a regular file",
-        ))
-    }
+        "it is not a regular file"
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, problem))
 }
 
 /// Why a case could not be read.
@@ -291,15 +308,23 @@ pub fn guarded(case: impl FnOnce() -> Vec<String>) -> Vec<String> {
     })
 }
 
-/// Every `.mr` file below `dir`. A missing directory is an error, so a
-/// misspelled suite does not pass by running nothing.
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+/// Every `.mr` file below `dir` goes to `cases`, and every link to `links`.
+/// The harness follows no links: the entry's own type decides, so only real
+/// folders are entered and a link loop cannot run it in circles. A link is
+/// kept apart, to fail the suite under its path, since the repository tracks
+/// none and a misplaced one should be seen. A missing directory is an error,
+/// so a misspelled suite does not pass by running nothing.
+fn collect(dir: &Path, cases: &mut Vec<PathBuf>, links: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect(&path, out)?;
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            links.push(path);
+        } else if kind.is_dir() {
+            collect(&path, cases, links)?;
         } else if path.extension().is_some_and(|ext| ext == "mr") {
-            out.push(path);
+            cases.push(path);
         }
     }
     Ok(())
@@ -424,6 +449,22 @@ mod tests {
         assert!(problem.contains(&format!("--> {path}")), "{problem}");
     }
 
+    /// What `work` returns, with the wait bounded: a harness that follows a
+    /// link loop, or opens a FIFO, would hang, and the test fails instead.
+    #[cfg(unix)]
+    fn bounded<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{name} hangs"))
+    }
+
     /// What `use_fifo` returns for a FIFO named `name` in a folder of its
     /// own. Opening a FIFO blocks until the other end comes, so a regression
     /// would hang: the wait is bounded.
@@ -433,8 +474,6 @@ mod tests {
         use_fifo: impl FnOnce(&Path) -> T + Send + 'static,
     ) -> T {
         use std::process::Command;
-        use std::sync::mpsc;
-        use std::time::Duration;
 
         let folder = format!("mora-testkit-fifo-{name}");
         let dir = mora_test_support::Scratch::new(std::env::temp_dir(), &folder);
@@ -442,13 +481,151 @@ mod tests {
         let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
         assert!(made.success(), "mkfifo failed: {made}");
 
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = sender.send(use_fifo(&fifo));
-        });
-        receiver
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| panic!("{name} hangs"))
+        bounded(name, move || use_fifo(&fifo))
+    }
+
+    /// The failures of a suite over `root/tests`, and the cases it ran.
+    #[cfg(unix)]
+    fn run_suite_over(root: &Path) -> (Vec<(String, String)>, Vec<String>) {
+        use std::sync::Mutex;
+
+        let ran = Mutex::new(Vec::new());
+        let report = suite(root, "tests", &Options::default(), |path, _, _| {
+            ran.lock().unwrap().push(path.to_owned());
+            Vec::new()
+        })
+        .unwrap();
+        let mut ran = ran.into_inner().unwrap();
+        ran.sort();
+        (report.failures, ran)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_under_a_suite_is_reported_and_not_run() {
+        use std::os::unix::fs::symlink;
+
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-file-link");
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(root.join("real.mr"), "").unwrap();
+        fs::write(root.join("tests/own.mr"), "").unwrap();
+        symlink(root.join("real.mr"), root.join("tests/linked.mr")).unwrap();
+        symlink(root.join("gone.mr"), root.join("tests/dangling.mr")).unwrap();
+        let root = root.to_path_buf();
+
+        let (failures, ran) = bounded("a file link", move || run_suite_over(&root));
+
+        assert_eq!(ran, ["tests/own.mr"]);
+        let expected = |path: &str| {
+            (
+                path.to_owned(),
+                "it is a link; the harness follows no links".to_owned(),
+            )
+        };
+        assert_eq!(
+            failures,
+            [expected("tests/dangling.mr"), expected("tests/linked.mr")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_under_a_suite_is_reported_and_not_entered() {
+        use std::os::unix::fs::symlink;
+
+        let root =
+            mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-folder-link");
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::create_dir_all(root.join("outside")).unwrap();
+        fs::write(root.join("outside/escaped.mr"), "").unwrap();
+        symlink(root.join("outside"), root.join("tests/folder")).unwrap();
+        let root = root.to_path_buf();
+
+        let (failures, ran) = bounded("a folder link", move || run_suite_over(&root));
+
+        assert_eq!(ran, Vec::<String>::new());
+        assert_eq!(
+            failures,
+            [(
+                "tests/folder".to_owned(),
+                "it is a link; the harness follows no links".to_owned()
+            )]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_under_a_suite_does_not_hang() {
+        use std::os::unix::fs::symlink;
+
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-link-loop");
+        fs::create_dir_all(root.join("tests/inner")).unwrap();
+        fs::write(root.join("tests/inner/case.mr"), "").unwrap();
+        symlink(root.join("tests"), root.join("tests/inner/back")).unwrap();
+        let root = root.to_path_buf();
+
+        let (failures, ran) = bounded("a link loop", move || run_suite_over(&root));
+
+        assert_eq!(ran, ["tests/inner/case.mr"]);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].0, "tests/inner/back");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_snapshot_link_is_refused_and_blessing_writes_nothing_through_it() {
+        use std::os::unix::fs::symlink;
+
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-dangling");
+        let outside = root.join("outside.stderr");
+        let snapshot_link = root.join("case.stderr");
+        symlink(&outside, &snapshot_link).unwrap();
+
+        for bless in [false, true] {
+            let link = snapshot_link.clone();
+            let problems = bounded("a dangling snapshot", move || {
+                snapshot(&link, "text", bless)
+            });
+            assert_eq!(
+                problems,
+                ["cannot read the snapshot: it is a link"],
+                "bless: {bless}"
+            );
+            assert!(!outside.exists(), "bless: {bless}: wrote through the link");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_link_to_a_file_is_refused_and_blessing_leaves_its_target_alone() {
+        use std::os::unix::fs::symlink;
+
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-snap-link");
+        let target = root.join("target.stderr");
+        fs::write(&target, "kept").unwrap();
+        let link = root.join("case.stderr");
+        symlink(&target, &link).unwrap();
+
+        for (actual, bless) in [("text", true), ("", true), ("kept", false)] {
+            assert_eq!(
+                snapshot(&link, actual, bless),
+                ["cannot read the snapshot: it is a link"]
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+        }
+    }
+
+    #[test]
+    fn a_missing_snapshot_is_created_by_bless_and_absent_without_it() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-missing");
+        let file = root.join("case.stderr");
+
+        assert_eq!(snapshot(&file, "", true), Vec::<String>::new());
+        assert!(!file.exists());
+        assert_eq!(snapshot(&file, "text", true), Vec::<String>::new());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "text");
+        assert_eq!(snapshot(&file, "", true), Vec::<String>::new());
+        assert!(!file.exists());
     }
 
     #[cfg(unix)]

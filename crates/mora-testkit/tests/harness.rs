@@ -416,7 +416,13 @@ fn disk_case_io_errors_stay_distinct_from_source_diagnostics() {
     for suite in ["tests/ui", "tests/run"] {
         let dir = root.join(suite);
         fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink("missing", dir.join("unreadable.mr")).unwrap();
+        // A FIFO is no regular file, so reading it fails before it is
+        // opened; a link would be reported while the cases are collected.
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("unreadable.mr"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo failed: {made}");
     }
     for (path, report) in [
         ("tests/ui/unreadable.mr", ui(&root, &Options::default())),
