@@ -45,10 +45,10 @@ pub struct OutputOptions {
     pub verbose: bool,
 }
 
-enum Outcome {
+enum Outcome<'a> {
     Success,
     Diagnostics,
-    Run(BuiltProject),
+    Run(BuiltProject, &'a [OsString]),
     BuildFailure(BuildError),
 }
 
@@ -81,19 +81,13 @@ fn run_project_with_toolchain(
         Ok(Ok(Outcome::Success)) => 0,
         Ok(Ok(Outcome::Diagnostics)) => 1,
         Ok(Ok(Outcome::BuildFailure(error))) => output.build_error(error),
-        Ok(Ok(Outcome::Run(build))) => {
-            let ProjectCommand::Run { args, .. } = command else {
-                unreachable!("only run starts the executable");
-            };
-            match launch(build.executable(), &args) {
-                Ok(code) => code,
-                Err(error) => {
-                    let _ =
-                        output.error(&format!("cannot run {}: {error}", build.output().display()));
-                    1
-                }
+        Ok(Ok(Outcome::Run(build, args))) => match launch(build.executable(), args) {
+            Ok(code) => code,
+            Err(error) => {
+                let _ = output.error(&format!("cannot run {}: {error}", build.output().display()));
+                1
             }
-        }
+        },
         Ok(Err(error)) => {
             let _ = output.error(&error.to_string());
             1
@@ -105,12 +99,12 @@ fn run_project_with_toolchain(
     }
 }
 
-fn compile(
+fn compile<'a>(
     current: &Path,
-    command: &ProjectCommand,
+    command: &'a ProjectCommand,
     output: &mut CommandOutput<'_>,
     find_toolchain: impl FnOnce() -> io::Result<Toolchain>,
-) -> Result<Outcome, CommandError> {
+) -> Result<Outcome<'a>, CommandError> {
     let root = find_project(current)?;
     let session = Session::open(&root)?;
     if output.options.verbose {
@@ -140,8 +134,18 @@ fn compile(
     let explicit_target = target.is_some();
     let target = target.map_or_else(Target::host, Target::resolve)?;
     let toolchain = find_toolchain()?;
-    let run = matches!(command, ProjectCommand::Run { .. });
-    match session.build(&target, profile, explicit_target, emit, &toolchain, run) {
+    let run = match command {
+        ProjectCommand::Run { args, .. } => Some(args.as_slice()),
+        _ => None,
+    };
+    match session.build(
+        &target,
+        profile,
+        explicit_target,
+        emit,
+        &toolchain,
+        run.is_some(),
+    ) {
         Ok((build, diagnostics)) => {
             output.diagnostics(session.sources(), &diagnostics)?;
             if output.options.verbose {
@@ -150,10 +154,9 @@ fn compile(
                     terminal_text(&build.output().to_string_lossy())
                 ))?;
             }
-            Ok(if run {
-                Outcome::Run(build)
-            } else {
-                Outcome::Success
+            Ok(match run {
+                Some(args) => Outcome::Run(build, args),
+                None => Outcome::Success,
             })
         }
         Err(BuildError::Program(diagnostics)) => {

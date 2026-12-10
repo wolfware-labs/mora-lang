@@ -12,7 +12,7 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, open, openat};
 use nix::sys::stat::{Mode, SFlag, fstatat};
 
-use super::{Kind, ReadProblem};
+use super::{Kind, OpenProblem};
 
 pub(super) struct Directory(File);
 
@@ -26,7 +26,7 @@ const FILE_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_CLOEXEC);
 
 impl Directory {
-    pub(super) fn root(path: &Path) -> Result<Self, ReadProblem> {
+    pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
         let anchor = open(Path::new("/"), DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?;
         let mut dir = Self(File::from(anchor));
@@ -38,22 +38,30 @@ impl Directory {
         Ok(dir)
     }
 
-    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, ReadProblem> {
+    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         openat(&self.0, name, DIR_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
             .map_err(|error| match error {
-                Errno::ENOTDIR | Errno::ELOOP => ReadProblem::NonRegular,
+                Errno::ENOTDIR | Errno::ELOOP => OpenProblem::NonRegular,
                 error => io::Error::from(error).into(),
             })
     }
 
-    pub(super) fn open_file(&self, name: &OsStr) -> Result<File, ReadProblem> {
+    pub(super) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
         let before = self.stat(name)?;
         if kind(before.st_mode) != Kind::Regular {
-            return Err(ReadProblem::NonRegular);
+            return Err(OpenProblem::NonRegular);
         }
+        self.open_existing_file(name, before)
+    }
+
+    fn open_existing_file(
+        &self,
+        name: &OsStr,
+        before: nix::sys::stat::FileStat,
+    ) -> Result<(File, Metadata), OpenProblem> {
         let fd = openat(&self.0, name, FILE_FLAGS, Mode::empty()).map_err(|error| match error {
-            Errno::ELOOP => ReadProblem::NonRegular,
+            Errno::ELOOP => OpenProblem::NonRegular,
             error => io::Error::from(error).into(),
         })?;
         let file = File::from(fd);
@@ -64,9 +72,9 @@ impl Directory {
         )]
         let identity = (before.st_dev as u64, before.st_ino as u64);
         if !regular(&current) || (current.dev(), current.ino()) != identity {
-            return Err(ReadProblem::NonRegular);
+            return Err(OpenProblem::NonRegular);
         }
-        Ok(file)
+        Ok((file, current))
     }
 
     fn stat(&self, name: &OsStr) -> io::Result<nix::sys::stat::FileStat> {
@@ -130,5 +138,39 @@ impl Iterator for Entries {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn a_file_handle_is_checked_against_the_entry_that_was_listed() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "source-entry-changed");
+        let path = root.join("source.mr");
+        let old = root.join("old.mr");
+        fs::write(&path, b"original").unwrap();
+        let directory = Directory::root(&root).unwrap();
+        let name = OsStr::new("source.mr");
+        let before = directory.stat(name).unwrap();
+
+        fs::rename(&path, &old).unwrap();
+        fs::write(&path, b"different file").unwrap();
+        assert!(matches!(
+            directory.open_existing_file(name, before),
+            Err(OpenProblem::NonRegular)
+        ));
+
+        fs::remove_file(&path).unwrap();
+        symlink(&old, &path).unwrap();
+        assert!(matches!(
+            directory.open_existing_file(name, before),
+            Err(OpenProblem::NonRegular)
+        ));
+        assert_eq!(fs::read(&old).unwrap(), b"original");
     }
 }

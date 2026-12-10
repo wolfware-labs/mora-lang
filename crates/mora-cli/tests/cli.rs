@@ -361,7 +361,7 @@ fn project_command(root: &std::path::Path) -> Command {
 }
 
 fn project_command_with_runtime(root: &std::path::Path) -> Command {
-    let lib = support::development_lib().unwrap_or_else(|problem| panic!("{problem}"));
+    let lib = support::development_lib(None).unwrap_or_else(|problem| panic!("{problem}"));
     let mut command = project_command(root);
     command.env("MORA_LIB", lib);
     command
@@ -866,4 +866,92 @@ fn project_build_refuses_unsafe_linker_arguments_before_writing() {
             assert!(!output.exists());
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_current_directory_is_an_actionable_failure() {
+    let root = mora_test_support::Scratch::new(env!("CARGO_TARGET_TMPDIR"), "cli-removed-cwd");
+    let current = root.join("current");
+    std::fs::create_dir(&current).unwrap();
+    let output = Command::new("/bin/sh")
+        .current_dir(&current)
+        .args(["-c", "rmdir \"$1\" && exec \"$2\" check", "mora-test"])
+        .arg(&current)
+        .arg(env!("CARGO_BIN_EXE_mora"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot read the current directory"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_link_failure_names_the_missing_toolchain_file_and_cleans_up() {
+    let root = project("cli-uninstalled-linker", MANIFEST, HELLO);
+    let lib = root.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    let output = project_command(&root)
+        .env("MORA_LIB", &lib)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("libmora_rt"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        std::fs::read_dir(root.join("target/mora/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_rejected_codegen_target_is_an_ordinary_build_failure() {
+    let root = project("cli-unsupported-codegen", MANIFEST, HELLO);
+    let mut target = mora_target::Target::host().unwrap();
+    target.triple = format!("{}-unknown-none", target.arch);
+    let description = toml::to_string(&target).unwrap();
+    std::fs::write(root.join("custom.toml"), description).unwrap();
+    let output = project_command(&root)
+        .args(["build", "--target", "custom.toml"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not supported"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!root.join("target").exists());
+}
+
+#[test]
+fn a_mir_emit_includes_every_reachable_function() {
+    let root = project(
+        "cli-mir-functions",
+        MANIFEST,
+        "Helper(value: int): int => value;\nMain(): int => Helper(7);\n",
+    );
+    let output = project_command_with_runtime(&root)
+        .args(["build", "--emit", "mir"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let mir = std::fs::read_to_string(root.join("target/dev/hello.mir")).unwrap();
+    assert!(mir.contains("fn Hello.Main"), "{mir}");
+    assert!(mir.contains("fn Hello.Helper"), "{mir}");
+}
+
+#[test]
+fn a_benchmark_can_reuse_the_prepared_toolchain_location() {
+    let lib = support::development_lib(None).unwrap();
+    assert_eq!(support::development_lib(Some(&lib)).unwrap(), lib);
 }

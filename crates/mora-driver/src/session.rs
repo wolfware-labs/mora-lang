@@ -102,15 +102,13 @@ impl Session {
         toolchain: &Toolchain,
         keep_for_run: bool,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
-        let (mut diagnostics, program) = self.analysis();
+        let Some(loaded) = &self.loaded else {
+            return Err(BuildError::Program(self.diagnostics.clone()));
+        };
+        let (mut diagnostics, program) = self.analyze(loaded);
         if diagnostics.iter().any(Diagnostic::is_error) {
             return Err(BuildError::Program(diagnostics));
         }
-        let Some(loaded) = &self.loaded else {
-            return Err(BuildError::Internal(
-                mora_codegen::CodegenError::NoEntryPoint,
-            ));
-        };
         let (message, artifact) = match (loaded.manifest.kind, emit) {
             (ProjectKind::Lib, _) => (
                 Some("building library projects is not supported until M3.14"),
@@ -168,14 +166,17 @@ impl Session {
     }
 
     fn analysis(&self) -> (Vec<Diagnostic>, Option<Program<'_>>) {
-        let diagnostics = self.diagnostics.clone();
-        let Some(loaded) = &self.loaded else {
-            return (diagnostics, None);
-        };
+        self.loaded.as_ref().map_or_else(
+            || (self.diagnostics.clone(), None),
+            |loaded| self.analyze(loaded),
+        )
+    }
+
+    fn analyze(&self, loaded: &LoadedProject) -> (Vec<Diagnostic>, Option<Program<'_>>) {
         analyze_loaded(
             &self.db,
             loaded.project,
-            diagnostics,
+            self.diagnostics.clone(),
             Some(&loaded.manifest),
         )
     }

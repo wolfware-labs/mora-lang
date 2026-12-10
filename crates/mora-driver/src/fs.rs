@@ -61,10 +61,36 @@ pub struct Discovery {
 }
 
 #[derive(Debug)]
-enum ReadProblem {
+enum OpenProblem {
     Io(io::Error),
     NonRegular,
+}
+
+impl From<io::Error> for OpenProblem {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug)]
+enum ReadProblem {
+    Io(io::Error),
+    Refused(Refusal),
+}
+
+#[derive(Debug)]
+enum Refusal {
+    NonRegular,
     TooLong(u64),
+}
+
+impl From<OpenProblem> for ReadProblem {
+    fn from(error: OpenProblem) -> Self {
+        match error {
+            OpenProblem::Io(error) => Self::Io(error),
+            OpenProblem::NonRegular => Self::Refused(Refusal::NonRegular),
+        }
+    }
 }
 
 impl From<io::Error> for ReadProblem {
@@ -109,14 +135,15 @@ pub fn read_manifest(
 ) -> Result<(FileId, Result<Manifest, Vec<Diagnostic>>), ProjectIoError> {
     let path = root.join(MANIFEST);
     match Directory::root(root)
+        .map_err(ReadProblem::from)
         .and_then(|dir| read_regular(&dir, MANIFEST.as_ref(), MAX_MANIFEST_LEN))
     {
         Ok(bytes) => Ok(parse_manifest(db, SourceText::from_bytes(bytes))),
-        Err(ReadProblem::TooLong(_)) => {
+        Err(ReadProblem::Refused(Refusal::TooLong(_))) => {
             let id = db.rejected_file(MANIFEST);
             Ok((id, Err(vec![manifest_too_long(id)])))
         }
-        Err(ReadProblem::NonRegular) => {
+        Err(ReadProblem::Refused(Refusal::NonRegular)) => {
             let id = db.rejected_file(MANIFEST);
             Ok((id, Err(vec![not_regular(id)])))
         }
@@ -163,16 +190,13 @@ fn discover_with_limit(
     let mut found = Discovery::default();
     let src = match Directory::root(root).and_then(|dir| dir.open_dir("src".as_ref())) {
         Ok(dir) => dir,
-        Err(ReadProblem::Io(source)) if source.kind() == io::ErrorKind::NotFound => {
+        Err(OpenProblem::Io(source)) if source.kind() == io::ErrorKind::NotFound => {
             return Ok(found);
         }
-        Err(ReadProblem::Io(source)) => return Err(show_io(Path::new("src"), source)),
-        Err(ReadProblem::NonRegular) => {
+        Err(OpenProblem::Io(source)) => return Err(show_io(Path::new("src"), source)),
+        Err(OpenProblem::NonRegular) => {
             found.diagnostics.push(not_regular(db.rejected_file("src")));
             return Ok(found);
-        }
-        Err(ReadProblem::TooLong(_)) => {
-            unreachable!("opening directories does not read their text")
         }
     };
     let mut pending =
@@ -188,7 +212,7 @@ fn discover_with_limit(
         let relative = format!("{}/{}", parent.relative, name.to_string_lossy());
         let full = Path::new(&relative);
         let Some(text_name) = name.to_str() else {
-            refused.push((relative, ReadProblem::NonRegular));
+            refused.push((relative, Refusal::NonRegular));
             continue;
         };
         let kind = parent
@@ -203,7 +227,7 @@ fn discover_with_limit(
                     pending.push(walk);
                     continue;
                 }
-                Err(problem) => Err(problem),
+                Err(problem) => Err(problem.into()),
             },
             Kind::Regular if text_name.ends_with(".mr") && !text_name.ends_with(".tests.mr") => {
                 if count == limit {
@@ -218,7 +242,7 @@ fn discover_with_limit(
                 read_regular(&parent.dir, &name, LineIndex::MAX_LEN as u64)
             }
             Kind::Regular => continue,
-            Kind::Other => Err(ReadProblem::NonRegular),
+            Kind::Other => Err(ReadProblem::Refused(Refusal::NonRegular)),
         };
         match attempt {
             Ok(bytes) => found.files.push(ProjectFile {
@@ -227,7 +251,7 @@ fn discover_with_limit(
                 bytes,
             }),
             Err(ReadProblem::Io(source)) => return Err(show_io(full, source)),
-            Err(problem) => refused.push((relative, problem)),
+            Err(ReadProblem::Refused(problem)) => refused.push((relative, problem)),
         }
     }
     found.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -237,11 +261,10 @@ fn discover_with_limit(
         .extend(refused.into_iter().map(|(path, problem)| {
             let id = db.rejected_file(path);
             match problem {
-                ReadProblem::NonRegular => not_regular(id),
-                ReadProblem::TooLong(len) => {
+                Refusal::NonRegular => not_regular(id),
+                Refusal::TooLong(len) => {
                     mora_syntax::text_diagnostic(id, TextError::TooLarge { len })
                 }
-                ReadProblem::Io(_) => unreachable!("filesystem errors return immediately"),
             }
         }));
     Ok(found)
@@ -266,22 +289,18 @@ impl Walk {
 }
 
 fn read_regular(dir: &Directory, name: &OsStr, limit: u64) -> Result<Vec<u8>, ReadProblem> {
-    let file: File = dir.open_file(name)?;
-    let metadata = file.metadata()?;
-    if !platform::regular(&metadata) {
-        return Err(ReadProblem::NonRegular);
-    }
+    let (file, metadata) = dir.open_file(name)?;
     read_bounded(file, metadata.len(), limit)
 }
 
 fn read_bounded(reader: impl Read, len: u64, limit: u64) -> Result<Vec<u8>, ReadProblem> {
     if len > limit {
-        return Err(ReadProblem::TooLong(len));
+        return Err(ReadProblem::Refused(Refusal::TooLong(len)));
     }
     let mut bytes = Vec::new();
     reader.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(ReadProblem::TooLong(bytes.len() as u64));
+        return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
     }
     Ok(bytes)
 }

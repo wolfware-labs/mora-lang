@@ -362,18 +362,13 @@ fn from_driver(error: mora_driver::BuildError, checked: Checked) -> BuildError {
             diagnostics,
             ..checked
         }),
-        mora_driver::BuildError::Internal(error)
-        | mora_driver::BuildError::UnsupportedTarget(error) => {
-            BuildError::Internal(error.to_string())
-        }
         mora_driver::BuildError::Write { path, source } => {
             BuildError::Internal(format!("{}: {source}", path.display()))
         }
-        mora_driver::BuildError::Link(error) => BuildError::Internal(error.to_string()),
-        mora_driver::BuildError::Restore { .. } => BuildError::Internal(error.to_string()),
         mora_driver::BuildError::ProjectName(name) => {
             BuildError::Internal(format!("not a project name: {name:?}"))
         }
+        error => BuildError::Internal(error.to_string()),
     }
 }
 
@@ -705,16 +700,11 @@ mod tests {
                             .get_args()
                             .map(|arg| arg.to_str().unwrap().to_owned())
                             .collect();
-                        let [path, name, settings @ ..] = args.as_slice() else {
-                            panic!("missing runner arguments: {args:?}")
-                        };
-                        assert_eq!(path, "a.mr");
-                        let Some(RunnerProfile::Resolved(decoded)) =
-                            RunnerProfile::parse(name, settings)
-                        else {
-                            panic!("the runner did not accept {args:?}");
-                        };
-                        assert_eq!(decoded, profile);
+                        assert_eq!(args[0], "a.mr");
+                        assert!(matches!(
+                            RunnerProfile::parse(&args[1], &args[2..]),
+                            Some(RunnerProfile::Resolved(decoded)) if decoded == profile
+                        ));
                     }
                 }
             }

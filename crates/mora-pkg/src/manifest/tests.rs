@@ -235,3 +235,8 @@ fn excessive_nesting_fails_and_punctuation_in_strings_and_comments_is_ignored() 
     let text = format!("# {chars}\n{MINIMAL}namespace = '{chars}'\n");
     assert_eq!(parse(&text).namespace.as_deref(), Some(chars.as_str()));
 }
+
+#[test]
+fn a_profile_value_must_be_a_table() {
+    only_error(&format!("profile = true\n{MINIMAL}"), "MR0506");
+}

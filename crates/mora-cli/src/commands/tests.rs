@@ -68,7 +68,7 @@ fn project(name: &str) -> mora_test_support::Scratch {
 }
 
 fn test_toolchain() -> io::Result<Toolchain> {
-    support::development_lib().map(Toolchain::at)
+    support::development_lib(None).map(Toolchain::at)
 }
 
 struct BuildProgress<F>(F);
@@ -237,4 +237,76 @@ impl Write for FailingAfterClose {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn a_closed_progress_stream_keeps_the_child_status() {
+    let root = project("cli-closed-progress");
+    let status = run_project_with_toolchain(
+        &root,
+        ProjectCommand::Run {
+            profile: ProfileName::Dev,
+            args: Vec::new(),
+        },
+        verbose(),
+        &mut FailingWriter(io::ErrorKind::BrokenPipe),
+        test_toolchain,
+    );
+    assert_eq!(status, 7);
+}
+
+#[test]
+fn a_write_failure_while_reporting_an_internal_error_exits_1() {
+    use mora_codegen::CodegenError;
+
+    let mut writer = FailingWriter(io::ErrorKind::StorageFull);
+    let mut output = CommandOutput {
+        stderr: Some(&mut writer),
+        options: verbose(),
+    };
+    assert_eq!(
+        output.build_error(BuildError::Internal(CodegenError::Cranelift(
+            "broken".into()
+        ))),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_child_status_is_neither_an_exit_code_nor_a_termination_signal() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let stopped = ExitStatus::from_raw((19 << 8) | 0x7f);
+    assert_eq!(stopped.stopped_signal(), Some(19));
+    assert_eq!(exit_code_of(stopped), 1);
+}
+
+#[test]
+fn a_run_reports_failure_if_its_executable_is_gone_at_launch() {
+    let root = project("cli-launch-missing-file");
+    let mut removed = false;
+    let mut output = BuildProgress(|| {
+        let mut work = std::fs::read_dir(root.join("target/mora/tmp"))?;
+        let dir = work.next().unwrap()?.path();
+        assert!(work.next().is_none());
+        let executable = dir
+            .join(".run")
+            .join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+        std::fs::remove_file(executable)?;
+        removed = true;
+        Ok(())
+    });
+    let status = run_project_with_toolchain(
+        &root,
+        ProjectCommand::Run {
+            profile: ProfileName::Dev,
+            args: Vec::new(),
+        },
+        verbose(),
+        &mut output,
+        test_toolchain,
+    );
+    assert_eq!(status, 1);
+    assert!(removed);
 }

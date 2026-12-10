@@ -96,10 +96,13 @@ fn invalid_joined_names_are_refused() {
     assert!(!root.join("target").exists());
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     let work = layout.work_dir().unwrap();
+    let error = layout
+        .publish(work, "../outside", ObjectFormat::Elf, None, false)
+        .unwrap_err();
     assert!(
-        layout
-            .publish(work, "../outside", ObjectFormat::Elf, None, false)
-            .is_err()
+        error
+            .to_string()
+            .contains("invalid project name \"../outside\"")
     );
 }
 

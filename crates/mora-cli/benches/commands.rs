@@ -1,15 +1,19 @@
-//! A real check of a one-file project and conversion of a child status.
+//! Checking, building and running a one-file project, and converting a child status.
 
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
 use std::hint::black_box;
 use std::io;
-use std::process::ExitStatus;
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, exit_code_of, run_project};
 use mora_test_support::Scratch;
+
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 fn commands(c: &mut Criterion) {
     let parent = std::env::temp_dir().canonicalize().unwrap();
@@ -70,5 +74,74 @@ fn commands(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, commands);
+fn build_and_run(c: &mut Criterion) {
+    let override_lib = std::env::var_os("MORA_LIB").filter(|path| !path.is_empty());
+    let lib = support::development_lib(override_lib.as_deref().map(Path::new)).unwrap();
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    let root = Scratch::new(parent, "mora-bench-cli-build");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("mora.toml"), "[project]\nname = 'sample'\n").unwrap();
+    fs::write(
+        root.join("src/Program.mr"),
+        "Console.WriteLine(\"Hello, world!\");\n",
+    )
+    .unwrap();
+
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mora"));
+        command
+            .current_dir(root.path())
+            .env("MORA_LIB", &lib)
+            .args(args);
+        command
+    };
+    let built = root.join("target/dev");
+    for (case, args, artifact) in [
+        ("commands/build-hello", &["build"][..], None),
+        (
+            "commands/build-hello-obj",
+            &["build", "--emit", "obj"][..],
+            Some("sample.o"),
+        ),
+        (
+            "commands/build-hello-mir",
+            &["build", "--emit", "mir"][..],
+            Some("sample.mir"),
+        ),
+        ("commands/run-hello", &["run"][..], None),
+    ] {
+        let output = command(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            built
+                .join(format!("sample{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        );
+        if let Some(artifact) = artifact {
+            assert!(built.join(artifact).is_file());
+        }
+        if args == ["run"] {
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim_end(),
+                "Hello, world!"
+            );
+        }
+        c.bench_function(case, |b| {
+            b.iter(|| {
+                let status = command(black_box(args))
+                    .stdout(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{status}");
+                black_box(status)
+            })
+        });
+    }
+}
+
+criterion_group!(benches, commands, build_and_run);
 criterion_main!(benches);

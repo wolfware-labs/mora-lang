@@ -53,6 +53,11 @@ CI sets `RUSTFLAGS=-D warnings`, so a warning fails the build. Set the same flag
 
 ## Benchmarks
 
+The CLI build and run benchmarks use the development toolchain from Setup,
+step 4. `cargo xtask bench-compare` uses the working tree's prepared sysroot
+for both revisions. Set `MORA_LIB` to the absolute path of an existing
+toolchain to reuse it.
+
 The criterion benchmarks in `crates/*/benches/` time the compiler on generated projects: the lexer and the parser on one file (`mora-syntax`), each query layer on its own, the whole front end from a fresh database, and the work after an edit (§14.3). Before opening a pull request that changes Rust code, compare it with `main`:
 
 ```sh

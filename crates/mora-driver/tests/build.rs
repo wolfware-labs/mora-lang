@@ -143,8 +143,9 @@ fn a_project_in_an_odd_folder_builds_and_runs() {
 #[test]
 fn a_program_with_an_error_is_not_linked() {
     let dir = scratch("error");
-    let error = build("let x: int = \"one\";\n", Profile::dev(), &dir).err();
-    assert!(matches!(error, Some(BuildError::Program(_))), "{error:?}");
+    let error = build("let x: int = \"one\";\n", Profile::dev(), &dir).unwrap_err();
+    assert!(matches!(error, BuildError::Program(_)), "{error:?}");
+    assert_eq!(error.to_string(), "the project reported diagnostics");
     assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
 }
 

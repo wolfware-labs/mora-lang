@@ -12,7 +12,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-use super::{Kind, ReadProblem};
+use super::{Kind, OpenProblem};
 
 pub(super) struct Directory {
     path: PathBuf,
@@ -25,7 +25,7 @@ struct Held {
 }
 
 impl Directory {
-    pub(super) fn root(path: &Path) -> Result<Self, ReadProblem> {
+    pub(super) fn root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
         let mut components = path.components();
         let Some(prefix @ Component::Prefix(_)) = components.next() else {
@@ -47,13 +47,13 @@ impl Directory {
         Ok(dir)
     }
 
-    fn at(path: PathBuf, parent: Option<Arc<Held>>) -> Result<Self, ReadProblem> {
+    fn at(path: PathBuf, parent: Option<Arc<Held>>) -> Result<Self, OpenProblem> {
         if kind(&fs::symlink_metadata(&path)?) != Kind::Directory {
-            return Err(ReadProblem::NonRegular);
+            return Err(OpenProblem::NonRegular);
         }
         let file = open(&path, FILE_FLAG_BACKUP_SEMANTICS)?;
         if kind(&file.metadata()?) != Kind::Directory {
-            return Err(ReadProblem::NonRegular);
+            return Err(OpenProblem::NonRegular);
         }
         Ok(Self {
             path,
@@ -64,15 +64,20 @@ impl Directory {
         })
     }
 
-    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, ReadProblem> {
+    pub(super) fn open_dir(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         Self::at(self.path.join(name), Some(Arc::clone(&self.held)))
     }
 
-    pub(super) fn open_file(&self, name: &OsStr) -> Result<File, ReadProblem> {
+    pub(super) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
         if self.kind(name)? != Kind::Regular {
-            return Err(ReadProblem::NonRegular);
+            return Err(OpenProblem::NonRegular);
         }
-        open(&self.path.join(name), FILE_FLAG_BACKUP_SEMANTICS).map_err(Into::into)
+        let file = open(&self.path.join(name), FILE_FLAG_BACKUP_SEMANTICS)?;
+        let metadata = file.metadata()?;
+        if !regular(&metadata) {
+            return Err(OpenProblem::NonRegular);
+        }
+        Ok((file, metadata))
     }
 
     pub(super) fn kind(&self, name: &OsStr) -> io::Result<Kind> {

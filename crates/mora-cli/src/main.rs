@@ -222,6 +222,15 @@ fn run() -> i32 {
         color: colored(cli.color),
         verbose: cli.verbose,
     };
+    with_compiler_panic_reporting(cli.color, || {
+        run_project(&current, project, options, &mut io::stderr())
+    })
+}
+
+fn with_compiler_panic_reporting(
+    color: Color,
+    compile: impl FnOnce() -> i32 + panic::UnwindSafe,
+) -> i32 {
     panic::set_hook(Box::new(move |info| {
         let message = info
             .payload()
@@ -229,10 +238,9 @@ fn run() -> i32 {
             .map(String::as_str)
             .or_else(|| info.payload().downcast_ref::<&str>().copied())
             .unwrap_or("unknown compiler panic");
-        report_error(&format!("internal compiler error: {message}"), cli.color);
+        report_error(&format!("internal compiler error: {message}"), color);
     }));
-    panic::catch_unwind(|| run_project(&current, project, options, &mut io::stderr()))
-        .unwrap_or(101)
+    panic::catch_unwind(compile).unwrap_or(101)
 }
 
 /// The `--color` value on the command line, read before clap parses it, so
@@ -378,6 +386,38 @@ fn runtime_targets() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_compiler_panic_report_keeps_text_payloads_and_exit_101() {
+        use std::process::Command;
+
+        let marker = "MORA_TEST_COMPILER_PANIC_REPORT";
+        if std::env::var_os(marker).is_none() {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.env(marker, "1").args([
+                "--exact",
+                "tests::the_compiler_panic_report_keeps_text_payloads_and_exit_101",
+            ]);
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            for message in ["literal panic", "owned panic", "unknown compiler panic"] {
+                assert!(
+                    stderr.contains(&format!("error: internal compiler error: {message}")),
+                    "{stderr}"
+                );
+            }
+            return;
+        }
+
+        for compile in [
+            (|| panic!("literal panic")) as fn() -> i32,
+            || panic::panic_any("owned panic".to_owned()),
+            || panic::panic_any(7),
+        ] {
+            assert_eq!(with_compiler_panic_reporting(Color::Never, compile), 101);
+        }
+    }
+
     use super::*;
 
     #[test]

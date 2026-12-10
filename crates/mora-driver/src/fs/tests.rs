@@ -5,7 +5,9 @@ use mora_diag::Sources;
 use mora_span::{FileId, SourceText};
 use mora_test_support::Scratch;
 
-use super::{Database, MAX_MANIFEST_LEN, discover_with_limit, parse_manifest, read_bounded};
+use super::{
+    Database, MAX_MANIFEST_LEN, discover_with_limit, parse_manifest, read_bounded, read_manifest,
+};
 
 #[test]
 fn source_limit_stops_before_reading_an_extra_file() {
@@ -39,11 +41,13 @@ fn a_reader_is_not_read_at_all_when_metadata_is_over_the_limit() {
     }
     assert!(matches!(
         read_bounded(NeverRead, 1 << 32, u32::MAX.into()),
-        Err(super::ReadProblem::TooLong(4_294_967_296))
+        Err(super::ReadProblem::Refused(super::Refusal::TooLong(
+            4_294_967_296
+        )))
     ));
     assert!(matches!(
         read_bounded(NeverRead, MAX_MANIFEST_LEN + 1, MAX_MANIFEST_LEN),
-        Err(super::ReadProblem::TooLong(_))
+        Err(super::ReadProblem::Refused(super::Refusal::TooLong(_)))
     ));
 }
 
@@ -52,7 +56,7 @@ fn a_file_that_grew_during_the_read_is_still_bounded() {
     assert_eq!(read_bounded(&b"1234"[..], 1, 4).unwrap(), b"1234");
     assert!(matches!(
         read_bounded(&b"123456789"[..], 1, 4),
-        Err(super::ReadProblem::TooLong(5))
+        Err(super::ReadProblem::Refused(super::Refusal::TooLong(5)))
     ));
 }
 
@@ -74,4 +78,116 @@ fn the_virtual_and_disk_manifest_limit_is_inclusive() {
     assert_eq!(db.path(error.primary.span.file), "mora.toml");
     assert_eq!(db.text(error.primary.span.file), "");
     assert_eq!(refused.0, FileId::new(accepted.0.raw() + 1));
+}
+
+#[test]
+fn a_disk_manifest_names_bad_text_and_oversized_input() {
+    let root = Scratch::new(std::env::temp_dir(), "bad-disk-manifest");
+    let path = root.join("mora.toml");
+    let mut db = Database::new();
+    fs::write(&path, [0xff]).unwrap();
+    let (_, invalid) = read_manifest(&mut db, &root).unwrap();
+    assert_eq!(invalid.unwrap_err()[0].code.to_string(), "MR0001");
+
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(MAX_MANIFEST_LEN + 1)
+        .unwrap();
+    let (_, oversized) = read_manifest(&mut db, &root).unwrap();
+    let oversized = oversized.unwrap_err();
+    assert_eq!(oversized[0].code.to_string(), "MR0506");
+    assert!(oversized[0].message.contains("1 MiB"));
+}
+
+#[test]
+fn a_missing_manifest_keeps_its_path_and_io_cause() {
+    let root = Scratch::new(std::env::temp_dir(), "missing-disk-manifest");
+    let error = read_manifest(&mut Database::new(), &root).unwrap_err();
+    assert_eq!(error.path, root.join("mora.toml"));
+    let source = std::error::Error::source(&error).unwrap();
+    assert_eq!(
+        source.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_project_without_a_source_directory_discovers_no_files() {
+    let root = Scratch::new(std::env::temp_dir(), "missing-source-directory");
+    let found = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 1).unwrap();
+    assert!(found.files.is_empty());
+    assert!(found.diagnostics.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_returns_the_unreadable_path_and_permission_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = Scratch::new(std::env::temp_dir(), "unreadable-inputs");
+    let src = root.join("src");
+    let file = src.join("Program.mr");
+    fs::create_dir(&src).unwrap();
+    fs::write(&file, "return 0;").unwrap();
+
+    for path in [src, file] {
+        let original = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+        let result = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 1);
+        fs::set_permissions(&path, original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.path, path);
+        assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_reports_a_sparse_source_over_the_size_limit() {
+    let root = Scratch::new(std::env::temp_dir(), "oversized-disk-source");
+    fs::create_dir(root.join("src")).unwrap();
+    let path = root.join("src/TooLarge.mr");
+    fs::File::create(path)
+        .unwrap()
+        .set_len(u64::from(u32::MAX) + 1)
+        .unwrap();
+
+    let mut db = Database::new();
+    let found = discover_with_limit(&mut db, &root, FileId::new(0), 1).unwrap();
+    assert!(found.files.is_empty());
+    assert_eq!(found.diagnostics[0].code.to_string(), "MR0003");
+    assert_eq!(
+        db.path(found.diagnostics[0].primary.span.file),
+        "src/TooLarge.mr"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_failure_from_a_real_handle_keeps_the_io_error() {
+    let root = Scratch::new(std::env::temp_dir(), "a-directory-read");
+    let dir = fs::File::open(root.path()).unwrap();
+    let error = read_bounded(dir, 0, 8).unwrap_err();
+    assert!(
+        matches!(error, super::ReadProblem::Io(error) if error.kind() == io::ErrorKind::IsADirectory)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_in_a_linked_root_is_not_read() {
+    use std::os::unix::fs::symlink;
+
+    let root = Scratch::new(std::env::temp_dir(), "manifest-linked-root");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("mora.toml"), "[project]\nname = 'app'\n").unwrap();
+    let link = root.join("linked");
+    symlink(project, &link).unwrap();
+
+    let (_, result) = read_manifest(&mut Database::new(), &link).unwrap();
+    assert_eq!(result.unwrap_err()[0].code.to_string(), "MR0507");
 }

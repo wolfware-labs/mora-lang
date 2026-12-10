@@ -200,7 +200,7 @@ impl Layout {
         let saved = match fs::symlink_metadata(&destination) {
             Ok(metadata) if metadata.is_file() || metadata.is_symlink() => {
                 replace(&destination, &previous)?;
-                true
+                Some(previous)
             }
             Ok(_) => {
                 return Err(write_error(
@@ -208,7 +208,7 @@ impl Layout {
                     io::Error::new(io::ErrorKind::InvalidInput, "expected an artifact file"),
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(write_error(&destination, error)),
         };
 
@@ -219,23 +219,33 @@ impl Layout {
             },
             Err(error) => (error, false),
         };
-        let restore = if saved {
-            fs::rename(&previous, &destination)
-        } else if installed {
-            fs::remove_file(&destination)
-        } else {
-            Ok(())
-        };
-        if let Err(error) = restore {
-            work.cleanup = !saved;
-            return Err(BuildError::Restore {
+        Err(restore_sidecar(work, destination, saved, installed, failed))
+    }
+}
+
+fn restore_sidecar(
+    work: &mut BuildDir,
+    artifact: PathBuf,
+    backup: Option<PathBuf>,
+    installed: bool,
+    failed: BuildError,
+) -> BuildError {
+    let restored = match (&backup, installed) {
+        (Some(previous), _) => fs::rename(previous, &artifact),
+        (None, true) => fs::remove_file(&artifact),
+        (None, false) => return failed,
+    };
+    match restored {
+        Ok(()) => failed,
+        Err(source) => {
+            work.cleanup = backup.is_none();
+            BuildError::Restore {
                 failed: Box::new(failed),
-                artifact: destination,
-                source: error,
-                backup: saved.then_some(previous),
-            });
+                artifact,
+                source,
+                backup,
+            }
         }
-        Err(failed)
     }
 }
 

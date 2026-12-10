@@ -77,3 +77,240 @@ fn publishing_refuses_a_linked_lock_file() {
     assert!(!layout.output.join("app").exists());
     assert_eq!(fs::read(outside).unwrap(), b"untouched");
 }
+
+#[test]
+fn work_reservation_reports_a_missing_temp_directory() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-missing-temp");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    fs::remove_dir(&layout.temp).unwrap();
+    let Err(BuildError::Write { path, source }) = layout.work_dir() else {
+        panic!("a missing temp directory should stop the build");
+    };
+    assert!(path.starts_with(&layout.temp));
+    assert_eq!(source.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn work_reservation_keeps_existing_build_directories() {
+    let marker = "MORA_TEST_STAGING_COLLISIONS";
+    if std::env::var_os(marker).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.env(marker, "1").args([
+            "--exact",
+            "layout::tests::work_reservation_keeps_existing_build_directories",
+        ]);
+        mora_test_support::assert_child_passes(&mut child);
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-reserved");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    for index in 0..257 {
+        let path = layout.temp.join(format!("{}-{index}", std::process::id()));
+        fs::create_dir(path).unwrap();
+    }
+    let Err(BuildError::Write { path, source }) = layout.work_dir() else {
+        panic!("the occupied sequence should exhaust the retry bound");
+    };
+    assert_eq!(path, layout.temp);
+    assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 257);
+
+    let work = layout.work_dir().unwrap();
+    assert!(work.path().ends_with(format!("{}-257", std::process::id())));
+}
+
+#[test]
+fn publishing_rejects_foreign_work_and_executable_sidecars() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-wrong-output");
+    let another = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-foreign-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let other = Layout::prepare(&another, ProfileName::Dev, None).unwrap();
+    for (work, sidecar, expected) in [
+        (
+            other.work_dir().unwrap(),
+            None,
+            "work directory belongs to a different project",
+        ),
+        (
+            layout.work_dir().unwrap(),
+            Some(Artifact::Executable(ObjectFormat::Elf)),
+            "expected an object file or MIR",
+        ),
+    ] {
+        let error = layout
+            .publish(work, "app", ObjectFormat::Elf, sidecar, false)
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn publication_refuses_a_directory_in_place_of_an_object() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-object-directory");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let previous = layout.output.join("app.o");
+    fs::create_dir(&previous).unwrap();
+    let work = layout.work_dir().unwrap();
+    fs::write(work.path().join("app.o"), b"new object").unwrap();
+    fs::write(work.path().join("app"), b"new executable").unwrap();
+    let error = layout
+        .publish(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Some(Artifact::Object),
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("expected an artifact file"),
+        "{error}"
+    );
+    assert!(previous.is_dir());
+    assert!(!layout.output.join("app").exists());
+}
+
+#[test]
+fn a_missing_staged_object_leaves_the_previous_artifacts_in_place() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-missing-object");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let original = layout.output.join("app");
+    fs::write(&original, b"old executable").unwrap();
+    for previous in [None, Some(b"old object".as_slice())] {
+        let object = original.with_extension("o");
+        if let Some(bytes) = previous {
+            fs::write(&object, bytes).unwrap();
+        }
+        let work = layout.work_dir().unwrap();
+        fs::write(work.path().join("app"), b"new executable").unwrap();
+        assert!(
+            layout
+                .publish(
+                    work,
+                    "app",
+                    ObjectFormat::Elf,
+                    Some(Artifact::Object),
+                    false
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read(&original).unwrap(), b"old executable");
+        assert_eq!(fs::read(&object).ok().as_deref(), previous);
+    }
+}
+
+#[test]
+fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-remove-new-object");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    fs::create_dir(layout.output.join("app")).unwrap();
+    let work = layout.work_dir().unwrap();
+    fs::write(work.path().join("app.o"), b"new object").unwrap();
+    fs::write(work.path().join("app"), b"new executable").unwrap();
+    assert!(
+        layout
+            .publish(
+                work,
+                "app",
+                ObjectFormat::Elf,
+                Some(Artifact::Object),
+                false
+            )
+            .is_err()
+    );
+    assert!(layout.output.join("app").is_dir());
+    assert!(!layout.output.join("app.o").exists());
+}
+
+#[test]
+fn publication_reports_an_unreadable_destination() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-output-replaced");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    fs::remove_dir(&layout.output).unwrap();
+    fs::write(&layout.output, "no longer a directory").unwrap();
+    let work = layout.work_dir().unwrap();
+    let error = layout
+        .publish(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Some(Artifact::Object),
+            false,
+        )
+        .unwrap_err();
+    let BuildError::Write { path, .. } = error else {
+        panic!("{error}");
+    };
+    assert_eq!(path, layout.output.join("app.o"));
+    assert_eq!(fs::read(&layout.output).unwrap(), b"no longer a directory");
+}
+
+#[test]
+fn preparing_a_child_reports_its_missing_parent() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-missing-parent");
+    let parent = root.join("missing");
+    let error = make_directory(&parent, "child").unwrap_err();
+    let BuildError::Write { path, source } = error else {
+        panic!("{error}");
+    };
+    assert_eq!(path, parent.join("child"));
+    assert_eq!(source.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_failed_restore_keeps_the_saved_sidecar_and_names_its_path() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-restore-blocked");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let destination = layout.output.join("app.o");
+    fs::create_dir(&destination).unwrap();
+    for saved in [false, true] {
+        let mut work = layout.work_dir().unwrap();
+        let previous = work.path().join(".previous");
+        if saved {
+            fs::write(&previous, b"previous object").unwrap();
+        }
+        let failed = write_error(&layout.output.join("app"), io::ErrorKind::NotFound.into());
+        let error = restore_sidecar(
+            &mut work,
+            destination.clone(),
+            saved.then(|| previous.clone()),
+            true,
+            failed,
+        );
+        let message = error.to_string();
+        assert!(message.contains("cannot restore"), "{message}");
+        assert_eq!(
+            message.contains("previous artifact is at"),
+            saved,
+            "{message}"
+        );
+        drop(work);
+        if saved {
+            assert_eq!(fs::read(&previous).unwrap(), b"previous object");
+        } else {
+            assert!(!previous.parent().unwrap().exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publishing_does_not_lock_a_fifo() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-fifo-lock");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(&layout.lock)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let work = layout.work_dir().unwrap();
+    fs::write(work.path().join("app"), b"completed").unwrap();
+    let error = layout
+        .publish(work, "app", ObjectFormat::Elf, None, false)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("expected a regular lock file"),
+        "{error}"
+    );
+    assert!(!layout.output.join("app").exists());
+}

@@ -57,14 +57,28 @@ pub fn run(
         // removed is reported as removed.
         for target in &base_targets {
             println!("bench-compare: {} on {}", target.name, options.base);
-            bench(&checkout, &base_target, &home, target, "--save-baseline")?;
+            bench(
+                &checkout,
+                &base_target,
+                &home,
+                target_dir,
+                target,
+                "--save-baseline",
+            )?;
         }
         if home.exists() {
             bench_compare::clear_new(&home)?;
         }
         for target in &targets {
             println!("bench-compare: {} on the working tree", target.name);
-            bench(root, target_dir, &home, target, "--baseline-lenient")?;
+            bench(
+                root,
+                target_dir,
+                &home,
+                target_dir,
+                target,
+                "--baseline-lenient",
+            )?;
         }
         bench_compare::collect(&home)
     })();
@@ -119,12 +133,51 @@ fn bench(
     dir: &Path,
     target_dir: &Path,
     home: &Path,
+    toolchain_target: &Path,
     target: &BenchTarget,
     baseline_flag: &str,
 ) -> Result<(), String> {
-    let status = Command::new(tools::cargo())
+    let status = bench_command(
+        dir,
+        target_dir,
+        home,
+        toolchain_target,
+        target,
+        baseline_flag,
+    )
+    .status()
+    .map_err(|err| format!("cargo bench: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cargo bench -p {} --bench {} failed in {}",
+            target.package,
+            target.name,
+            dir.display()
+        ))
+    }
+}
+
+fn bench_command(
+    dir: &Path,
+    target_dir: &Path,
+    home: &Path,
+    toolchain_target: &Path,
+    target: &BenchTarget,
+    baseline_flag: &str,
+) -> Command {
+    let lib = std::env::var_os("MORA_LIB")
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || toolchain_target.join("sysroot"),
+            std::path::PathBuf::from,
+        );
+    let mut command = Command::new(tools::cargo());
+    command
         .current_dir(dir)
         .env("CARGO_TARGET_DIR", target_dir)
+        .env("MORA_LIB", lib)
         // Criterion names results by group and function only, so each
         // target gets its own directory, which also prefixes its ids.
         .env(
@@ -139,17 +192,42 @@ fn bench(
             "--bench",
             &target.name,
         ])
-        .args(["--", baseline_flag, BASELINE, "--noplot"])
-        .status()
-        .map_err(|err| format!("cargo bench: {err}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "cargo bench -p {} --bench {} failed in {}",
-            target.package,
-            target.name,
-            dir.display()
-        ))
+        .args(["--", baseline_flag, BASELINE, "--noplot"]);
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_base_benchmark_uses_the_working_trees_development_toolchain() {
+        let root = Path::new("work");
+        let artifact_target = root.join("bench-compare/base-target");
+        let lib = std::env::var_os("MORA_LIB")
+            .filter(|path| !path.is_empty())
+            .map_or_else(|| root.join("sysroot"), std::path::PathBuf::from);
+        let bench = BenchTarget {
+            package: "mora-cli".into(),
+            name: "commands".into(),
+            source: "crates/mora-cli/benches/commands.rs".into(),
+        };
+        let command = bench_command(
+            &root.join("bench-compare/base"),
+            &artifact_target,
+            root,
+            root,
+            &bench,
+            "--save-baseline",
+        );
+        let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            environment.get(std::ffi::OsStr::new("CARGO_TARGET_DIR")),
+            Some(&Some(artifact_target.as_os_str()))
+        );
+        assert_eq!(
+            environment.get(std::ffi::OsStr::new("MORA_LIB")),
+            Some(&Some(lib.as_os_str()))
+        );
     }
 }

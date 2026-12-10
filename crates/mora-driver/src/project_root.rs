@@ -72,3 +72,25 @@ fn io_error(path: &Path, source: io::Error) -> ProjectIoError {
         source,
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_project_in_an_unsearchable_directory_reports_the_manifest_path() {
+        if nix::unistd::Uid::effective().is_root() {
+            return;
+        }
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "project-unsearchable");
+        let original = fs::metadata(root.path()).unwrap().permissions();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o0)).unwrap();
+        let result = find_project(root.path());
+        fs::set_permissions(root.path(), original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.path, root.join(MANIFEST));
+        assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
