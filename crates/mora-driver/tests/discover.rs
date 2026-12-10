@@ -177,7 +177,9 @@ fn a_traverse_only_folder_above_the_project_root_is_accepted() {
     assert!(errors.iter().all(|(code, _)| code != "MR0507"));
 }
 
-#[cfg(unix)]
+/// Linux file systems take any byte but `/` and NUL in a name; APFS on macOS
+/// refuses a name that is not valid UTF-8 (`EILSEQ`), so the file cannot be made.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_unicode_source_name_is_reported_without_opening_it() {
     use std::ffi::OsStr;
