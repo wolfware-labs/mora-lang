@@ -1,4 +1,12 @@
 //! Finding the cases of a suite, running them in parallel and reporting.
+//!
+//! The harness follows no links in the test tree. A link or a special file
+//! (a FIFO, say) at the name of a case or a snapshot, and a link on the way
+//! from the root to a suite, is refused when the harness looks at it; a
+//! link at a snapshot's name when `--bless` writes the snapshot is replaced,
+//! never written through. A test tree changed while a suite runs (a folder
+//! swapped for a link after the walk, a FIFO put at a case's name after its
+//! check) is outside what the harness defends against.
 
 use std::any::Any;
 use std::fs;
@@ -120,10 +128,11 @@ pub fn ui_suite(
 /// Compares `actual` with the snapshot in `file`, or with `bless` writes it
 /// there; an empty `actual` means no snapshot file. Returns the problems.
 ///
-/// The read checks that `file` is no link, by its path; a link put there
-/// after the check is only read through, which changes nothing. The write
-/// never goes through one ([`write_snapshot`]), and removing a link removes
-/// the link.
+/// A link or special file at `file` is refused when the snapshot is read
+/// ([`check_regular`]), before any write or removal. The write replaces a
+/// link at `file` when it runs instead of writing through it
+/// ([`write_snapshot`]), and the removal removes the entry at `file` itself.
+/// The module doc says what the harness does not defend against.
 fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
     let snapshot = match check_regular(file).and_then(|()| fs::read_to_string(file)) {
         Ok(snapshot) => Some(snapshot),
@@ -150,10 +159,10 @@ fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
     }
 }
 
-/// Writes `actual` to `file`, replacing a link there instead of writing
-/// through it, even one put there after the check of the file: the text goes
-/// to a new sibling file, which `create_new` never opens through a link, and
-/// a rename then replaces `file`. The sibling is removed when a step fails.
+/// Writes `actual` to a new sibling file, which `create_new` never opens
+/// through a link, then renames it over `file`: a link at `file` when the
+/// rename runs is replaced, not written through. The sibling is removed when
+/// a step fails.
 fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -326,11 +335,12 @@ fn read_text(path: &str, reader: impl Read, len: u64) -> Result<SourceText, Stri
 /// told.
 const LINK_PROBLEM: &str = "it is a link; the harness follows no links";
 
-/// Fails unless `file` is a regular file, before anything opens, writes or
-/// removes it: opening a FIFO blocks until the other end comes, and a link,
-/// dangling or not, leads outside the tree, where `--bless` would write. The
-/// harness follows no links, so this looks at the entry itself
-/// (`symlink_metadata`); a missing file keeps its `NotFound`.
+/// Fails unless the entry at `file` is a regular file when this looks at it
+/// (`symlink_metadata`, which follows no link); callers run it before they
+/// open, write or remove the file. Opening a FIFO blocks until the other end
+/// comes, and a link, dangling or not, may lead outside the tree, where
+/// `--bless` would write. A missing file keeps its `NotFound`. An entry
+/// swapped after this check is outside what the harness defends against.
 fn check_regular(file: &Path) -> io::Result<()> {
     let kind = fs::symlink_metadata(file)?.file_type();
     let problem = if kind.is_symlink() {
@@ -357,11 +367,12 @@ pub fn guarded(case: impl FnOnce() -> Vec<String>) -> Vec<String> {
 }
 
 /// Fails when a folder of `dir` below `root` is a link (or a Windows
-/// junction), as a missing suite folder fails: `read_dir` would follow it,
-/// and `--bless` would write in the folder it leads to. The ancestors of
-/// `root` are not looked at, since a temp folder may sit behind a link (a
-/// macOS one is under `/var`, a link to `/private/var`). So `dir` must lie
-/// below `root`: an absolute path or a `..` would reach past what is checked.
+/// junction) when the suite starts, as a missing suite folder fails:
+/// `read_dir` would follow it, and `--bless` would write in the folder it
+/// leads to. The ancestors of `root` are not looked at, since a temp folder
+/// may sit behind a link (a macOS one is under `/var`, a link to
+/// `/private/var`). So `dir` must lie below `root`: an absolute path or a
+/// `..` would reach past what is checked.
 fn refuse_links_on_the_way(root: &Path, dir: &str) -> io::Result<()> {
     let mut folder = root.to_path_buf();
     let mut shown = String::new();
@@ -393,8 +404,9 @@ fn refuse_links_on_the_way(root: &Path, dir: &str) -> io::Result<()> {
 }
 
 /// Every `.mr` file below `dir` goes to `cases`, and every link to `links`.
-/// The harness follows no links: the entry's own type decides, so only real
-/// folders are entered and a link loop cannot run it in circles. A link is
+/// The harness follows no links: the entry's own type, as the walk reads it,
+/// decides, so only folders that are real then are entered and a link loop
+/// cannot run the walk in circles. A link is
 /// kept apart, to fail the suite under its path, since the repository tracks
 /// none and a misplaced one should be seen. A missing directory is an error,
 /// so a misspelled suite does not pass by running nothing.
