@@ -60,7 +60,7 @@ impl Fixture {
 
 type EventLog = Arc<Mutex<HashSet<salsa::Id>>>;
 
-fn observed_session(root: &Path) -> (Session, EventLog) {
+fn observed_database() -> (Database, EventLog) {
     let events = EventLog::default();
     let log = Arc::clone(&events);
     let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
@@ -68,12 +68,19 @@ fn observed_session(root: &Path) -> (Session, EventLog) {
             log.lock().unwrap().insert(key.key_index());
         }
     })));
-    let db = Database::with_storage(storage);
+    (Database::with_storage(storage), events)
+}
+
+fn observed_session(root: &Path) -> (Session, EventLog) {
+    let (db, events) = observed_database();
     (Session::open_with_database(root, db).unwrap(), events)
 }
 
 fn executed(session: &Session, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
-    let db = &session.db;
+    executed_in(&session.db, frozen, project)
+}
+
+fn executed_in(db: &Database, frozen: &HashSet<salsa::Id>, project: Project) -> [bool; 4] {
     PHASES.map(|phase| {
         project.files(db).iter().copied().any(|file| {
             body_owners(db, file).into_iter().any(|owner| {
@@ -411,4 +418,95 @@ fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
         let std = session.db.unlisted()[0].project;
         assert_eq!(executed(&session, &frozen, std), [expected[1] == 1; 4]);
     }
+}
+
+fn nested_std(db: &mut Database) -> Project {
+    let source = r#"
+        public Wrapper(value: int): int {
+            Inner(x: int): int {
+                Leaf(y: int): int => value + x + y;
+                return Leaf(1);
+            }
+            return Inner(2);
+        }
+    "#;
+    let file = db.file(
+        "src/Nested.mr",
+        "fixture-std/Nested.mr",
+        mora_span::SourceText::new(source.to_owned()).unwrap(),
+    );
+    Project::new(
+        db,
+        "std".to_owned(),
+        vec![file],
+        "Std".to_owned(),
+        ProjectKind::Lib,
+        "src/Program.mr".to_owned(),
+        Vec::new(),
+        true,
+    )
+}
+
+#[test]
+fn nested_std_declarations_rebind_without_running_body_queries() {
+    use mora_mir::{StdBodies, StdBody};
+
+    let (mut producer, producer_events) = observed_database();
+    let (mut consumer, consumer_events) = observed_database();
+    consumer.file(
+        "src/Before.mr",
+        "before.mr",
+        mora_span::SourceText::default(),
+    );
+    let first = nested_std(&mut producer);
+    let second = nested_std(&mut consumer);
+    let bytes = StdBodies::encode(&producer, first, 1024 * 1024).unwrap();
+    let decoded = StdBodies::decode(&consumer, second, &bytes, 1024 * 1024).unwrap();
+    let cold = std::mem::take(&mut *producer_events.lock().unwrap());
+    let warm = std::mem::take(&mut *consumer_events.lock().unwrap());
+
+    let file = second.files(&consumer)[0];
+    let owner = body_owners(&consumer, file)[0];
+    let Some(StdBody::Mir(mir)) = decoded.get(second, file, owner) else {
+        panic!("the nested functions are part of the complete owner record");
+    };
+    assert_eq!(
+        mir.bodies
+            .iter()
+            .map(|body| body.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Std.Wrapper", "Std.Wrapper.Inner", "Std.Wrapper.Inner.Leaf"]
+    );
+    assert_ne!(first.files(&producer)[0].id(&producer), file.id(&consumer));
+    assert!(
+        mir.bodies
+            .iter()
+            .all(|body| body.span.file == file.id(&consumer))
+    );
+    assert_eq!(executed_in(&producer, &cold, first), [true; 4]);
+    assert_eq!(executed_in(&consumer, &warm, second), [false; 4]);
+}
+
+#[test]
+fn ordinary_session_checks_and_builds_keep_the_cache_unused() {
+    let fixture = Fixture::new("mora-cache-disabled-public-session");
+    let target = Target::host().unwrap();
+    let toolchain = toolchain(&target);
+    let session = Session::open(&fixture.root).unwrap();
+    assert!(session.check().is_empty());
+    assert!(!fixture.root.join("target").exists());
+    let (built, diagnostics) = session
+        .build(
+            &target,
+            ProfileName::Dev,
+            false,
+            Some(Emit::Mir),
+            &toolchain,
+            true,
+        )
+        .unwrap();
+    assert!(diagnostics.is_empty());
+    run_and_read_mir(&built);
+    assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
+    assert!(!fixture.root.join("target/mora/std-cache").exists());
 }

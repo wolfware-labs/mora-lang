@@ -70,3 +70,83 @@ fn conditional_compilation_is_detected_on_declarations() {
     let range: std::ops::Range<usize> = span.into();
     assert_eq!(&source[range], "@Cfg(Debug = true)");
 }
+
+#[test]
+fn every_builtin_target_and_applied_profile_shares_the_same_checked_table() {
+    use mora_span::SourceText;
+    use mora_target::{RuntimeBuild, Target, builtin_names};
+
+    use super::{ProducerId, envelope};
+    use crate::{Database, ProfileName, parse_manifest};
+
+    let producer = ProducerId([4; 32]);
+    let manifest = r#"
+[project]
+name = "matrix"
+[profile.dev]
+overflow-checks = false
+runtime = "release"
+[profile.release]
+overflow-checks = true
+runtime = "debug"
+"#;
+    let mut baseline = None;
+    let mut visited = Vec::new();
+    for name in builtin_names() {
+        for profile in [ProfileName::Dev, ProfileName::Release] {
+            let mut db = Database::new();
+            let (_, parsed) =
+                parse_manifest(&mut db, Ok(SourceText::new(manifest.to_owned()).unwrap()));
+            let target = Target::builtin(name).unwrap();
+            let profile = profile.defaults().with_manifest(&parsed.unwrap());
+            assert_eq!(target.name, name);
+            let expected = match profile.name {
+                ProfileName::Dev => (false, RuntimeBuild::Release),
+                ProfileName::Release => (true, RuntimeBuild::Debug),
+            };
+            assert_eq!(
+                (profile.settings.overflow_checks, profile.runtime),
+                expected
+            );
+            let project = db.unlisted()[0].project;
+            let payload = mora_mir::StdBodies::encode(&db, project, envelope::MAX_PAYLOAD).unwrap();
+            let namespace = envelope::namespace(producer, envelope::FORMAT_VERSION);
+            if let Some((expected_payload, expected_namespace)) = &baseline {
+                assert_eq!(
+                    &payload,
+                    expected_payload,
+                    "{} {}",
+                    target.name,
+                    profile.name.as_str()
+                );
+                assert_eq!(&namespace, expected_namespace);
+            } else {
+                baseline = Some((payload, namespace));
+            }
+            visited.push((target.name, profile.name.as_str()));
+        }
+    }
+    let visited: Vec<_> = visited
+        .iter()
+        .map(|(target, profile)| (target.as_str(), *profile))
+        .collect();
+    assert_eq!(
+        visited,
+        [
+            ("x86_64-linux", "dev"),
+            ("x86_64-linux", "release"),
+            ("aarch64-linux", "dev"),
+            ("aarch64-linux", "release"),
+            ("aarch64-macos", "dev"),
+            ("aarch64-macos", "release"),
+            ("x86_64-macos", "dev"),
+            ("x86_64-macos", "release"),
+            ("x86_64-windows", "dev"),
+            ("x86_64-windows", "release"),
+            ("aarch64-windows", "dev"),
+            ("aarch64-windows", "release"),
+            ("riscv64gc-linux", "dev"),
+            ("riscv64gc-linux", "release"),
+        ]
+    );
+}
