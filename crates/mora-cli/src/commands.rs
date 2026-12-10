@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
-#[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
+#[cfg(all(unix, test))]
 use mora_driver::test_support::CacheFixture;
 use mora_driver::{
     BuildError, BuiltProject, CacheReport, DiskBuild, Emit, ProfileName, Session, TargetChoice,
@@ -65,7 +65,7 @@ enum BuildCache {
     /// Uses the standard library cache of the running executable.
     Production,
     /// Uses the given development fixture, or no cache when it is `None`.
-    #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
+    #[cfg(all(unix, test))]
     Fixture(Option<CacheFixture>),
 }
 
@@ -102,24 +102,6 @@ fn run_project_with_toolchain(
         stderr,
         find_toolchain,
         BuildCache::Disabled,
-    )
-}
-
-#[cfg(all(unix, feature = "std-cache-fixture"))]
-pub fn run_project_with_fixture(
-    current: &Path,
-    command: ProjectCommand,
-    options: OutputOptions,
-    stderr: &mut (dyn Write + Send),
-    fixture: Option<CacheFixture>,
-) -> i32 {
-    run_project_in_mode(
-        current,
-        command,
-        options,
-        stderr,
-        toolchain,
-        BuildCache::Fixture(fixture),
     )
 }
 
@@ -221,7 +203,7 @@ fn compile<'a>(
             output.cache_report(&cache)?;
             report
         }
-        #[cfg(all(unix, any(test, feature = "std-cache-fixture")))]
+        #[cfg(all(unix, test))]
         BuildCache::Fixture(fixture) => {
             let (report, cache) = session.build_with_fixture(request, fixture.as_ref());
             output.cache_report(&cache)?;

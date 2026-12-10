@@ -29,11 +29,21 @@ pub(super) fn trusted_base_with(
     project: &Directory,
     trusted_owner: impl Fn(u32) -> bool,
 ) -> io::Result<Directory> {
+    trusted_base_for(base, project, geteuid().as_raw(), trusted_owner)
+}
+
+/// [`trusted_base_with`] for the folders of `user`, so a test can walk as
+/// someone who owns none of them.
+pub(super) fn trusted_base_for(
+    base: &Path,
+    project: &Directory,
+    user: u32,
+    trusted_owner: impl Fn(u32) -> bool,
+) -> io::Result<Directory> {
     if !base.is_absolute() {
         return Err(untrusted());
     }
     let mut current = Directory::cache_root(Path::new("/"))?;
-    let user = geteuid().as_raw();
     if same_directory(&current, project)? {
         return Err(untrusted());
     }

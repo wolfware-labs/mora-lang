@@ -155,6 +155,37 @@ fn only_root_owned_links_above_the_base_are_followed() {
     assert!(trusted_base_with(&root.join("via").join("user"), &anchor, not_root).is_err());
 }
 
+/// A folder that others or the group can write may hold only folders of the
+/// user or root on the way: walked for another user, the test's own folder
+/// right below `/tmp` (root's, sticky, writable by all) is someone else's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
+    use super::unix::trusted_base_for;
+
+    // Root's own folders are always accepted, so root cannot see the rule.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let tmp = Path::new("/tmp").canonicalize().unwrap();
+    let shared = fs::metadata(&tmp).unwrap();
+    assert!(
+        shared.uid() == 0 && shared.mode() & 0o1002 == 0o1002,
+        "/tmp must be root's, sticky and writable by all for this test"
+    );
+    let scratch = Scratch::new(&tmp, "mora-key-shared-parent");
+    fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+    let project = scratch.join("project");
+    fs::create_dir(&project).unwrap();
+    let anchor = Directory::cache_root(&project).unwrap();
+    let user = nix::unistd::geteuid().as_raw();
+    let root_only = |owner: u32| owner == 0;
+
+    assert!(trusted_base_for(scratch.path(), &anchor, user, root_only).is_ok());
+    let other = user.wrapping_add(1);
+    assert!(trusted_base_for(scratch.path(), &anchor, other, root_only).is_err());
+}
+
 #[test]
 fn linked_key_and_shared_base_keep_existing_data_untouched() {
     let dirs = Fixture::new("shared");

@@ -15,9 +15,6 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
-[features]
-std-cache-fixture = ["mora-driver/std-cache-fixture"]
-
 [dependencies]
 clap.workspace = true
 mora-diag.workspace = true
@@ -29,8 +26,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
-mora-cli = { path = ".", features = ["std-cache-fixture"] }
 mora-codegen.workspace = true
+# The unit tests build with an explicit cache fixture.
 mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
 toml.workspace = true
