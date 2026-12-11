@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -94,15 +95,13 @@ impl Directory {
     /// Opens the lock file `name` of this folder for reading and writing,
     /// made when `create` says so, and never through a link.
     pub(crate) fn open_lock(&self, name: &OsStr, create: bool) -> io::Result<File> {
-        let mut flags = OFlag::O_RDWR
-            .union(OFlag::O_NOFOLLOW)
-            .union(OFlag::O_NONBLOCK)
-            .union(OFlag::O_CLOEXEC);
-        if create {
-            flags |= OFlag::O_CREAT;
+        let open = |flags| openat(&self.0, name, flags, Mode::from_bits_truncate(0o666));
+        let fd = if create {
+            create_or_open(open)
+        } else {
+            open(LOCK_FLAGS)
         }
-        let fd = openat(&self.0, name, flags, Mode::from_bits_truncate(0o666))
-            .map_err(io::Error::from)?;
+        .map_err(io::Error::from)?;
         let file = File::from(fd);
         if !regular(&file.metadata()?) {
             return Err(io::Error::new(
@@ -197,6 +196,37 @@ fn kind(mode: nix::libc::mode_t) -> Kind {
     }
 }
 
+/// How a lock file is opened: for reading and writing, never through a link,
+/// never waiting on a special file.
+const LOCK_FLAGS: OFlag = OFlag::O_RDWR
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_NONBLOCK)
+    .union(OFlag::O_CLOEXEC);
+
+/// How many times [`create_or_open`] tries before it gives up on a lock file
+/// that keeps vanishing.
+const LOCK_CREATE_TRIES: usize = 3;
+
+/// Opens a lock file that may not exist yet, `open` taking the flags: it makes
+/// the file exclusively, and when it exists already opens it plainly. Two
+/// builds making the same lock file at once can see it missing for a moment
+/// (seen on APFS as `ENOENT` from an `O_CREAT` open), so a missing file is
+/// tried again, [`LOCK_CREATE_TRIES`] times in all; any other error is
+/// returned at once.
+fn create_or_open(mut open: impl FnMut(OFlag) -> nix::Result<OwnedFd>) -> nix::Result<OwnedFd> {
+    let mut tries = 1;
+    loop {
+        let opened = match open(LOCK_FLAGS | OFlag::O_CREAT | OFlag::O_EXCL) {
+            Err(Errno::EEXIST) => open(LOCK_FLAGS),
+            opened => opened,
+        };
+        match opened {
+            Err(Errno::ENOENT) if tries < LOCK_CREATE_TRIES => tries += 1,
+            opened => return opened,
+        }
+    }
+}
+
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     metadata.is_dir()
 }
@@ -225,6 +255,40 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn a_lock_file_that_vanishes_once_while_it_is_made_is_opened_on_a_later_try() {
+        let root = mora_test_support::Scratch::in_temp("lock-create-race");
+        let folder = Directory::root(&root).unwrap();
+        let name = OsStr::new("dev.lock");
+        let mut calls = 0;
+        let fd = create_or_open(|flags| {
+            calls += 1;
+            if calls == 1 {
+                return Err(Errno::ENOENT);
+            }
+            openat(&folder.0, name, flags, Mode::from_bits_truncate(0o666))
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert!(File::from(fd).try_lock().is_ok());
+        // An existing lock file is opened, not refused for existing.
+        let again =
+            create_or_open(|flags| openat(&folder.0, name, flags, Mode::from_bits_truncate(0o666)));
+        assert!(again.is_ok());
+    }
+
+    #[test]
+    fn a_lock_file_that_keeps_vanishing_is_an_error_after_the_bound() {
+        let mut calls = 0;
+        let error = create_or_open(|_| {
+            calls += 1;
+            Err(Errno::ENOENT)
+        })
+        .unwrap_err();
+        assert_eq!(error, Errno::ENOENT);
+        assert_eq!(calls, LOCK_CREATE_TRIES);
+    }
 
     #[test]
     fn a_file_handle_is_checked_against_the_entry_that_was_listed() {
