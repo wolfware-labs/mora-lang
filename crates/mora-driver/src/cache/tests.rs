@@ -323,6 +323,8 @@ mod fixture_entries {
         assert!(cache.has_entry(&project).unwrap());
         let report = cache.read_entry(&project, &sample);
         assert_eq!((report.hits, report.rejected), (1, 0));
+        assert!(sample.decode(&payload).is_ok());
+        assert!(sample.decode(&payload[..payload.len() - 1]).is_err());
     }
 
     #[test]

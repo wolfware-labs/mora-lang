@@ -772,7 +772,7 @@ fn validation_bounds_the_names_of_nested_local_functions() {
     assert_eq!(exact.shapes_error(), Some(CodecError::Limit));
     let roomy = at(owner(300), &inner, true);
     assert_eq!(roomy.shapes_error(), None);
-    assert_eq!(roomy.shape_names().last().unwrap().ends_with("#2"), true);
+    assert!(roomy.shape_names().last().unwrap().ends_with("#2"));
 }
 
 impl Probe {

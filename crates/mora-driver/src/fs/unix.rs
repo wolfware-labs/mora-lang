@@ -290,10 +290,11 @@ mod cache_folder_tests {
     #[test]
     fn a_cache_root_is_an_absolute_path_without_parent_components() {
         for path in ["relative", "/a/../b"] {
-            let Err(OpenProblem::Io(error)) = Directory::cache_root(Path::new(path)) else {
-                panic!("{path} should be refused");
-            };
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path}");
+            let refused = Directory::cache_root(Path::new(path));
+            assert!(
+                matches!(&refused, Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::InvalidInput),
+                "{path}"
+            );
         }
     }
 
