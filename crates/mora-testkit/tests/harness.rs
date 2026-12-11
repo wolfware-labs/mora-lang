@@ -409,6 +409,22 @@ fn disk_suites_still_compile_a_valid_case_with_multiple_files() {
     }
 }
 
+/// What `work` returns, with the wait bounded: a harness that opens a FIFO
+/// or follows a link loop would hang, and the test fails instead.
+#[cfg(unix)]
+fn bounded<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{name} hangs"))
+}
+
 #[cfg(unix)]
 #[test]
 fn disk_case_io_errors_stay_distinct_from_source_diagnostics() {
@@ -416,16 +432,122 @@ fn disk_case_io_errors_stay_distinct_from_source_diagnostics() {
     for suite in ["tests/ui", "tests/run"] {
         let dir = root.join(suite);
         fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink("missing", dir.join("unreadable.mr")).unwrap();
+        // A FIFO is no regular file, so reading it fails before it is
+        // opened; a link would be reported while the cases are collected.
+        let made = std::process::Command::new("mkfifo")
+            .arg(dir.join("unreadable.mr"))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo failed: {made}");
     }
-    for (path, report) in [
-        ("tests/ui/unreadable.mr", ui(&root, &Options::default())),
-        ("tests/run/unreadable.mr", run(&BOTH, &root)),
-    ] {
+    let root = root.to_path_buf();
+    let reports = bounded("a FIFO case", move || {
+        [
+            ("tests/ui/unreadable.mr", ui(&root, &Options::default())),
+            ("tests/run/unreadable.mr", run(&BOTH, &root)),
+        ]
+    });
+    for (path, report) in reports {
         let problem = failure(&report);
         assert_eq!(report.failures[0].0, path);
-        assert!(problem.starts_with("cannot read the case: "), "{problem}");
+        assert_eq!(problem, "cannot read the case: it is not a regular file");
     }
+}
+
+/// An outside folder next to `root`, holding a case and its snapshot, and
+/// the text of both, to see that a harness left them alone.
+#[cfg(unix)]
+fn outside_folder(name: &str) -> (Scratch, [(std::path::PathBuf, &'static str); 2]) {
+    let outside = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness"), name);
+    let files = [
+        (outside.join("case.mr"), "print a\n"),
+        (outside.join("case.stderr"), "stale\n"),
+    ];
+    for (file, text) in &files {
+        fs::write(file, text).unwrap();
+    }
+    (outside, files)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_on_the_way_to_a_suite_is_refused_and_blessing_changes_nothing_outside() {
+    use std::os::unix::fs::symlink;
+
+    // The link stands for the suite folder, and for the folder above it.
+    for (name, link, suite) in [
+        ("link-ui", "tests/ui", "tests/ui"),
+        ("link-tests", "tests", "tests/ui"),
+    ] {
+        let root = suite_dir(&format!("{name}-root"), "ui", &[]);
+        let (outside, files) = outside_folder(&format!("{name}-outside"));
+        let target = if link == "tests" {
+            let up = outside.join("up");
+            fs::create_dir_all(up.join("ui")).unwrap();
+            fs::write(up.join("ui/case.mr"), "print a\n").unwrap();
+            // Stale, so a harness that followed the link and blessed would
+            // remove it.
+            fs::write(up.join("ui/case.stderr"), "stale\n").unwrap();
+            up
+        } else {
+            outside.to_path_buf()
+        };
+        fs::remove_dir_all(root.join(link)).unwrap();
+        symlink(&target, root.join(link)).unwrap();
+
+        for options in [Options::default(), bless()] {
+            let root = root.to_path_buf();
+            let result = bounded(name, move || ui_suite(&BOTH, &root, suite, &options));
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{link}: it is a link; the harness follows no links"),
+                "{name}"
+            );
+        }
+        for (file, text) in files {
+            assert_eq!(fs::read_to_string(file).unwrap(), text, "{name}");
+        }
+        if link == "tests" {
+            let snapshot = target.join("ui/case.stderr");
+            assert_eq!(fs::read_to_string(snapshot).unwrap(), "stale\n", "{name}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_under_a_suite_is_reported_and_its_target_not_run() {
+    let root = suite_dir("junction-root", "ui", &[("own.mr", "print a\n")]);
+    let outside = Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness"),
+        "junction-outside",
+    );
+    fs::write(outside.join("escaped.mr"), "fail MR0300 //~ ERROR MR0300\n").unwrap();
+    // Native separators throughout, since `cmd` hands the path to `mklink`
+    // as written.
+    let junction = root.join("tests").join("ui").join("folder");
+    let made = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(&junction)
+        .arg(&*outside)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mklink /J failed: {made}");
+
+    let report = ui(&root, &Options::default());
+
+    // Only `own.mr` ran: the case behind the junction was not entered.
+    assert_eq!(report.passed, 1, "{:?}", report.failures);
+    assert_eq!(
+        report.failures,
+        [(
+            "tests/ui/folder".to_owned(),
+            "it is a link; the harness follows no links".to_owned()
+        )]
+    );
 }
 
 #[test]

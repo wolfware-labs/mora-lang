@@ -71,10 +71,11 @@ pub struct Dependency {
 
 /// The projects that `project` depends on, directly or through others,
 /// each once: depth first, each project's dependencies in their order
-/// after it.
+/// after it. `project` itself is never listed, also when a cycle leads back
+/// to it.
 pub fn transitive_dependencies(db: &dyn Db, project: Project) -> Vec<Project> {
     let mut found = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::from([project]);
     let mut walk: Vec<Project> = project
         .dependencies(db)
         .iter()
@@ -196,10 +197,7 @@ mod tests {
     fn library(db: &TestDb, name: &str, dependencies: &[Project]) -> Project {
         let dependencies = dependencies
             .iter()
-            .map(|&project| Dependency {
-                name: project.root_namespace(db).clone(),
-                project,
-            })
+            .map(|&project| dependency(db, project))
             .collect();
         Project::new(
             db,
@@ -211,6 +209,14 @@ mod tests {
             dependencies,
             false,
         )
+    }
+
+    /// `project` as a dependency, bound to its root namespace.
+    fn dependency(db: &TestDb, project: Project) -> Dependency {
+        Dependency {
+            name: project.root_namespace(db).clone(),
+            project,
+        }
     }
 
     #[test]
@@ -225,6 +231,21 @@ mod tests {
         // it: `util` is reached twice and listed once.
         assert_eq!(transitive_dependencies(&db, app), [middle, util, base, top]);
         assert_eq!(transitive_dependencies(&db, top), [util]);
+    }
+
+    #[test]
+    fn transitive_dependencies_leaves_the_project_out_of_a_cycle() {
+        // `load` cannot make a cycle: a project's dependencies are the ones
+        // that exist when it is made. A database with inputs set by hand can.
+        let mut db = TestDb::new();
+        let a = library(&db, "a", &[]);
+        let b = library(&db, "b", &[a]);
+        let c = library(&db, "c", &[b]);
+        let back = vec![dependency(&db, c)];
+        a.set_dependencies(&mut db).to(back);
+
+        assert_eq!(transitive_dependencies(&db, a), [c, b]);
+        assert_eq!(transitive_dependencies(&db, c), [b, a]);
     }
 
     #[test]
