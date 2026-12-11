@@ -14,6 +14,17 @@
 //!   passes of `cold/check`, then code generation of the object file that
 //!   `mora_driver::build` links. The link runs an external program and is not
 //!   measured.
+//! - `cold/jit-later` runs [`mora_driver::jit`] on a fresh database on the
+//!   same project plus a function, called from the top-level statements,
+//!   that creates an array, which a later milestone lowers: the same passes,
+//!   then the walk from the entry point, which meets that function and
+//!   reports it (`MR0508`) instead of generating code.
+//! - `cold/check-siblings` runs [`mora_driver::check`] on a fresh database
+//!   on the generated project, made to depend on [`SIBLINGS`] libraries
+//!   that each hold one generated file and a constant that runs the same
+//!   failing field initializer of one more library, `util`: the passes of
+//!   `cold/check` for the app and for each library, and the merge that
+//!   reports the initializer's `MR0460` once (§14.6).
 //! - `cold/hello` runs [`mora_driver::jit`] on a fresh database on the
 //!   program of §2.1, one line that calls `Console.WriteLine`: the passes
 //!   of `cold/check` and code generation, nearly all of them spent on the
@@ -24,6 +35,31 @@
 //!   on a short valid name, on a valid name of 64 bytes, the longest a
 //!   project name may be, and on a refused one that reaches out of the
 //!   output folder, `../x`.
+//! - `database/new` runs `mora_driver::Database::new`: a storage of its own
+//!   with the inputs of the standard library's files, none of them parsed
+//!   yet, as each build makes once.
+//! - `database/shared` runs `mora_driver::Database::shared`: a handle of the
+//!   storage the test kit's cases share, where the standard library is
+//!   already loaded and checked, and the paths its diagnostics show.
+//! - `sources/db-lookup` looks up a file's path, text and line index
+//!   through the database's `mora_diag::Sources`, as rendering a diagnostic
+//!   does for each label: a file of the standard library and one of the
+//!   project, both indexed before the timing.
+//! - `load/project` runs [`mora_driver::load()`] on the generated project's
+//!   files as bytes, into a database with a storage of its own (made before
+//!   the timing): each file's text checked and made an input, the default
+//!   namespace derived and checked, and the project bound to `Std`.
+//! - `load/namespace-nfc` loads a dotted namespace with a decomposed letter
+//!   and stores it in NFC.
+//! - `load/namespace-std` loads with a reserved root namespace and retains
+//!   `MR0503`.
+//! - `load/invalid-namespace` refuses an explicit namespace with an empty
+//!   segment. `load/invalid-default-namespace` refuses an invalid derived
+//!   namespace and quotes the project name up to the diagnostic limit.
+//!   Both report `MR0504`.
+//! - `load/not-utf8` runs [`mora_driver::load()`] on the program of §2.1 with
+//!   a byte that is not UTF-8 in it: the check that refuses it and the
+//!   `MR0001` diagnostic (`mora_syntax::text_diagnostic`).
 //!
 //! Each file of the project declares two constants, one read from the
 //! other, that the struct methods and the helpers read; structs with
@@ -49,9 +85,10 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_codegen::Profile;
-use mora_driver::BuildError;
+use mora_diag::Sources;
+use mora_driver::{BuildError, Database, ProjectFile, ProjectInput};
 use mora_hir::test_support::{TestDb, app, codes, doubling};
-use mora_span::Project;
+use mora_span::{Dependency, FileId, Project, ProjectKind, SourceText};
 use mora_target::Target;
 
 /// The program of §2.1.
@@ -135,17 +172,33 @@ fn file_text(file: usize) -> String {
     text
 }
 
+/// What the generated project holds beside its files.
+#[derive(Clone, Copy)]
+enum Extra {
+    /// Nothing: the project builds.
+    Nothing,
+    /// The file of [`too_large_text`].
+    TooLarge,
+    /// The file of [`LATER`].
+    Later,
+}
+
+/// A function that creates an array, which a later milestone lowers.
+const LATER: &str = "public Later(): int {\n    let xs = new int[3];\n    return 0;\n}\n";
+
 /// The top-level statements: a call of every helper of every file, so that
-/// code generation reaches all of them, and of `TooLarge` when `too_large`.
-fn entry_text(too_large: bool) -> String {
+/// code generation reaches all of them, and of the function of `extra`.
+fn entry_text(extra: Extra) -> String {
     let mut text = "var total = 0;\n".to_owned();
     for file in 0..FILES {
         for f in 0..FUNCTIONS {
             writeln!(text, "total = total + Helper{file}_{f}({f}, true);").unwrap();
         }
     }
-    if too_large {
-        text.push_str("total = total + TooLarge();\n");
+    match extra {
+        Extra::Nothing => {}
+        Extra::TooLarge => text.push_str("total = total + TooLarge();\n"),
+        Extra::Later => text.push_str("total = total + Later();\n"),
     }
     text.push_str("return total % 100;\n");
     text
@@ -172,16 +225,66 @@ fn too_large_text() -> String {
     text
 }
 
-/// The project in a fresh database: an entry point and `FILES` files, plus
-/// the file of [`too_large_text`] when `too_large`.
-fn generate(too_large: bool) -> (TestDb, Project) {
-    let mut texts = vec![("src/Program.mr".to_owned(), entry_text(too_large))];
+/// The paths and texts of the generated project: an entry point and
+/// `FILES` files, plus the file of `extra`.
+fn texts(extra: Extra) -> Vec<(String, String)> {
+    let mut texts = vec![("src/Program.mr".to_owned(), entry_text(extra))];
     for file in 0..FILES {
         texts.push((format!("src/File{file}.mr"), file_text(file)));
     }
-    if too_large {
-        texts.push(("src/TooLarge.mr".to_owned(), too_large_text()));
+    match extra {
+        Extra::Nothing => {}
+        Extra::TooLarge => texts.push(("src/TooLarge.mr".to_owned(), too_large_text())),
+        Extra::Later => texts.push(("src/Later.mr".to_owned(), LATER.to_owned())),
     }
+    texts
+}
+
+/// The libraries of [`siblings`] beside `util`.
+const SIBLINGS: usize = 8;
+
+/// The generated project in a fresh database, depending on `util`, whose
+/// field initializer `P.X` calls a function, and on [`SIBLINGS`] libraries
+/// that each hold one generated file and a constant that runs that
+/// initializer: each library reports the same `MR0460`.
+fn siblings() -> (TestDb, Project) {
+    let db = TestDb::isolated();
+    let on = |name: String, project| Dependency { name, project };
+    let util = db.project(
+        "util",
+        ProjectKind::Lib,
+        &[(
+            "src/Lib.mr",
+            "public Zero(): int => 0;\npublic struct P {\n    public X: int = Zero();\n}\n",
+        )],
+        Vec::new(),
+    );
+    let mut dependencies = vec![on(mora_hir::STD.to_owned(), db.embedded_std())];
+    for sibling in 0..SIBLINGS {
+        let text = format!(
+            "{}public const D: Util.P = new Util.P {{}};\n",
+            file_text(sibling)
+        );
+        let library = db.project(
+            &format!("sibling{sibling}"),
+            ProjectKind::Lib,
+            &[("src/Sibling.mr", &text)],
+            vec![on("Util".to_owned(), util)],
+        );
+        dependencies.push(on(format!("Sibling{sibling}"), library));
+    }
+    let texts = texts(Extra::Nothing);
+    let files: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let project = db.project("users-api", ProjectKind::App, &files, dependencies);
+    (db, project)
+}
+
+/// The project of [`texts`] in a fresh database.
+fn generate(extra: Extra) -> (TestDb, Project) {
+    let texts = texts(extra);
     let files: Vec<(&str, &str)> = texts
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
@@ -195,7 +298,7 @@ fn cold(c: &mut Criterion) {
     let mut group = c.benchmark_group("cold");
     group.bench_function("check", |b| {
         b.iter_batched(
-            || generate(false),
+            || generate(Extra::Nothing),
             |(db, project)| {
                 black_box(mora_driver::check(&db, black_box(project)).len());
                 (db, project)
@@ -205,7 +308,7 @@ fn cold(c: &mut Criterion) {
     });
     group.bench_function("jit-debug", |b| {
         b.iter_batched(
-            || generate(false),
+            || generate(Extra::Nothing),
             |(db, project)| {
                 black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_ok());
                 (db, project)
@@ -220,7 +323,7 @@ fn cold(c: &mut Criterion) {
     ] {
         group.bench_function(name, |b| {
             b.iter_batched(
-                || generate(false),
+                || generate(Extra::Nothing),
                 |(db, project)| {
                     let object = mora_driver::object(&db, black_box(project), &target, profile);
                     black_box(object.map(|bytes| bytes.len()).is_ok());
@@ -230,6 +333,16 @@ fn cold(c: &mut Criterion) {
             );
         });
     }
+    group.bench_function("check-siblings", |b| {
+        b.iter_batched(
+            siblings,
+            |(db, project)| {
+                black_box(mora_driver::check(&db, black_box(project)).len());
+                (db, project)
+            },
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("hello", |b| {
         b.iter_batched(
             hello,
@@ -240,9 +353,19 @@ fn cold(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+    group.bench_function("jit-later", |b| {
+        b.iter_batched(
+            || generate(Extra::Later),
+            |(db, project)| {
+                black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_err());
+                (db, project)
+            },
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("jit-error", |b| {
         b.iter_batched(
-            || generate(true),
+            || generate(Extra::TooLarge),
             |(db, project)| {
                 black_box(mora_driver::jit(&db, black_box(project), Profile::Debug).is_err());
                 (db, project)
@@ -270,10 +393,151 @@ fn project_name(c: &mut Criterion) {
     group.finish();
 }
 
+fn database(c: &mut Criterion) {
+    let mut group = c.benchmark_group("database");
+    group.bench_function("new", |b| b.iter(|| black_box(Database::new())));
+    group.bench_function("shared", |b| b.iter(|| black_box(Database::shared())));
+    group.finish();
+}
+
+/// A shared database holding the first file of the generated project, and
+/// the ids of a file of the standard library and of that file.
+fn sources_db() -> (Database, [FileId; 2]) {
+    let mut db = Database::shared();
+    let text = SourceText::new(file_text(0)).unwrap();
+    let file = db.file("src/File0.mr", "src/File0.mr", text);
+    let ids = [FileId::new(0), file.id(&db)];
+    for id in ids {
+        db.line_index(id);
+    }
+    (db, ids)
+}
+
+fn sources(c: &mut Criterion) {
+    let (db, ids) = sources_db();
+    c.bench_function("sources/db-lookup", |b| {
+        b.iter(|| {
+            for &id in &ids {
+                let id = black_box(id);
+                black_box((
+                    db.path(id).len(),
+                    db.text(id).len(),
+                    db.line_index(id).len(),
+                ));
+            }
+        });
+    });
+}
+
+/// The app `app` whose files are `files`, as path and bytes, read with no
+/// manifest.
+fn input(files: Vec<(String, Vec<u8>)>) -> ProjectInput {
+    ProjectInput {
+        name: "app".to_owned(),
+        namespace: None,
+        kind: ProjectKind::App,
+        entry: "src/Program.mr".to_owned(),
+        files: files
+            .into_iter()
+            .map(|(path, bytes)| ProjectFile {
+                shown: path.clone(),
+                path,
+                bytes,
+            })
+            .collect(),
+        name_span: None,
+        namespace_span: None,
+    }
+}
+
+/// The generated project as [`mora_driver::load()`] reads it.
+fn generated_input() -> ProjectInput {
+    let files = texts(Extra::Nothing)
+        .into_iter()
+        .map(|(path, text)| (path, text.into_bytes()))
+        .collect();
+    input(files)
+}
+
+/// The program of §2.1 with the byte `0xFF`, which no UTF-8 text holds,
+/// in its string.
+fn not_utf8_input() -> ProjectInput {
+    let mut bytes = HELLO.as_bytes().to_vec();
+    bytes.insert(HELLO.find('!').unwrap(), 0xFF);
+    input(vec![("src/Program.mr".to_owned(), bytes)])
+}
+
+fn load(c: &mut Criterion) {
+    let program = input(vec![(
+        "src/Program.mr".to_owned(),
+        HELLO.as_bytes().to_vec(),
+    )]);
+    let written = |namespace: &str| ProjectInput {
+        namespace: Some(namespace.to_owned()),
+        ..program.clone()
+    };
+    let derived = ProjectInput {
+        name: format!("2{}", "\u{e9}".repeat(40)),
+        ..program.clone()
+    };
+    let mut group = c.benchmark_group("load");
+    // A database of its own per run: the inputs a load makes stay in its
+    // storage, so on the shared one they would pile up run after run.
+    for (case, input, expected_namespace, expected_codes) in [
+        ("project", generated_input(), Some("App"), &[][..]),
+        ("not-utf8", not_utf8_input(), None, &["MR0001"]),
+        (
+            "namespace-nfc",
+            written("Acme.Cafe\u{301}"),
+            Some("Acme.Caf\u{e9}"),
+            &[],
+        ),
+        (
+            "namespace-std",
+            written("Std.Collections"),
+            Some("Std.Collections"),
+            &["MR0503"],
+        ),
+        (
+            "invalid-namespace",
+            written("Acme..Users"),
+            None,
+            &["MR0504"],
+        ),
+        ("invalid-default-namespace", derived, None, &["MR0504"]),
+    ] {
+        let mut db = Database::new();
+        let (namespace, diagnostics) = match mora_driver::load(&mut db, input.clone()) {
+            Ok(loaded) => {
+                let project = loaded.project;
+                assert_eq!(project.files(&db).len(), input.files.len(), "{case}");
+                (
+                    Some(project.root_namespace(&db).as_str()),
+                    loaded.diagnostics,
+                )
+            }
+            Err(diagnostics) => (None, diagnostics),
+        };
+        assert_eq!(namespace, expected_namespace, "{case}");
+        assert_eq!(codes(&diagnostics), expected_codes, "{case}");
+        group.bench_function(case, |b| {
+            b.iter_batched(
+                || (Database::new(), input.clone()),
+                |(mut db, input)| {
+                    black_box(mora_driver::load(&mut db, black_box(input)).is_ok());
+                    db
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 /// The generated project must be valid and build, or the benchmarks
 /// measure error recovery instead of the common path.
 fn check_generated(_: &mut Criterion) {
-    let (db, project) = generate(false);
+    let (db, project) = generate(Extra::Nothing);
     let found = mora_driver::check(&db, project);
     assert!(found.is_empty(), "{found:#?}");
     if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
@@ -285,17 +549,38 @@ fn check_generated(_: &mut Criterion) {
             panic!("the generated project has no {profile:?} object file: {error:?}");
         }
     }
+    // Every library reports the initializer's error, and the check of the
+    // graph reports it once.
+    let (db, project) = siblings();
+    assert_eq!(project.dependencies(&db).len(), SIBLINGS + 1);
+    for dependency in &project.dependencies(&db)[1..] {
+        let found = mora_driver::check(&db, dependency.project);
+        assert_eq!(codes(&found), ["MR0460"], "{}", dependency.name);
+    }
+    let found = mora_driver::check(&db, project);
+    assert_eq!(codes(&found), ["MR0460"], "{found:#?}");
     let (db, project) = hello();
     let found = mora_driver::check(&db, project);
     assert!(found.is_empty(), "{found:#?}");
     if let Err(error) = mora_driver::jit(&db, project, Profile::Debug) {
         panic!("hello does not build: {error:?}");
     }
-    let (db, project) = generate(true);
+    // The lookups find both files, not the placeholder of an unknown one.
+    let (db, ids) = sources_db();
+    assert_eq!(db.path(ids[0]), mora_std::FILES[0].0);
+    assert_eq!(db.path(ids[1]), "src/File0.mr");
+    assert!(!db.text(ids[1]).is_empty());
+    let (db, project) = generate(Extra::TooLarge);
     let error = mora_driver::jit(&db, project, Profile::Debug).err();
     assert!(
         matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0156"]),
         "the project with a frame too large must fail in code generation: {error:?}"
+    );
+    let (db, project) = generate(Extra::Later);
+    let error = mora_driver::jit(&db, project, Profile::Debug).err();
+    assert!(
+        matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0508"]),
+        "the project with a waiting function must stop at it: {error:?}"
     );
 }
 
@@ -304,6 +589,6 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .measurement_time(Duration::from_secs(10));
-    targets = check_generated, cold, project_name
+    targets = check_generated, cold, project_name, database, sources, load
 }
 criterion_main!(benches);

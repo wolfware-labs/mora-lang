@@ -1,5 +1,8 @@
 use text_size::{TextRange, TextSize};
 
+use crate::text::len_of;
+use crate::{SourceText, TextError};
+
 /// A zero-based line and a zero-based column in UTF-8 bytes from the line start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LineCol {
@@ -51,16 +54,24 @@ impl LineIndex {
     /// Largest text a line index accepts: offsets are 32-bit (§3.1).
     pub const MAX_LEN: usize = u32::MAX as usize;
 
-    /// # Panics
+    /// The index of a text that may be longer than [`Self::MAX_LEN`].
     ///
-    /// Panics if `text` is longer than [`Self::MAX_LEN`] bytes. The driver
-    /// rejects such files with `MR0003` before indexing them.
-    pub fn new(text: &str) -> Self {
-        assert!(
-            text.len() <= Self::MAX_LEN,
-            "source text of {} bytes exceeds the 4 GiB limit",
-            text.len()
-        );
+    /// # Errors
+    ///
+    /// [`TextError::TooLarge`] when `text` is longer than [`Self::MAX_LEN`]
+    /// bytes, the error `MR0003` reports (§3.1).
+    pub fn new(text: &str) -> Result<Self, TextError> {
+        SourceText::check_len(len_of(text.as_bytes()))?;
+        Ok(Self::index(text))
+    }
+
+    /// The index of a checked source text, which is never too long.
+    pub fn of(text: &SourceText) -> Self {
+        Self::index(text)
+    }
+
+    /// The index of `text`, at most [`Self::MAX_LEN`] bytes.
+    fn index(text: &str) -> Self {
         let mut line_starts = vec![TextSize::new(0)];
         let mut wide_chars = vec![Vec::new()];
         let mut line_start = 0usize;
@@ -226,7 +237,7 @@ mod tests {
     /// Every char-boundary offset maps to a position and back, and every
     /// position converts to UTF-16 and back.
     fn assert_round_trips(text: &str) {
-        let index = LineIndex::new(text);
+        let index = LineIndex::new(text).unwrap();
         for offset in 0..=text.len() {
             let size = to_text_size(offset);
             let Some(pos) = index.line_col(size) else {
@@ -266,7 +277,7 @@ mod tests {
 
     #[test]
     fn ascii_positions() {
-        let index = LineIndex::new("ab\ncd\n");
+        let index = LineIndex::new("ab\ncd\n").unwrap();
         assert_eq!(index.line_count(), 3);
         assert_eq!(index.line_col(TextSize::new(0)), Some(lc(0, 0)));
         assert_eq!(index.line_col(TextSize::new(2)), Some(lc(0, 2)));
@@ -277,7 +288,7 @@ mod tests {
 
     #[test]
     fn crlf_keeps_the_carriage_return_on_its_line() {
-        let index = LineIndex::new("ab\r\ncd");
+        let index = LineIndex::new("ab\r\ncd").unwrap();
         assert_eq!(
             index.line_range(0),
             Some(TextRange::new(0.into(), 3.into()))
@@ -290,7 +301,7 @@ mod tests {
 
     #[test]
     fn lone_carriage_return_is_not_a_line_break() {
-        let index = LineIndex::new("a\rb");
+        let index = LineIndex::new("a\rb").unwrap();
         assert_eq!(index.line_count(), 1);
         assert_eq!(index.line_col(TextSize::new(2)), Some(lc(0, 2)));
     }
@@ -298,7 +309,7 @@ mod tests {
     #[test]
     fn multibyte_columns() {
         // 'é' is 2 bytes and 1 UTF-16 unit; '𝄞' is 4 bytes and 2 units.
-        let index = LineIndex::new("é𝄞x");
+        let index = LineIndex::new("é𝄞x").unwrap();
         assert_eq!(index.line_col(TextSize::new(1)), None);
         assert_eq!(index.line_col(TextSize::new(2)), Some(lc(0, 2)));
         assert_eq!(index.line_col(TextSize::new(4)), None);
@@ -311,7 +322,7 @@ mod tests {
 
     #[test]
     fn utf16_column_inside_a_surrogate_pair_is_rejected() {
-        let index = LineIndex::new("a𝄞b");
+        let index = LineIndex::new("a𝄞b").unwrap();
         assert_eq!(index.to_utf8(u16(0, 1)), Some(lc(0, 1)));
         assert_eq!(index.to_utf8(u16(0, 2)), None);
         assert_eq!(index.to_utf8(u16(0, 3)), Some(lc(0, 5)));
@@ -320,7 +331,7 @@ mod tests {
 
     #[test]
     fn positions_past_the_end_are_rejected() {
-        let index = LineIndex::new("ab\ncd");
+        let index = LineIndex::new("ab\ncd").unwrap();
         assert_eq!(index.offset(lc(0, 3)), None);
         assert_eq!(index.offset(lc(2, 0)), None);
         assert_eq!(index.to_utf8(u16(1, 3)), None);
@@ -329,7 +340,7 @@ mod tests {
 
     #[test]
     fn huge_utf16_column_is_rejected_without_overflow() {
-        let index = LineIndex::new("𝄞é\nx");
+        let index = LineIndex::new("𝄞é\nx").unwrap();
         assert_eq!(index.to_utf8(u16(0, u32::MAX)), None);
         assert_eq!(index.to_utf8(u16(1, u32::MAX)), None);
         assert_eq!(index.offset(lc(0, u32::MAX)), None);
@@ -349,11 +360,26 @@ mod tests {
     }
 
     #[test]
+    fn a_text_over_the_limit_is_an_error() {
+        crate::text::with_text_limit(3, || {
+            assert_eq!(LineIndex::new("abc").map(|index| index.len()), Ok(3.into()));
+            assert_eq!(LineIndex::new("abcd"), Err(TextError::TooLarge { len: 4 }));
+        });
+    }
+
+    #[test]
+    fn an_index_of_a_checked_text_cannot_fail() {
+        let text = SourceText::new("ab\ncd\r\né".to_owned()).unwrap();
+        assert_eq!(LineIndex::of(&text), LineIndex::new(text.as_str()).unwrap());
+        assert_eq!(LineIndex::of(&text).line_count(), 3);
+    }
+
+    #[test]
     fn len_and_is_empty_follow_the_text() {
-        let empty = LineIndex::new("");
+        let empty = LineIndex::new("").unwrap();
         assert_eq!(empty.len(), TextSize::new(0));
         assert!(empty.is_empty());
-        let text = LineIndex::new("ab\nc");
+        let text = LineIndex::new("ab\nc").unwrap();
         assert_eq!(text.len(), TextSize::new(4));
         assert!(!text.is_empty());
     }

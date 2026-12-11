@@ -90,7 +90,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
 
 /// The start of a file: where a diagnostic about the file as a whole points.
 fn file_start(db: &dyn Db, file: SourceFile) -> Span {
-    Span::new(file.id(db), TextRange::empty(TextSize::new(0)))
+    Span::file_start(file.id(db))
 }
 
 fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
@@ -112,15 +112,26 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             namespace,
             file,
             other_file,
-        } => Diagnostic::error(
-            codes::MR0121,
-            format!("the folders `{other}` and `{folder}` both give the namespace `{namespace}`"),
-            Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
-        )
-        .with_secondary(Label::new(
-            file_start(db, *other_file),
-            format!("this file is in `{other}`"),
-        )),
+            same_in_nfc,
+        } => {
+            let diagnostic = Diagnostic::error(
+                codes::MR0121,
+                format!(
+                    "the folders `{other}` and `{folder}` both give the namespace `{namespace}`"
+                ),
+                Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
+            )
+            .with_secondary(Label::new(
+                file_start(db, *other_file),
+                format!("this file is in `{other}`"),
+            ));
+            match same_in_nfc {
+                Some(same) => diagnostic.with_note(format!(
+                    "`{same}` and `{folder}` differ only in Unicode normalization. Rename one of them."
+                )),
+                None => diagnostic,
+            }
+        }
     }
 }
 
@@ -849,6 +860,16 @@ pub fn item_name_span(db: &dyn Db, item: ItemId) -> Span {
     )
 }
 
+/// Where the first top-level statement of `file` is, as a diagnostic about
+/// the top-level statements points at them; the start of `file` when it has
+/// none.
+pub fn first_statement_span(db: &dyn Db, file: SourceFile) -> Span {
+    let range = item_source_map(db, file)
+        .first_statement()
+        .unwrap_or_default();
+    Span::new(file.id(db), range)
+}
+
 /// What kind of declaration a path resolved to, for messages.
 pub(crate) fn kind_name(db: &dyn Db, resolved: &Resolved) -> &'static str {
     let kind = match resolved {
@@ -900,12 +921,6 @@ fn file_namespace(db: &dyn Db, project: Project, file: SourceFile) -> Option<Str
 /// `MR0124` and `MR0125` (§4.6), and `MR0120` for each `Main`.
 fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagnostic>) {
     let entry = project.entry(db);
-    let first_statement = |file: SourceFile| {
-        let range = item_source_map(db, file)
-            .first_statement()
-            .unwrap_or_default();
-        Span::new(file.id(db), range)
-    };
     for &file in map.statement_files() {
         let message = match project.kind(db) {
             ProjectKind::Lib => "a library cannot have top-level statements".to_owned(),
@@ -917,7 +932,7 @@ fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagno
         out.push(Diagnostic::error(
             codes::MR0125,
             message,
-            Label::new(first_statement(file), "a top-level statement"),
+            Label::new(first_statement_span(db, file), "a top-level statement"),
         ));
     }
     if project.kind(db) == ProjectKind::Lib {
@@ -933,7 +948,10 @@ fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagno
     let (rest, first) = match statements {
         Some(file) => (
             mains,
-            Label::new(first_statement(file), "the top-level statements start here"),
+            Label::new(
+                first_statement_span(db, file),
+                "the top-level statements start here",
+            ),
         ),
         None => match mains.split_first() {
             Some((&first, rest)) => (
@@ -1002,6 +1020,7 @@ mod tests {
 
     use crate::test_db::{
         TestDb, app, codes, diagnostics_of, file_named, function, messages, resolve, signature_of,
+        source_text,
     };
     use crate::*;
 
@@ -1026,7 +1045,7 @@ mod tests {
         // `A.mr` and of its namespace are not checked again.
         file_named(&db, project, "src/Text/B.mr")
             .set_text(&mut db)
-            .to(b("Half", "long"));
+            .to(source_text(b("Half", "long")));
         assert_eq!(codes(diagnostics(&db, project)), Vec::<String>::new());
         let executed = db.take_executed();
         let ran = |query: &str| {

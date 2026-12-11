@@ -74,7 +74,7 @@ const LOCAL_WITHOUT_TYPE: &str = "the local has no type";
 /// message that names the milestone.
 #[salsa::tracked(returns(ref))]
 pub fn mir(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -> Mir {
-    if let Some(later) = later::lowered_later(db, project, file, owner) {
+    if let Some(later) = later::waiting(db, project, file, owner) {
         fail_in(
             &owner_name(db, project, file, owner),
             &format!("{} is not lowered until {}", later.what, later.milestone),

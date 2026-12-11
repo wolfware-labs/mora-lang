@@ -2,35 +2,116 @@
 //! the gates between them (§14.1, §14.2): parsing (§14.4), name resolution
 //! and types (§14.5) and the HIR checks, then constant evaluation (§14.6)
 //! and the sizes of the types (§13.5) only when no earlier pass reported an
-//! error, then code generation for the JIT (§14.13, §14.16), or an object
-//! file linked into an executable (§14.14).
+//! error, then the bodies the entry point reaches, lowered to MIR (§14.7),
+//! then code generation for the JIT (§14.13, §14.16), or an object file
+//! linked into an executable (§14.14).
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use mora_codegen::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
-use mora_diag::{Diagnostic, Label, codes};
+use mora_codegen::{
+    Backend, BodySource, CodegenError, CollectError, Cranelift, JitBackend, JitProgram, MirSource,
+    Profile, Program,
+};
+use mora_diag::{Code, Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
-use mora_span::{Db, Dependency, Project, SourceFile, Span, TextRange, TextSize};
+use mora_mir::Waiting;
+use mora_span::{Db, Dependency, Project, SourceFile, Span};
 use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
 
-/// The diagnostics of `project`, in the order the passes report them.
+/// The diagnostics of `project` and of the projects it depends on, directly
+/// or not, but the standard library, in the order the passes report them.
 ///
-/// The errors about the project itself come first (`MR0503`), then the
-/// lexical and syntax errors of each file, then the errors
-/// of name resolution, signatures, types, control flow and entry points;
-/// when none of those is an error, the errors of constant evaluation, and
-/// when there is still none, those of the sizes of the types the project
-/// declares (`MR0156`). The project gets the standard library through its
-/// dependency `Std` ([`std_dependency`]); names under `Std`, the names of
-/// the prelude and names in a file with a `using` directive of `Std` that
-/// the embedded library does not declare yet are not checked when nothing
-/// else declares them.
+/// Each project is checked on its own: the lexical and syntax errors of
+/// each file come first, then the errors of name resolution, signatures,
+/// types, control flow and entry points; when none of those is an error,
+/// the errors of constant evaluation, and when there is still none, those
+/// of the sizes of the types the project declares (`MR0156`). The project
+/// comes first, then its dependencies depth first
+/// ([`mora_span::transitive_dependencies`]), and a diagnostic equal to one
+/// an earlier project reported is left out, so a field initializer of a
+/// library that two projects run is reported once (§14.6). When none of
+/// them is an error, an `MR0508` follows for each body the entry point
+/// reaches that a later milestone of the roadmap lowers: the bodies a
+/// build compiles, found without generating code. The project gets the
+/// standard library through its dependency `Std` ([`std_dependency`]);
+/// names under `Std`, the names of the prelude and names in a file with a
+/// `using` directive of `Std` that the embedded library does not declare
+/// yet are not checked when nothing else declares them.
+///
+/// The project's root namespace and the text of its files are checked
+/// when it is loaded ([`crate::load()`]), before any of these passes.
 ///
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
 pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
-    let mut diagnostics = project_diagnostics(db, project);
+    analyze(db, project, &MirSource).0
+}
+
+/// The diagnostics of [`check`], and the program the entry point of
+/// `project` reaches, with the MIR `source` gives, when none of them is an
+/// error and the project has an entry point. The program is collected
+/// once, and [`check`] drops it.
+fn analyze<'db>(
+    db: &'db dyn Db,
+    project: Project,
+    source: &'db dyn BodySource,
+) -> (Vec<Diagnostic>, Option<Program<'db>>) {
+    let dependencies = mora_span::transitive_dependencies(db, project)
+        .into_iter()
+        .filter(|dependency| !dependency.is_std(db));
+    let mut diagnostics = merge_projects(
+        std::iter::once(project)
+            .chain(dependencies)
+            .map(|checked| passes(db, checked)),
+    );
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return (diagnostics, None);
+    }
+    match Program::collect(db, project, source) {
+        Ok(program) => (diagnostics, Some(program)),
+        Err(CollectError::NoEntryPoint) => (diagnostics, None),
+        Err(CollectError::Waiting(waiting)) => {
+            diagnostics.extend(waiting.iter().map(waiting_diagnostic));
+            (diagnostics, None)
+        }
+    }
+}
+
+/// The diagnostics of each project in turn, without the ones an earlier
+/// project already reported (§14.6): a diagnostic equal to one kept from an
+/// earlier project is left out, and the ones of a single project are all
+/// kept, repeats included.
+fn merge_projects(lists: impl IntoIterator<Item = Vec<Diagnostic>>) -> Vec<Diagnostic> {
+    let mut merged: Vec<Diagnostic> = Vec::new();
+    // The diagnostics kept so far, by code and primary span, so that a file
+    // with many errors is not compared with every one of them.
+    let mut kept: HashMap<(Code, Span), Vec<usize>> = HashMap::new();
+    for list in lists {
+        let earlier = merged.len();
+        for diagnostic in list {
+            let repeated = kept
+                .get(&(diagnostic.code, diagnostic.primary.span))
+                .is_some_and(|same| same.iter().any(|&index| merged[index] == diagnostic));
+            if !repeated {
+                merged.push(diagnostic);
+            }
+        }
+        for (index, diagnostic) in merged.iter().enumerate().skip(earlier) {
+            kept.entry((diagnostic.code, diagnostic.primary.span))
+                .or_default()
+                .push(index);
+        }
+    }
+    merged
+}
+
+/// The diagnostics of `project` alone, in the order the passes report
+/// them, each pass after the first only when no earlier one reported an
+/// error ([`check`]).
+fn passes(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
     for &file in project.files(db) {
         let id = file.id(db);
         let errors = mora_hir::parse(db, file).errors();
@@ -49,51 +130,44 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// `MR0508` for `waiting`, a body the build reaches that a later milestone
+/// of the roadmap lowers, naming that milestone.
+fn waiting_diagnostic(waiting: &Waiting) -> Diagnostic {
+    let milestone = waiting.milestone;
+    Diagnostic::error(
+        codes::MR0508,
+        format!("{} is not lowered until {milestone}", waiting.what),
+        Label::new(waiting.span, "the build reaches this code"),
+    )
+    .with_note(format!(
+        "this toolchain does not compile it yet: milestone {milestone} of the roadmap brings it"
+    ))
+}
+
 /// The standard library as the dependency `Std` of a project (§4.4), built
 /// from the embedded source by [`mora_std::project`], which `file` gives
 /// the inputs of its files.
 pub fn std_dependency(db: &dyn Db, file: impl FnMut(&str, &str) -> SourceFile) -> Dependency {
-    Dependency {
-        name: mora_hir::STD.to_owned(),
-        project: mora_std::project(db, file),
-    }
+    bound_as_std(mora_std::project(db, file))
 }
 
-/// `MR0503` when `project` is not the standard library and its root
-/// namespace is `Std` or starts with `Std.` (§4.4), at the start of its
-/// entry file, or of its first file when it has no entry file. A project
-/// with no file has nowhere to point at and reports nothing.
-fn project_diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
-    let namespace = project.root_namespace(db);
-    let first = namespace.split('.').next().unwrap_or_default();
-    if project.is_std(db) || first != mora_hir::STD {
-        return Vec::new();
+/// `std`, the standard library, as the dependency `Std` of a project
+/// (§4.4).
+pub(crate) fn bound_as_std(std: Project) -> Dependency {
+    Dependency {
+        name: mora_hir::STD.to_owned(),
+        project: std,
     }
-    let files = project.files(db);
-    let entry = project.entry(db);
-    let Some(file) = files
-        .iter()
-        .find(|file| file.path(db) == entry)
-        .or_else(|| files.first())
-    else {
-        return Vec::new();
-    };
-    let start = Span::new(file.id(db), TextRange::empty(TextSize::new(0)));
-    vec![
-        Diagnostic::error(
-            codes::MR0503,
-            format!("the root namespace `{namespace}` belongs to the standard library"),
-            Label::new(start, "in this project"),
-        )
-        .with_note(
-            "rename the project or set `[project] namespace` to a name whose first segment is not `Std`",
-        ),
-    ]
 }
 
 /// `project` compiled for this process in `profile`, ready to run, when
 /// [`check`] reports no error. Run it on the compiler's stack, as
 /// [`check`].
+///
+/// The errors [`load()`](crate::load()) reported in
+/// [`Loaded::diagnostics`](crate::Loaded::diagnostics), such as a root
+/// namespace under `Std`, are the caller's to refuse before it calls this:
+/// it does not see them.
 ///
 /// # Errors
 ///
@@ -110,6 +184,9 @@ pub fn jit(db: &dyn Db, project: Project, profile: Profile) -> Result<JitProgram
 
 /// The object file of `project` for `target` in `profile`, when [`check`]
 /// reports no error. Run it on the compiler's stack, as [`check`].
+///
+/// The errors in [`Loaded::diagnostics`](crate::Loaded::diagnostics) are
+/// the caller's to refuse, as for [`jit`]: this does not see them.
 ///
 /// # Errors
 ///
@@ -133,6 +210,9 @@ pub fn object(
 /// for a COFF target. The debug profile links the debug runtime and the
 /// release profile the release runtime (§13.2). Run it on the compiler's
 /// stack, as [`check`].
+///
+/// The errors in [`Loaded::diagnostics`](crate::Loaded::diagnostics) are
+/// the caller's to refuse, as for [`jit`]: this does not see them.
 ///
 /// # Errors
 ///
@@ -205,11 +285,11 @@ fn runtime_build(profile: Profile) -> RuntimeBuild {
 /// The diagnostics of [`check`] and the program to generate code for, when
 /// none of them is an error.
 fn collect(db: &dyn Db, project: Project) -> Result<(Vec<Diagnostic>, Program<'_>), BuildError> {
-    let diagnostics = check(db, project);
+    let (diagnostics, program) = analyze(db, project, &MirSource);
     if diagnostics.iter().any(Diagnostic::is_error) {
         return Err(BuildError::Program(diagnostics));
     }
-    let program = Program::collect(db, project).map_err(BuildError::Internal)?;
+    let program = program.ok_or(BuildError::Internal(CodegenError::NoEntryPoint))?;
     Ok((diagnostics, program))
 }
 
@@ -283,6 +363,21 @@ mod tests {
     /// The standard library as the dependency `Std`.
     fn std(db: &TestDb) -> Dependency {
         std_dependency(db, |path, text| db.file(path, text))
+    }
+
+    /// An error `MR0203` at the start of file `file`, saying `message`.
+    fn error(file: u32, message: &str) -> Diagnostic {
+        let span = Span::file_start(mora_span::FileId::new(file));
+        Diagnostic::error(codes::MR0203, message, Label::new(span, "here"))
+    }
+
+    #[test]
+    fn a_repeat_inside_one_project_is_kept_and_one_in_a_later_project_is_dropped() {
+        let first = vec![error(1, "a"), error(1, "a"), error(2, "b")];
+        let second = vec![error(1, "a"), error(2, "b"), error(3, "c"), error(3, "c")];
+        let merged = merge_projects([first, second]);
+        let messages: Vec<&str> = merged.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["a", "a", "b", "c", "c"]);
     }
 
     #[test]
@@ -413,116 +508,12 @@ mod tests {
     }
 
     #[test]
-    fn a_root_namespace_std_is_mr0503() {
+    fn check_leaves_the_root_namespace_to_load() {
+        // `load` reports a root namespace under `Std`; a project made
+        // without it is checked as it is.
         let db = TestDb::new();
-        for (name, namespace) in [
-            ("users-api", "Std"),
-            ("users-api", "Std.Collections"),
-            ("users-api", "Std.X.Y"),
-            ("std", "Std"),
-        ] {
-            let project = named(&db, name, namespace, "return 0;\n");
-            let found = check(&db, project);
-            assert_eq!(codes(&found), ["MR0503"], "{name} {namespace}");
-            assert_eq!(
-                messages(&found),
-                [format!(
-                    "the root namespace `{namespace}` belongs to the standard library"
-                )],
-            );
-            let entry = project.files(&db)[0];
-            assert_eq!(
-                found[0].primary.span,
-                Span::new(entry.id(&db), TextRange::empty(TextSize::new(0)))
-            );
-        }
-    }
-
-    #[test]
-    fn a_project_named_std_takes_the_namespace_std() {
-        let db = TestDb::new();
-        let project = db.project(
-            "std",
-            ProjectKind::Lib,
-            &[("src/Lib.mr", "")],
-            vec![std(&db)],
-        );
-        assert_eq!(codes(&check(&db, project)), ["MR0503"]);
-    }
-
-    #[test]
-    fn the_check_goes_on_after_mr0503() {
-        let db = TestDb::new();
-        let project = named(
-            &db,
-            "users-api",
-            "Std",
-            "let x: int = \"one\";\nreturn 0;\n",
-        );
-        assert_eq!(codes(&check(&db, project)), ["MR0503", "MR0203"]);
-    }
-
-    #[test]
-    fn mr0503_points_at_the_entry_file() {
-        let db = TestDb::new();
-        let other = db.file("src/Other.mr", "");
-        let entry = db.file("src/Main.mr", "return 0;\n");
-        let project = Project::new(
-            &db,
-            "users-api".to_owned(),
-            vec![other, entry],
-            "Std".to_owned(),
-            ProjectKind::App,
-            "src/Main.mr".to_owned(),
-            vec![std(&db)],
-            false,
-        );
-        let found = check(&db, project);
-        assert_eq!(codes(&found), ["MR0503"]);
-        assert_eq!(found[0].primary.span.file, entry.id(&db));
-    }
-
-    #[test]
-    fn a_project_without_files_has_nowhere_to_report_mr0503() {
-        let db = TestDb::new();
-        let project = Project::new(
-            &db,
-            "users-api".to_owned(),
-            Vec::new(),
-            "Std".to_owned(),
-            ProjectKind::Lib,
-            "src/Lib.mr".to_owned(),
-            vec![std(&db)],
-            false,
-        );
+        let project = named(&db, "users-api", "Std", "return 0;\n");
         assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
-    }
-
-    #[test]
-    fn std_like_names_are_accepted() {
-        let db = TestDb::new();
-        for namespace in [
-            "StdLib",
-            "Standard",
-            "STD",
-            "Stdx",
-            "MyApp.Std",
-            "\u{405}td",
-        ] {
-            let project = named(&db, "users-api", namespace, "return 0;\n");
-            assert_eq!(
-                codes(&check(&db, project)),
-                Vec::<String>::new(),
-                "{namespace}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_real_std_is_not_mr0503() {
-        let db = TestDb::new();
-        let std = db.embedded_std();
-        assert_eq!(codes(&project_diagnostics(&db, std)), Vec::<String>::new());
     }
 
     #[test]
@@ -693,6 +684,250 @@ mod tests {
         for name in ["con", "nul", "com1", "lpt9", over.as_str()] {
             assert!(!is_project_name(name), "{name}");
         }
+    }
+
+    /// The messages of the `MR0508` diagnostics among `diagnostics`.
+    fn waiting_messages(diagnostics: &[Diagnostic]) -> Vec<String> {
+        diagnostics
+            .iter()
+            .filter(|d| d.code == mora_diag::codes::MR0508)
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    /// A function whose array parameter waits for M2.3, called from the
+    /// top-level statements.
+    const ARRAY_PARAMETER: &str = "F(xs: int[]): int => 1;\nlet n = F(new int[2]);\nreturn 0;\n";
+
+    #[test]
+    fn an_array_parameter_names_m2_3() {
+        let db = TestDb::new();
+        let project = program(&db, ARRAY_PARAMETER);
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            jit(&db, project, Profile::Debug).err()
+        }));
+        assert!(
+            matches!(&error, Ok(Some(BuildError::Program(d)))
+                if codes(d) == ["MR0508"] && d[0].message.contains("not lowered until M2.3")),
+            "not the program's error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn check_reports_a_reached_waiting_body() {
+        let db = TestDb::new();
+        let project = program(&db, ARRAY_PARAMETER);
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        assert!(waiting_messages(&found)[0].contains("M2.3"), "{found:?}");
+    }
+
+    #[test]
+    fn each_reached_waiting_body_is_reported_once() {
+        let db = TestDb::new();
+        let project = program(
+            &db,
+            "A(): int {\n    let xs = new int[2];\n    return 1;\n}\n\
+             B(): int {\n    let f = (x: int) => x;\n    return 2;\n}\n\
+             let n = A() + A() + B();\nreturn 0;\n",
+        );
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508", "MR0508"]);
+        let messages = waiting_messages(&found);
+        assert!(messages[0].contains("M2.3"), "{messages:?}");
+        assert!(messages[1].contains("M2.11"), "{messages:?}");
+    }
+
+    #[test]
+    fn waiting_top_level_statements_are_reported_at_the_first_statement() {
+        let db = TestDb::new();
+        let text = "// start\nlet first = 1;\nlet xs = new int[3];\nreturn 0;\n";
+        let project = program(&db, text);
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        let range = std::ops::Range::<usize>::from(found[0].primary.span.range);
+        assert_eq!(&text[range], "let first = 1;");
+    }
+
+    #[test]
+    fn an_unreached_waiting_body_builds() {
+        let db = TestDb::new();
+        let project = program(&db, "F(xs: int[]): int => 1;\nreturn 3;\n");
+        assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
+        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        assert_eq!(jit.run_main(), 3);
+    }
+
+    #[test]
+    fn an_entry_point_with_arguments_names_m2_3() {
+        let db = TestDb::new();
+        let project = program(&db, "Main(args: string[]): int {\n    return 0;\n}\n");
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        assert!(waiting_messages(&found)[0].contains("M2.3"), "{found:?}");
+    }
+
+    #[test]
+    fn an_entry_point_returning_a_result_names_the_milestone_of_its_row() {
+        let db = TestDb::new();
+        let project = program(&db, "Main(): Result<(), int> {\n    return Ok(());\n}\n");
+        let found = check(&db, project);
+        assert_eq!(codes(&found), ["MR0508"]);
+        let row = mora_hir::LIBRARY
+            .iter()
+            .find(|row| row.path == "Std.Result")
+            .expect("a row for `Std.Result`");
+        // Code generation's exit code of a `Result` comes with the same
+        // milestone as the row.
+        assert_eq!(row.milestone, mora_mir::RESULTS);
+        let milestone = row.milestone.to_string();
+        assert!(
+            waiting_messages(&found)[0].contains(&milestone),
+            "{milestone} in {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_build_collects_the_program_once() {
+        let db = TestDb::isolated();
+        let project = program(&db, "F(): int => 1;\nreturn F();\n");
+        db.take_executed();
+        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        assert_eq!(jit.run_main(), 1);
+        let lowered: Vec<String> = db
+            .take_executed()
+            .into_iter()
+            .filter(|query| query.starts_with("mir("))
+            .collect();
+        let mut distinct = lowered.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert!(lowered.len() >= 2, "{lowered:?}");
+        assert_eq!(lowered.len(), distinct.len(), "{lowered:?}");
+    }
+
+    /// `name` bound to `project`, as a dependency.
+    fn on(name: &str, project: Project) -> Dependency {
+        Dependency {
+            name: name.to_owned(),
+            project,
+        }
+    }
+
+    /// The library `util`, whose field initializer `P.X` calls a function,
+    /// which constant evaluation cannot run (`MR0460`).
+    fn util(db: &TestDb) -> Project {
+        db.project(
+            "util",
+            ProjectKind::Lib,
+            &[(
+                "src/Lib.mr",
+                "public Zero(): int => 0;\npublic struct P {\n    public X: int = Zero();\n}\n",
+            )],
+            Vec::new(),
+        )
+    }
+
+    /// A library named `name` on `util` whose constant creates a `P` at
+    /// compile time, which runs the initializer of `P.X`.
+    fn runs_the_initializer(db: &TestDb, name: &str, util: Project) -> Project {
+        let file = format!("src/{}.mr", name.to_uppercase());
+        db.project(
+            name,
+            ProjectKind::Lib,
+            &[(&file, "public const D: Util.P = new Util.P {};\n")],
+            vec![on("Util", util)],
+        )
+    }
+
+    /// An app of `text` that depends on `dependencies` and the standard
+    /// library.
+    fn app_on(db: &TestDb, text: &str, mut dependencies: Vec<Dependency>) -> Project {
+        dependencies.push(std(db));
+        db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", text)],
+            dependencies,
+        )
+    }
+
+    #[test]
+    fn siblings_that_run_one_initializer_report_it_once() {
+        // `middle` and `top` both run the initializer of `util`'s `P.X`,
+        // and neither depends on the other, so each reports it; the app
+        // that depends on both reports it once.
+        let db = TestDb::new();
+        let util = util(&db);
+        let middle = runs_the_initializer(&db, "middle", util);
+        let top = runs_the_initializer(&db, "top", util);
+        assert_eq!(codes(&check(&db, middle)), ["MR0460"]);
+        assert_eq!(check(&db, middle), check(&db, top));
+        let app = app_on(
+            &db,
+            "return 0;\n",
+            vec![on("Middle", middle), on("Top", top)],
+        );
+        let found = check(&db, app);
+        assert_eq!(codes(&found), ["MR0460"]);
+        let lib = util.files(&db)[0].id(&db);
+        assert_eq!(found[0].primary.span.file, lib, "{found:?}");
+        let error = jit(&db, app, Profile::Debug).err();
+        assert!(
+            matches!(&error, Some(BuildError::Program(d)) if *d == found),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn distinct_diagnostics_are_all_kept() {
+        // One message at two places is two diagnostics.
+        let db = TestDb::new();
+        let broken = |name: &str| {
+            let file = format!("src/{}.mr", name.to_uppercase());
+            db.project(
+                name,
+                ProjectKind::Lib,
+                &[(&file, "public F(a: Missing) {}\n")],
+                Vec::new(),
+            )
+        };
+        let middle = broken("middle");
+        let top = broken("top");
+        let app = app_on(
+            &db,
+            "let x: int = \"one\";\nreturn 0;\n",
+            vec![on("Middle", middle), on("Top", top)],
+        );
+        let found = check(&db, app);
+        assert_eq!(codes(&found), ["MR0203", "MR0127", "MR0127"], "{found:?}");
+        assert_eq!(found[1].message, found[2].message);
+        assert_ne!(found[1], found[2]);
+    }
+
+    #[test]
+    fn order_is_first_report() {
+        // The project first, then its dependencies depth first: `middle`,
+        // `util`, `side`, `top`. The report of `top` that equals the one of
+        // `middle` is dropped, and the one of `middle` keeps its place
+        // before the error of `side`.
+        let db = TestDb::new();
+        let util = util(&db);
+        let middle = runs_the_initializer(&db, "middle", util);
+        let side = db.project(
+            "side",
+            ProjectKind::Lib,
+            &[("src/Side.mr", "public F(a: Missing) {}\n")],
+            Vec::new(),
+        );
+        let top = runs_the_initializer(&db, "top", util);
+        let app = app_on(
+            &db,
+            "let x: int = \"one\";\nreturn 0;\n",
+            vec![on("Middle", middle), on("Side", side), on("Top", top)],
+        );
+        let found = check(&db, app);
+        assert_eq!(codes(&found), ["MR0203", "MR0460", "MR0127"], "{found:?}");
     }
 
     #[test]

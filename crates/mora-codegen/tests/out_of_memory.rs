@@ -149,7 +149,7 @@ fn jit_program() -> i32 {
     let text = format!("Twice(s: string): string => s + s;\nlet t = Twice(\"{half}\");\n");
     let db = TestDb::default();
     let project = app(&db, &[("src/Program.mr", &text)]);
-    let program = Program::collect(&db, project).unwrap();
+    let program = Program::collect(&db, project, &mora_codegen::MirSource).unwrap();
     let jit = Cranelift.jit(&program, Profile::Debug).unwrap();
     ARMED.store(true, Ordering::SeqCst);
     jit.run_main()

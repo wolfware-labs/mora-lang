@@ -1,4 +1,4 @@
-use mora_span::{FileId, LineIndex, Span, to_text_size};
+use mora_span::{FileId, LineIndex, Span, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
 use crate::sources::clamp;
@@ -103,14 +103,17 @@ fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u32, u32) {
 }
 
 /// The one-based line and the one-based column of a byte offset of `text`,
-/// counted in characters as the terminal shows them. `None` when the offset
-/// is past the end of the text or inside a character; `lines` is the line
-/// index of `text`.
+/// counted in characters as the terminal shows them, without a leading byte
+/// order mark (§3.1). `None` when the offset is past the end of the text or
+/// inside a character; `lines` is the line index of `text`.
 pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32, u32)> {
     let pos = lines.line_col(to_text_size(offset))?;
     let line_start = offset - pos.col as usize;
+    // A leading byte order mark is accepted and ignored (§3.1): no column.
+    let mark = text.len() - without_bom(text).len();
+    let line_start_shown = if line_start == 0 { mark } else { line_start };
     let chars = text
-        .get(line_start..offset)
+        .get(line_start_shown..offset)
         .map_or(0, |prefix| prefix.chars().count());
     let column = u32::try_from(chars).unwrap_or(u32::MAX);
     Some((pos.line.saturating_add(1), column.saturating_add(1)))
@@ -130,7 +133,7 @@ mod tests {
     #[test]
     fn columns_count_characters_and_lines_start_at_one() {
         let text = "ab\n\u{e9}\u{1F600}x\n";
-        let lines = LineIndex::new(text);
+        let lines = LineIndex::new(text).unwrap();
         let at = |needle: &str| line_column(text, &lines, text.find(needle).unwrap());
         assert_eq!(line_column(text, &lines, 0), Some((1, 1)));
         assert_eq!(at("b"), Some((1, 2)));

@@ -15,7 +15,7 @@ fn an_edit_inside_one_body_infers_only_that_body_again() {
     };
     infer_all(&db);
     db.take_executed();
-    file.set_text(&mut db).to(text(12345));
+    file.set_text(&mut db).to(source_text(text(12345)));
     infer_all(&db);
     let inferred = db
         .take_executed()
@@ -39,7 +39,7 @@ fn diagnostics_check_the_bodies_of_an_edited_file_only() {
     let file = file_named(&db, project, "src/Program.mr");
     assert_eq!(codes(diagnostics(&db, project)), ["MR0203", "MR0203"]);
     db.take_executed();
-    file.set_text(&mut db).to(text(12345));
+    file.set_text(&mut db).to(source_text(text(12345)));
     assert_eq!(codes(diagnostics(&db, project)), ["MR0203", "MR0203"]);
     let executed = db.take_executed();
     // No memo of `infer` is made for the diagnostics, and only the

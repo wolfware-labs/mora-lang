@@ -30,11 +30,12 @@ use mora_hir::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Callee, Construct, Creation,
     Expr, ExprId, ExtensionMemberId, FnSignature, Inference, InterpPart, Item, ItemId, ItemKind,
     LibraryRow, Literal, LocalKind, Milestone, ParamMode, Primitive, Resolved, Signature, Stmt,
-    Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, creation, enclosing_types,
-    extension_signature, generic_extension_member, infer, instance_fields, instance_methods,
-    is_generic_type, item_tree, local_functions, same, signature, struct_field,
+    Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, body_source_map, creation,
+    enclosing_types, extension_signature, first_statement_span, generic_extension_member, infer,
+    instance_fields, instance_methods, is_generic_type, item_name_span, item_tree, local_functions,
+    same, signature, struct_field,
 };
-use mora_span::{Db, Project, SourceFile};
+use mora_span::{Db, Project, SourceFile, Span};
 
 use super::calls::{Declared, default_of};
 use super::expr::constant;
@@ -199,6 +200,54 @@ enum ConstReads {
     /// follows each read its scan records itself, and asking for the value
     /// of the constant being evaluated would ask for it again.
     Skipped,
+}
+
+/// A body the build reaches that a later milestone of the roadmap lowers:
+/// what it is, the milestone, and where it is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// What the body holds that waits, as `a signature with an array type`.
+    pub what: String,
+    /// The milestone that lowers it, as `M2.3`.
+    pub milestone: Milestone,
+    /// The name of a declared function, the first of the top-level
+    /// statements, or the code of any other body.
+    pub span: Span,
+}
+
+/// What the body of `owner` waits for when a later milestone lowers it,
+/// `None` when this one does. [`mir`](super::mir) lowers a body only when
+/// this is `None`, so a caller that asks first never meets its internal
+/// error.
+#[salsa::tracked(returns(ref))]
+pub fn waiting(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    owner: BodyOwner,
+) -> Option<Waiting> {
+    let later = lowered_later(db, project, file, owner)?;
+    let span = match owner {
+        BodyOwner::Item(item) => item_name_span(
+            db,
+            ItemId {
+                project,
+                file,
+                item,
+            },
+        ),
+        BodyOwner::TopLevel => first_statement_span(db, file),
+        BodyOwner::Value(..) | BodyOwner::Member(..) | BodyOwner::Extension(..) => {
+            let root = body(db, file, owner).root;
+            let range = root.map(|root| body_source_map(db, file, owner).expr(root));
+            Span::new(file.id(db), range.unwrap_or_default())
+        }
+    };
+    Some(Waiting {
+        what: later.what,
+        milestone: later.milestone,
+        span,
+    })
 }
 
 /// The milestone that lowers the body of `owner`, `None` when this one

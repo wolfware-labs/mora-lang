@@ -1,0 +1,3 @@
+﻿//@ file src/Program.mr
+let x = 1;
+let y = z; //~ ERROR MR0127

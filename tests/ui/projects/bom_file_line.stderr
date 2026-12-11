@@ -1,0 +1,11 @@
+error[MR0127]: cannot find `z`
+ --> src/Program.mr:2:9
+  |
+2 | let y = z; //~ ERROR MR0127
+  |         ^ not found
+  |
+help: did you mean `x`?
+  |
+2 - let y = z; //~ ERROR MR0127
+2 + let y = x; //~ ERROR MR0127
+  |

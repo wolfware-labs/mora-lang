@@ -73,8 +73,8 @@ pub use items::{
 };
 pub use library::{LIBRARY, LibraryKind, LibraryRow, LibraryRowId};
 pub use milestone::{FOREIGN_FUNCTIONS, Milestone};
-pub use name::pascal_case;
-pub use report::{diagnostics, item_name_span};
+pub use name::{is_identifier, pascal_case};
+pub use report::{diagnostics, first_statement_span, item_name_span};
 pub use resolve::{
     ResolveError, ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types,
     file_scope, is_visible, resolve_path,

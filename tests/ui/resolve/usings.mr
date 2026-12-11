@@ -7,7 +7,10 @@ using UsersApi.Store;
 using Users = UsersApi.Store.UserStore;
 using static UsersApi.Store.UserStore;
 
-let store = new Users();
+// A class comes with M2.1, so the build must not reach the creation.
+Make(): Users => new Users();
+
+Console.WriteLine("ready");
 //@ file src/Store/UserStore.mr
 global using UsersApi.Api;
 

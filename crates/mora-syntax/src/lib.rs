@@ -9,7 +9,7 @@ mod test_files;
 mod tree;
 
 pub use generated::SyntaxKind;
-pub use lexer::{Lexed, SyntaxError, SyntaxFix, Token, lex};
+pub use lexer::{Lexed, SyntaxError, SyntaxFix, Token, lex, text_diagnostic};
 pub use parser::{PREDEFINED_TYPES, Parse, parse};
 pub use tree::{
     Checkpoint, GreenNode, SyntaxElement, SyntaxElementChildren, SyntaxNode, SyntaxNodeChildren,

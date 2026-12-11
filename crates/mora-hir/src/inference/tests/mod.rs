@@ -5,7 +5,9 @@ use std::fmt::Write;
 use mora_span::{Project, SourceFile};
 use salsa::Setter;
 
-use crate::test_db::{TestDb, app, codes, diagnostics_of, file_named, messages, result_of};
+use crate::test_db::{
+    TestDb, app, codes, diagnostics_of, file_named, messages, result_of, source_text,
+};
 use crate::*;
 
 // The tests of each theme name these as `super::ty_name` and the like.

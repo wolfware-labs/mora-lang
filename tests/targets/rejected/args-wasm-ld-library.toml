@@ -1,0 +1,25 @@
+# In `linker.args` for wasm-ld: a library search folder.
+# No `call-conv` fits `wasm32` yet, so the description borrows x86_64's to reach the linker rule.
+name = "args-wasm-ld-library"
+triple = "x86_64-unknown-linux-musl"
+os = "linux"
+arch = "x86_64"
+pointer-width = 64
+endian = "little"
+object-format = "wasm"
+call-conv = "sysv64"
+backend = "cranelift"
+runtime = "hosted"
+capabilities = ["heap", "threads", "fs", "net", "stdio", "clock", "random", "process", "env"]
+
+[align]
+i16 = 2
+i32 = 4
+i64 = 8
+f32 = 4
+f64 = 8
+pointer = 8
+
+[linker]
+flavor = "wasm-ld"
+args = ["-L/tmp"]

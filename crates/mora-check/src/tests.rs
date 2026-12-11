@@ -1,7 +1,7 @@
 //! Tests of the control-flow checks.
 
 use mora_diag::Diagnostic;
-use mora_hir::test_support::{TestDb, app, apply_fixes, codes, file_named};
+use mora_hir::test_support::{TestDb, app, apply_fixes, codes, file_named, source_text};
 use salsa::Setter;
 
 /// The control-flow errors of `src/Program.mr` alone in an app.
@@ -43,7 +43,7 @@ fn an_edit_checks_the_edited_file_again_only() {
         ["MR0184", "MR0181"]
     );
     db.take_executed();
-    file.set_text(&mut db).to(text(2));
+    file.set_text(&mut db).to(source_text(text(2)));
     assert_eq!(
         codes(crate::diagnostics(&db, project)),
         ["MR0184", "MR0181"]

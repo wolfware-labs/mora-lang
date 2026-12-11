@@ -12,6 +12,8 @@
 //!   declare yet, which wait for their milestone, and names nothing
 //!   declares, so both reach the lookup of the prelude. `cold/diagnostics`
 //!   starts from a fresh database and is the whole front end.
+//!   `def_map-sibling-clashes-4096` puts one file in each of 4,096 sibling folders
+//!   that give the same namespace name.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
 //!   and `cold/diagnostics` do, on the project with one more part per file
@@ -38,10 +40,10 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_hir::{
-    ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer, item_tree, parse,
-    signature,
+    FolderProblem, ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer,
+    item_tree, parse, signature,
 };
-use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile};
+use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
 
 /// Folders of the generated project, each a namespace.
@@ -207,13 +209,14 @@ fn waits_text(folder: usize, file: usize) -> String {
     )
 }
 
-/// The generated project: 101 files, about 17,000 lines.
+/// A generated project and its source files.
 struct Generated {
     db: Database,
     project: Project,
     files: Vec<SourceFile>,
 }
 
+/// The main benchmark project: 101 files, about 17,000 lines.
 fn generate() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1))
 }
@@ -233,16 +236,42 @@ fn generate_with_waits() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &waits_text(folder, file))
 }
 
-/// The generated project, with `text` giving each file's text, and the
-/// standard library embedded in the toolchain as its dependency `Std`, as
-/// every compilation has it. The library's files are not among
-/// [`Generated::files`], which the layer benchmarks walk.
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
+    generate_project((0..FOLDERS).flat_map(|folder| {
+        (0..FILES).map(move |file| {
+            (
+                format!("src/Feature{folder}/File{file}.mr"),
+                text(folder, file),
+            )
+        })
+    }))
+}
+
+/// The folders per [`generate_with_sibling_clashes`]: `2^12` names, each of
+/// twelve separators (`-` or `_`) and a final `x`, which all give the
+/// namespace `X`. At this size a scan of the earlier siblings for each folder
+/// shows as seconds; the linear pass takes milliseconds.
+const CLASH_SIBLINGS: usize = 1 << 12;
+
+/// One empty file in each of [`CLASH_SIBLINGS`] sibling folders that give one
+/// namespace name.
+fn generate_with_sibling_clashes() -> Generated {
+    generate_project((0..CLASH_SIBLINGS).map(|bits| {
+        let separators: String = (0..12)
+            .map(|bit| if bits >> bit & 1 == 0 { '-' } else { '_' })
+            .collect();
+        (format!("src/{separators}x/Clash.mr"), String::new())
+    }))
+}
+
+/// The entry file and the given sources, with the embedded standard library
+/// as dependency `Std`. The layer benchmarks walk only the project's files.
+fn generate_project(sources: impl IntoIterator<Item = (String, String)>) -> Generated {
     let db = Database::default();
     let mut files = Vec::new();
     let mut next = 0;
     let mut add = |db: &Database, path: String, text: String| {
-        let file = SourceFile::new(db, FileId::new(next), path, text);
+        let file = SourceFile::new(db, FileId::new(next), path, SourceText::new(text).unwrap());
         next += 1;
         file
     };
@@ -251,11 +280,8 @@ fn generate_with(text: fn(usize, usize) -> String) -> Generated {
         "src/Program.mr".into(),
         "Console.WriteLine(\"hello\");\n".into(),
     ));
-    for folder in 0..FOLDERS {
-        for file in 0..FILES {
-            let path = format!("src/Feature{folder}/File{file}.mr");
-            files.push(add(&db, path, text(folder, file)));
-        }
+    for (path, text) in sources {
+        files.push(add(&db, path, text));
     }
     let std = Dependency {
         name: mora_hir::STD.into(),
@@ -388,6 +414,16 @@ fn cold(c: &mut Criterion) {
             lowered,
             |g| {
                 black_box(def_map(&g.db, g.project).files().count());
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("def_map-sibling-clashes-4096", |b| {
+        b.iter_batched(
+            || lower(generate_with_sibling_clashes()),
+            |g| {
+                black_box(def_map(&g.db, g.project).folder_problems().len());
                 g
             },
             BatchSize::LargeInput,
@@ -530,7 +566,8 @@ fn incremental(c: &mut Criterion) {
     group.bench_function("body", |b| {
         let mut g = generate();
         let file = g.files[1];
-        let texts = [file_text(0, 0, 1), file_text(0, 0, 2)];
+        let texts =
+            [file_text(0, 0, 1), file_text(0, 0, 2)].map(|text| SourceText::new(text).unwrap());
         black_box(diagnostics(&g.db, g.project).len());
         let mut edit = 0;
         b.iter(|| {
@@ -543,7 +580,9 @@ fn incremental(c: &mut Criterion) {
         let mut g = generate();
         let file = g.files[1];
         let original = file_text(0, 0, 1);
-        let changed = original.replace("Helper0_0_0(a: int", "Helper0_0_0(a: long");
+        let changed =
+            SourceText::new(original.replace("Helper0_0_0(a: int", "Helper0_0_0(a: long")).unwrap();
+        let original = SourceText::new(original).unwrap();
         black_box(diagnostics(&g.db, g.project).len());
         let mut flip = false;
         b.iter(|| {
@@ -569,6 +608,19 @@ fn check_generated(_: &mut Criterion) {
     let g = generate_with_features();
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
+}
+
+fn check_sibling_clashes(_: &mut Criterion) {
+    let g = generate_with_sibling_clashes();
+    let problems = def_map(&g.db, g.project).folder_problems();
+    // The first folder makes the namespace and every later one clashes with it.
+    assert_eq!(problems.len(), CLASH_SIBLINGS - 1);
+    for problem in problems {
+        let FolderProblem::Clash { same_in_nfc, .. } = problem else {
+            panic!("unexpected folder problem: {problem:?}");
+        };
+        assert_eq!(same_in_nfc, &None);
+    }
 }
 
 /// The project with [`mistakes_text`] added reports each mistake once in
@@ -619,6 +671,7 @@ fn check_waits(_: &mut Criterion) {
 criterion_group!(
     benches,
     check_generated,
+    check_sibling_clashes,
     check_recovery,
     check_waits,
     cold,

@@ -1049,7 +1049,7 @@ mod tests {
 
     use crate::test_db::{
         TestDb, app, codes, file_named, function, item_named, messages, resolve, signature_of,
-        unsupported,
+        source_text, unsupported,
     };
     use crate::*;
 
@@ -1097,7 +1097,8 @@ mod tests {
         // A change to the item tree of a file with no `using` directive,
         // which leaves the namespaces and their names as they were, changes
         // no file's imports, so none is computed again.
-        a.set_text(&mut db).to("internal F(): int => 1;\n".into());
+        a.set_text(&mut db)
+            .to(source_text("internal F(): int => 1;\n"));
         assert_eq!(opened(&db), [1, 1]);
         let executed = db.take_executed();
         assert!(

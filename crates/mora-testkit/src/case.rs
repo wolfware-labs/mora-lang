@@ -13,7 +13,7 @@
 //! the case's own path. Before the first `//@ file` line there may be only
 //! `//@ project`, comments and blank lines.
 
-use mora_span::ProjectKind;
+use mora_span::{ProjectKind, without_bom};
 
 /// A case split into the project it describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,8 +53,10 @@ pub fn split(path: &str, text: &str) -> Result<Case, String> {
         entry: "src/Program.mr".to_owned(),
         files: Vec::new(),
     };
+    // A leading byte order mark is not part of the first line's directive.
+    let body = without_bom(text);
     let mut current: Option<CaseFile> = None;
-    for (number, line) in (1usize..).zip(text.split_inclusive('\n')) {
+    for (number, line) in (1usize..).zip(body.split_inclusive('\n')) {
         let Some(directive) = line.trim().strip_prefix("//@") else {
             if let Some(file) = &mut current {
                 file.text.push_str(line);
@@ -107,7 +109,7 @@ pub fn split(path: &str, text: &str) -> Result<Case, String> {
         return Ok(case);
     };
     case.files.push(last);
-    let preamble_has_code = text
+    let preamble_has_code = body
         .lines()
         .take_while(|line| !line.trim().starts_with(FILE))
         .any(|line| {
@@ -198,6 +200,44 @@ mod tests {
     fn problems_name_their_line() {
         let error = split("a.mr", "// one\n// two\n//@ file A.mr\n").unwrap_err();
         assert!(error.starts_with("line 3: "), "{error}");
+    }
+
+    #[test]
+    fn a_leading_bom_does_not_hide_the_first_directive() {
+        // A project line first.
+        let case = split(
+            "a.mr",
+            "\u{FEFF}//@ project name=users-api kind=lib\nlet x = 1;\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (case.name.as_str(), case.kind),
+            ("users-api", ProjectKind::Lib)
+        );
+
+        // A file line first: the directive still opens the file.
+        let case = split("a.mr", "\u{FEFF}//@ file src/A.mr\nclass A {}\n").unwrap();
+        let files: Vec<_> = case
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.text.as_str()))
+            .collect();
+        assert_eq!(files, [("src/A.mr", "class A {}\n")]);
+
+        // A project line, then a file line: the error blames the right line.
+        let error = split(
+            "a.mr",
+            "\u{FEFF}//@ project kind=lib\n//@ file src/A.mr\n//@ project kind=app\n",
+        )
+        .unwrap_err();
+        assert!(error.starts_with("line 3: "), "{error}");
+    }
+
+    #[test]
+    fn the_bom_stays_in_the_entry_files_own_text() {
+        let text = "\u{FEFF}let x = 1;\n";
+        let case = split("a.mr", text).unwrap();
+        assert_eq!(case.files[0].text, text);
     }
 
     #[test]

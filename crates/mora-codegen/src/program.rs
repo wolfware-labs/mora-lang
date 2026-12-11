@@ -1,16 +1,15 @@
 //! Every body reachable from the entry point, with its symbol.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mora_hir::{
     BodyOwner, EntryPoint, ExtensionMemberId, FnSignature, ItemId, TOP_LEVEL, def_map,
     extension_file_scope, extension_receiver, extension_signature, file_scope, instance_fields,
     item_tree, signature,
 };
-use mora_mir::{Body, Callee, TerminatorKind, mir};
+use mora_mir::{Body, Callee, Mir, TerminatorKind, Waiting, mir, waiting};
 use mora_span::{Db, Project, SourceFile};
 
-use crate::error::CodegenError;
 use crate::mangle::{mangle, parameter_segment};
 
 /// A body: the owner it belongs to, and its index in the owner's `Mir::bodies`
@@ -48,6 +47,52 @@ pub struct Function<'db> {
     pub symbol: String,
 }
 
+/// Where [`Program::collect`] gets the MIR of each body it reaches.
+pub trait BodySource {
+    /// The MIR of the owner of `key`, whose bodies hold the one `key`
+    /// names, or what that owner waits for when a later milestone of the
+    /// roadmap lowers it.
+    ///
+    /// # Errors
+    ///
+    /// The [`Waiting`] of an owner that this toolchain does not lower yet.
+    fn body<'a>(&'a self, db: &'a dyn Db, key: BodyKey) -> Result<&'a Mir, Waiting>;
+}
+
+/// The source that lowers each body ([`mir()`]) once [`waiting()`] says no
+/// later milestone lowers it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MirSource;
+
+impl BodySource for MirSource {
+    fn body<'a>(&'a self, db: &'a dyn Db, key: BodyKey) -> Result<&'a Mir, Waiting> {
+        match waiting(db, key.project, key.file, key.owner) {
+            Some(waiting) => Err(waiting.clone()),
+            None => Ok(mir(db, key.project, key.file, key.owner)),
+        }
+    }
+}
+
+/// Why [`Program::collect`] has no program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollectError {
+    /// The project has no entry point: it is a library, or an app with
+    /// neither top-level statements nor `Main`.
+    NoEntryPoint,
+    /// The bodies the entry point reaches that a later milestone lowers,
+    /// each once, in the order they are first met; never empty.
+    Waiting(Vec<Waiting>),
+}
+
+/// The bodies a walk met that a later milestone lowers.
+#[derive(Default)]
+struct Waits {
+    /// Their keys, so each is reported once.
+    keys: HashSet<BodyKey>,
+    /// What each waits for, in the order they are met.
+    waiting: Vec<Waiting>,
+}
+
 /// A function a library imports that a program calls (§13.9).
 pub struct ExternFunction<'db> {
     /// The `extern` function.
@@ -71,12 +116,22 @@ pub struct Program<'db> {
 
 impl<'db> Program<'db> {
     /// Collects the bodies reachable from the entry point of `project`, and
-    /// the imports they call, each once, in the order they are first met.
+    /// the imports they call, each once, in the order they are first met,
+    /// with the MIR `source` gives. The walk stops at a body that waits for
+    /// a later milestone: it is recorded, and a body only it calls is not
+    /// reached (§14.7), so that one is reported once the body no longer
+    /// waits. Every waiting body a walk of non-waiting bodies reaches is met.
     ///
     /// # Errors
     ///
-    /// [`CodegenError::NoEntryPoint`] when the project has none.
-    pub fn collect(db: &'db dyn Db, project: Project) -> Result<Self, CodegenError> {
+    /// [`CollectError::NoEntryPoint`] when the project has none;
+    /// [`CollectError::Waiting`] with every body met that `source` says a
+    /// later milestone lowers.
+    pub fn collect(
+        db: &'db dyn Db,
+        project: Project,
+        source: &'db dyn BodySource,
+    ) -> Result<Self, CollectError> {
         let entry = match def_map(db, project).entry_point() {
             EntryPoint::Statements(file) => BodyKey {
                 project,
@@ -85,7 +140,7 @@ impl<'db> Program<'db> {
                 local: 0,
             },
             EntryPoint::Main(item) => item_key(item),
-            EntryPoint::None | EntryPoint::Conflict => return Err(CodegenError::NoEntryPoint),
+            EntryPoint::None | EntryPoint::Conflict => return Err(CollectError::NoEntryPoint),
         };
         let root = project.root_namespace(db);
         let mut program = Self {
@@ -96,8 +151,11 @@ impl<'db> Program<'db> {
             imports: Vec::new(),
             import_index: HashMap::new(),
         };
-        let mut pending = vec![entry];
-        program.add(entry, root);
+        let mut waits = Waits::default();
+        let mut pending = Vec::new();
+        if program.reach(source, entry, root, &mut waits) {
+            pending.push(entry);
+        }
         while let Some(key) = pending.pop() {
             let caller = program.function(program.index[&key]).body;
             for block in &caller.blocks {
@@ -105,17 +163,47 @@ impl<'db> Program<'db> {
                     continue;
                 };
                 match target_key(db, key, callee) {
-                    Some(Target::Body(target)) if !program.index.contains_key(&target) => {
-                        program.add(target, root);
+                    Some(Target::Body(target))
+                        if !program.index.contains_key(&target)
+                            && program.reach(source, target, root, &mut waits) =>
+                    {
                         pending.push(target);
                     }
                     Some(Target::Import(import)) => program.add_import(import),
-                    // A body met before, or nothing to reach.
+                    // A body met before, one that waits, or nothing to
+                    // reach.
                     Some(Target::Body(_)) | None => {}
                 }
             }
         }
-        Ok(program)
+        if waits.waiting.is_empty() {
+            Ok(program)
+        } else {
+            Err(CollectError::Waiting(waits.waiting))
+        }
+    }
+
+    /// Adds the body `key` with the MIR `source` gives, and returns `true`;
+    /// or records what it waits for in `waits`, once, and returns `false`.
+    fn reach(
+        &mut self,
+        source: &'db dyn BodySource,
+        key: BodyKey,
+        root: &str,
+        waits: &mut Waits,
+    ) -> bool {
+        match source.body(self.db, key) {
+            Ok(owner_mir) => {
+                self.add(key, root, owner_mir);
+                true
+            }
+            Err(waiting) => {
+                if waits.keys.insert(key) {
+                    waits.waiting.push(waiting);
+                }
+                false
+            }
+        }
     }
 
     /// A program of the single body `body`, which is also its entry.
@@ -155,8 +243,8 @@ impl<'db> Program<'db> {
         }
     }
 
-    fn add(&mut self, key: BodyKey, root: &str) {
-        let owner_mir = mir(self.db, key.project, key.file, key.owner);
+    /// Adds the body `key` of `owner_mir`, the MIR of its owner.
+    fn add(&mut self, key: BodyKey, root: &str, owner_mir: &'db Mir) {
         let Some(body) = owner_mir.bodies.get(key.local) else {
             panic!("codegen: `{:?}` has no body {}", key.owner, key.local);
         };
@@ -456,7 +544,7 @@ mod tests {
     fn collect_starts_at_the_top_level_statements() {
         let db = TestDb::default();
         let project = app_of(&db, "F(): int => 1;\nF();\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let entry = program.function(program.entry());
         assert_eq!(entry.symbol, mangle(["UsersApi", "top-level"]));
         assert!(symbols(&program).contains(&symbol("F()")));
@@ -466,7 +554,7 @@ mod tests {
     fn collect_starts_at_main() {
         let db = TestDb::default();
         let project = app_of(&db, "Main(): int { return 7; }\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         assert_eq!(program.functions().len(), 1);
         assert_eq!(program.functions()[0].symbol, symbol("Main"));
         assert_eq!(program.entry(), FunctionId(0));
@@ -482,8 +570,8 @@ mod tests {
             Vec::new(),
         );
         assert!(matches!(
-            Program::collect(&db, project),
-            Err(CodegenError::NoEntryPoint)
+            Program::collect(&db, project, &MirSource),
+            Err(CollectError::NoEntryPoint)
         ));
     }
 
@@ -491,7 +579,7 @@ mod tests {
     fn collect_skips_bodies_nothing_calls() {
         let db = TestDb::default();
         let project = app_of(&db, "Unused() { let a = new int[3]; }\nlet x = 1;\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         assert_eq!(program.functions().len(), 1);
     }
 
@@ -502,7 +590,7 @@ mod tests {
             &db,
             "struct P { public X: int = 4; public Y: int; }\nOuter(y: int): int { Inner(): int => 3; let p = new P { Y = y }; return Inner() + p.X; }\nOuter(1);\n",
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let symbols = symbols(&program);
         assert!(symbols.contains(&symbol("Outer(int)")), "{symbols:?}");
         assert!(
@@ -519,7 +607,7 @@ mod tests {
     fn a_local_function_of_the_top_level_statements_has_the_root_prefix() {
         let db = TestDb::default();
         let project = app_of(&db, "if true { Helper(): int => 2; let x = Helper(); }\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let symbols = symbols(&program);
         assert!(
             symbols.contains(&mangle(["UsersApi", "top-level", "Helper"])),
@@ -539,7 +627,7 @@ mod tests {
                     let n = \"ab\".Length;\nlet s = 1.ToString();\n\
                     let m = new P { X = 2 }.Times(3);\nlet u = (1, 2).Sum;\n";
         let project = app_with_std(&db, std, text);
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let symbols = symbols(&program);
         // The spec's examples (§13.7): a getter is its name, a method its
         // name and parameter types.
@@ -585,7 +673,7 @@ mod tests {
                 ("src/B.mr", &b),
             ],
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let both = symbols(&program);
         for path in ["src/A.mr", "src/B.mr"] {
             let file = format!("file({path})");
@@ -609,7 +697,7 @@ mod tests {
                 ),
             ],
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let tools = symbols(&program);
         let expected = "_M8UsersApi18file(src/Tools.mr)11Helper(int)E";
         assert!(
@@ -629,7 +717,7 @@ mod tests {
                     public F(s: string): int => w;\n}\n\
                     let a = 1.Twice();\nlet b = 1.Half;\nlet c = 1.F();\nlet d = 1.F(\"x\");\n";
         let project = app_of(&db, text);
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let symbols = symbols(&program);
         let members: Vec<&String> = symbols
             .iter()
@@ -650,7 +738,7 @@ mod tests {
     fn callee_maps_calls_to_collected_functions() {
         let db = TestDb::default();
         let project = app_of(&db, "F(): int => 1;\nF();\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let top = program.entry();
         let calls: Vec<&Callee> = program.functions()[0]
             .body
@@ -676,7 +764,7 @@ mod tests {
     fn collect_records_an_import_once_instead_of_a_body() {
         let db = TestDb::default();
         let project = app_with_std(&db, LENGTH_STD, "Main(): int => Std.Length(\"abc\");\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         assert_eq!(
             symbols(&program),
             [symbol("Main"), mangle(["Std", "Length(string)"])]
@@ -717,7 +805,7 @@ mod tests {
     fn from_body_makes_a_one_function_program() {
         let db = TestDb::default();
         let project = app_of(&db, "Main(): int { return 7; }\n");
-        let full = Program::collect(&db, project).unwrap();
+        let full = Program::collect(&db, project, &MirSource).unwrap();
         let f = &full.functions()[0];
         let single = Program::from_body(&db, f.key.project, f.key.file, f.body);
         assert_eq!(single.functions()[0].symbol, symbol("Main"));
@@ -731,7 +819,7 @@ mod tests {
             &db,
             "struct P { public X: int = 4; public Y: int; }\nOuter(y: int): int { Inner(): int => 3; let p = new P { Y = y }; return Inner() + p.X; }\nOuter(1);\n",
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let outer = program
             .functions()
             .iter()
@@ -770,7 +858,7 @@ mod tests {
              let p = new P { X = 1 };\n\
              let x = F(1) + F(p, (1, (\"s\",))) + One() + S(\"s\") + p.G() + p.G(2) + p.H();\n",
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &MirSource).unwrap();
         let symbols = symbols(&program);
         for wanted in [
             mangle(["UsersApi", "F(int)"]),
@@ -804,16 +892,68 @@ mod tests {
     }
 
     #[test]
+    fn collect_records_each_reached_waiting_body_once() {
+        let db = TestDb::default();
+        let project = app_of(
+            &db,
+            "A(): int {\n    let xs = new int[2];\n    return 1;\n}\n\
+             Unused(): int {\n    let ys = new int[1];\n    return 2;\n}\n\
+             let n = A() + A();\n",
+        );
+        let collected = Program::collect(&db, project, &MirSource);
+        let described = |waiting: &[Waiting]| -> Vec<String> {
+            waiting
+                .iter()
+                .map(|w| format!("{} until {}", w.what, w.milestone))
+                .collect()
+        };
+        assert!(
+            matches!(&collected, Err(CollectError::Waiting(waiting))
+                if described(waiting) == ["an array creation until M2.3"]),
+            "`A` waits for arrays: {:?}",
+            collected.as_ref().err()
+        );
+    }
+
+    /// A source that answers every body with what it waits for.
+    struct AllWaiting;
+
+    impl BodySource for AllWaiting {
+        fn body<'a>(&'a self, db: &'a dyn Db, key: BodyKey) -> Result<&'a Mir, Waiting> {
+            Err(Waiting {
+                what: "everything".to_owned(),
+                milestone: mora_mir::RESULTS,
+                span: mora_span::Span::new(key.file.id(db), mora_span::TextRange::default()),
+            })
+        }
+    }
+
+    #[test]
+    fn collect_asks_its_source_for_each_body() {
+        let db = TestDb::default();
+        let project = app_of(&db, "F(): int => 1;\nF();\n");
+        let collected = Program::collect(&db, project, &AllWaiting);
+        // The entry point waits, so nothing it calls is reached.
+        assert!(
+            matches!(&collected, Err(CollectError::Waiting(waiting))
+                if waiting.iter().map(|w| w.what.as_str()).eq(["everything"])),
+            "the source answers that every body waits: {:?}",
+            collected.as_ref().err()
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "has no body 99")]
     fn a_missing_local_body_is_an_internal_error() {
         let db = TestDb::default();
         let project = app_of(&db, "Main(): int { return 7; }\n");
-        let mut program = Program::collect(&db, project).unwrap();
+        let mut program = Program::collect(&db, project, &MirSource).unwrap();
         let key = BodyKey {
             local: 99,
             ..program.functions()[0].key
         };
-        program.add(key, "UsersApi");
+        let owner_mir = mir(&db, key.project, key.file, key.owner);
+        program.add(key, "UsersApi", owner_mir);
     }
 
     #[test]

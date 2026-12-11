@@ -1,0 +1,10 @@
+error[MR0121]: the folders `src/HttpClient` and `src/http-client` both give the namespace `UsersApi.HttpClient`
+ --> src/http-client/Sub/Two.mr:1:1
+  |
+1 | internal class Two { //~ ERROR MR0121
+  | ^ this file is in `src/http-client`
+  |
+ ::: src/HttpClient/Sub/One.mr:1:1
+  |
+1 | internal class One {
+  | - this file is in `src/HttpClient`

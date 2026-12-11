@@ -13,6 +13,12 @@ workspace = true
 
 [dependencies]
 mora-span.workspace = true
+salsa.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 mora-test-support.workspace = true
+
+[[bench]]
+name = "shared"
+harness = false

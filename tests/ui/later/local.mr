@@ -1,0 +1,11 @@
+// A local function is part of the body that declares it: the array makes
+// `F` wait, even though `Helper` is never called.
+F(): int { //~ ERROR MR0508
+    Helper(): int {
+        let xs = new int[1];
+        return 1;
+    }
+    return 2;
+}
+
+Console.WriteLine(F());

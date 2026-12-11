@@ -751,7 +751,7 @@ mod tests {
         let mut jit = JitProgram::new(JITModule::new(builder));
         let db = TestDb::default();
         let project = app_of(&db, "Main(): int { return 7; }\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let layouts = Layouts::new(&db, &target);
         define_program(jit.module_mut(), &program, &layouts, Profile::Debug).unwrap();
         jit.module_mut().finalize_definitions().unwrap();
@@ -833,7 +833,7 @@ mod tests {
     fn an_object_imports_the_function_by_its_name() {
         let db = TestDb::default();
         let project = app_with_std(&db, LENGTH_STD, "Main(): int => Std.Length(\"ab\");\n");
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let bytes = Cranelift
             .object(&program, &x86_64(), Profile::Debug)
             .unwrap();
@@ -1561,7 +1561,7 @@ mod tests {
         let db = TestDb::default();
         let project =
             mora_hir::test_support::app(&db, &[("src/Program.mr", "Main(): long { return 7; }\n")]);
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let _ = Cranelift.jit(&program, Profile::Debug);
     }
 

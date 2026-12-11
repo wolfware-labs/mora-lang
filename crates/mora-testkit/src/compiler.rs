@@ -1,12 +1,12 @@
 //! The [`Compiler`] the harnesses drive: [`FrontEnd`], on the driver's
 //! pipeline, and [`Unbuilt`], which the self-tests use.
 
-use std::fmt::Write;
-use std::sync::OnceLock;
+use std::fmt::{self, Write};
 use std::time::Duration;
 
-use mora_diag::{Diagnostic, Files};
-use mora_span::{Dependency, FileId, Project, SourceFile};
+use mora_diag::{Diagnostic, Sources};
+use mora_driver::{Database, ProjectFile, ProjectInput};
+use mora_span::{FileId, Project, SourceFile};
 
 use crate::case;
 use crate::{Aot, Profile, Runners};
@@ -77,8 +77,10 @@ impl Compiler for Unbuilt {
 }
 
 /// The test kit's compiler, on the driver's pipeline: checking a case loads
-/// its files into a project and reports what [`mora_driver::check`] reports
-/// for it. A case may describe several files (see [`crate::case`]). It
+/// its files into a project with [`mora_driver::load()`] and reports what
+/// loading reported, then, when it loaded the project, what
+/// [`mora_driver::check`] reports for it. A
+/// case may describe several files (see [`crate::case`]). It
 /// has no backend, unless it was given the runner of each profile with
 /// [`FrontEnd::with_runners`], to run programs through the JIT in a child
 /// process of the profile's runner, or a toolchain with
@@ -97,76 +99,13 @@ pub struct FrontEnd {
 /// How long a program may run before its case fails.
 pub const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The analysis database of one check.
-///
-/// Every case's database is a handle of one storage, where the embedded
-/// standard library is loaded once: it is parsed and checked by the first
-/// case that reads it, and the others read what that one computed, as salsa
-/// computes a query once for every handle of one storage (results cannot be
-/// copied from one storage into another). A case cannot tell: its files and
-/// project are inputs of its own, and the standard library's files have the
-/// same ids in its [`Files`]. No case changes an input, which would wait
-/// until every other handle is gone.
-#[salsa::db]
-#[derive(Clone)]
-pub(crate) struct Database {
-    storage: salsa::Storage<Self>,
-}
-
-/// The storage the databases of the cases share, with the standard library
-/// loaded: its dependency and its files, as project path and text, in the
-/// order of their ids.
-struct SharedStd {
-    handle: salsa::StorageHandle<Database>,
-    std: Dependency,
-    files: Vec<(String, String)>,
-}
-
-impl Database {
-    /// A database on the storage every case shares.
-    fn shared() -> (Database, &'static SharedStd) {
-        static SHARED: OnceLock<SharedStd> = OnceLock::new();
-        let shared = SHARED.get_or_init(|| {
-            // Changing an input waits for every other handle of the storage
-            // to go, which on a storage the whole process holds is forever.
-            let storage = salsa::Storage::new(Some(Box::new(|event: salsa::Event| {
-                let changed = matches!(event.kind, salsa::EventKind::DidSetCancellationFlag);
-                assert!(!changed, "a case changes an input of the shared database");
-            })));
-            let db = Database { storage };
-            let mut files = Vec::new();
-            let std = mora_driver::std_dependency(&db, |path, text| {
-                let id =
-                    u32::try_from(files.len()).expect("too many files in the standard library");
-                files.push((path.to_owned(), text.to_owned()));
-                SourceFile::new(&db, FileId::new(id), path.to_owned(), text.to_owned())
-            });
-            SharedStd {
-                handle: db.storage.into_zalsa_handle(),
-                std,
-                files,
-            }
-        });
-        let db = Database {
-            storage: shared.handle.clone().into_storage(),
-        };
-        (db, shared)
-    }
-}
-
-#[salsa::db]
-impl salsa::Database for Database {}
-
-#[salsa::db]
-impl mora_span::Db for Database {}
-
-/// One case, loaded into a database of the shared storage ([`Database`]).
+/// One case, loaded by the driver into a database on the storage every
+/// case shares ([`Database::shared`]), where the standard library is loaded
+/// and checked once. No case changes an input, which would wait until every
+/// other handle of the storage is gone.
 pub(crate) struct Analysis {
     pub(crate) db: Database,
     pub(crate) project: Project,
-    inputs: Vec<SourceFile>,
-    /// The paths the files are shown under, in the order of the case.
-    shown: Vec<String>,
     pub(crate) checked: Checked,
 }
 
@@ -212,73 +151,74 @@ impl FrontEnd {
         FrontEnd { timeout, ..self }
     }
 
-    /// Analyzes the case and gives the analysis to `read`, on a thread with
+    /// Analyzes the case and gives the analysis to `read`, or what loading
+    /// the case reported when the driver did not load it, on a thread with
     /// the compiler's stack, where the analysis is dropped too: dropping a
     /// syntax tree recurses as deep as it nests.
     pub(crate) fn analyzed<T: Send>(
         &self,
         path: &str,
         text: &str,
-        read: impl FnOnce(Analysis) -> T + Send,
+        read: impl FnOnce(Result<Analysis, Checked>) -> T + Send,
     ) -> T {
         mora_driver::on_compiler_stack(|| read(self.analyze(path, text)))
             .expect("a thread for the compiler")
     }
 
     /// Analyzes the case on this thread, which must have the compiler's
-    /// stack ([`mora_driver::COMPILER_STACK_SIZE`]).
-    fn analyze(&self, path: &str, text: &str) -> Analysis {
+    /// stack ([`mora_driver::COMPILER_STACK_SIZE`]): loads its files into a
+    /// project with [`mora_driver::load()`] and checks it with
+    /// [`mora_driver::check`].
+    fn analyze(&self, path: &str, text: &str) -> Result<Analysis, Checked> {
         let case = case::split(path, text).unwrap_or_else(|problem| panic!("{problem}"));
-        let namespace = case
-            .namespace
-            .or_else(|| mora_hir::pascal_case(&case.name))
-            .unwrap_or_else(|| panic!("the project name `{}` gives no namespace", case.name));
-        let (db, shared) = Database::shared();
-        // The standard library's files take the ids they have in the shared
-        // database, so they come first.
-        let mut files = Files::new();
-        for (path, text) in &shared.files {
-            files.add(mora_std::repository_path(path), text);
-        }
-        let mut sources = Vec::new();
-        let mut inputs = Vec::new();
-        let mut shown = Vec::new();
-        for file in case.files {
-            let id = files.add(&file.shown, &file.text);
-            let input = SourceFile::new(&db, id, file.path, file.text);
-            sources.push(id);
-            inputs.push(input);
-            shown.push(file.shown);
-        }
-        let std = shared.std.clone();
-        let project = Project::new(
-            &db,
-            case.name,
-            inputs.clone(),
-            namespace,
-            case.kind,
-            case.entry,
-            vec![std],
-            false,
-        );
-        let diagnostics = mora_driver::check(&db, project);
-        Analysis {
-            shown,
-            db,
-            project,
-            inputs,
-            checked: Checked {
-                files,
-                sources,
-                diagnostics,
-            },
+        let mut db = Database::shared();
+        // The case's files take the ids after the standard library's, in
+        // the order of the case.
+        let first = u32::try_from(mora_std::FILES.len()).expect("a few standard library files");
+        let sources = (first..).take(case.files.len()).map(FileId::new).collect();
+        let input = ProjectInput {
+            name: case.name,
+            namespace: case.namespace,
+            kind: case.kind,
+            entry: case.entry,
+            files: case
+                .files
+                .into_iter()
+                .map(|file| ProjectFile {
+                    path: file.path,
+                    shown: file.shown,
+                    bytes: file.text.into_bytes(),
+                })
+                .collect(),
+            name_span: None,
+            namespace_span: None,
+        };
+        let loaded = mora_driver::load(&mut db, input);
+        let checked = |diagnostics| Checked {
+            files: Box::new(db.clone()),
+            sources,
+            diagnostics,
+        };
+        match loaded {
+            Ok(loaded) => {
+                let project = loaded.project;
+                let mut diagnostics = loaded.diagnostics;
+                diagnostics.extend(mora_driver::check(&db, project));
+                let checked = checked(diagnostics);
+                Ok(Analysis {
+                    db,
+                    project,
+                    checked,
+                })
+            }
+            Err(diagnostics) => Err(checked(diagnostics)),
         }
     }
 }
 
 impl Compiler for FrontEnd {
     fn check(&self, path: &str, text: &str) -> Checked {
-        self.analyzed(path, text, |analysis| analysis.checked)
+        self.analyzed(path, text, checked)
     }
 
     fn backends(&self) -> &[Backend] {
@@ -327,10 +267,8 @@ impl FrontEnd {
         let Some(runners) = &self.runners else {
             unimplemented!("this front end has no runner");
         };
-        let checked = self.analyzed(path, text, |analysis| analysis.checked);
-        if checked.diagnostics.iter().any(Diagnostic::is_error) {
-            return Err(checked);
-        }
+        // The analysis is dropped on the compiler's thread.
+        self.analyzed(path, text, |analysis| error_free(analysis).map(drop))?;
         match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
             Ok(output) => Ok(output),
             // The program has errors only code generation finds. The build
@@ -374,38 +312,68 @@ impl FrontEnd {
         dump: fn(&dyn mora_span::Db, Project, SourceFile) -> String,
     ) -> Result<String, Checked> {
         self.analyzed(path, text, |analysis| {
-            if analysis
-                .checked
-                .diagnostics
-                .iter()
-                .any(Diagnostic::is_error)
-            {
-                return Err(analysis.checked);
-            }
+            let analysis = error_free(analysis)?;
+            let db = &analysis.db;
+            let files = analysis.project.files(db);
             let mut out = String::new();
-            let several = analysis.inputs.len() > 1;
-            for (file, shown) in analysis.inputs.iter().zip(&analysis.shown) {
-                if several {
+            for &file in files {
+                if files.len() > 1 {
                     // Writing to a `String` cannot fail.
-                    let _ = writeln!(out, "//@ file {shown}");
+                    let _ = writeln!(out, "//@ file {}", db.path(file.id(db)));
                 }
-                out.push_str(&dump(&analysis.db, analysis.project, *file));
+                out.push_str(&dump(db, analysis.project, file));
             }
             Ok(out)
         })
     }
 }
 
+/// The analysis, when neither loading nor checking the case reported an
+/// error, or what they reported. Loading's errors, such as a root namespace
+/// under `Std` (MR0503), are in [`Analysis::checked`] only: the driver's
+/// [`mora_driver::jit`], [`mora_driver::object`] and [`mora_driver::build`]
+/// never see them, so every build refuses through here first.
+pub(crate) fn error_free(analysis: Result<Analysis, Checked>) -> Result<Analysis, Checked> {
+    let analysis = analysis?;
+    if analysis
+        .checked
+        .diagnostics
+        .iter()
+        .any(Diagnostic::is_error)
+    {
+        return Err(analysis.checked);
+    }
+    Ok(analysis)
+}
+
+/// What the case of `analysis` reported, whether or not it loaded.
+fn checked(analysis: Result<Analysis, Checked>) -> Checked {
+    match analysis {
+        Ok(analysis) => analysis.checked,
+        Err(checked) => checked,
+    }
+}
+
 /// The diagnostics of one compilation and the files they point into.
-#[derive(Debug)]
 pub struct Checked {
-    /// Every file the diagnostics point into.
-    pub files: Files,
+    /// Every file the diagnostics point into: the driver's database, or
+    /// a `mora_diag::Files` of a fake compiler.
+    pub files: Box<dyn Sources + Send>,
     /// The files compiled, in the order of the case; their diagnostics are
     /// matched against their annotations.
     pub sources: Vec<FileId>,
     /// What the compiler reported, in the order it reported it.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl fmt::Debug for Checked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown: Vec<&str> = self.sources.iter().map(|&id| self.files.path(id)).collect();
+        f.debug_struct("Checked")
+            .field("sources", &shown)
+            .field("diagnostics", &self.diagnostics)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A way of building a program that a run test goes through (§20.1).
@@ -456,10 +424,8 @@ pub struct Output {
 
 #[cfg(test)]
 mod tests {
-    use mora_link::Toolchain;
-    use mora_target::Target;
-
     use super::*;
+    use crate::aot::aot_in;
 
     fn runners() -> Runners {
         Runners {
@@ -476,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_front_end_with_a_toolchain_also_builds_ahead_of_time() {
-        let aot = || Aot::new(Toolchain::at("lib"), Target::host().unwrap(), "run".into());
+        let aot = || aot_in("run".into());
         let both = FrontEnd::with_runners(runners()).with_aot(aot());
         assert_eq!(both.backends(), [Backend::Jit, Backend::Aot]);
         assert_eq!(FrontEnd::new().with_aot(aot()).backends(), [Backend::Aot]);
@@ -492,12 +458,10 @@ mod tests {
 
     #[test]
     fn cases_read_one_standard_library() {
-        use mora_diag::Sources;
-
         let front_end = FrontEnd::new();
         mora_driver::on_compiler_stack(|| {
-            let a = front_end.analyze("a.mr", "let x = 1;\n");
-            let b = front_end.analyze("b.mr", "let y = 2;\n");
+            let a = front_end.analyze("a.mr", "let x = 1;\n").unwrap();
+            let b = front_end.analyze("b.mr", "let y = 2;\n").unwrap();
             let std = |analysis: &Analysis| analysis.project.dependencies(&analysis.db)[0].project;
             assert_eq!(std(&a), std(&b));
             // The item tree the first case built is the one the second
@@ -515,6 +479,60 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_case_is_loaded_by_the_driver() {
+        // The driver's loading checks the namespace a case's name gives.
+        let checked = FrontEnd::new().check("a.mr", "//@ project name=2d\nreturn 0;\n");
+        let codes: Vec<String> = checked
+            .diagnostics
+            .iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        assert_eq!(codes, ["MR0504"]);
+        // Its label is at the start of the case, which shows its path.
+        assert_eq!(checked.files.path(checked.sources[0]), "a.mr");
+        assert_eq!(checked.diagnostics[0].primary.span.file, checked.sources[0]);
+    }
+
+    #[test]
+    fn a_case_under_std_is_checked_after_mr0503() {
+        let text = "//@ project namespace=Std\nlet x: int = \"one\";\nreturn 0;\n";
+        let checked = FrontEnd::new().check("a.mr", text);
+        let codes: Vec<String> = checked
+            .diagnostics
+            .iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        assert_eq!(codes, ["MR0503", "MR0203"]);
+    }
+
+    #[test]
+    fn the_test_kit_has_no_database_of_its_own() {
+        // A case loads into the driver's database: the test kit names no
+        // salsa, so it cannot grow a second one.
+        let manifest = include_str!("../Cargo.toml");
+        let keys: Vec<&str> = manifest
+            .lines()
+            .map(|line| line.split('#').next().unwrap_or_default())
+            .map(|line| line.split('=').next().unwrap_or_default())
+            .map(|key| key.trim().trim_matches(['[', ']']))
+            .filter(|key| {
+                key.split('.')
+                    .any(|part| part.trim().trim_matches('"') == "salsa")
+            })
+            .collect();
+        assert_eq!(keys, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn checked_shows_the_paths_of_its_sources_and_its_diagnostics() {
+        let checked = FrontEnd::new().check("a.mr", "return 0;\n");
+        assert_eq!(
+            format!("{checked:?}"),
+            "Checked { sources: [\"a.mr\"], diagnostics: [], .. }"
+        );
     }
 
     #[test]

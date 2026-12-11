@@ -1,7 +1,7 @@
 // Helpers outside `#[test]` functions are not covered by `allow-unwrap-in-tests`.
 #![allow(clippy::unwrap_used)]
 
-use mora_diag::{Code, Diagnostic, Files, Fix, Label, TextEdit, render, to_json_line};
+use mora_diag::{Code, Diagnostic, Files, Fix, Label, Sources, TextEdit, render, to_json_line};
 use mora_span::{FileId, Span, TextRange, TextSize};
 
 const POOL: &str = "\
@@ -189,4 +189,53 @@ fn unknown_file_renders_the_header() {
         rendered.starts_with("error[MR9001]: lost file"),
         "{rendered}"
     );
+}
+
+#[test]
+fn an_unknown_file_has_a_placeholder_path_no_text_and_no_lines() {
+    let files = Files::new();
+    let unknown = FileId::new(7);
+    assert_eq!(files.path(unknown), "<unknown>");
+    assert_eq!(files.text(unknown), "");
+    assert!(files.line_index(unknown).is_empty());
+}
+
+#[test]
+fn a_text_too_large_to_index_shows_its_path_and_no_source_line() {
+    let mut files = Files::new();
+    let file = mora_span::with_text_limit(3, || files.add("src/Huge.mr", "let x = 1;\n"));
+    let start = Span::new(file, TextRange::empty(0.into()));
+    let diagnostic = Diagnostic::error(Code::new(3), "too large", Label::unlabeled(start));
+
+    let rendered = render(&diagnostic, &files, false);
+    assert!(rendered.contains("--> src/Huge.mr"), "{rendered}");
+    assert!(!rendered.contains("let x"), "{rendered}");
+
+    let line = to_json_line(&diagnostic, &files);
+    assert!(line.contains(r#""file":"src/Huge.mr""#), "{line}");
+    assert!(!line.contains("let x"), "{line}");
+}
+
+#[test]
+fn a_leading_byte_order_mark_is_not_a_column_nor_printed() {
+    let mut files = Files::new();
+    let text = "\u{FEFF}let x = 1;\n";
+    let file = files.add("src/Bom.mr", text);
+    let at = span_of(file, text, "x", 0);
+    let diagnostic = Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
+        .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+    let without = {
+        let mut files = Files::new();
+        let plain = "let x = 1;\n";
+        let file = files.add("src/Bom.mr", plain);
+        let at = span_of(file, plain, "x", 0);
+        let diagnostic =
+            Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
+                .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+        render(&diagnostic, &files, false)
+    };
+    let rendered = render(&diagnostic, &files, false);
+    assert!(rendered.contains("src/Bom.mr:1:5"), "{rendered}");
+    assert!(!rendered.contains('\u{FEFF}'), "{rendered:?}");
+    assert_eq!(rendered, without);
 }

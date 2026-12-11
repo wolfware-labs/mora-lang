@@ -1,4 +1,6 @@
-use crate::{FileId, LineIndex};
+use std::collections::HashSet;
+
+use crate::{FileId, LineIndex, SourceText};
 
 /// The analysis database (§14.3). Later crates add their queries as tracked
 /// functions over this trait; the driver and the LSP own the concrete
@@ -6,7 +8,8 @@ use crate::{FileId, LineIndex};
 #[salsa::db]
 pub trait Db: salsa::Database {}
 
-/// One `.mr` file: its id, its path relative to the project root, and its text.
+/// One `.mr` file: its id, its path relative to the project root, and its
+/// checked text (§3.1).
 #[salsa::input(debug)]
 pub struct SourceFile {
     #[returns(copy)]
@@ -14,7 +17,7 @@ pub struct SourceFile {
     #[returns(ref)]
     pub path: String,
     #[returns(ref)]
-    pub text: String,
+    pub text: SourceText,
 }
 
 /// A project and the source files it compiles as one unit (§4.1).
@@ -66,10 +69,38 @@ pub struct Dependency {
     pub project: Project,
 }
 
+/// The projects that `project` depends on, directly or through others,
+/// each once: depth first, each project's dependencies in their order
+/// after it. `project` itself is never listed, also when a cycle leads back
+/// to it.
+pub fn transitive_dependencies(db: &dyn Db, project: Project) -> Vec<Project> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::from([project]);
+    let mut walk: Vec<Project> = project
+        .dependencies(db)
+        .iter()
+        .rev()
+        .map(|dependency| dependency.project)
+        .collect();
+    while let Some(next) = walk.pop() {
+        if !seen.insert(next) {
+            continue;
+        }
+        found.push(next);
+        walk.extend(
+            next.dependencies(db)
+                .iter()
+                .rev()
+                .map(|dependency| dependency.project),
+        );
+    }
+    found
+}
+
 /// The line index of a file, recomputed only when the file's text changes.
 #[salsa::tracked(returns(ref))]
 pub fn line_index(db: &dyn Db, file: SourceFile) -> LineIndex {
-    LineIndex::new(file.text(db))
+    LineIndex::of(file.text(db))
 }
 
 #[cfg(test)]
@@ -114,8 +145,9 @@ mod tests {
     #[test]
     fn changing_one_file_recomputes_only_its_line_index() {
         let mut db = TestDb::new();
-        let a = SourceFile::new(&db, FileId::new(0), "src/A.mr".into(), "one\ntwo\n".into());
-        let b = SourceFile::new(&db, FileId::new(1), "src/B.mr".into(), "one\n".into());
+        let text = |text: &str| SourceText::new(text.to_owned()).unwrap();
+        let a = SourceFile::new(&db, FileId::new(0), "src/A.mr".into(), text("one\ntwo\n"));
+        let b = SourceFile::new(&db, FileId::new(1), "src/B.mr".into(), text("one\n"));
         let project = Project::new(
             &db,
             "demo".into(),
@@ -148,7 +180,7 @@ mod tests {
         line_index(&db, b);
         assert_eq!(db.take_executed(), Vec::<String>::new());
 
-        a.set_text(&mut db).to("one\ntwo\nthree\n".into());
+        a.set_text(&mut db).to(text("one\ntwo\nthree\n"));
         assert_eq!(line_index(&db, a).line_count(), 4);
         assert_eq!(line_index(&db, b).line_count(), 2);
         let executed = db.take_executed();
@@ -158,5 +190,68 @@ mod tests {
         assert_eq!(project.files(&db), &vec![a, b]);
         assert_eq!(a.path(&db), "src/A.mr");
         assert_eq!(b.id(&db), FileId::new(1));
+    }
+
+    /// A library named `name`, with no files, that depends on
+    /// `dependencies`.
+    fn library(db: &TestDb, name: &str, dependencies: &[Project]) -> Project {
+        let dependencies = dependencies
+            .iter()
+            .map(|&project| dependency(db, project))
+            .collect();
+        Project::new(
+            db,
+            name.into(),
+            Vec::new(),
+            name.to_uppercase(),
+            ProjectKind::Lib,
+            "src/Program.mr".into(),
+            dependencies,
+            false,
+        )
+    }
+
+    /// `project` as a dependency, bound to its root namespace.
+    fn dependency(db: &TestDb, project: Project) -> Dependency {
+        Dependency {
+            name: project.root_namespace(db).clone(),
+            project,
+        }
+    }
+
+    #[test]
+    fn transitive_dependencies_lists_each_project_once_in_pre_order() {
+        let db = TestDb::new();
+        let util = library(&db, "util", &[]);
+        let base = library(&db, "base", &[]);
+        let middle = library(&db, "middle", &[util, base]);
+        let top = library(&db, "top", &[util]);
+        let app = library(&db, "app", &[middle, top]);
+        // Depth first, each project's dependencies in their order after
+        // it: `util` is reached twice and listed once.
+        assert_eq!(transitive_dependencies(&db, app), [middle, util, base, top]);
+        assert_eq!(transitive_dependencies(&db, top), [util]);
+    }
+
+    #[test]
+    fn transitive_dependencies_leaves_the_project_out_of_a_cycle() {
+        // `load` cannot make a cycle: a project's dependencies are the ones
+        // that exist when it is made. A database with inputs set by hand can.
+        let mut db = TestDb::new();
+        let a = library(&db, "a", &[]);
+        let b = library(&db, "b", &[a]);
+        let c = library(&db, "c", &[b]);
+        let back = vec![dependency(&db, c)];
+        a.set_dependencies(&mut db).to(back);
+
+        assert_eq!(transitive_dependencies(&db, a), [c, b]);
+        assert_eq!(transitive_dependencies(&db, c), [b, a]);
+    }
+
+    #[test]
+    fn transitive_dependencies_leaves_the_project_out() {
+        let db = TestDb::new();
+        let util = library(&db, "util", &[]);
+        assert_eq!(transitive_dependencies(&db, util), Vec::<Project>::new());
     }
 }

@@ -11,6 +11,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use mora_diag::expectations::{Expects, MarkdownItem, extract, markdown_items};
 use mora_syntax::parse;
 
 mod common;
@@ -89,28 +90,20 @@ fn snapshots() {
 fn every_spec_example_parses_without_panicking() {
     let root = mora_test_support::repo_root();
     let spec = std::fs::read_to_string(root.join("docs/design/mora.md")).unwrap();
-    let mut block: Option<String> = None;
     let mut count = 0;
-    for line in spec.lines() {
-        match &mut block {
-            None if line.trim_start() == "```mora" => block = Some(String::new()),
-            Some(text) if line.trim_start() == "```" => {
-                assert_eq!(parse(text).syntax().text(), *text);
-                count += 1;
-                block = None;
-            }
-            Some(text) => {
-                text.push_str(line);
-                text.push('\n');
-            }
-            None => {}
+    for item in markdown_items(&spec) {
+        if let MarkdownItem::Block(block) = item
+            && block.language == "mora"
+        {
+            let text = block.text;
+            assert_eq!(parse(&text).syntax().text(), text);
+            count += 1;
         }
     }
     assert!(count >= 20, "{count}");
 }
 
-/// Every program the spec and the error pages run (`// expect:` first)
-/// parses without errors: the examples are the language as documented.
+/// Every runnable example in the spec and the error pages parses without errors.
 #[test]
 fn every_runnable_example_parses_cleanly() {
     let root = mora_test_support::repo_root();
@@ -125,29 +118,18 @@ fn every_runnable_example_parses_cleanly() {
     let mut failures = Vec::new();
     for doc in docs {
         let text = std::fs::read_to_string(&doc).unwrap();
-        let mut block: Option<String> = None;
-        for line in text.lines() {
-            match &mut block {
-                None if line.trim_start() == "```mora" => block = Some(String::new()),
-                Some(example) if line.trim_start() == "```" => {
-                    if example.starts_with("// expect:") {
-                        checked += 1;
-                        let errors: Vec<_> = parse(example)
-                            .errors()
-                            .iter()
-                            .map(|e| e.message.clone())
-                            .collect();
-                        if !errors.is_empty() {
-                            failures.push(format!("{}: {errors:?}\n{example}", doc.display()));
-                        }
-                    }
-                    block = None;
-                }
-                Some(example) => {
-                    example.push_str(line);
-                    example.push('\n');
-                }
-                None => {}
+        for example in extract(&doc.display().to_string(), None, &text) {
+            if example.expects != Expects::Output {
+                continue;
+            }
+            checked += 1;
+            let errors: Vec<_> = parse(&example.text)
+                .errors()
+                .iter()
+                .map(|error| error.message.clone())
+                .collect();
+            if !errors.is_empty() {
+                failures.push(format!("{}: {errors:?}\n{}", example.at, example.text));
             }
         }
     }

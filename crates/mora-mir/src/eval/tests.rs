@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
+use mora_hir::test_support::{TestDb, app, codes, file_named, item_named, source_text};
 use mora_hir::{
     BodyOwner, Expr, ExprId, ItemId, Primitive, Ty, body, body_resolution, body_source_map,
     diagnostics,
@@ -2211,7 +2211,7 @@ fn editing_a_constant_changes_its_readers() {
     source
         .file
         .set_text(&mut source.db)
-        .to("const A: int = 5;\nF(): int => A;\n".to_owned());
+        .to(source_text("const A: int = 5;\nF(): int => A;\n"));
     assert_eq!(source.code("F"), ["_0 = 5;", "return;"]);
 }
 
@@ -2739,7 +2739,7 @@ fn editing_a_file_keeps_reverification_shallow() {
         assert_eq!(source.reported(), []);
         other
             .set_text(&mut source.db)
-            .to("F(): int => 2;\n".to_owned());
+            .to(source_text("F(): int => 2;\n"));
         // Every memo of the chain is checked again after the edit.
         let middle = source.constant(&format!("C{}", CHAIN / 2));
         assert_eq!(
@@ -2762,7 +2762,7 @@ fn editing_a_reader_of_another_project_keeps_reverification_shallow() {
         source
             .file
             .set_text(&mut source.db)
-            .to("const A: int = Util.C1999 + 2;\n".to_owned());
+            .to(source_text("const A: int = Util.C1999 + 2;\n"));
         assert_eq!(
             source.evaluated(source.constant("A")),
             &Evaluated::Value(int(2_002, Primitive::Int))

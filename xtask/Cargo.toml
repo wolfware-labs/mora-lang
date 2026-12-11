@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 cargo_metadata.workspace = true
-mora-diag.workspace = true
+mora-diag = { workspace = true, features = ["markdown"] }
 mora-target.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

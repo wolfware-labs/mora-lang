@@ -1,0 +1,111 @@
+//! Benchmarks of showing diagnostics (§17.6).
+//!
+//! - `files/add` times `Files::add`, which checks a file's text and builds
+//!   its line index, as a tool does once per file it shows.
+//! - `render/human` times `render` of one diagnostic with a secondary
+//!   label, a note and a fix, the terminal layout of §17.6, without color.
+//! - `json/line` times `to_json_line` of the same diagnostic, one line of
+//!   `--message-format json`.
+//!
+//! The file is about 1,000 lines, the size of a large source file; the
+//! diagnostic points near its end. Line lookups use binary search over the
+//! indexed line starts.
+//!
+//! `cargo bench -p mora-diag --bench render`, or `cargo xtask bench-compare`
+//! to compare a branch with `origin/main`.
+
+// Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fmt::Write;
+use std::hint::black_box;
+
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use mora_diag::{Diagnostic, Files, Fix, Label, TextEdit, codes, render, to_json_line};
+use mora_span::{FileId, Span, TextRange, TextSize};
+
+/// About 1,000 lines of declarations, ending with the method the
+/// diagnostic points into.
+fn text() -> String {
+    let mut text = String::new();
+    for n in 0..100 {
+        writeln!(
+            text,
+            "/// Café n° {n}.\n\
+             public class Store{n} {{\n\
+             \x20   private _count: int;\n\
+             \n\
+             \x20   public Add(x: int): int {{\n\
+             \x20       _count = _count + x;\n\
+             \x20       return _count;\n\
+             \x20   }}\n\
+             }}"
+        )
+        .unwrap();
+    }
+    text.push_str(
+        "public class Pool {\n    public Return(conn: Connection) {\n        _idle.Add(conn);\n    }\n}\n",
+    );
+    text
+}
+
+fn span_of(file: FileId, text: &str, needle: &str) -> Span {
+    let start = TextSize::try_from(text.rfind(needle).unwrap()).unwrap();
+    let len = TextSize::try_from(needle.len()).unwrap();
+    Span::new(file, TextRange::at(start, len))
+}
+
+/// An error with a primary and a secondary label, a note and a fix.
+fn diagnostic(file: FileId, text: &str) -> Diagnostic {
+    let param = span_of(file, text, "conn: Connection");
+    let stored = span_of(file, text, "conn);");
+    Diagnostic::error(
+        codes::MR0310,
+        "cannot store `conn` because `Connection` is unique",
+        Label::new(stored, "storing it would leave the caller without it"),
+    )
+    .with_secondary(Label::new(param, "`conn` is only borrowed for this call"))
+    .with_note("a unique object has one owner")
+    .with_fix(Fix::new(
+        "take ownership of the parameter",
+        vec![TextEdit::insert(file, param.range.start(), "move ")],
+    ))
+}
+
+fn files(c: &mut Criterion) {
+    let text = text();
+    c.bench_function("files/add", |b| {
+        b.iter_batched(
+            || (Files::new(), text.clone()),
+            |(mut files, text)| black_box(files.add("src/Pool.mr", black_box(text))),
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn rendering(c: &mut Criterion) {
+    let text = text();
+    let mut files = Files::new();
+    let file = files.add("src/Pool.mr", text.as_str());
+    let diagnostic = diagnostic(file, &text);
+    c.bench_function("render/human", |b| {
+        b.iter(|| black_box(render(black_box(&diagnostic), &files, false).len()));
+    });
+    c.bench_function("json/line", |b| {
+        b.iter(|| black_box(to_json_line(black_box(&diagnostic), &files).len()));
+    });
+}
+
+/// The diagnostic shows the lines it points at, so the benchmarks measure
+/// the full layout and not a file shown without its text.
+fn check_generated(_: &mut Criterion) {
+    let text = text();
+    let mut files = Files::new();
+    let file = files.add("src/Pool.mr", text.as_str());
+    let rendered = render(&diagnostic(file, &text), &files, false);
+    assert!(rendered.contains("_idle.Add(conn);"), "{rendered}");
+    assert!(rendered.contains("--> src/Pool.mr:"), "{rendered}");
+}
+
+criterion_group!(benches, check_generated, files, rendering);
+criterion_main!(benches);

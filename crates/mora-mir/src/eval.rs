@@ -13,7 +13,7 @@ pub(crate) mod interp;
 mod report;
 pub(crate) mod scan;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Display;
 
 pub use self::report::diagnostics;
@@ -22,7 +22,7 @@ use mora_hir::{
     BodyOwner, BodyResolution, ExprId, ItemId, LocalId, Resolved, Target, ValueKind, body,
     body_owners, body_source_map, infer, instance_fields, item_tree, owner_name,
 };
-use mora_span::{Db, Project, SourceFile, TextRange, TextSize};
+use mora_span::{Db, Project, SourceFile, TextRange, TextSize, transitive_dependencies};
 
 use self::graph::const_graph;
 use self::interp::Failure;
@@ -363,33 +363,6 @@ pub(crate) fn const_value(db: &dyn Db, project: Project, key: ConstKey) -> &Eval
         name,
         "a key outside the read graph",
     )
-}
-
-/// The projects that `project` depends on, directly or through others,
-/// each once: depth first, each project's dependencies in their order
-/// after it.
-fn transitive_dependencies(db: &dyn Db, project: Project) -> Vec<Project> {
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    let mut walk: Vec<Project> = project
-        .dependencies(db)
-        .iter()
-        .rev()
-        .map(|dependency| dependency.project)
-        .collect();
-    while let Some(next) = walk.pop() {
-        if !seen.insert(next) {
-            continue;
-        }
-        found.push(next);
-        walk.extend(
-            next.dependencies(db)
-                .iter()
-                .rev()
-                .map(|dependency| dependency.project),
-        );
-    }
-    found
 }
 
 /// A pass of [`const_values`] in progress.

@@ -1,6 +1,6 @@
 //! Tests of lowering, each from source text through the front end.
 
-use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
+use mora_hir::test_support::{TestDb, app, codes, file_named, item_named, source_text};
 use mora_hir::{BodyOwner, ItemId, body, body_owners, diagnostics, item_tree, parse};
 use mora_span::{Dependency, Project, ProjectKind, SourceFile};
 
@@ -63,6 +63,14 @@ impl Lowered {
             return BodyOwner::TopLevel;
         }
         BodyOwner::Item(self.item(name).item)
+    }
+
+    /// The span of the `len` bytes at `start` in the file.
+    fn span_of(&self, start: usize, len: usize) -> mora_span::Span {
+        let start = u32::try_from(start).unwrap_or(u32::MAX);
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        let range = mora_span::TextRange::at(start.into(), len.into());
+        mora_span::Span::new(self.file.id(&self.db), range)
     }
 
     /// The item `name` declared in the file.

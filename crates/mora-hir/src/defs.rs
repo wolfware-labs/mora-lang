@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use la_arena::{Arena, Idx};
 use mora_span::{Db, Project, ProjectKind, SourceFile};
+use mora_syntax::lexer::ident_name;
 
 use crate::items::{ItemIdx, ItemKind, item_tree};
 use crate::name::pascal_case;
@@ -60,7 +62,8 @@ pub struct Namespace {
     pub name: String,
     /// The namespace it is in; `None` for the first segment of the root namespace.
     pub parent: Option<NamespaceId>,
-    /// The namespaces of its subfolders, by name.
+    /// The namespaces of its subfolders, by name. A subfolder that gives no
+    /// name has a namespace that is not here, so nothing finds it (§4.2).
     pub children: BTreeMap<String, NamespaceId>,
     /// The items its files declare at namespace level, by name. Several
     /// items with one name are overloads or a conflict.
@@ -89,6 +92,11 @@ pub enum FolderProblem {
         file: SourceFile,
         /// The first file in `other`.
         other_file: SourceFile,
+        /// The first other folder of the same parent, in the order of the
+        /// folders' paths, whose name differs from this folder's only in
+        /// Unicode normalization, so the two read the same on screen (§3.1),
+        /// such as `src/Café`. It need not be `other`.
+        same_in_nfc: Option<String>,
     },
 }
 
@@ -195,25 +203,23 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
     for segment in segments {
         root = add_child(&mut namespaces, root, segment.to_owned());
     }
-    let mut builder = Builder {
-        namespaces,
-        folders: BTreeMap::new(),
-        folder_problems: Vec::new(),
-    };
 
     let mut files: Vec<SourceFile> = project.files(db).clone();
     files.sort_by(|a, b| a.path(db).cmp(b.path(db)));
+    let paths: Vec<(SourceFile, &str)> = files
+        .iter()
+        .map(|&file| (file, file.path(db).as_str()))
+        .collect();
+    let folders = place_folders(&mut namespaces, root, &paths);
     let mut map_files = Vec::new();
     let mut mains = Vec::new();
     let mut statement_files = Vec::new();
-    for file in files {
-        let path = file.path(db);
-        let namespace = builder.namespace_of(root, path, file);
+    for (file, namespace) in files.into_iter().zip(folders.files) {
         map_files.push((file, namespace));
         let tree = item_tree(db, file);
         for &idx in tree.top_level() {
             let item = tree.item(idx);
-            builder.namespaces[namespace]
+            namespaces[namespace]
                 .items
                 .entry(item.name.clone())
                 .or_default()
@@ -249,11 +255,11 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
         .map(|&(file, _)| file)
         .find(|file| file.path(db) == entry);
     DefMap {
-        namespaces: builder.namespaces,
+        namespaces,
         outermost,
         root,
         files: map_files,
-        folder_problems: builder.folder_problems,
+        folder_problems: folders.problems,
         mains,
         statement_files,
         kind: project.kind(db),
@@ -261,66 +267,163 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
     }
 }
 
-/// The parts of a [`DefMap`] that the folders of its files build.
-struct Builder {
-    /// The namespaces so far.
-    namespaces: Arena<Namespace>,
-    /// The namespace and first file of each folder seen, by its path.
-    folders: BTreeMap<String, (NamespaceId, SourceFile)>,
-    /// The problems found so far.
-    folder_problems: Vec<FolderProblem>,
+/// The namespaces the folders of the files give, and the problems with them.
+struct Folders {
+    /// The namespace of each file, in the order of the files.
+    files: Vec<NamespaceId>,
+    /// The folders `MR0121` reports, in the order of the folders' paths.
+    problems: Vec<FolderProblem>,
 }
 
-impl Builder {
-    /// The namespace of the file at `path`, creating the namespaces of its
-    /// folders on first sight. Files come by path, so the first file seen
-    /// in a folder is its first file.
-    fn namespace_of(&mut self, root: NamespaceId, path: &str, file: SourceFile) -> NamespaceId {
-        let relative = path.strip_prefix("src/").unwrap_or(path);
-        let mut folders: Vec<&str> = relative.split('/').collect();
-        folders.pop();
-        let mut namespace = root;
-        let mut folder = String::from("src");
-        for name in folders {
-            folder.push('/');
-            folder.push_str(name);
-            if let Some(&(id, _)) = self.folders.get(&folder) {
-                namespace = id;
-                continue;
-            }
-            let pascal = pascal_case(name);
-            if pascal.is_none() {
-                self.folder_problems.push(FolderProblem::Invalid {
-                    folder: folder.clone(),
-                    file,
-                });
-            }
-            // A folder that gives no name still gets a namespace, under a name
-            // no code can write, so its files are checked like any other.
-            let segment = pascal.unwrap_or_else(|| name.to_owned());
-            let existing = self.namespaces[namespace].children.get(&segment).copied();
-            let id = match existing {
-                Some(id) => {
-                    if let Some((other, &(_, other_file))) =
-                        self.folders.iter().find(|(_, (it, _))| *it == id)
-                    {
-                        self.folder_problems.push(FolderProblem::Clash {
-                            folder: folder.clone(),
-                            other: other.clone(),
-                            namespace: path_of(&self.namespaces, id),
-                            file,
-                            other_file,
-                        });
-                    }
-                    id
-                }
-                None => add_child(&mut self.namespaces, namespace, segment),
-            };
-            self.folders.insert(folder.clone(), (id, file));
-            namespace = id;
+/// A folder under `src/`: its last segment, the name it gives and the first
+/// file in it.
+struct Folder<'a> {
+    /// The folder's name.
+    name: &'a str,
+    /// The namespace name it gives, or `None` when it gives none.
+    gives: Option<String>,
+    /// The first file in it, where a diagnostic points.
+    file: SourceFile,
+}
+
+/// A folder's path, split into segments under `src/`.
+type FolderPath<'f, 'a> = &'f [&'a str];
+
+/// Siblings that give the same namespace, in the order of their paths.
+struct SiblingGroup<'f, 'a> {
+    /// The folder that first gives the namespace.
+    first: (FolderPath<'f, 'a>, &'f Folder<'a>),
+    /// The first two paths for each raw name in NFC, indexed when a sibling clashes.
+    by_nfc: BTreeMap<Cow<'a, str>, (FolderPath<'f, 'a>, Option<FolderPath<'f, 'a>>)>,
+}
+
+impl<'f, 'a> SiblingGroup<'f, 'a> {
+    fn add(&mut self, path: FolderPath<'f, 'a>, name: &'a str) {
+        if self.by_nfc.is_empty() {
+            let (first, folder) = self.first;
+            self.by_nfc.insert(ident_name(folder.name), (first, None));
         }
-        namespace
+        self.by_nfc
+            .entry(ident_name(name))
+            .and_modify(|(_, second)| {
+                second.get_or_insert(path);
+            })
+            .or_insert((path, None));
     }
+
+    fn first_other_in_nfc(&self, path: &[&str], name: &str) -> Option<FolderPath<'f, 'a>> {
+        let &(first, second) = self.by_nfc.get(ident_name(name).as_ref())?;
+        if first == path { second } else { Some(first) }
+    }
+}
+
+/// The folder at these segments, as a diagnostic names it: `src/http/v2`.
+fn folder_path(segments: &[&str]) -> String {
+    format!("src/{}", segments.join("/"))
+}
+
+/// The folders of the file at `path`, outermost first.
+fn folders_of(path: &str) -> Vec<&str> {
+    let relative = path.strip_prefix("src/").unwrap_or(path);
+    let mut folders: Vec<&str> = relative.split('/').collect();
+    folders.pop();
+    folders
+}
+
+/// Gives every folder of `files`, which come by path, its namespace under
+/// `root`, and reports the folders that give no name or the name of a
+/// sibling (§4.2). Folders are taken in the order of their paths, segment by
+/// segment, so a folder comes after its parent and `http` before `http-`.
+/// Among the folders of one parent that give the same name, the first makes
+/// the namespace and each later one is a clash naming it; they all share the
+/// namespace. A folder that gives no name has a namespace nothing finds by
+/// name, so its files are checked like any other, and it clashes with no
+/// sibling.
+///
+/// # Panics
+///
+/// When a folder that gives a name is missing from its group: the groups
+/// are built from the same folders and the same names.
+fn place_folders(
+    namespaces: &mut Arena<Namespace>,
+    root: NamespaceId,
+    files: &[(SourceFile, &str)],
+) -> Folders {
+    let file_folders: Vec<Vec<&str>> = files.iter().map(|&(_, path)| folders_of(path)).collect();
+    // The first file of each folder: files come by path.
+    let mut folders: BTreeMap<Vec<&str>, Folder<'_>> = BTreeMap::new();
+    for (&(file, _), segments) in files.iter().zip(&file_folders) {
+        for depth in 1..=segments.len() {
+            let path = &segments[..depth];
+            if !folders.contains_key(path) {
+                let name = segments[depth - 1];
+                let gives = folder_namespace_name(name);
+                folders.insert(path.to_vec(), Folder { name, gives, file });
+            }
+        }
+    }
+    // The folders of each parent that give each name, in order.
+    let mut groups: BTreeMap<(&[&str], &str), SiblingGroup<'_, '_>> = BTreeMap::new();
+    for (path, folder) in &folders {
+        if let Some(segment) = &folder.gives {
+            groups
+                .entry((&path[..path.len() - 1], segment))
+                .and_modify(|group| group.add(path, folder.name))
+                .or_insert_with(|| SiblingGroup {
+                    first: (path, folder),
+                    by_nfc: BTreeMap::new(),
+                });
+        }
+    }
+    let mut placed: BTreeMap<&[&str], NamespaceId> = BTreeMap::from([(&[][..], root)]);
+    let mut problems = Vec::new();
+    for (path, folder) in &folders {
+        let parent = &path[..path.len() - 1];
+        // A folder comes after its parent.
+        let inside = placed.get(parent).copied().unwrap_or(root);
+        let id = match &folder.gives {
+            Some(segment) => {
+                let id = match namespaces[inside].children.get(segment) {
+                    Some(&id) => id,
+                    None => add_child(namespaces, inside, segment.clone()),
+                };
+                let group = &groups[&(parent, segment.as_str())];
+                let (first, first_folder) = group.first;
+                if first != path.as_slice() {
+                    problems.push(FolderProblem::Clash {
+                        folder: folder_path(path),
+                        other: folder_path(first),
+                        namespace: path_of(namespaces, id),
+                        file: folder.file,
+                        other_file: first_folder.file,
+                        same_in_nfc: group.first_other_in_nfc(path, folder.name).map(folder_path),
+                    });
+                }
+                id
+            }
+            None => {
+                problems.push(FolderProblem::Invalid {
+                    folder: folder_path(path),
+                    file: folder.file,
+                });
+                namespaces.alloc(Namespace::new(folder.name.to_owned(), Some(inside)))
+            }
+        };
+        placed.insert(path, id);
+    }
+    // Every folder of a file is placed, and the empty one is the root.
+    let files = file_folders
+        .iter()
+        .map(|segments| placed.get(segments.as_slice()).copied().unwrap_or(root))
+        .collect();
+    Folders { files, problems }
+}
+
+/// The name a folder gives its namespace. PascalCase uses the folder's
+/// NFC spelling, and the resulting identifier is stored in NFC (§3.1).
+/// A folder whose name gives no identifier (§4.2) gives `None`.
+fn folder_namespace_name(name: &str) -> Option<String> {
+    pascal_case(name).map(|pascal| ident_name(&pascal).into_owned())
 }
 
 impl Namespace {
@@ -361,10 +464,12 @@ fn path_of(namespaces: &Arena<Namespace>, id: NamespaceId) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use mora_span::{Project, ProjectKind};
     use salsa::Setter;
 
-    use crate::test_db::{TestDb, app, codes, file_named, resolve};
+    use crate::test_db::{TestDb, app, codes, file_named, resolve, source_text};
     use crate::*;
 
     #[test]
@@ -387,7 +492,7 @@ mod tests {
         let store = file_named(&db, project, "src/Store/UserStore.mr");
         let text = "internal class UserStore {\n    public Count(): int {\n        let n = 40 + 2;\n        \
                     return n;\n    }\n}\n";
-        store.set_text(&mut db).to(text.into());
+        store.set_text(&mut db).to(source_text(text));
         assert_eq!(diagnostics(&db, project), &[]);
         let executed = db.take_executed();
         let ran = |query: &str| {
@@ -401,9 +506,9 @@ mod tests {
         assert!(!ran("imports"), "{executed:?}");
 
         // A new declaration changes the item tree, so the def map is rebuilt.
-        store
-            .set_text(&mut db)
-            .to("internal class UserStore {}\ninternal class Cache {}\n".into());
+        store.set_text(&mut db).to(source_text(
+            "internal class UserStore {}\ninternal class Cache {}\n",
+        ));
         def_map(&db, project);
         let executed = db.take_executed();
         assert!(
@@ -463,6 +568,386 @@ mod tests {
                     && namespace == "UsersApi.HttpClient"
         ));
         assert_eq!(codes(diagnostics(&db, project)), ["MR0121", "MR0121"]);
+    }
+
+    #[test]
+    fn invalid_folders_that_differ_only_in_normalization_do_not_clash() {
+        let db = TestDb::new();
+        let project = app(
+            &db,
+            &[
+                ("src/my caf\u{e9}/A.mr", ""),
+                ("src/my cafe\u{301}/B.mr", ""),
+            ],
+        );
+        let problems = def_map(&db, project).folder_problems();
+        assert!(
+            problems
+                .iter()
+                .all(|problem| matches!(problem, FolderProblem::Invalid { .. })),
+            "{problems:?}"
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    /// A folder the oracle expects `MR0121` for: its kind, folder, the
+    /// sibling it clashes with, and the sibling its note names, if any.
+    type Expected = (&'static str, String, String, Option<String>);
+
+    /// The problems the rule of §4.2 gives for these file paths, read from
+    /// the paths alone, in the order of the folders' paths: folders are
+    /// ordered by their segments and grouped by their parent folder and
+    /// their name in PascalCase in NFC. A folder whose name gives no
+    /// identifier is invalid; a later folder of a group clashes with the
+    /// first, and its note names the first other folder of the group whose
+    /// name is NFC-equal to its own. It uses the PascalCase conversion
+    /// after independently normalizing the name.
+    fn expected_problems(paths: &[String]) -> Vec<Expected> {
+        use std::collections::BTreeSet;
+
+        use unicode_normalization::UnicodeNormalization;
+
+        let mut folders: BTreeSet<Vec<&str>> = BTreeSet::new();
+        for path in paths {
+            let mut parts: Vec<&str> = path.split('/').skip(1).collect();
+            parts.pop();
+            for depth in 1..=parts.len() {
+                folders.insert(parts[..depth].to_vec());
+            }
+        }
+        let join = |folder: &[&str]| format!("src/{}", folder.join("/"));
+        let namespace = |name: &str| {
+            pascal_case(&name.nfc().collect::<String>())
+                .map(|value| value.nfc().collect::<String>())
+        };
+        let mut groups: BTreeMap<(Vec<&str>, String), Vec<&Vec<&str>>> = BTreeMap::new();
+        for folder in &folders {
+            let name = folder[folder.len() - 1];
+            if let Some(name) = namespace(name) {
+                let key = (folder[..folder.len() - 1].to_vec(), name);
+                groups.entry(key).or_default().push(folder);
+            }
+        }
+        let mut expected = Vec::new();
+        for folder in &folders {
+            let name = folder[folder.len() - 1];
+            let Some(namespace) = namespace(name) else {
+                expected.push(("invalid", join(folder), String::new(), None));
+                continue;
+            };
+            let group = &groups[&(folder[..folder.len() - 1].to_vec(), namespace)];
+            if group[0] != folder {
+                let same_in_nfc = group
+                    .iter()
+                    .find(|other| **other != folder && other[other.len() - 1].nfc().eq(name.nfc()))
+                    .map(|other| join(other));
+                expected.push(("clash", join(folder), join(group[0]), same_in_nfc));
+            }
+        }
+        expected
+    }
+
+    fn found_problems(map: &DefMap) -> Vec<Expected> {
+        map.folder_problems()
+            .iter()
+            .map(|problem| match problem {
+                FolderProblem::Invalid { folder, .. } => {
+                    ("invalid", folder.clone(), String::new(), None)
+                }
+                FolderProblem::Clash {
+                    folder,
+                    other,
+                    same_in_nfc,
+                    ..
+                } => ("clash", folder.clone(), other.clone(), same_in_nfc.clone()),
+            })
+            .collect()
+    }
+
+    /// Folder names that differ in case, separators or normalization, so
+    /// one parent's folders form groups of up to four, and an NFC-equal
+    /// pair can leave out the group's first folder (`cafe\u{301}` and
+    /// `caf\u{e9}` after `Cafe\u{301}`).
+    const FOLDER_POOL: [&str; 16] = [
+        "HttpClient",
+        "http-client",
+        "http",
+        "http-",
+        "Sub",
+        "sub",
+        "sub-",
+        "Caf\u{e9}",
+        "Cafe\u{301}",
+        "caf\u{e9}",
+        "cafe\u{301}",
+        "\u{3b1}\u{345}",
+        "\u{1fb3}",
+        "2d",
+        "my caf\u{e9}",
+        "my cafe\u{301}",
+    ];
+
+    /// Projects whose files sit up to four folders under `src/`, drawn
+    /// from a fixed seed, and the cascade shapes (`src/<a>/Sub/X.mr` with
+    /// `src/<b>/Sub/Y.mr`) for every pair of names, each checked against
+    /// the rule read from the paths alone (§4.2): a folder that gives the
+    /// name of an earlier sibling is reported once, naming the first, the
+    /// problems come in the order of the folders' paths, and a subfolder of
+    /// one never clashes with a subfolder of the other.
+    #[test]
+    fn folder_problems_follow_the_paths_alone() {
+        let db = TestDb::new();
+        let mut shapes: Vec<Vec<String>> = Vec::new();
+        for a in FOLDER_POOL {
+            for b in FOLDER_POOL {
+                if a != b {
+                    shapes.push(vec![
+                        format!("src/{a}/Sub/X.mr"),
+                        format!("src/{b}/Sub/Y.mr"),
+                    ]);
+                    shapes.push(vec![format!("src/{a}/A.mr"), format!("src/{b}/B.mr")]);
+                    shapes.push(vec![
+                        format!("src/{a}/{b}/Sub/X.mr"),
+                        format!("src/{b}/{a}/Sub/Y.mr"),
+                        format!("src/{a}/{a}/Sub/Z.mr"),
+                    ]);
+                }
+            }
+        }
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
+        };
+        for _ in 0..3000 {
+            let files = 1 + next(5);
+            let mut paths = Vec::new();
+            for n in 0..files {
+                let depth = next(5);
+                let mut folders = String::new();
+                for _ in 0..depth {
+                    folders.push_str(FOLDER_POOL[next(FOLDER_POOL.len())]);
+                    folders.push('/');
+                }
+                paths.push(format!("src/{folders}F{n}.mr"));
+            }
+            shapes.push(paths);
+        }
+        for paths in shapes {
+            let files: Vec<(&str, &str)> = paths.iter().map(|path| (path.as_str(), "")).collect();
+            let project = app(&db, &files);
+            assert_eq!(
+                found_problems(def_map(&db, project)),
+                expected_problems(&paths),
+                "{paths:?}"
+            );
+        }
+    }
+
+    /// The clashes of these files, as `(folder, other, same_in_nfc)`.
+    fn clashes(files: &[(&str, &str)]) -> Vec<(String, String, Option<String>)> {
+        let db = TestDb::new();
+        let project = app(&db, files);
+        def_map(&db, project)
+            .folder_problems()
+            .iter()
+            .map(|problem| match problem {
+                FolderProblem::Clash {
+                    folder,
+                    other,
+                    same_in_nfc,
+                    ..
+                } => (folder.clone(), other.clone(), same_in_nfc.clone()),
+                other => panic!("not a clash: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_folder_that_sorts_later_by_path_is_the_one_reported() {
+        // `-` sorts before `/` in a file path, so `src/http-/B.mr` comes
+        // before `src/http/A.mr`, but the folder `src/http` comes first.
+        assert_eq!(
+            clashes(&[("src/http/A.mr", ""), ("src/http-/B.mr", "")]),
+            [("src/http-".to_owned(), "src/http".to_owned(), None)]
+        );
+        assert_eq!(
+            clashes(&[("src/Store/sub/A.mr", ""), ("src/Store/sub-/B.mr", "")]),
+            [(
+                "src/Store/sub-".to_owned(),
+                "src/Store/sub".to_owned(),
+                None
+            )]
+        );
+    }
+
+    #[test]
+    fn canonically_equivalent_folder_names_share_the_namespace_after_casing() {
+        let db = TestDb::new();
+        let decomposed = "src/\u{3b1}\u{345}/One.mr";
+        let composed = "src/\u{1fb3}/Two.mr";
+        let project = app(&db, &[(composed, ""), (decomposed, "")]);
+        let map = def_map(&db, project);
+        let root = map.namespace(map.root());
+        let name = "\u{391}\u{399}";
+        let namespace = root.children[name];
+        assert_eq!(map.namespace_path(namespace), format!("UsersApi.{name}"));
+        for path in [decomposed, composed] {
+            assert_eq!(
+                map.file_namespace(file_named(&db, project, path)),
+                Some(namespace),
+                "{path}"
+            );
+        }
+        assert!(matches!(
+            map.folder_problems(),
+            [FolderProblem::Clash { folder, other, same_in_nfc, .. }]
+                if folder == "src/\u{1fb3}"
+                    && other == "src/\u{3b1}\u{345}"
+                    && same_in_nfc.as_deref() == Some("src/\u{3b1}\u{345}")
+        ));
+    }
+
+    #[test]
+    fn every_clash_of_a_group_knows_the_other_names_in_it() {
+        // `Café` is first, and neither accented spelling is NFC-equal to it
+        // (the case differs); the two accented ones are NFC-equal to each
+        // other, so each clash names the other one in its note, not `Café`
+        // the message names.
+        assert_eq!(
+            clashes(&[
+                ("src/Caf\u{e9}/A.mr", ""),
+                ("src/cafe\u{301}/B.mr", ""),
+                ("src/caf\u{e9}/C.mr", ""),
+            ]),
+            [
+                (
+                    "src/cafe\u{301}".to_owned(),
+                    "src/Caf\u{e9}".to_owned(),
+                    Some("src/caf\u{e9}".to_owned())
+                ),
+                (
+                    "src/caf\u{e9}".to_owned(),
+                    "src/Caf\u{e9}".to_owned(),
+                    Some("src/cafe\u{301}".to_owned())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clash_names_the_first_other_folder_with_the_same_nfc_name() {
+        assert_eq!(
+            clashes(&[
+                ("src/\u{212b}/D.mr", ""),
+                ("src/\u{c5}/C.mr", ""),
+                ("src/-\u{c5}/A.mr", ""),
+                ("src/A\u{30a}/B.mr", ""),
+            ]),
+            [
+                (
+                    "src/A\u{30a}".to_owned(),
+                    "src/-\u{c5}".to_owned(),
+                    Some("src/\u{c5}".to_owned())
+                ),
+                (
+                    "src/\u{c5}".to_owned(),
+                    "src/-\u{c5}".to_owned(),
+                    Some("src/A\u{30a}".to_owned())
+                ),
+                (
+                    "src/\u{212b}".to_owned(),
+                    "src/-\u{c5}".to_owned(),
+                    Some("src/A\u{30a}".to_owned())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subfolder_both_clashing_folders_hold_is_not_reported() {
+        let db = TestDb::new();
+        let project = app(
+            &db,
+            &[
+                ("src/http-client/Sub/A.mr", ""),
+                ("src/HttpClient/Sub/B.mr", ""),
+            ],
+        );
+        let map = def_map(&db, project);
+        assert!(
+            matches!(
+                map.folder_problems(),
+                [FolderProblem::Clash { folder, .. }] if folder == "src/http-client"
+            ),
+            "{:?}",
+            map.folder_problems()
+        );
+        // The two `Sub` folders have different parents, so they share the
+        // merged namespace without a clash of their own.
+        let namespace = |path: &str| {
+            let file = file_named(&db, project, path);
+            map.namespace_path(map.file_namespace(file).unwrap())
+        };
+        assert_eq!(
+            namespace("src/http-client/Sub/A.mr"),
+            "UsersApi.HttpClient.Sub"
+        );
+        assert_eq!(
+            namespace("src/HttpClient/Sub/B.mr"),
+            "UsersApi.HttpClient.Sub"
+        );
+    }
+
+    #[test]
+    fn an_invalid_folder_stays_out_of_its_parents_children() {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/2d/Store/A.mr", "")]);
+        let map = def_map(&db, project);
+        let root = map.namespace(map.root());
+        assert!(
+            root.children.is_empty(),
+            "an invalid folder is not found by name: {:?}",
+            root.children
+        );
+        let file = file_named(&db, project, "src/2d/Store/A.mr");
+        assert_eq!(
+            map.namespace_path(map.file_namespace(file).unwrap()),
+            "UsersApi.2d.Store"
+        );
+    }
+
+    #[test]
+    fn thousands_of_sibling_folders_giving_one_namespace_stay_fast() {
+        // The folders `{-,_}^12 x`, 4,096 of them, each give the namespace `X`.
+        // A scan of the earlier siblings for every folder takes about 20 s in
+        // a debug build at this size; the linear pass well under a second.
+        // The 5 s limit leaves a slow machine room and stays below the scan.
+        // Under coverage instrumentation, which slows every step, the 30 s
+        // limit only runs the test's lines: the debug build is the one that
+        // tells the two passes apart.
+        let limit = std::time::Duration::from_secs(if cfg!(coverage) { 30 } else { 5 });
+        let files: Vec<(String, &str)> = (0..1u32 << 12)
+            .map(|bits| {
+                let separators: String = (0..12)
+                    .map(|bit| if bits >> bit & 1 == 0 { '-' } else { '_' })
+                    .collect();
+                (format!("src/{separators}x/A.mr"), "")
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), *text))
+            .collect();
+        let db = TestDb::new();
+        let project = app(&db, &files);
+        let started = std::time::Instant::now();
+        let problems = def_map(&db, project).folder_problems().len();
+        let took = started.elapsed();
+        assert_eq!(problems, 4_095);
+        assert!(took < limit, "took {took:?}");
     }
 
     #[test]

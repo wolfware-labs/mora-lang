@@ -1,7 +1,7 @@
 use annotate_snippets::{AnnotationKind, Group, Level, Patch, Renderer, Snippet};
-use mora_span::{FileId, Span};
+use mora_span::{FileId, Span, without_bom};
 
-use crate::sources::clamp;
+use crate::sources::clamp_shown;
 use crate::{Diagnostic, Severity, Sources};
 
 /// Renders a diagnostic in the terminal layout of §17.6, with ANSI colors
@@ -37,11 +37,11 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
             .filter(|(label, _)| label.span.file == file);
         let text = sources.text(file);
         let annotations = labels.map(|(label, kind)| {
-            kind.span(clamp(text, label.span))
+            kind.span(clamp_shown(text, label.span))
                 .label(label.message.as_deref())
         });
         main = main.element(
-            Snippet::source(text)
+            Snippet::source(without_bom(text))
                 .path(sources.path(file))
                 .annotations(annotations),
         );
@@ -59,9 +59,9 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
                 .edits
                 .iter()
                 .filter(|edit| edit.span.file == file)
-                .map(|edit| Patch::new(clamp(text, edit.span), edit.replacement.as_str()));
+                .map(|edit| Patch::new(clamp_shown(text, edit.span), edit.replacement.as_str()));
             group = group.element(
-                Snippet::source(text)
+                Snippet::source(without_bom(text))
                     .path(sources.path(file))
                     .patches(patches),
             );

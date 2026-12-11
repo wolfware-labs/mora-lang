@@ -568,7 +568,7 @@ mod tests {
              J(ref s: string) { s = \"123456789012345\"; }\n\
              F(\"\");\nG(\"\");\nH(\"\");\nvar t = \"\";\nI(ref t);\nJ(ref t);\n",
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let literals = long_literals(&program);
         let found: Vec<&str> = literals.iter().map(|text| &**text).collect();
         let mut sorted = found.clone();
@@ -681,7 +681,7 @@ mod tests {
             &db,
             "F(a: int): int { let s = $`x{a}y{\"a hole of more than 15 bytes\"}`; return 1; }\nF(1);\n",
         );
-        let program = Program::collect(&db, project).unwrap();
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let found = long_literals(&program);
         assert!(
             found

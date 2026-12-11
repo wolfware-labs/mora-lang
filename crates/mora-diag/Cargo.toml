@@ -14,5 +14,21 @@ workspace = true
 [dependencies]
 annotate-snippets.workspace = true
 mora-span.workspace = true
+pulldown-cmark = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+
+[features]
+default = []
+markdown = ["dep:pulldown-cmark"]
+
+[dev-dependencies]
+criterion.workspace = true
+mora-span = { workspace = true, features = ["test-support"] }
+# The unit tests of `expectations::markdown`, which build without the
+# `markdown` feature (`src/expectations.rs`).
+pulldown-cmark.workspace = true
+
+[[bench]]
+name = "render"
+harness = false

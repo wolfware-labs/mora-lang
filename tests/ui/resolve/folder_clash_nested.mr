@@ -1,0 +1,9 @@
+// Two clashing folders are reported once; the subfolder both hold is not
+// reported again, and its files share the namespace (§4.2).
+//@ project name=users-api kind=lib
+//@ file src/HttpClient/Sub/One.mr
+internal class One {
+}
+//@ file src/http-client/Sub/Two.mr
+internal class Two { //~ ERROR MR0121
+}

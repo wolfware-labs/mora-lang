@@ -7,6 +7,7 @@
 
 mod builtin;
 mod error;
+mod linker_args;
 mod target;
 
 pub use builtin::builtin_names;

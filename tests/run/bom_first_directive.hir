@@ -1,0 +1,8 @@
+//@ file src/Program.mr
+top-level {
+    A{fn App.A}();
+}
+//@ file src/A.mr
+fn App.A() {
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(1 + 2{= 3});
+}

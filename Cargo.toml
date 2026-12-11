@@ -48,7 +48,7 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 mora-span = { path = "crates/mora-span", version = "0.0.0" }
-mora-diag = { path = "crates/mora-diag", version = "0.0.0" }
+mora-diag = { path = "crates/mora-diag", version = "0.0.0", default-features = false }
 mora-std = { path = "crates/mora-std", version = "0.0.0" }
 mora-target = { path = "crates/mora-target", version = "0.0.0" }
 mora-syntax = { path = "crates/mora-syntax", version = "0.0.0" }
@@ -90,6 +90,7 @@ lsp-server = "0.10.0"
 lsp-types = "0.97.0"
 mio = "1.2.4"
 object = "0.40.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 reedline = "0.52.1"
 hashbrown = { version = "0.17.1", default-features = false }
 rustc-hash = "2.1.3"

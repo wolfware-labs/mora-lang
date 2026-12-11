@@ -5,11 +5,12 @@ use mora_syntax::{SyntaxKind, SyntaxToken, lex};
 /// A folder or project name in PascalCase, or `None` when the result is not
 /// a valid identifier (§4.2).
 ///
-/// The name is split at `-` and `_`, the first letter of each part is made
-/// upper case and the rest is kept: `users-api` gives `UsersApi`,
-/// `http-client` and `HttpClient` both give `HttpClient`, and `2d` gives
-/// `None`.
+/// The name is normalized to NFC and split at `-` and `_`. The first
+/// letter of each part is made upper case and the rest is kept.
+/// `users-api` gives `UsersApi`, `http-client` and `HttpClient` both give
+/// `HttpClient`, and `2d` gives `None`.
 pub fn pascal_case(name: &str) -> Option<String> {
+    let name = ident_name(name);
     let mut out = String::with_capacity(name.len());
     for part in name.split(['-', '_']) {
         let mut chars = part.chars();
@@ -23,7 +24,7 @@ pub fn pascal_case(name: &str) -> Option<String> {
 
 /// Whether `text` lexes as exactly one identifier, which rules out keywords,
 /// leading digits and characters an identifier cannot hold.
-pub(crate) fn is_identifier(text: &str) -> bool {
+pub fn is_identifier(text: &str) -> bool {
     let lexed = lex(text);
     lexed.errors.is_empty()
         && matches!(lexed.tokens.as_slice(), [token] if token.kind == SyntaxKind::Ident)
