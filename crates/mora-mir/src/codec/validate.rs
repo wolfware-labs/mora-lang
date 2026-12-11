@@ -8,6 +8,8 @@ use mora_hir::{
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
+use crate::lower::consts::value_ty;
+use crate::validate::{CallShape, extension_shape, function_shape};
 use crate::{
     AggregateKind, BlockId, Body, BorrowMode, Callee, Const, LocalId, LocalTy, Mir, Operand, Place,
     Rvalue, StatementKind, TerminatorKind, validate,
@@ -59,6 +61,39 @@ impl<'db> Owner<'db> {
             .is_some_and(|function| function.receiver.is_some()),
             _ => false,
         };
+        // What the owner's declaration says the body takes and returns, as
+        // lowering reads it; every query here is of declarations, none of
+        // the bodies whose work the cache saves.
+        let declared = match (
+            self.owner,
+            value_ty(self.db, self.project, self.file, self.owner),
+        ) {
+            (_, Some(ty)) => Some(Ok((Vec::new(), ty))),
+            (BodyOwner::Item(item), None) => Some(function_shape(
+                self.db,
+                mora_hir::ItemId {
+                    project: self.project,
+                    file: self.file,
+                    item,
+                },
+            )),
+            (BodyOwner::Extension(block, member @ 1..), None) => Some(extension_shape(
+                self.db,
+                mora_hir::ExtensionMemberId {
+                    project: self.project,
+                    file: self.file,
+                    block,
+                    member,
+                },
+            )),
+            // The top-level statements return what inferring them finds,
+            // which the cache saves; they take nothing, which is checked.
+            (BodyOwner::TopLevel, None) => None,
+            // Lowering gives no other owner a body.
+            _ => return Err(CodecError::Invalid),
+        }
+        .transpose()
+        .map_err(|_| CodecError::Invalid)?;
         let root = self.hir.root.ok_or(CodecError::Invalid)?;
         let name = owner_name(self.db, self.project, self.file, self.owner);
         if name.len() > MAX_NAME {
@@ -71,6 +106,7 @@ impl<'db> Owner<'db> {
             params: &self.hir.params,
             modes: &self.hir.modes,
             has_receiver,
+            declared,
         }];
         let mut names = HashMap::new();
         for declared in local_declarations(self.hir) {
@@ -99,6 +135,10 @@ impl<'db> Owner<'db> {
                 params: &function.params,
                 modes: &function.modes,
                 has_receiver,
+                // A local function's parameter types come from inferring
+                // the owner's body; the compiler's validator checks each
+                // call of it against its own locals.
+                declared: None,
             });
         }
         Ok(shapes)
@@ -112,6 +152,9 @@ pub(super) struct Shape<'a> {
     params: &'a [HirLocal],
     modes: &'a [ParamMode],
     has_receiver: bool,
+    /// The parameter types, `this` first, and the return type the owner's
+    /// declaration gives its own body.
+    declared: Option<CallShape>,
 }
 
 impl Shape<'_> {
@@ -126,6 +169,12 @@ impl Shape<'_> {
                 .as_ref()
                 .is_some_and(|source| source.hir.is_none() && source.name == "this")
         };
+        if let Some((types, ret)) = &self.declared
+            && (!matches!(&body.locals[0].ty, LocalTy::Value(ty) if ty == ret)
+                || !params.iter().map(|local| &local.ty).eq(types))
+        {
+            return Err(CodecError::Invalid);
+        }
         let has_this = params.first().is_some_and(receiver);
         if (!self.has_receiver && has_this)
             || (self.local.is_none() && self.has_receiver != has_this)

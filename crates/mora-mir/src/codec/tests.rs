@@ -685,13 +685,72 @@ fn validation_rejects_tables_that_disagree_with_the_live_declarations() {
     }
 }
 
+/// A body that agrees with itself but not with its owner's declaration: a
+/// caller elsewhere passes what the declaration says, so code generated from
+/// the altered locals would disagree with it.
+#[test]
+fn validation_rejects_a_signature_other_than_the_declared_one() {
+    use mora_hir::{Primitive, Ty};
+
+    use crate::{BorrowMode, Const, LocalTy, Operand, Rvalue, StatementKind};
+
+    let long = Ty::Primitive(Primitive::Long);
+    let widened = |body: &mut crate::Body| {
+        for block in &mut body.blocks {
+            for statement in &mut block.statements {
+                if let StatementKind::Assign(_, Rvalue::Use(Operand::Const(Const::Int(_, ty)))) =
+                    &mut statement.kind
+                {
+                    *ty = Primitive::Long;
+                }
+            }
+        }
+    };
+
+    let probe = Probe::new("public F(move value: int): int => value;", "F");
+    let mut both = probe.mir();
+    both.bodies[0].locals[0].ty = LocalTy::Value(long.clone());
+    both.bodies[0].locals[1].ty = LocalTy::Value(long.clone());
+    let returned = Probe::new("public G(): int => 1;", "G");
+    let mut ret = returned.mir();
+    ret.bodies[0].locals[0].ty = LocalTy::Value(long.clone());
+    widened(&mut ret.bodies[0]);
+    let method = Probe::new("public struct P { public Get(): int => 1; }", "Get");
+    let mut receiver = method.mir();
+    let LocalTy::Borrow(BorrowMode::In, this) = receiver.bodies[0].locals[1].ty.clone() else {
+        panic!("a method of a struct reads `this` through an `in` borrow")
+    };
+    receiver.bodies[0].locals[1].ty = LocalTy::Borrow(BorrowMode::Ref, this.clone());
+    let mut by_value = method.mir();
+    by_value.bodies[0].locals[1].ty = LocalTy::Value(this);
+    for (name, probe, invalid) in [
+        ("a parameter and return type of their own", &probe, both),
+        ("a return type of its own", &returned, ret),
+        ("a receiver borrowed for writing", &method, receiver),
+        ("a receiver held by value", &method, by_value),
+    ] {
+        // Each altered body still passes the compiler's own MIR validator.
+        assert_eq!(crate::validate(&probe.db, &invalid), Ok(()), "{name}");
+        assert_eq!(
+            probe.check(&invalid, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "{name}"
+        );
+    }
+    assert_eq!(probe.check(&probe.mir(), VALIDATION_BUDGET), Ok(()));
+    assert_eq!(returned.check(&returned.mir(), VALIDATION_BUDGET), Ok(()));
+    assert_eq!(method.check(&method.mir(), VALIDATION_BUDGET), Ok(()));
+}
+
 #[test]
 fn validation_bounds_places_and_types_before_the_checked_validator_runs() {
     use mora_hir::{Primitive, TupleElem, Ty, Unsupported};
 
     use crate::{LocalTy, Operand, Place, Projection, Rvalue, StatementKind};
 
-    let probe = Probe::new("public F(): int => 1;", "F");
+    // The types go in a local function's return slot: the owner's own is
+    // compared with its declaration first.
+    let probe = Probe::new("public F(): int { G(): int => 1; return G(); }", "F");
     let tuple = |elems: usize, name: usize| {
         Ty::Tuple(
             (0..elems)
@@ -718,7 +777,7 @@ fn validation_bounds_places_and_types_before_the_checked_validator_runs() {
         ("too deep", nested),
     ] {
         let mut wire = probe.mir();
-        wire.bodies[0].locals[0].ty = LocalTy::Value(ty);
+        wire.bodies[1].locals[0].ty = LocalTy::Value(ty);
         assert_eq!(
             probe.check(&wire, VALIDATION_BUDGET),
             Err(CodecError::Limit),
@@ -730,16 +789,17 @@ fn validation_bounds_places_and_types_before_the_checked_validator_runs() {
         local: crate::LocalId::RETURN,
         projections: vec![Projection::Deref; 33],
     };
-    let wire = probe.replacing_first_statement(StatementKind::Assign(
+    let mut wire = probe.mir();
+    wire.bodies[1].blocks[0].statements[0].kind = StatementKind::Assign(
         Place::local(crate::LocalId::RETURN),
         Rvalue::Use(Operand::Copy(long_place)),
-    ));
+    );
     assert_eq!(
         probe.check(&wire, VALIDATION_BUDGET),
         Err(CodecError::Limit)
     );
     let mut small = probe.mir();
-    small.bodies[0].locals[0].ty = LocalTy::Value(Ty::Primitive(Primitive::Int));
+    small.bodies[1].locals[0].ty = LocalTy::Value(Ty::Primitive(Primitive::Int));
     assert_eq!(probe.check(&small, VALIDATION_BUDGET), Ok(()));
 }
 
