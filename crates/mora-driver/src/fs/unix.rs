@@ -118,7 +118,10 @@ impl Directory {
         unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir).map_err(io::Error::from)
     }
 
-    /// Removes the empty folder `name` if it is still the folder `id`.
+    /// Removes the empty folder `name` after checking that it is still the
+    /// folder `id`. Unix removes a folder only by name, so an empty folder
+    /// swapped in between the check and the removal is removed instead; one
+    /// that holds anything is refused by the removal itself.
     pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
         if self.open_dir(name)?.id()? != id {
             return Err(replaced());
