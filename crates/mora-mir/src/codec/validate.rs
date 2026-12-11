@@ -136,8 +136,8 @@ impl<'db> Owner<'db> {
                 modes: &function.modes,
                 has_receiver,
                 // A local function's parameter types come from inferring
-                // the owner's body; the compiler's validator checks each
-                // call of it against its own locals.
+                // the owner's body; the compiler's validator checks its own
+                // code and each call of it against its locals.
                 declared: None,
             });
         }
