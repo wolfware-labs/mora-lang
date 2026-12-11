@@ -191,6 +191,11 @@ fn open_or_make(parent: &Directory, name: &str) -> Result<Directory, ReadProblem
     Ok(parent.open_dir(name.as_ref())?)
 }
 
+/// Makes the folder `name` in `parent` when nothing is there. A folder that
+/// is already there, or one another put at the name as it was made (see
+/// [`Directory::open_created_dir`]), is left to the caller, which opens what
+/// is at the name without following a link and judges it as it would one
+/// that was there before the build.
 fn make_if_missing(parent: &Directory, name: &str, make: Make) -> Result<(), ReadProblem> {
     match make(parent, name.as_ref()) {
         Ok(_) => Ok(()),

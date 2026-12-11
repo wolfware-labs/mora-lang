@@ -71,6 +71,52 @@ fn renaming_a_pinned_parent_does_not_redirect_publication() {
     assert_eq!(fs::read(dir.join("entry")).unwrap(), b"untouched");
 }
 
+/// A folder the build did not make at the namespace name, whether it was
+/// there when the cache was opened or put there before the publication made
+/// it (where making it meets a folder that is already there), is judged on
+/// its handle before anything is written: one others can write is refused
+/// with nothing made, and one that is the user's alone takes the entry and
+/// keeps what it held.
+#[test]
+fn a_namespace_folder_the_build_did_not_make_is_judged_before_the_entry_goes_in() {
+    let version = envelope::FORMAT_VERSION;
+    for placed_after_open in [false, true] {
+        for (mode, used) in [(0o777, false), (0o720, false), (0o700, true)] {
+            let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-foreign-namespace");
+            let root = scratch.path().canonicalize().unwrap();
+            let dir = directory(&root, version);
+            let place = || {
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("kept"), b"not ours").unwrap();
+                fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            if !placed_after_open {
+                place();
+            }
+            let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
+            if placed_after_open {
+                place();
+            }
+            let case = format!("mode {mode:o}, placed after open: {placed_after_open}");
+            let result = cache.publish(b"snapshot");
+            assert_eq!(fs::read(dir.join("kept")).unwrap(), b"not ours", "{case}");
+            if used {
+                result.unwrap();
+                assert_eq!(fs::read(dir.join("entry")).unwrap(), b"snapshot", "{case}");
+                assert_eq!(fs::read_dir(tmp(&root)).unwrap().count(), 0, "{case}");
+            } else {
+                let Err(crate::fs::ReadProblem::Io(error)) = result else {
+                    panic!("{case}: a folder others can write takes no entry");
+                };
+                assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied, "{case}");
+                assert!(!dir.join("entry").exists(), "{case}");
+                // Refused before a work folder was reserved for the entry.
+                assert!(!tmp(&root).exists(), "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn failed_publication_cleans_its_workspace_and_preserves_the_destination() {
     let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-publication-cleanup");
