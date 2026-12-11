@@ -429,7 +429,8 @@ impl BuildDir {
     /// through the handle its making gave (on Unix, checked to be the empty
     /// new folder), so its identity is the folder's this build made. When the
     /// lock cannot be taken the folder is removed again, only while its name
-    /// still refers to it.
+    /// still refers to it, with the Unix limit [`Directory::remove_tree`]
+    /// states.
     fn hold(
         parent: Arc<Directory>,
         name: OsString,
