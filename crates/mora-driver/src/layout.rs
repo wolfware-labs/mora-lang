@@ -67,7 +67,9 @@ pub struct BuildDir {
     parent: Arc<Directory>,
     name: OsString,
     /// The folder's identity when it was made, so the drop removes this
-    /// folder and never another renamed into its name.
+    /// folder and not another renamed into its name; on Unix only an empty
+    /// one swapped in at the final step could go instead
+    /// ([`Directory::remove_tree`]).
     id: FolderId,
     cleanup: bool,
     lock: Option<HeldLock>,
@@ -440,7 +442,8 @@ impl BuildDir {
     /// through the handle its making gave (on Unix, checked to be the empty
     /// new folder), so its identity is the folder's this build made. When the
     /// lock cannot be taken the folder is removed again, only while its name
-    /// still refers to it.
+    /// still refers to it, with the Unix limit [`Directory::remove_tree`]
+    /// states.
     fn hold(
         parent: Arc<Directory>,
         name: OsString,
@@ -564,7 +567,8 @@ pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
 #[derive(Debug, PartialEq, Eq)]
 enum Found {
     /// No build holds it and it holds no backup: it is removed, as long as
-    /// its name still refers to the folder judged, whose identity this holds.
+    /// its name still refers to the folder judged, whose identity this holds
+    /// (on Unix, save an empty folder swapped in at the final step).
     Abandoned(FolderId),
     /// No build holds it and it holds a backup: it is kept and named.
     Backup,

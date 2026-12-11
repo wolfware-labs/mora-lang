@@ -869,7 +869,8 @@ mod work_folders {
 }
 
 /// A build removes its own work folder only while the name still refers to
-/// it: a folder someone renamed into that place before the drop is left.
+/// it: a folder holding a file that someone renamed into that place before
+/// the drop is left.
 #[cfg(unix)]
 #[test]
 fn a_folder_renamed_into_a_work_folders_name_survives_its_drop() {

@@ -36,10 +36,16 @@ impl Directory {
     /// removes only while the name still refers to the folder `id`, the one
     /// the caller made or judged: a folder someone renamed into that place is
     /// left, with an error. Everything in the folder goes through the handle
-    /// that was checked; on Unix the folder itself goes by name once empty, so
-    /// only an empty folder swapped in at that last moment could go in its
-    /// place. A tree more than [`MAX_TREE_DEPTH`] folders deep is refused
-    /// before anything below that depth is touched.
+    /// that was checked. On Windows the folder itself is deleted through a
+    /// handle checked the same way. Unix removes a folder only by name, so the
+    /// emptied folder goes by name after one more check: an empty folder
+    /// swapped in between that check and the removal is removed in its place.
+    /// It holds nothing, and a folder that holds anything cannot be removed
+    /// that way. Renaming the checked folder to a private name first would
+    /// not close this: that rename also goes by name, and anyone who can
+    /// write the parent can see the private name.
+    /// A tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
+    /// anything below that depth is touched.
     pub(crate) fn remove_tree(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
         let folder = self.open_dir(name)?;
         if folder.id()? != id {
@@ -50,7 +56,7 @@ impl Directory {
 
     /// Empties the open `folder`, this folder's child `name` whose identity is
     /// `id`, through its own handle, then removes it if the name still refers
-    /// to it.
+    /// to it, with the Unix limit [`Directory::remove_tree`] states.
     fn remove_opened(
         &self,
         name: &OsStr,
