@@ -197,6 +197,17 @@ impl Layout {
 
     /// Reserves a work directory using an exclusive create.
     pub fn work_dir(&self) -> Result<BuildDir, BuildError> {
+        self.work_dir_made_by(|tmp, name| tmp.create_dir(name))
+    }
+
+    /// [`Layout::work_dir`], making each candidate folder with `create`, the
+    /// tests' seam. A candidate refused with `AlreadyExists`, a name taken
+    /// already or a folder swapped in before it was opened, is left as it is
+    /// and the next name is tried.
+    fn work_dir_made_by(
+        &self,
+        mut create: impl FnMut(&Directory, &OsStr) -> io::Result<Directory>,
+    ) -> Result<BuildDir, BuildError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const ATTEMPTS: usize = 256;
 
@@ -205,7 +216,7 @@ impl Layout {
             let index = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = OsString::from(format!("{}-{index}", std::process::id()));
             let path = self.temp.join(&name);
-            match self.tmp.create_dir(&name) {
+            match create(&self.tmp, &name) {
                 Ok(work) => return BuildDir::hold(Arc::clone(&self.tmp), name, path, work),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(write_error(&path, source)),

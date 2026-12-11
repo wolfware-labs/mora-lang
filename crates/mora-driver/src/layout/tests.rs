@@ -820,3 +820,34 @@ fn a_folder_renamed_into_a_work_folders_name_survives_its_drop() {
     drop(work);
     assert_eq!(fs::read(path.join("mine")).unwrap(), b"mine");
 }
+
+/// A kept folder renamed onto a new work folder's name between its making and
+/// its opening is left as it is, and the build takes the next name.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_in_for_a_new_work_folder_is_left_and_another_taken() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-work-swapped-in");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let kept = root.join("kept");
+    fs::create_dir(&kept).unwrap();
+    fs::write(kept.join(BACKUP), b"backup").unwrap();
+    let mut swapped = None;
+    let work = layout
+        .work_dir_made_by(|tmp, name| {
+            if swapped.is_some() {
+                return tmp.create_dir(name);
+            }
+            let made = layout.temp.join(name);
+            fs::create_dir(&made).unwrap();
+            fs::rename(&made, made.with_extension("moved")).unwrap();
+            fs::rename(&kept, &made).unwrap();
+            swapped = Some(made);
+            tmp.open_created_dir(name)
+        })
+        .unwrap();
+    let swapped = swapped.unwrap();
+    assert_ne!(work.path(), swapped);
+    assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
+    drop(work);
+    assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
+}

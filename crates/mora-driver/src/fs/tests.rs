@@ -61,7 +61,9 @@ fn a_folder_swapped_in_for_a_new_one_is_not_taken_for_it() {
     let dir = Directory::root(&root).unwrap();
     fs::create_dir(root.join("1-0")).unwrap();
     fs::write(root.join("1-0/.previous"), b"backup").unwrap();
-    assert!(dir.open_created_dir("1-0".as_ref()).is_err());
+    // The kind `Layout::work_dir` reads as "take the next name".
+    let error = dir.open_created_dir("1-0".as_ref()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(root.join("1-0/.previous")).unwrap(), b"backup");
 }
 

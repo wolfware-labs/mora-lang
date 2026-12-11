@@ -80,7 +80,7 @@ impl Directory {
     /// handle for a new folder, so another could rename a folder onto the
     /// name first; a folder that is not empty is not the new one, and is
     /// refused and left as it is. An empty one swapped in has nothing to lose.
-    pub(super) fn open_created_dir(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn open_created_dir(&self, name: &OsStr) -> io::Result<Self> {
         let folder = self.open_dir(name)?;
         if folder.entries()?.next().is_some() {
             return Err(io::Error::new(
