@@ -178,7 +178,7 @@ fn counts(report: &CacheReport) -> [u8; 3] {
 }
 
 fn run_and_read_mir(built: &BuiltProject) -> Vec<u8> {
-    let output = Command::new(built.executable()).output().unwrap();
+    let output = mora_test_support::output_of_written_program(|| Command::new(built.executable()));
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(output.stdout, b"fixture output\n");
     let mir = fs::read(built.output().with_extension("mir")).unwrap();
@@ -335,9 +335,7 @@ fn a_second_consumer_uses_and_repairs_its_own_entry() {
         .is_ok()
     );
     assert_eq!(
-        Command::new(built.executable())
-            .output()
-            .unwrap()
+        mora_test_support::output_of_written_program(|| Command::new(built.executable()))
             .status
             .code(),
         Some(7)
@@ -665,7 +663,8 @@ fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
             session.build_with_cache(request(&target, &toolchain), Some(&context));
         let (built, _) = result.unwrap();
         assert_eq!(counts(&report), expected);
-        let output = Command::new(built.executable()).output().unwrap();
+        let output =
+            mora_test_support::output_of_written_program(|| Command::new(built.executable()));
         assert_eq!(output.status.code(), Some(7));
         assert_eq!(output.stdout, b"fixture output\n");
         let std = session.db.unlisted()[0].project;
