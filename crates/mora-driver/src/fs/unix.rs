@@ -13,10 +13,17 @@ use nix::fcntl::{AtFlags, OFlag, open, openat};
 use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
-use super::{Kind, OpenProblem};
+use super::{Kind, OpenProblem, replaced};
 
 #[derive(Debug)]
 pub(crate) struct Directory(File);
+
+/// What tells one folder from another: its device and inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FolderId {
+    device: u64,
+    inode: u64,
+}
 
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
@@ -96,9 +103,21 @@ impl Directory {
         unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir).map_err(io::Error::from)
     }
 
-    /// Removes the empty folder `name`.
-    pub(super) fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
+    /// Removes the empty folder `name` if it is still the folder `id`.
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+        if self.open_dir(name)?.id()? != id {
+            return Err(replaced());
+        }
         unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
+    }
+
+    /// The identity of this folder.
+    pub(crate) fn id(&self) -> io::Result<FolderId> {
+        let metadata = self.0.metadata()?;
+        Ok(FolderId {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {

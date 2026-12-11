@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use mora_target::{ObjectFormat, Target};
 
 use crate::compile::check_project_name;
-use crate::fs::{Directory, Kind};
+use crate::fs::{Directory, FolderId, Kind};
 use crate::{BuildError, ProfileName};
 
 /// Build outputs for one project, profile and optional explicit target.
@@ -53,6 +53,9 @@ pub struct BuildDir {
     /// The folder that holds this one, and this one's name in it.
     parent: Arc<Directory>,
     name: OsString,
+    /// The folder's identity when it was made, so the drop removes this
+    /// folder and never another renamed into its name.
+    id: FolderId,
     cleanup: bool,
     lock: Option<HeldLock>,
 }
@@ -325,8 +328,8 @@ impl Layout {
         let mut kept = Vec::new();
         for (name, found) in work_folders(&self.tmp)? {
             match found {
-                Found::Abandoned => {
-                    let _ = self.tmp.remove_tree(&name);
+                Found::Abandoned(id) => {
+                    let _ = self.tmp.remove_tree(&name, id);
                 }
                 Found::Backup => kept.push(self.temp.join(&name)),
                 Found::Left => {}
@@ -409,24 +412,32 @@ fn restore_sidecar(
 }
 
 impl BuildDir {
-    /// Takes the lock of a directory that was just created.
+    /// Takes the lock of a directory that was just created. When the lock
+    /// cannot be taken the folder is removed again, only while its name still
+    /// refers to it; one that cannot even be opened is left to the next
+    /// build's clean-up, which finds it empty and without a lock.
     fn hold(parent: Arc<Directory>, name: OsString, path: PathBuf) -> Result<Self, BuildError> {
         let lock_path = path.join(WORK_LOCK);
-        let held = parent
+        let opened = parent
             .open_dir(&name)
             .map_err(io::Error::from)
-            .and_then(|work| work.open_lock(OsStr::new(WORK_LOCK), true))
+            .and_then(|work| Ok((work.id()?, work)));
+        let (id, work) = opened.map_err(|source| write_error(&lock_path, source))?;
+        let held = work
+            .open_lock(OsStr::new(WORK_LOCK), true)
             .and_then(HeldLock::wait);
+        drop(work);
         match held {
             Ok(lock) => Ok(Self {
                 path,
                 parent,
                 name,
+                id,
                 cleanup: true,
                 lock: Some(lock),
             }),
             Err(source) => {
-                let _ = parent.remove_tree(&name);
+                let _ = parent.remove_tree(&name, id);
                 Err(write_error(&lock_path, source))
             }
         }
@@ -442,7 +453,7 @@ impl Drop for BuildDir {
         if self.cleanup {
             // Close the lock first: Windows cannot delete a file that is open.
             drop(self.lock.take());
-            let _ = self.parent.remove_tree(&self.name);
+            let _ = self.parent.remove_tree(&self.name, self.id);
         }
         // Otherwise the directory keeps a backup the error names, and the
         // backup itself keeps it from the next build's clean-up (`found`).
@@ -524,8 +535,9 @@ pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
 /// What the clean-up does with a work directory it finds.
 #[derive(Debug, PartialEq, Eq)]
 enum Found {
-    /// No build holds it and it holds no backup: it is removed.
-    Abandoned,
+    /// No build holds it and it holds no backup: it is removed, as long as
+    /// its name still refers to the folder judged, whose identity this holds.
+    Abandoned(FolderId),
     /// No build holds it and it holds a backup: it is kept and named.
     Backup,
     /// A build holds it, or its lock cannot be opened for a reason other than
@@ -560,7 +572,9 @@ fn found(tmp: &Directory, name: &OsStr) -> Found {
 fn backup_state(work: &Directory) -> Found {
     match work.kind(OsStr::new(BACKUP)) {
         Ok(_) => Found::Backup,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Found::Abandoned,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            work.id().map_or(Found::Left, Found::Abandoned)
+        }
         Err(_) => Found::Left,
     }
 }
