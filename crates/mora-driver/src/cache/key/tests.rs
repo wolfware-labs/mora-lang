@@ -187,6 +187,40 @@ fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
     assert!(trusted_base_for(scratch.path(), &anchor, other, root_only, owner).is_err());
 }
 
+/// A link the walk may follow that leads into the project is refused: after
+/// a link, every folder the walk enters is opened as a child and compared
+/// with the project, whether the target is absolute or relative.
+#[test]
+fn a_followed_link_into_the_project_is_refused() {
+    use super::unix::trusted_base_for;
+
+    let scratch = Scratch::in_temp("mora-key-link-to-project");
+    // Not writable by the group, so a link in it may be followed.
+    fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+    let project = scratch.join("project");
+    // A folder the walk could end in, so only the project check refuses it.
+    fs::create_dir_all(project.join("cache")).unwrap();
+    fs::set_permissions(project.join("cache"), Permissions::from_mode(0o700)).unwrap();
+    symlink(&project, scratch.join("absolute")).unwrap();
+    symlink("project", scratch.join("relative")).unwrap();
+    let anchor = Directory::cache_root(&project).unwrap();
+    let user = nix::unistd::geteuid().as_raw();
+    let any_link = |_: u32| true;
+    let real = |metadata: &fs::Metadata| metadata.uid();
+
+    let accepted: Vec<_> = ["absolute", "relative"]
+        .into_iter()
+        .filter(|link| {
+            let base = scratch.join(link).join("cache");
+            trusted_base_for(&base, &anchor, user, any_link, real).is_ok()
+        })
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "followed into the project: {accepted:?}"
+    );
+}
+
 /// Only the user or root may own a folder on the way, whatever it holds
 /// next: anyone else could put another folder, or another link, in its
 /// place. The owner seam makes one real folder read as a third account's.
