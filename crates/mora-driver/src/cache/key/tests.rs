@@ -142,8 +142,9 @@ fn only_root_owned_links_above_the_base_are_followed() {
     // by an absolute target or a relative one.
     for link in ["via", "relative"] {
         let base = root.join(link).join("user");
-        let found = trusted_base_with(&base, &anchor, any_owner).unwrap();
+        let (found, missing) = trusted_base_with(&base, &anchor, any_owner).unwrap();
         assert_eq!(identity(&found), wanted, "{link}");
+        assert!(missing.is_empty(), "{link}: {missing:?}");
     }
     // The base itself is never a link.
     assert!(trusted_base_with(&root.join("last"), &anchor, any_owner).is_err());
@@ -690,8 +691,10 @@ fn a_link_is_followed_only_to_a_target_inside_its_own_folder_tree() {
     let anchor = dirs.project_anchor();
     let any_owner = |_: u32| true;
     let wanted = fs::metadata(real.join("user")).unwrap().ino();
-    let found = trusted_base_with(&root.join("dotted").join("user"), &anchor, any_owner).unwrap();
+    let (found, missing) =
+        trusted_base_with(&root.join("dotted").join("user"), &anchor, any_owner).unwrap();
     assert_eq!(found.handle().metadata().unwrap().ino(), wanted);
+    assert!(missing.is_empty(), "{missing:?}");
     assert!(trusted_base_with(&root.join("upward").join("user"), &anchor, any_owner).is_err());
 }
 
@@ -772,4 +775,35 @@ fn key_creation_gives_up_on_names_taken_and_reports_what_it_cannot_install() {
         let error = create_key(&pinned, entropy, write_complete_key).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
+}
+
+/// An absolute `XDG_CACHE_HOME` that does not exist yet is made, as a missing
+/// `~/.cache` is: below the nearest folder that exists, which must be the
+/// user's, each missing folder is made for the user alone.
+#[test]
+fn a_cache_base_that_does_not_exist_yet_is_made_for_the_user_alone() {
+    let dirs = Fixture::new("missing-base");
+    let anchor = dirs.project_anchor();
+    let base = dirs.base.join("xdg").join("cache");
+    let key = cache_key(&base, &anchor).unwrap();
+    for folder in [dirs.base.join("xdg"), base.clone(), base.join("mora")] {
+        let mode = fs::metadata(&folder).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", folder.display());
+    }
+    assert!(key == cache_key(&base, &anchor).unwrap(), "the key changed");
+}
+
+/// The missing folders are made only below a folder of the user's: below
+/// `/`, which is root's, nothing is made and the key is refused.
+#[test]
+fn a_missing_base_below_a_folder_that_is_not_the_users_is_refused() {
+    // Root may write `/`, and its own folders pass, so root cannot see this.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let dirs = Fixture::new("missing-base-root");
+    let nowhere = Path::new("/").join(format!("mora-key-nowhere-{}", std::process::id()));
+    let error = cache_key(&nowhere.join("cache"), &dirs.project_anchor()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    assert!(!nowhere.exists());
 }

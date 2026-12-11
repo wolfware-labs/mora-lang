@@ -16,7 +16,12 @@ use super::untrusted;
 /// Links followed on the way to the base, so a loop ends.
 const MAX_LINKS: usize = 16;
 
-pub(super) fn trusted_base(base: &Path, project: &Directory) -> io::Result<Directory> {
+/// The nearest folder of `base` that exists, reached by a walk that trusts
+/// it, and the names below it still to make, in order: an absolute
+/// `XDG_CACHE_HOME` need not exist yet.
+pub(super) type Base = (Directory, Vec<OsString>);
+
+pub(super) fn trusted_base(base: &Path, project: &Directory) -> io::Result<Base> {
     trusted_base_with(base, project, |owner| owner == 0)
 }
 
@@ -28,7 +33,7 @@ pub(super) fn trusted_base_with(
     base: &Path,
     project: &Directory,
     trusted_owner: impl Fn(u32) -> bool,
-) -> io::Result<Directory> {
+) -> io::Result<Base> {
     trusted_base_for(
         base,
         project,
@@ -47,7 +52,7 @@ pub(super) fn trusted_base_for(
     user: u32,
     trusted_owner: impl Fn(u32) -> bool,
     folder_owner: impl Fn(&Metadata) -> u32,
-) -> io::Result<Directory> {
+) -> io::Result<Base> {
     if !base.is_absolute() {
         return Err(untrusted());
     }
@@ -64,6 +69,7 @@ pub(super) fn trusted_base_for(
         }
     }
     let mut links = 0;
+    let mut missing = Vec::new();
     while let Some(name) = pending.pop_front() {
         let parent = current.handle().metadata()?;
         // Only the user or root may own a folder on the way, whether it holds
@@ -73,7 +79,17 @@ pub(super) fn trusted_base_for(
         if !(parent_owner == user || parent_owner == 0) {
             return Err(untrusted());
         }
-        if let Some((owner, target)) = current.link(&name)? {
+        let link = match current.link(&name) {
+            // The rest is made below the nearest folder that exists, which
+            // must then be the user's (below).
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(name);
+                missing.extend(pending.drain(..));
+                break;
+            }
+            other => other?,
+        };
+        if let Some((owner, target)) = link {
             links += 1;
             if pending.is_empty()
                 || links > MAX_LINKS
@@ -113,7 +129,7 @@ pub(super) fn trusted_base_for(
         current = child;
     }
     check_user_folder(current.handle())?;
-    Ok(current)
+    Ok((current, missing))
 }
 
 pub(super) fn same_directory(first: &Directory, second: &Directory) -> io::Result<bool> {

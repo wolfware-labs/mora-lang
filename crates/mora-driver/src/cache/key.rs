@@ -5,7 +5,7 @@ mod unix;
 #[cfg(test)]
 mod tests;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -91,10 +91,16 @@ fn cache_key_for(
     // A group that can write a folder from the base down could move the next
     // one away and put another folder of the user's in its place, holding a
     // key it knows.
-    let mut directory = unix::trusted_base(&location.base, project)?;
+    let (mut directory, missing) = unix::trusted_base(&location.base, project)?;
     unix::check_group_write(directory.handle(), &private_group)?;
-    for name in location.children {
-        directory = key_directory(&directory, name.as_ref(), project)?;
+    // The base's own missing folders, then the fixed ones below it, each made
+    // for the user alone and judged as it is reached.
+    let below = missing
+        .iter()
+        .map(OsString::as_os_str)
+        .chain(location.children.iter().map(OsStr::new));
+    for name in below {
+        directory = key_directory(&directory, name, project)?;
         unix::check_user_folder(directory.handle())?;
         unix::check_group_write(directory.handle(), &private_group)?;
     }
