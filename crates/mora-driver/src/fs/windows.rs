@@ -22,9 +22,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_DELETE_PENDING, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
-    STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
-    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY, STATUS_NOT_IMPLEMENTED,
-    STATUS_NOT_SUPPORTED, UNICODE_STRING,
+    STATUS_DELETE_PENDING, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_DEVICE_REQUEST,
+    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY,
+    STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
@@ -284,14 +284,23 @@ impl Directory {
             )
         };
         if status < 0 {
-            return Err(match status {
-                STATUS_NOT_A_DIRECTORY | STATUS_FILE_IS_A_DIRECTORY => OpenProblem::NonRegular,
-                status => status_error(status).into(),
-            });
+            return Err(open_problem(status));
         }
         // SAFETY: the call succeeded, so `handle` is a new handle that nothing
         // else owns.
         Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+}
+
+/// Why opening a child failed with `status`. A pending delete keeps its own
+/// error: the system's conversion turns it into "access denied", which would
+/// hide a child that something else is already deleting, as the standard
+/// library notes for the same case.
+fn open_problem(status: NTSTATUS) -> OpenProblem {
+    match status {
+        STATUS_NOT_A_DIRECTORY | STATUS_FILE_IS_A_DIRECTORY => OpenProblem::NonRegular,
+        STATUS_DELETE_PENDING => io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32).into(),
+        status => status_error(status).into(),
     }
 }
 
@@ -527,6 +536,37 @@ mod tests {
         assert!(matches!(src.open_dir(name), Err(OpenProblem::NonRegular)));
         assert!(matches!(src.open_file(name), Err(OpenProblem::NonRegular)));
         assert!(src.kind(name).unwrap() == Kind::Other);
+    }
+
+    #[test]
+    fn an_open_refused_for_a_pending_delete_says_so() {
+        let OpenProblem::Io(error) = open_problem(STATUS_DELETE_PENDING) else {
+            panic!("a pending delete is an I/O error");
+        };
+        assert_eq!(error.raw_os_error(), Some(ERROR_DELETE_PENDING as i32));
+    }
+
+    #[test]
+    fn a_child_whose_delete_is_already_pending_counts_as_deleted() {
+        let root = mora_test_support::Scratch::in_temp("windows-delete-pending");
+        fs::create_dir(root.join("tree")).unwrap();
+        let path = root.join("tree/file");
+        fs::write(&path, "x").unwrap();
+        // Another handle marks the file for a classic delete and stays open,
+        // so the file is still there and a new open of it is refused.
+        let pending = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(SHARE_ALL)
+            .open(&path)
+            .unwrap();
+        assert!(set_disposition(&pending, false) >= 0);
+        let tree = Directory::root(&root)
+            .unwrap()
+            .open_dir("tree".as_ref())
+            .unwrap();
+        tree.remove_entry("file".as_ref()).unwrap();
+        drop(pending);
+        assert!(!path.exists());
     }
 
     #[test]
