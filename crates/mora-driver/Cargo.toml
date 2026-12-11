@@ -56,6 +56,9 @@ windows-permissions.workspace = true
 # The test database, which holds helpers and no query code.
 mora-hir = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
+# This package itself, as Cargo allows for a dev-dependency: it turns on the
+# fixtures for the unit tests and every bench here, so they need no
+# `required-features` (`cargo xtask layers` allows the self edge).
 mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
 object.workspace = true
