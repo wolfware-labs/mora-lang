@@ -140,12 +140,15 @@ impl Artifact {
 
 impl Layout {
     /// Prepares the final output and temporary directories beneath `root`.
-    /// Every directory component must be a real directory. `target/mora/tmp`
-    /// and `target/mora/locks` are then held open, and the clean-up, the lock
-    /// files and the work folders go through those handles, so a link swapped
-    /// in for either folder later is not followed. The output folder is
-    /// reached by path, and a change to it while the build runs is outside
-    /// what the toolchain defends against (§17.3, D-164).
+    /// Every directory component must be a real directory. `target`,
+    /// `target/mora`, `target/mora/tmp` and `target/mora/locks` are made or
+    /// opened each through the handle of the one above; the last two are then
+    /// held, and the clean-up, the lock files and the work folders go through
+    /// those handles, so a link swapped in for either folder later is not
+    /// followed. The output folder, and `target` and `target/mora` above the
+    /// build's folders, are reached by path afterwards, and a change to them
+    /// while the build runs is outside what the toolchain defends against
+    /// (§17.3, D-164).
     pub fn prepare(
         root: &Path,
         profile: ProfileName,
