@@ -227,3 +227,79 @@ fn folders_that_cannot_be_made_stop_the_publication_with_their_error() {
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(!root.join("target").exists());
 }
+
+/// Tells [`folder_modes_under_a_group_umask_in_child`] it runs in the child.
+const UMASK_CHILD: &str = "MORA_CACHE_UMASK_CHILD";
+
+/// Under umask 002 a build's work folder and its locks are open to the group,
+/// as the build's other folders are, while the cache's own folders and the
+/// key's are the user's alone whatever the umask.
+#[test]
+fn build_folders_follow_the_umask_and_cache_folders_stay_private() {
+    mora_test_support::assert_child_passes(&mut mora_test_support::child_test(
+        "cache::storage_tests::folder_modes_under_a_group_umask_in_child",
+        UMASK_CHILD,
+    ));
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn folder_modes_under_a_group_umask_in_child() {
+    mora_test_support::only_in_child(UMASK_CHILD, || {
+        use nix::sys::stat::{Mode, umask};
+
+        // The child runs this test alone, so no other thread sees the umask.
+        umask(Mode::from_bits_truncate(0o002));
+        let mode =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-umask");
+        let root = scratch.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A build's work folder and its lock.
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        let work = layout.work_dir().unwrap();
+        assert_eq!(mode(work.path()), 0o775, "build work folder");
+        assert_eq!(mode(&work.path().join(".lock")), 0o664, "build work lock");
+        assert_eq!(
+            mode(&root.join("target/mora/locks/work.lock")),
+            0o664,
+            "setup lock"
+        );
+        drop(work);
+
+        // The cache's folders, made by a publication in a fresh project.
+        let fresh = root.join("fresh");
+        fs::create_dir(&fresh).unwrap();
+        let version = envelope::FORMAT_VERSION;
+        let cache = cache_directory(&fresh, envelope::namespace(version)).unwrap();
+        let work = cache.reserve_work().unwrap();
+        assert_eq!(
+            mode(&tmp(&fresh).join(work.name())),
+            0o700,
+            "cache work folder"
+        );
+        assert_eq!(mode(&tmp(&fresh)), 0o775, "a tmp the cache made");
+        drop(work);
+        cache_directory(&fresh, envelope::namespace(version))
+            .unwrap()
+            .publish(b"snapshot")
+            .unwrap();
+        assert_eq!(mode(&fresh.join("target/mora")), 0o775, "target/mora");
+        assert_eq!(
+            mode(&fresh.join("target/mora/std-cache")),
+            0o700,
+            "std-cache"
+        );
+        assert_eq!(mode(&directory(&fresh, version)), 0o700, "namespace");
+
+        // The key's folders.
+        let base = root.join("home");
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let project = crate::fs::Directory::cache_root(&fresh).unwrap();
+        super::key::cache_key(&super::key::KeyLocation::at(&base), &project).unwrap();
+        assert_eq!(mode(&base.join("mora")), 0o700, "key folder");
+        assert_eq!(mode(&base.join("mora/cache-key")), 0o600, "key");
+    });
+}

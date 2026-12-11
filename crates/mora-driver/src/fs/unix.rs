@@ -63,15 +63,21 @@ impl Directory {
         }
     }
 
-    /// Makes the folder `name`, which must not exist, readable and writable
-    /// by its owner alone.
+    /// Makes the folder `name`, which must not exist, with the modes the
+    /// umask leaves, as the build's other folders get.
     pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
+        mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)
+    }
+
+    /// Makes the folder `name`, which must not exist, for its owner alone
+    /// whatever the umask: the cache's folders and the key's (§14.15).
+    pub(crate) fn create_private_dir(&self, name: &OsStr) -> io::Result<()> {
         mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)
     }
 
     /// Opens the lock file `name` of this folder for reading and writing,
-    /// made for its owner alone when `create` says so, and never through a
-    /// link.
+    /// made with the modes the umask leaves when `create` says so, and never
+    /// through a link.
     pub(crate) fn open_lock(&self, name: &OsStr, create: bool) -> io::Result<File> {
         let mut flags = OFlag::O_RDWR
             .union(OFlag::O_NOFOLLOW)
@@ -80,8 +86,8 @@ impl Directory {
         if create {
             flags |= OFlag::O_CREAT;
         }
-        let fd =
-            openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR).map_err(io::Error::from)?;
+        let fd = openat(&self.0, name, flags, Mode::from_bits_truncate(0o666))
+            .map_err(io::Error::from)?;
         let file = File::from(fd);
         if !regular(&file.metadata()?) {
             return Err(io::Error::new(

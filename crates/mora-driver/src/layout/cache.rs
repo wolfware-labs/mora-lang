@@ -1,6 +1,7 @@
 //! The cache directory and its exclusive publication workspace.
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
@@ -11,23 +12,30 @@ use crate::fs::{Directory, OpenProblem, ReadProblem, Refusal, read_regular};
 
 const ENTRY: &str = "entry";
 
+/// How a folder on the way to the cache is made when it is missing.
+type Make = fn(&Directory, &OsStr) -> io::Result<()>;
+
 pub(crate) struct CacheDirectory {
     project: Directory,
     directory: Directory,
-    missing: VecDeque<String>,
+    /// The folders still to make, each with how: `target` and `mora` as the
+    /// build makes them, the cache's own for the user alone.
+    missing: VecDeque<(String, Make)>,
 }
 
 impl CacheDirectory {
     pub(super) fn open(root: &Path, namespace: Namespace) -> Result<Self, ReadProblem> {
         let project = Directory::cache_root(root)?;
         let mut directory = project.try_clone()?;
+        let shared: Make = Directory::create_dir;
+        let private: Make = Directory::create_private_dir;
         let mut missing = VecDeque::from([
-            "target".to_owned(),
-            "mora".to_owned(),
-            "std-cache".to_owned(),
-            namespace.directory_component(),
+            ("target".to_owned(), shared),
+            ("mora".to_owned(), shared),
+            ("std-cache".to_owned(), private),
+            (namespace.directory_component(), private),
         ]);
-        while let Some(component) = missing.front() {
+        while let Some((component, _)) = missing.front() {
             match directory.open_dir(component.as_ref()) {
                 Ok(next) => {
                     directory = next;
@@ -68,8 +76,8 @@ impl CacheDirectory {
         if bytes.len() > MAX_ENTRY {
             return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
         }
-        for component in self.missing {
-            make_if_missing(&self.directory, &component)?;
+        for (component, make) in self.missing {
+            make_if_missing(&self.directory, &component, make)?;
             self.directory = self.directory.open_dir(component.as_ref())?;
         }
         self.directory.check_cache_parent()?;
@@ -109,13 +117,14 @@ impl Work {
         let mora = open_or_make(&open_or_make(project, "target")?, "mora")?;
         // As the build's own `tmp` is held: a folder its owner cannot read is
         // still one the owner can make work folders in.
-        make_if_missing(&mora, "tmp")?;
+        make_if_missing(&mora, "tmp", Directory::create_dir)?;
         let parent = mora.open_dir_to_pass_through("tmp".as_ref())?;
         let locks = open_or_make(&mora, "locks")?;
         let _setup = HeldLock::wait(locks.open_lock(SETUP_LOCK.as_ref(), true)?)?;
         for _ in 0..8 {
             let name = temporary_name("work", &fill)?;
-            match parent.create_dir(name.as_ref()) {
+            // Private, unlike a build's work folder: it holds the entry.
+            match parent.create_private_dir(name.as_ref()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
@@ -172,13 +181,14 @@ impl Drop for Work {
 
 /// Opens the folder `name` in `parent`, making it first when it is missing.
 /// A link or a file in its place is refused.
+/// The build's own folders (`target`, `mora`, `locks`), made as it makes them.
 fn open_or_make(parent: &Directory, name: &str) -> Result<Directory, ReadProblem> {
-    make_if_missing(parent, name)?;
+    make_if_missing(parent, name, Directory::create_dir)?;
     Ok(parent.open_dir(name.as_ref())?)
 }
 
-fn make_if_missing(parent: &Directory, name: &str) -> Result<(), ReadProblem> {
-    match parent.create_dir(name.as_ref()) {
+fn make_if_missing(parent: &Directory, name: &str, make: Make) -> Result<(), ReadProblem> {
+    match make(parent, name.as_ref()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error.into()),

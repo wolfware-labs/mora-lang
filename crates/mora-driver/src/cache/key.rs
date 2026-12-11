@@ -107,7 +107,7 @@ fn cache_key_for(
 }
 
 fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::Result<Directory> {
-    match parent.create_dir(name) {
+    match parent.create_private_dir(name) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
