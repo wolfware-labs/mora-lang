@@ -164,30 +164,11 @@ fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
 fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let mut temp = None;
-    // A name left by an earlier run (a pid is reused) is skipped.
-    for _ in 0..100 {
+    let names = (0..100).map(|_| {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = file.with_file_name(format!("{name}.bless-{}-{n}", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(opened) => {
-                temp = Some((path, opened));
-                break;
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let Some((path, mut opened)) = temp else {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free name for a temporary snapshot",
-        ));
-    };
+        file.with_file_name(format!("{name}.bless-{}-{n}", std::process::id()))
+    });
+    let (path, mut opened) = create_temp(names)?;
     let written = opened.write_all(actual.as_bytes());
     // Closed on both paths before the file is renamed or removed.
     drop(opened);
@@ -196,6 +177,27 @@ fn write_snapshot(file: &Path, actual: &str) -> io::Result<()> {
         let _ = fs::remove_file(&path);
     }
     written
+}
+
+/// The first of `names` created as a new file, with the file. A name that
+/// exists (one an earlier run left, its pid reused) is skipped; any other
+/// error stops the search.
+fn create_temp(names: impl IntoIterator<Item = PathBuf>) -> io::Result<(PathBuf, fs::File)> {
+    for path in names {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(opened) => return Ok((path, opened)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free name for a temporary snapshot",
+    ))
 }
 
 /// Runs the run cases in `root/dir`: every `.mr` file below it, with the
@@ -754,6 +756,44 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "text");
         // The outside file and the snapshot, no temp file.
         assert_eq!(fs::read_dir(&*root).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_temporary_snapshot_skips_a_name_that_is_taken() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-taken");
+        let taken = root.join("case.stderr.bless-0");
+        fs::write(&taken, "old").unwrap();
+        let free = root.join("case.stderr.bless-1");
+
+        let (path, _) = create_temp([taken.clone(), free.clone()]).unwrap();
+
+        assert_eq!(path, free);
+        assert!(free.is_file());
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_temporary_snapshot_stops_at_an_error_other_than_a_taken_name() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-stops");
+        let unreachable = root.join("missing/case.stderr.bless-0");
+        let next = root.join("case.stderr.bless-1");
+
+        let error = create_temp([unreachable, next.clone()]).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!next.exists(), "a name after the error was tried");
+    }
+
+    #[test]
+    fn a_temporary_snapshot_with_every_name_taken_fails() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "mora-testkit-all-taken");
+        let taken = root.join("case.stderr.bless-0");
+        fs::write(&taken, "old").unwrap();
+
+        let error = create_temp([taken]).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(error.to_string(), "no free name for a temporary snapshot");
     }
 
     #[test]
