@@ -90,21 +90,14 @@ impl Directory {
         Ok(file)
     }
 
-    /// Removes the folder `name` and everything in it, each entry through the
-    /// handle of its own folder and never through a link: a link in the tree
-    /// is removed itself, and what it points at is left alone.
-    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
-        let folder = self.open_dir(name).map_err(io::Error::from)?;
-        let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
-        for entry in names {
-            if folder.kind(&entry)? == Kind::Directory {
-                folder.remove_tree(&entry)?;
-            } else {
-                unlinkat(&folder.0, entry.as_os_str(), UnlinkatFlags::NoRemoveDir)
-                    .map_err(io::Error::from)?;
-            }
-        }
-        drop(folder);
+    /// Removes the entry `name`, which is not a folder, itself: a link is
+    /// removed, never what it points at.
+    pub(super) fn remove_entry(&self, name: &OsStr) -> io::Result<()> {
+        unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir).map_err(io::Error::from)
+    }
+
+    /// Removes the empty folder `name`.
+    pub(super) fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
         unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
     }
 

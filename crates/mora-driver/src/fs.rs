@@ -29,11 +29,47 @@ pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
 }
 
+impl Directory {
+    /// Removes the folder `name` and everything in it, each entry through the
+    /// handle of its own folder and never through a link: a link or junction
+    /// in the tree is removed itself, and what it points at is left alone. A
+    /// tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
+    /// anything below that depth is touched.
+    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
+        self.remove_tree_within(name, MAX_TREE_DEPTH)
+    }
+
+    fn remove_tree_within(&self, name: &OsStr, depth: usize) -> io::Result<()> {
+        let folder = self.open_dir(name)?;
+        let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
+        for entry in names {
+            if folder.kind(&entry)? == Kind::Directory {
+                let Some(depth) = depth.checked_sub(1) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the folder is nested too deeply to remove",
+                    ));
+                };
+                folder.remove_tree_within(&entry, depth)?;
+            } else {
+                folder.remove_entry(&entry)?;
+            }
+        }
+        drop(folder);
+        self.remove_empty_dir(name)
+    }
+}
+
 pub(crate) const MANIFEST: &str = "mora.toml";
 const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
 /// The most entries (files, folders, links and the rest) that discovery visits
 /// under `src/`. A tree of refused entries is bounded by it as well.
 const MAX_ENTRIES: usize = 65_536;
+/// How many levels of folders below the one it removes
+/// [`Directory::remove_tree`] goes down. A work folder the build makes holds
+/// one level, `.run`; a deeper tree was made by hand, and the walk refuses it
+/// rather than recurse as deep as the tree goes.
+const MAX_TREE_DEPTH: usize = 16;
 
 /// A project path that the driver could not access.
 #[derive(Debug)]

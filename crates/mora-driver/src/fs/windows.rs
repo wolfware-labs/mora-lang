@@ -85,8 +85,9 @@ impl Directory {
         })
     }
 
-    /// Opens the folder `name` like [`Directory::open_dir`]. A Windows folder
-    /// can be read by whoever can pass through it, so nothing differs here.
+    /// Opens the folder `name` like [`Directory::open_dir`]: Windows has no
+    /// handle that only passes through a folder, so a folder that cannot be
+    /// read cannot be opened here either.
     pub(crate) fn open_dir_to_pass_through(&self, name: &OsStr) -> Result<Self, OpenProblem> {
         self.open_dir(name)
     }
@@ -125,20 +126,14 @@ impl Directory {
         Ok(file)
     }
 
-    /// Removes the folder `name` and everything in it, each entry through the
-    /// handle of its own folder and never through a link: a link or junction
-    /// in the tree is removed itself, and what it points at is left alone.
-    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
-        let folder = self.open_dir(name).map_err(io::Error::from)?;
-        let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
-        for entry in names {
-            if folder.kind(&entry)? == Kind::Directory {
-                folder.remove_tree(&entry)?;
-            } else {
-                folder.delete(&entry, 0)?;
-            }
-        }
-        drop(folder);
+    /// Removes the entry `name`, which is not a folder, itself: a link or
+    /// junction is removed, never what it points at.
+    pub(super) fn remove_entry(&self, name: &OsStr) -> io::Result<()> {
+        self.delete(name, 0)
+    }
+
+    /// Removes the empty folder `name`.
+    pub(super) fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
         self.delete(name, FILE_DIRECTORY_FILE)
     }
 

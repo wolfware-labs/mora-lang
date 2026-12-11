@@ -6,9 +6,35 @@ use mora_span::{FileId, SourceText};
 use mora_test_support::Scratch;
 
 use super::{
-    Database, MAX_ENTRIES, MAX_MANIFEST_LEN, discover_with_limit, parse_manifest, read_bounded,
-    read_manifest,
+    Database, Directory, MAX_ENTRIES, MAX_MANIFEST_LEN, MAX_TREE_DEPTH, discover_with_limit,
+    parse_manifest, read_bounded, read_manifest,
 };
+
+/// A chain of `levels` folders named `d` under `root/name`, with a file at
+/// the bottom; returns the bottom folder.
+fn nested(root: &std::path::Path, name: &str, levels: usize) -> std::path::PathBuf {
+    let mut bottom = root.join(name);
+    for _ in 0..levels {
+        bottom.push("d");
+    }
+    fs::create_dir_all(&bottom).unwrap();
+    fs::write(bottom.join("file"), "x").unwrap();
+    bottom
+}
+
+#[test]
+fn a_tree_is_removed_down_to_the_depth_bound_and_refused_below_it() {
+    let root = Scratch::in_temp("remove-tree-depth");
+    nested(&root, "shallow", MAX_TREE_DEPTH);
+    let deep = nested(&root, "deep", MAX_TREE_DEPTH + 1);
+    let dir = Directory::root(&root).unwrap();
+    dir.remove_tree("shallow".as_ref()).unwrap();
+    assert!(!root.join("shallow").exists());
+    let error = dir.remove_tree("deep".as_ref()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    // The walk stops before it removes anything below the bound.
+    assert!(deep.join("file").exists());
+}
 
 #[test]
 fn source_limit_stops_before_reading_an_extra_file() {
