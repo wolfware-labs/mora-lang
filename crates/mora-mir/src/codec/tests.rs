@@ -219,6 +219,92 @@ fn eligible_member_kinds_are_checked_and_rebound() {
     assert_rebound(&first, project, &second, second.std_project(&files));
 }
 
+/// The lowered bodies of every owner of `project`'s first file, by name.
+fn bodies_by_name(db: &TestDb, project: Project) -> HashMap<String, crate::Body> {
+    let file = project.files(db)[0];
+    let mut bodies = HashMap::new();
+    for owner in body_owners(db, file) {
+        if body(db, file, owner).root.is_some() {
+            assert!(waiting(db, project, file, owner).is_none(), "{owner:?}");
+            for lowered in &mir(db, project, file, owner).bodies {
+                bodies.insert(lowered.name.clone(), lowered.clone());
+            }
+        }
+    }
+    bodies
+}
+
+#[test]
+fn bodies_without_parameters_are_checked_and_rebound() {
+    let files = [(
+        "src/Fixture.mr",
+        r#"
+        public Zero(): int => 1;
+        public Outer(): int {
+            Inner(): int => 2;
+            return Inner();
+        }
+    "#,
+    )];
+    let first = TestDb::isolated();
+    let second = TestDb::isolated();
+    second.file("src/Before.mr", "");
+    let project = first.std_project(&files);
+    let bodies = bodies_by_name(&first, project);
+    for name in ["Std.Zero", "Std.Outer", "Std.Outer.Inner"] {
+        assert_eq!(bodies[name].params, 0, "{name}");
+    }
+    assert_rebound(&first, project, &second, second.std_project(&files));
+}
+
+#[test]
+fn local_functions_taking_the_methods_this_are_checked_and_rebound() {
+    let files = [(
+        "src/Fixture.mr",
+        r#"
+        public struct P {
+            public mut X: int;
+            public Get(): int {
+                G(): int => X;
+                return G();
+            }
+            public mut Set(value: int) {
+                H(by: int) {
+                    K(): int => X + by + value;
+                    X = K();
+                }
+                H(1);
+            }
+            public Plain(): int {
+                L(): int => 3;
+                return L();
+            }
+        }
+    "#,
+    )];
+    let first = TestDb::isolated();
+    let second = TestDb::isolated();
+    second.file("src/Before.mr", "");
+    let project = first.std_project(&files);
+    let bodies = bodies_by_name(&first, project);
+    let this = |name: &str| {
+        let body = &bodies[name];
+        let first = body.locals[1].source.as_ref();
+        (
+            body.params,
+            first.is_some_and(|source| source.hir.is_none() && source.name == "this"),
+        )
+    };
+    // `this` first, then the local function's own parameters, then what
+    // it takes from the bodies around it.
+    assert_eq!(this("Std.P.Get.G"), (1, true));
+    assert_eq!(this("Std.P.Set.H"), (3, true));
+    assert_eq!(this("Std.P.Set.H.K"), (3, true));
+    // A local function of a method that does not use `this` goes without it.
+    assert_eq!(bodies["Std.P.Plain.L"].params, 0);
+    assert_rebound(&first, project, &second, second.std_project(&files));
+}
+
 /// Fills the first body with a statement of every kind and appends a block
 /// with each terminator, around the given scalar constants.
 fn rich_body(body: &mut crate::Body, scalar: [Const; 8]) {
