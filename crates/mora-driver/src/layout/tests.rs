@@ -516,8 +516,9 @@ fn the_publish_lock_is_named_after_the_target_and_profile() {
 
 /// What §17.3 says of folders the toolchain cannot check: a work folder whose
 /// lock and backup cannot be looked up is left and not named, and an
-/// unreadable `target/mora/tmp` names none, in the read-only scan and in the
-/// clean-up, which then says it did not run.
+/// unreadable `target/mora/tmp` names none, in the read-only scan and, on
+/// Linux, in the clean-up, which then says it did not run; elsewhere such a
+/// `tmp` stops the build.
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
@@ -529,14 +530,28 @@ fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
     let temp = root.join("target/mora/tmp");
     for (path, scanned, cleaned) in [
         (kept.clone(), Some(Vec::new()), Some(Vec::new())),
-        (temp, Some(Vec::new()), None),
+        (temp.clone(), Some(Vec::new()), None),
     ] {
         let mode = mora_test_support::ModeGuard::set(&path, 0o0);
         let scan = kept_under(&root);
         let layout = Layout::prepare(&root, ProfileName::Dev, None).map(|l| l.kept);
         drop(mode);
         assert_eq!(Some(scan), scanned, "{path:?}");
-        assert_eq!(layout.unwrap(), cleaned, "{path:?}");
+        if path == temp && !cfg!(target_os = "linux") {
+            // Only Linux can hold a folder it cannot read (`O_PATH`); elsewhere
+            // an unreadable `tmp` stops the build, naming it (§17.3).
+            let Err(BuildError::Write {
+                path: refused,
+                source,
+            }) = layout
+            else {
+                panic!("an unreadable tmp should stop the build here: {layout:?}");
+            };
+            assert_eq!(refused, temp);
+            assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+        } else {
+            assert_eq!(layout.unwrap(), cleaned, "{path:?}");
+        }
         assert!(kept.join(BACKUP).is_file(), "{path:?}");
     }
     assert_eq!(kept_under(&root), [kept]);
