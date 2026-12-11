@@ -36,7 +36,10 @@ struct ProducerId([u8; 32]);
 impl ProducerId {
     const CONTEXT: &'static str = "Mora checked standard library cache producer";
 
-    /// The hash of the file at `path`, streamed in one pass.
+    /// The hash of the file at `path`, streamed in one pass. Only the tests
+    /// and the fixtures name a compiler by path; a build hashes the running
+    /// image through its handle.
+    #[cfg(any(test, feature = "std-cache-fixture"))]
     fn of_file(path: &std::path::Path) -> std::io::Result<Self> {
         Self::of_open_file(&std::fs::File::open(path)?)
     }
