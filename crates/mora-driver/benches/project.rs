@@ -156,6 +156,13 @@ fn session(c: &mut Criterion) {
     let root = Scratch::in_temp("mora-bench-session");
     let third = root.join("src/child/deeper");
     fs::create_dir_all(&third).unwrap();
+    // The search climbs through a group-writable folder only for the user's
+    // private group (§17.1); an umask of 002 must not decide what it finds.
+    #[cfg(unix)]
+    for folder in [root.path(), &root.join("src"), &root.join("src/child")] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::write(root.join("mora.toml"), MANIFEST).unwrap();
     fs::write(root.join("src/Program.mr"), HELLO).unwrap();
     for (name, current) in [

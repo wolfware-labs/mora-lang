@@ -48,6 +48,10 @@ criterion.workspace = true
 mora-test-support.workspace = true
 object.workspace = true
 
+[features]
+# `mora_driver::test_support`, for the tests of the crates above this one.
+test-support = []
+
 [[bench]]
 name = "compile"
 harness = false
