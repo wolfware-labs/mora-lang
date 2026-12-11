@@ -158,18 +158,21 @@ impl Layout {
         }
 
         require_directory(root).map_err(|source| write_error(root, source))?;
-        let target_dir = make_directory(root, "target")?;
+        let project = Directory::root(root).map_err(|error| write_error(root, error.into()))?;
+        let target_dir = root.join("target");
+        let held_target = held_folder(&project, "target", &target_dir, false)?;
         let profile = profile.as_str();
         let output = match target {
             Some(target) => make_directory(&target_dir, target)?,
             None => target_dir.clone(),
         };
         let output = make_directory(&output, profile)?;
-        let internal = make_directory(&target_dir, "mora")?;
-        let temp = make_directory(&internal, "tmp")?;
-        let locks = make_directory(&internal, "locks")?;
-        let (tmp, held_locks) =
-            open_held(root, &internal).map_err(|(path, source)| write_error(&path, source))?;
+        let internal = target_dir.join("mora");
+        let mora = held_folder(&held_target, "mora", &internal, false)?;
+        let temp = internal.join("tmp");
+        let tmp = held_folder(&mora, "tmp", &temp, true)?;
+        let locks = internal.join("locks");
+        let held_locks = held_folder(&mora, "locks", &locks, false)?;
         let lock_name = match target {
             Some(target) => format!("{target}-{profile}.lock"),
             None => format!("{profile}.lock"),
@@ -482,25 +485,29 @@ impl Drop for BuildDir {
     }
 }
 
-/// Opens `target/mora/tmp` and `target/mora/locks` of the project at `root`
-/// from its own folder down, each from the one above it and never through a
-/// link. On failure, returns the path that could not be opened, with why;
-/// `internal` is the path of `target/mora`.
-fn open_held(root: &Path, internal: &Path) -> Result<(Directory, Directory), (PathBuf, io::Error)> {
-    let root_dir = Directory::root(root).map_err(|error| (root.to_owned(), error.into()))?;
-    let open = |parent: &Directory, name: &str, path: PathBuf| {
-        parent
-            .open_dir(name.as_ref())
-            .map_err(|error| (path, io::Error::from(error)))
-    };
-    let target = open(&root_dir, "target", root.join("target"))?;
-    let mora = open(&target, "mora", internal.to_owned())?;
-    let tmp_path = internal.join("tmp");
-    let tmp = mora
-        .open_dir_to_pass_through("tmp".as_ref())
-        .map_err(|error| (tmp_path, io::Error::from(error)))?;
-    let locks = open(&mora, "locks", internal.join("locks"))?;
-    Ok((tmp, locks))
+/// Makes the folder `name` inside the held folder `parent`, or opens it when
+/// it is there already, through that handle and never through a link, so a
+/// folder above swapped for a link after it was opened does not move where
+/// this one is made. `pass_through` opens an existing folder as
+/// [`Directory::open_dir_to_pass_through`] does. `path` names the folder in
+/// errors; a link or a file in its place is refused.
+fn held_folder(
+    parent: &Directory,
+    name: &str,
+    path: &Path,
+    pass_through: bool,
+) -> Result<Directory, BuildError> {
+    let name = OsStr::new(name);
+    match parent.create_dir(name) {
+        Ok(folder) => Ok(folder),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => if pass_through {
+            parent.open_dir_to_pass_through(name)
+        } else {
+            parent.open_dir(name)
+        }
+        .map_err(|problem| write_error(path, problem.into())),
+        Err(source) => Err(write_error(path, source)),
+    }
 }
 
 /// The real directories in `tmp`, by name, each with what the clean-up does

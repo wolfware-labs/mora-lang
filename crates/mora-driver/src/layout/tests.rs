@@ -888,3 +888,46 @@ fn a_folder_that_cannot_be_made_reports_why() {
     assert_eq!(path, root.join("target"));
     assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
 }
+
+/// The build's own folders are made each inside the handle of the one above:
+/// a `target/mora` swapped for a link after it was made does not move where
+/// `tmp` and `locks` are made, so nothing is made outside the project.
+#[cfg(unix)]
+#[test]
+fn folders_made_after_a_swap_go_into_the_held_folder_not_through_the_link() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-making");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-outside");
+    let project = Directory::root(&root).unwrap();
+    let target = held_folder(&project, "target", &root.join("target"), false).unwrap();
+    let mora = held_folder(&target, "mora", &root.join("target/mora"), false).unwrap();
+    swap_for_link(&root.join("target/mora"), &outside);
+    held_folder(&mora, "tmp", &root.join("target/mora/tmp"), true).unwrap();
+    held_folder(&mora, "locks", &root.join("target/mora/locks"), false).unwrap();
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(root.join("target/mora.moved/tmp").is_dir());
+    assert!(root.join("target/mora.moved/locks").is_dir());
+}
+
+/// An existing folder is opened, never through a link, and a file in its
+/// place is refused.
+#[cfg(unix)]
+#[test]
+fn a_held_folder_that_exists_is_opened_and_a_link_or_file_refused() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-existing");
+    fs::create_dir(root.join("there")).unwrap();
+    fs::write(root.join("there/kept"), b"kept").unwrap();
+    fs::write(root.join("file"), b"").unwrap();
+    std::os::unix::fs::symlink(root.join("there"), root.join("link")).unwrap();
+    let project = Directory::root(&root).unwrap();
+    let there = held_folder(&project, "there", &root.join("there"), false).unwrap();
+    assert_eq!(there.entries().unwrap().count(), 1);
+    for name in ["link", "file"] {
+        let Err(BuildError::Write { path, source }) =
+            held_folder(&project, name, &root.join(name), false)
+        else {
+            panic!("{name} should be refused");
+        };
+        assert_eq!(path, root.join(name));
+        assert_eq!(source.kind(), io::ErrorKind::InvalidInput, "{name}");
+    }
+}
