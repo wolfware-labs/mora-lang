@@ -451,9 +451,21 @@ fn open_held(root: &Path, internal: &Path) -> Result<(Directory, Directory), (Pa
 /// with it. Links and files are skipped, and nothing is changed here. `None`
 /// when `tmp` cannot be read, which is not the same as holding no folder.
 fn work_folders(tmp: &Directory) -> Option<Vec<(OsString, Found)>> {
-    let entries = tmp.entries().ok()?;
+    work_folders_in(tmp, tmp.entries().ok()?)
+}
+
+/// [`work_folders`] over the listed `names` of `tmp`. A listing that fails
+/// part way gives `None`, as one that cannot start does: the folders after
+/// the error are not known, so a partial list would under-report. An entry
+/// whose kind cannot be read is skipped, left and not named, as §17.3 says of
+/// a folder the toolchain cannot check.
+fn work_folders_in(
+    tmp: &Directory,
+    names: impl IntoIterator<Item = io::Result<OsString>>,
+) -> Option<Vec<(OsString, Found)>> {
     let mut folders = Vec::new();
-    for name in entries.flatten() {
+    for name in names {
+        let name = name.ok()?;
         if tmp.kind(&name).is_ok_and(|kind| kind == Kind::Directory) {
             let found = found(tmp, &name);
             folders.push((name, found));

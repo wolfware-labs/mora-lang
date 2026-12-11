@@ -767,3 +767,20 @@ fn a_junction_inside_an_abandoned_work_folder_is_removed_and_not_followed() {
     assert!(!stale.exists());
     assert_eq!(fs::read(outside.join("victim/file")).unwrap(), b"mine");
 }
+
+/// A listing of `target/mora/tmp` that fails part way is not a complete one:
+/// the folders it did not reach are not known, so the clean-up counts as not
+/// run and names none, as for a folder it cannot read at all (§17.3).
+#[test]
+fn a_listing_that_fails_part_way_counts_as_one_that_could_not_be_read() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-listing-error");
+    let kept = left_work_dir(&root, Some(b"previous object"));
+    let tmp = Directory::root(&root.join("target/mora/tmp")).unwrap();
+    let name = kept.file_name().unwrap().to_owned();
+    assert_eq!(
+        work_folders_in(&tmp, [Ok(name.clone())]),
+        Some(vec![(name.clone(), Found::Backup)])
+    );
+    let failed = work_folders_in(&tmp, [Ok(name), Err(io::Error::other("listing failed"))]);
+    assert_eq!(failed, None);
+}
