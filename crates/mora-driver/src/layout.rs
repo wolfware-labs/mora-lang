@@ -54,7 +54,34 @@ pub struct BuildDir {
     parent: Arc<Directory>,
     name: OsString,
     cleanup: bool,
-    lock: Option<File>,
+    lock: Option<HeldLock>,
+}
+
+/// A lock file this process holds. Dropping it unlocks the file before it
+/// closes it: the lock belongs to the open file, which a process started
+/// meanwhile (a linker, or a test's child) shares until it runs its program,
+/// so closing alone could leave the lock held after the build let it go, and
+/// another build's clean-up would see the folder as still in use.
+#[derive(Debug)]
+struct HeldLock(File);
+
+impl HeldLock {
+    /// Waits until this process holds the lock of `file`.
+    fn wait(file: File) -> io::Result<Self> {
+        file.lock()?;
+        Ok(Self(file))
+    }
+
+    /// Takes the lock of `file` if no one holds it.
+    fn try_take(file: File) -> Option<Self> {
+        file.try_lock().ok().map(|()| Self(file))
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// A published build and any executable reserved for its own invocation.
@@ -266,24 +293,23 @@ impl Layout {
         })
     }
 
-    fn lock(&self) -> Result<File, BuildError> {
+    fn lock(&self) -> Result<HeldLock, BuildError> {
         Self::hold(&self.locks, OsStr::new(&self.lock_name), &self.lock)
     }
 
     /// Takes the lock a build holds while it makes a work folder or removes
     /// abandoned ones.
-    fn hold_setup(&self) -> Result<File, BuildError> {
+    fn hold_setup(&self) -> Result<HeldLock, BuildError> {
         Self::hold(&self.locks, OsStr::new(SETUP_LOCK), &self.setup)
     }
 
     /// Opens the lock file `name` of the held `locks` folder, never through a
     /// link, and waits until this build holds it. `path` is how errors name it.
-    fn hold(locks: &Directory, name: &OsStr, path: &Path) -> Result<File, BuildError> {
-        let file = locks
+    fn hold(locks: &Directory, name: &OsStr, path: &Path) -> Result<HeldLock, BuildError> {
+        locks
             .open_lock(name, true)
-            .map_err(|error| write_error(path, error))?;
-        file.lock().map_err(|error| write_error(path, error))?;
-        Ok(file)
+            .and_then(HeldLock::wait)
+            .map_err(|error| write_error(path, error))
     }
 
     /// Removes the work directories of builds that were killed before they
@@ -390,10 +416,7 @@ impl BuildDir {
             .open_dir(&name)
             .map_err(io::Error::from)
             .and_then(|work| work.open_lock(OsStr::new(WORK_LOCK), true))
-            .and_then(|lock| {
-                lock.lock()?;
-                Ok(lock)
-            });
+            .and_then(HeldLock::wait);
         match held {
             Ok(lock) => Ok(Self {
                 path,
@@ -522,7 +545,7 @@ fn found(tmp: &Directory, name: &OsStr) -> Found {
         return Found::Left;
     };
     let free = match work.open_lock(OsStr::new(WORK_LOCK), false) {
-        Ok(lock) => lock.try_lock().is_ok(),
+        Ok(lock) => HeldLock::try_take(lock).is_some(),
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
     if free {

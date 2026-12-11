@@ -333,8 +333,9 @@ fn preparing_keeps_a_work_folder_that_a_build_holds() {
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     let held = layout.temp.join("999999-1");
     fs::create_dir(&held).unwrap();
-    let lock = fs::File::create(held.join(".lock")).unwrap();
-    lock.lock().unwrap();
+    // Held as a build holds it, so letting go unlocks before closing and a
+    // process another test starts meanwhile cannot keep the lock alive.
+    let lock = HeldLock::wait(fs::File::create(held.join(".lock")).unwrap()).unwrap();
     let running = layout.work_dir().unwrap();
 
     Layout::prepare(&root, ProfileName::Dev, None).unwrap();
@@ -783,4 +784,23 @@ fn a_listing_that_fails_part_way_counts_as_one_that_could_not_be_read() {
     );
     let failed = work_folders_in(&tmp, [Ok(name), Err(io::Error::other("listing failed"))]);
     assert_eq!(failed, None);
+}
+
+/// A process started while a build holds a lock shares the lock's open file
+/// until it runs its program, here stood for by a copy of the handle. The
+/// build's release must free the lock all the same, or another build's
+/// clean-up sees the folder as still in use.
+#[test]
+fn a_released_lock_is_free_while_a_copy_of_its_handle_is_open() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-lock-copy");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let held = layout.lock().unwrap();
+    let copy = held.0.try_clone().unwrap();
+    drop(held);
+    let again = layout
+        .locks
+        .open_lock(OsStr::new(&layout.lock_name), false)
+        .unwrap();
+    assert!(again.try_lock().is_ok());
+    drop(copy);
 }
