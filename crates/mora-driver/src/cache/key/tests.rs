@@ -181,9 +181,61 @@ fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
     let user = nix::unistd::geteuid().as_raw();
     let root_only = |owner: u32| owner == 0;
 
-    assert!(trusted_base_for(scratch.path(), &anchor, user, root_only).is_ok());
+    let owner = |metadata: &fs::Metadata| metadata.uid();
+    assert!(trusted_base_for(scratch.path(), &anchor, user, root_only, owner).is_ok());
     let other = user.wrapping_add(1);
-    assert!(trusted_base_for(scratch.path(), &anchor, other, root_only).is_err());
+    assert!(trusted_base_for(scratch.path(), &anchor, other, root_only, owner).is_err());
+}
+
+/// Only the user or root may own a folder on the way, whatever it holds
+/// next: anyone else could put another folder, or another link, in its
+/// place. The owner seam makes one real folder read as a third account's.
+#[test]
+fn a_folder_on_the_way_owned_by_someone_else_refuses_the_walk() {
+    use super::unix::trusted_base_for;
+
+    let scratch = Scratch::in_temp("mora-key-third-owner");
+    fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+    let root = scratch.path().to_owned();
+    let theirs = root.join("theirs");
+    let target = root.join("target");
+    fs::create_dir_all(theirs.join("base")).unwrap();
+    fs::create_dir_all(target.join("base")).unwrap();
+    // Not writable by the group, so a link in it may be followed.
+    fs::set_permissions(&theirs, Permissions::from_mode(0o755)).unwrap();
+    symlink(&target, theirs.join("link")).unwrap();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let anchor = Directory::cache_root(&project).unwrap();
+
+    let user = nix::unistd::geteuid().as_raw();
+    let held = fs::metadata(&theirs).unwrap();
+    let third = |metadata: &fs::Metadata| {
+        if (metadata.dev(), metadata.ino()) == (held.dev(), held.ino()) {
+            user.wrapping_add(1)
+        } else {
+            metadata.uid()
+        }
+    };
+    let real = |metadata: &fs::Metadata| metadata.uid();
+    let any_link = |_: u32| true;
+    let bases = [theirs.join("base"), theirs.join("link").join("base")];
+    for base in &bases {
+        assert!(
+            trusted_base_for(base, &anchor, user, any_link, real).is_ok(),
+            "{} with real owners",
+            base.display()
+        );
+    }
+    // Both cases are judged before the assertion, so a failure names each.
+    let accepted: Vec<_> = bases
+        .iter()
+        .filter(|base| trusted_base_for(base, &anchor, user, any_link, third).is_ok())
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "accepted through a third account's folder: {accepted:?}"
+    );
 }
 
 #[test]

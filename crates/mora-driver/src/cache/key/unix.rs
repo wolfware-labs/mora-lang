@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
@@ -29,16 +29,24 @@ pub(super) fn trusted_base_with(
     project: &Directory,
     trusted_owner: impl Fn(u32) -> bool,
 ) -> io::Result<Directory> {
-    trusted_base_for(base, project, geteuid().as_raw(), trusted_owner)
+    trusted_base_for(
+        base,
+        project,
+        geteuid().as_raw(),
+        trusted_owner,
+        MetadataExt::uid,
+    )
 }
 
-/// [`trusted_base_with`] for the folders of `user`, so a test can walk as
-/// someone who owns none of them.
+/// [`trusted_base_with`] for the folders of `user`, with `folder_owner`
+/// reading who owns a folder on the way, so a test can walk as someone who
+/// owns none of them, or make one folder read as a third account's.
 pub(super) fn trusted_base_for(
     base: &Path,
     project: &Directory,
     user: u32,
     trusted_owner: impl Fn(u32) -> bool,
+    folder_owner: impl Fn(&Metadata) -> u32,
 ) -> io::Result<Directory> {
     if !base.is_absolute() {
         return Err(untrusted());
@@ -61,7 +69,8 @@ pub(super) fn trusted_base_for(
         // Only the user or root may own a folder on the way, whether it holds
         // the next folder or a link to it: anyone else could put another
         // entry in its place.
-        if !(parent.uid() == user || parent.uid() == 0) {
+        let parent_owner = folder_owner(&parent);
+        if !(parent_owner == user || parent_owner == 0) {
             return Err(untrusted());
         }
         if let Some((owner, target)) = current.link(&name)? {
@@ -89,7 +98,7 @@ pub(super) fn trusted_base_for(
             continue;
         }
         let child = current.open_dir(&name)?;
-        let owner = child.handle().metadata()?.uid();
+        let owner = folder_owner(&child.handle().metadata()?);
         // Others may not write a folder above the base unless it is sticky,
         // and nobody else may have the folder: the group may write, as for
         // a project's ancestors (D-164), but only the user or root owns what
