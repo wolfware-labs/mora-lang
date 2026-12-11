@@ -12,14 +12,19 @@ use std::sync::Arc;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_NAMES_INFORMATION,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_DELETE,
+    FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFORMATION,
+    FILE_DISPOSITION_INFORMATION_EX, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_NAMES_INFORMATION,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_IF,
-    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileNamesInformation, NtCreateFile,
-    NtQueryDirectoryFile,
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformation,
+    FileDispositionInformationEx, FileNamesInformation, NtCreateFile, NtQueryDirectoryFile,
+    NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_FILE_IS_A_DIRECTORY,
-    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY, UNICODE_STRING,
+    ERROR_DELETE_PENDING, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
+    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY, STATUS_NOT_IMPLEMENTED,
+    STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
@@ -137,18 +142,46 @@ impl Directory {
         self.delete(name, FILE_DIRECTORY_FILE)
     }
 
-    /// Deletes the child `name`, itself and never what a link there points at,
-    /// by closing a handle opened to delete it on close.
+    /// Deletes the child `name`, itself and never what a link there points at.
+    /// As the standard library does, it asks for a POSIX delete, which takes
+    /// the name away when this handle closes even while another handle that
+    /// shares delete (a virus scan of a fresh file) holds it open, and which
+    /// ignores the read-only attribute. Where the file system does not
+    /// support that (FAT, older systems), it falls back to the classic delete,
+    /// which waits for the last handle to close and refuses a read-only file;
+    /// a folder whose child is still open elsewhere is then left in place for
+    /// the next clean-up. A child something else is already deleting counts
+    /// as deleted.
     fn delete(&self, name: &OsStr, options: u32) -> io::Result<()> {
-        self.open_child_as(
+        let opened = self.open_child_as(
             name,
             DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             SHARE_ALL,
             FILE_OPEN,
-            options | FILE_DELETE_ON_CLOSE,
-        )
-        .map(drop)
-        .map_err(io::Error::from)
+            options,
+        );
+        let file = match opened {
+            Ok(file) => file,
+            Err(OpenProblem::Io(error))
+                if error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32) =>
+            {
+                return Ok(());
+            }
+            Err(problem) => return Err(problem.into()),
+        };
+        let status = match set_disposition(&file, true) {
+            STATUS_INVALID_PARAMETER
+            | STATUS_NOT_SUPPORTED
+            | STATUS_INVALID_DEVICE_REQUEST
+            | STATUS_NOT_IMPLEMENTED => set_disposition(&file, false),
+            status => status,
+        };
+        if status < 0 {
+            return Err(status_error(status));
+        }
+        // The delete happens as this handle closes.
+        drop(file);
+        Ok(())
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
@@ -259,6 +292,47 @@ impl Directory {
         // SAFETY: the call succeeded, so `handle` is a new handle that nothing
         // else owns.
         Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+}
+
+/// Marks the open `file` for deletion: a POSIX delete that ignores the
+/// read-only attribute when `posix` holds, else the classic one. Returns the
+/// call's status.
+fn set_disposition(file: &File, posix: bool) -> NTSTATUS {
+    let mut block = IO_STATUS_BLOCK::default();
+    let handle = file.as_raw_handle();
+    if posix {
+        let info = FILE_DISPOSITION_INFORMATION_EX {
+            Flags: FILE_DISPOSITION_DELETE
+                | FILE_DISPOSITION_POSIX_SEMANTICS
+                | FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE,
+        };
+        // SAFETY: `info` is the structure `FileDispositionInformationEx`
+        // names, live for the call, with its size passed; `handle` stays open
+        // through `file`, and `block` is a live local.
+        unsafe {
+            NtSetInformationFile(
+                handle,
+                &raw mut block,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+                FileDispositionInformationEx,
+            )
+        }
+    } else {
+        let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+        // SAFETY: `info` is the structure `FileDispositionInformation` names,
+        // live for the call, with its size passed; `handle` stays open
+        // through `file`, and `block` is a live local.
+        unsafe {
+            NtSetInformationFile(
+                handle,
+                &raw mut block,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+                FileDispositionInformation,
+            )
+        }
     }
 }
 

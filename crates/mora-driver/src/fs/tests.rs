@@ -23,6 +23,34 @@ fn nested(root: &std::path::Path, name: &str, levels: usize) -> std::path::PathB
 }
 
 #[test]
+fn a_tree_with_a_read_only_file_is_removed() {
+    let root = Scratch::in_temp("remove-tree-read-only");
+    let file = nested(&root, "tree", 1).join("file");
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+    Directory::root(&root)
+        .unwrap()
+        .remove_tree("tree".as_ref())
+        .unwrap();
+    assert!(!root.join("tree").exists());
+}
+
+#[test]
+fn a_tree_whose_file_is_still_open_elsewhere_is_removed() {
+    let root = Scratch::in_temp("remove-tree-open-file");
+    let file = nested(&root, "tree", 1).join("file");
+    // Opened as a virus scanner opens a fresh file, sharing delete.
+    let held = fs::File::open(&file).unwrap();
+    Directory::root(&root)
+        .unwrap()
+        .remove_tree("tree".as_ref())
+        .unwrap();
+    assert!(!root.join("tree").exists());
+    drop(held);
+}
+
+#[test]
 fn a_tree_is_removed_down_to_the_depth_bound_and_refused_below_it() {
     let root = Scratch::in_temp("remove-tree-depth");
     nested(&root, "shallow", MAX_TREE_DEPTH);
