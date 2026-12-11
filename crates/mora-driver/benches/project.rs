@@ -175,6 +175,23 @@ fn session(c: &mut Criterion) {
         });
     }
 
+    // A search through an ancestor its group can write asks whether the group
+    // is the user's private group (the group and user databases) and, on
+    // Linux, whether the folder has an access ACL (§17.1). Either answer is
+    // fine here: the work of asking is what is measured.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shared = Scratch::in_temp("mora-bench-group-check");
+        let child = shared.join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(shared.join("mora.toml"), MANIFEST).unwrap();
+        fs::set_permissions(shared.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        c.bench_function("find-project/group-check", |b| {
+            b.iter(|| black_box(find_project(black_box(&child)).is_ok()));
+        });
+    }
+
     fn check(path: &Path) -> usize {
         on_compiler_stack(|| Session::open(path).unwrap().check().len()).unwrap()
     }

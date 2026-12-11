@@ -966,6 +966,9 @@ fn project_search_passes_a_group_writable_ancestor_only_for_the_users_own_group(
     let root = project("cli-group-writable-parent", MANIFEST, HELLO);
     let child = root.join("child/deeper");
     std::fs::create_dir_all(&child).unwrap();
+    // Only the project folder is group-writable, so a stop names it.
+    searchable(&root.join("child"));
+    searchable(&child);
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
     let private = mora_driver::test_support::group_may_write_ancestor(root.path()).unwrap();
     let result = project_command(&child).arg("check").output().unwrap();
@@ -974,13 +977,11 @@ fn project_search_passes_a_group_writable_ancestor_only_for_the_users_own_group(
     } else {
         // A group with other members could put a manifest there.
         assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
-        let name = root.file_name().unwrap().to_str().unwrap();
-        assert!(stderr(&result).contains(name), "{}", stderr(&result));
-        assert!(
-            stderr(&result).contains("stopped here"),
-            "{}",
-            stderr(&result)
+        let stopped = format!(
+            "cannot read {}: no project found; stopped here",
+            root.display()
         );
+        assert!(stderr(&result).contains(&stopped), "{}", stderr(&result));
     }
     // The folder the search starts in is searched whatever its mode.
     let here = project_command(&root).arg("check").output().unwrap();
