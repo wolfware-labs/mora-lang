@@ -169,6 +169,16 @@ mod tests {
         assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
     }
 
+    /// A folder that someone else owns does not qualify, even one that only its
+    /// owner can write: the root folder, owned by root.
+    #[test]
+    fn a_folder_owned_by_someone_else_does_not_qualify() {
+        if nix::unistd::Uid::effective().is_root() {
+            return;
+        }
+        assert!(!qualifies(Path::new("/"), private, no_acl).unwrap());
+    }
+
     #[test]
     fn the_current_folder_is_searched_whatever_its_group_may_write() {
         let root = mora_test_support::Scratch::new(std::env::temp_dir(), "project-group-current");

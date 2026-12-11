@@ -386,8 +386,11 @@ fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
     let (prepared, preparing) = channel();
 
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        // The sender moves into the thread, so a prepare that panics drops it
+        // and the wait below fails instead of waiting for ever.
+        let root = &root;
+        scope.spawn(move || {
+            Layout::prepare(root, ProfileName::Dev, None).unwrap();
             prepared.send(()).unwrap();
         });
         let before = preparing.recv_timeout(Duration::from_millis(150));
@@ -865,4 +868,23 @@ fn a_folder_swapped_in_for_a_new_work_folder_is_left_and_another_taken() {
     assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
     drop(work);
     assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
+}
+
+/// A folder that cannot be made is reported with why it could not; only one
+/// that is there already is checked to be a real folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_made_reports_why() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-cannot-make");
+    let mode = mora_test_support::ModeGuard::set(root.path(), 0o555);
+    let made = make_directory(root.path(), "target");
+    drop(mode);
+    let Err(BuildError::Write { path, source }) = made else {
+        panic!("a folder in a read-only folder should not be made: {made:?}");
+    };
+    assert_eq!(path, root.join("target"));
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
 }

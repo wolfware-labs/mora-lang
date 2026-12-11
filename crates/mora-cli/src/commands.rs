@@ -299,20 +299,20 @@ fn launch(executable: &Path, args: &[OsString]) -> io::Result<i32> {
 }
 
 /// Runs `attempt` up to [`BUSY_TRIES`] times, waiting [`BUSY_WAIT`] between
-/// tries, for as long as it fails with `ExecutableFileBusy`.
+/// tries, for as long as it fails with `ExecutableFileBusy`. The tries are a
+/// bounded loop, so no condition on them can make it run without end.
 fn retry_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let mut tries = 1;
-    loop {
-        match attempt() {
-            Err(error)
-                if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
-            {
-                tries += 1;
+    let mut result = attempt();
+    for _ in 1..BUSY_TRIES {
+        match &result {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(BUSY_WAIT);
+                result = attempt();
             }
-            result => return result,
+            _ => break,
         }
     }
+    result
 }
 
 /// The child's native process status, with Unix signals mapped to 128 plus

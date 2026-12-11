@@ -187,6 +187,65 @@ fn a_build_whose_clean_up_did_not_run_still_names_the_kept_folders() {
 const BAD_SOURCE: &str = "let x = y;\n";
 
 #[test]
+fn a_session_counts_the_source_files_it_loaded() {
+    let (root, _) = session_over("return 0;\n", "session-two-files");
+    fs::write(root.join("src/Other.mr"), "class Other {}\n").unwrap();
+    assert_eq!(Session::open(&root).unwrap().source_count(), 2);
+}
+
+#[test]
+fn a_check_reports_the_errors_of_the_source() {
+    let (_root, session) = session_over(BAD_SOURCE, "session-check-errors");
+    assert!(session.check().iter().any(Diagnostic::is_error));
+}
+
+/// The codes of the diagnostics of `session`'s check.
+fn checked_codes(session: &Session) -> Vec<String> {
+    session.check().iter().map(|d| d.code.to_string()).collect()
+}
+
+/// An application with no entry point is `MR0511`; a library needs none, and
+/// a source with errors reports those instead.
+#[test]
+fn only_an_application_without_errors_reports_a_missing_entry_point() {
+    let (_root, mut session) = session_over("class Only {}\n", "session-no-entry");
+    assert!(checked_codes(&session).contains(&"MR0511".to_owned()));
+    session.loaded.as_mut().unwrap().manifest.kind = ProjectKind::Lib;
+    assert!(!checked_codes(&session).contains(&"MR0511".to_owned()));
+    let (_root, session) = session_over("class Only {}\nlet x = y;\n", "session-no-entry-error");
+    let codes = checked_codes(&session);
+    assert!(!codes.contains(&"MR0511".to_owned()), "{codes:?}");
+    assert!(!codes.is_empty());
+}
+
+#[test]
+fn checking_a_loaded_project_reports_its_errors() {
+    let mut db = Database::new();
+    let loaded = load(
+        &mut db,
+        ProjectInput {
+            name: "app".to_owned(),
+            namespace: None,
+            kind: ProjectKind::App,
+            entry: "src/Program.mr".to_owned(),
+            files: vec![crate::ProjectFile {
+                path: "src/Program.mr".to_owned(),
+                shown: "src/Program.mr".to_owned(),
+                bytes: BAD_SOURCE.as_bytes().to_vec(),
+            }],
+            name_span: None,
+            namespace_span: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        check_loaded(&db, loaded, None)
+            .iter()
+            .any(Diagnostic::is_error)
+    );
+}
+
+#[test]
 fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
     let target = Target::host().unwrap();
     let (root, session) = session_over(BAD_SOURCE, "session-kept-program-error");

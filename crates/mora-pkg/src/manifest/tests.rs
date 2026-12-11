@@ -208,6 +208,73 @@ fn waiting_sections_name_their_milestone_and_point_at_the_key() {
 }
 
 #[test]
+fn a_written_kind_is_read_as_app_or_lib() {
+    assert_eq!(
+        parse(&format!("{MINIMAL}kind = 'app'\n")).kind,
+        ProjectKind::App
+    );
+    assert_eq!(
+        parse(&format!("{MINIMAL}kind = 'lib'\n")).kind,
+        ProjectKind::Lib
+    );
+}
+
+/// `n` dotted key segments, `a1.a2...an`.
+fn segments(n: usize) -> String {
+    (1..=n)
+        .map(|i| format!("a{i}"))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Whether parsing `text` refuses it for its nesting (`MR0506`). The cases put
+/// their keys before `[project]`, at the top level, where they are unknown
+/// keys (`MR0500`) when their nesting passes.
+fn refused_for_nesting(text: &str) -> bool {
+    Manifest::parse(&SourceText::new(text.to_owned()).unwrap(), FILE)
+        .err()
+        .is_some_and(|errors| {
+            errors
+                .iter()
+                .any(|error| error.code.to_string() == "MR0506")
+        })
+}
+
+/// Nesting is counted per construct and refused only above 64: each case
+/// sits at the limit, or just past it.
+#[test]
+fn nesting_is_refused_only_past_the_limit_for_each_construct() {
+    let accepted = [
+        // A dotted key at the top level, 64 segments deep, and the key after
+        // it starts again from the top.
+        format!("{} = 0\nx.y = 0\n{MINIMAL}", segments(64)),
+        // Under a header each header segment counts twice: `[t]` is 2, so a
+        // key there may be 62 segments deep.
+        format!("[t]\n{} = 0\n{MINIMAL}", segments(62)),
+        // A second header starts from the top, whatever the first one held.
+        format!("[{}]\n[b]\nk = 0\n{MINIMAL}", segments(32)),
+        // A closed inline table no longer counts for the keys after it.
+        format!("{} = {{}}\nx.y = 0\n{MINIMAL}", segments(62)),
+    ];
+    for text in &accepted {
+        assert!(!refused_for_nesting(text), "{text}");
+    }
+    let refused = [
+        format!("{} = 0\n{MINIMAL}", segments(65)),
+        format!("[t]\n{} = 0\n{MINIMAL}", segments(63)),
+        // 32 header segments count 64, so any key under them is 65.
+        format!("[{}]\nk = 0\n{MINIMAL}", segments(32)),
+        // An inline table one below a 64-segment key is 65 deep.
+        format!("{} = {{}}\n{MINIMAL}", segments(64)),
+        // 33 header segments jump from 33 to 66 without passing 64.
+        format!("[{}]\n{MINIMAL}", segments(33)),
+    ];
+    for text in &refused {
+        only_error(text, "MR0506");
+    }
+}
+
+#[test]
 fn dotted_components_contribute_to_the_nesting_of_inline_tables() {
     let dotted = "nested.".repeat(20);
     let table = format!("{{ {dotted}key = ");
