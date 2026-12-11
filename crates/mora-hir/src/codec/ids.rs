@@ -5,9 +5,7 @@ use std::collections::HashSet;
 use la_arena::RawIdx;
 use mora_span::{Db, Project, SourceFile, Span, TextRange, TextSize};
 
-use crate::{
-    Body, BodyOwner, ExtensionMemberId, ItemId, ItemIdx, ItemKind, LocalId, def_map, item_tree,
-};
+use crate::{Body, BodyOwner, ExtensionMemberId, ItemId, ItemIdx, ItemKind, LocalId, item_tree};
 
 use super::{CodecError, Decoder, Encoder};
 
@@ -24,10 +22,9 @@ impl<'db> StdIds<'db> {
             return Err(CodecError::Invalid);
         }
         let files = project.files(db);
-        let map = def_map(db, project);
         let mut ids = HashSet::with_capacity(files.len());
         for &file in files {
-            if map.file_namespace(file).is_none() || !ids.insert(file.id(db)) {
+            if !ids.insert(file.id(db)) {
                 return Err(CodecError::Invalid);
             }
         }

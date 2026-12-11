@@ -5,7 +5,7 @@ use mora_span::{FileId, Span, TextRange, TextSize};
 
 use super::*;
 use crate::test_support::TestDb;
-use crate::{ItemId, ItemIdx, ItemKind, TupleElem, Ty, item_tree};
+use crate::{ExtensionMemberId, ItemId, ItemIdx, ItemKind, TupleElem, Ty, item_tree};
 
 fn size(value: u32) -> TextSize {
     TextSize::new(value)
@@ -209,6 +209,11 @@ fn types_keep_every_primitive_and_unsupported_construct() {
         tys
     );
     reader.finish().unwrap();
+    for limit in 0..bytes.len() {
+        let mut writer = Encoder::new(limit);
+        let written = writer.sequence(&tys, |writer, ty| ids.write_type(writer, ty));
+        assert_eq!(written, Err(CodecError::Limit), "{limit}");
+    }
 
     let foreign = db.std_project(&[("src/Items.mr", source)]);
     let foreign_file = foreign.files(&db)[0];
@@ -264,6 +269,53 @@ fn declaration_walk_matches_capture_order_and_nesting() {
 }
 
 #[test]
+fn declaration_walk_reaches_every_statement_and_pattern_form() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Walk.mr",
+        r#"
+        public F(value: int, items: List<int>): int {
+            let (first, second) = Pair();
+            Seed(n: int = 1): int => n;
+            if (value > 0) { A(): int => 1; } else { B(): int => 2; }
+            while (value > 0) { C(): int => 3; value--; }
+            do { D(): int => 4; } while (value > 0);
+            for (var i = 0; i < 3; i++) { E(): int => 5; }
+            for (i = 0, j = 1; ; i++, j--) break;
+            foreach (let (key, other) in items) { G(): int => 7; }
+            unsafe { H(): int => 8; }
+            match (value) {
+                0 or 1 when value > 0 => { I(): int => 9; },
+                > 100 and < 200 => 1,
+                not none => 1,
+                Circle(let r) => 1,
+                Shape.Rect(_, > 0) => 1,
+                (0, let y) => 1,
+                (X: 0, Y: _) => 1,
+                { Name: "Ada", Age: > 18 } => 1,
+                User { Name: "Ada" } v => 1,
+                [1, .. let rest] => 1,
+                [_, .., 0] => 1,
+                User u => 1,
+                _ => 0,
+            }
+            let ok = value is Circle c && value is [_, 0];
+            let made = match (value) { _ => { J(): int => 0; 1 } };
+            return 0;
+        }
+    "#,
+    )]);
+    let file = project.files(&db)[0];
+    let owner = crate::body_owners(&db, file)[0];
+    let hir = crate::body(&db, file, owner);
+    let names: Vec<_> = local_declarations(hir)
+        .iter()
+        .map(|entry| hir.locals[entry.function.local].name.as_str())
+        .collect();
+    assert_eq!(names, ["Seed", "A", "B", "C", "D", "E", "G", "H", "I", "J"]);
+}
+
+#[test]
 fn item_indices_are_checked_against_the_arena_length() {
     let db = TestDb::isolated();
     let project = db.std_project(&[("src/File.mr", "struct A { } struct B { }")]);
@@ -284,4 +336,106 @@ fn item_indices_are_checked_against_the_arena_length() {
     for index in [count, count + 1, u32::MAX] {
         assert_eq!(at(index), Err(CodecError::Invalid), "{index}");
     }
+}
+
+#[test]
+fn ids_need_a_standard_library_of_distinct_files() {
+    let db = TestDb::isolated();
+    let app = db.project(
+        "app",
+        mora_span::ProjectKind::Lib,
+        &[("src/File.mr", "")],
+        Vec::new(),
+    );
+    assert!(matches!(StdIds::new(&db, app), Err(CodecError::Invalid)));
+    let file = db.file("src/File.mr", "");
+    let twice = mora_span::Project::new(
+        &db,
+        "std".into(),
+        vec![file, file],
+        "Std".into(),
+        mora_span::ProjectKind::Lib,
+        "src/Program.mr".into(),
+        Vec::new(),
+        true,
+    );
+    assert!(matches!(StdIds::new(&db, twice), Err(CodecError::Invalid)));
+}
+
+#[test]
+fn errors_name_what_went_wrong_and_writers_refuse_past_their_limit() {
+    assert_eq!(
+        CodecError::Invalid.to_string(),
+        "invalid standard library payload"
+    );
+    assert_eq!(
+        CodecError::Limit.to_string(),
+        "standard library payload exceeds a codec limit"
+    );
+    assert_eq!(Encoder::new(3).u32(1), Err(CodecError::Limit));
+    assert_eq!(Encoder::new(4).u32(1), Ok(()));
+}
+
+#[test]
+fn type_tags_and_library_rows_outside_the_wire_format_are_rejected() {
+    let db = TestDb::isolated();
+    let ids = StdIds::new(&db, db.embedded_std()).unwrap();
+    let mut unknown_construct = vec![4, 13];
+    unknown_construct.extend([0, 0, 0, 0, 0]);
+    let mut unknown_row = vec![4, 12, 4, 0, 0, 0];
+    unknown_row.extend(b"Nope");
+    unknown_row.extend([0, 0, 0, 0, 0]);
+    for bytes in [unknown_construct, unknown_row, vec![7]] {
+        let mut reader = Decoder::new(&bytes, 1024).unwrap();
+        assert_eq!(ids.read_type(&mut reader), Err(CodecError::Invalid));
+    }
+}
+
+#[test]
+fn extension_members_and_locals_are_checked_against_their_arenas() {
+    let db = TestDb::isolated();
+    let source =
+        "public struct P { public X: int; } public extension (p: P) { public Both: int => p.X; }";
+    let project = db.std_project(&[("src/File.mr", source)]);
+    let other = db.std_project(&[("src/File.mr", source)]);
+    let file = project.files(&db)[0];
+    let ids = StdIds::new(&db, project).unwrap();
+    let member = |project, member| ExtensionMemberId {
+        project,
+        file,
+        block: 0,
+        member,
+    };
+    let mut writer = Encoder::new(1024);
+    ids.write_extension(&mut writer, member(project, 1))
+        .unwrap();
+    assert_eq!(
+        ids.write_extension(&mut Encoder::new(1024), member(other, 1)),
+        Err(CodecError::Invalid)
+    );
+    for bad in [0_u32, 2] {
+        let mut bytes = Vec::new();
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend(bad.to_le_bytes());
+        let mut reader = Decoder::new(&bytes, 1024).unwrap();
+        assert_eq!(ids.read_extension(&mut reader), Err(CodecError::Invalid));
+    }
+
+    let owner = crate::body_owners(&db, file)
+        .into_iter()
+        .find(|&owner| crate::body(&db, file, owner).root.is_some())
+        .unwrap();
+    let hir = crate::body(&db, file, owner);
+    let beyond = crate::LocalId::from_raw(RawIdx::from_u32(u32::MAX));
+    assert_eq!(
+        StdIds::write_local(&mut Encoder::new(1024), hir, beyond),
+        Err(CodecError::Invalid)
+    );
+    let bytes = u32::MAX.to_le_bytes();
+    let mut reader = Decoder::new(&bytes, 1024).unwrap();
+    assert_eq!(
+        StdIds::read_local(&mut reader, hir),
+        Err(CodecError::Invalid)
+    );
 }
