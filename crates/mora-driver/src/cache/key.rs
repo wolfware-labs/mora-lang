@@ -120,17 +120,12 @@ fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::R
 }
 
 fn read_key(directory: &Directory) -> io::Result<[u8; KEY_BYTES]> {
-    let (mut file, metadata) = directory.open_file(KEY_FILE.as_ref())?;
+    let (file, _) = directory.open_file(KEY_FILE.as_ref())?;
     unix::check_private(&file, 0o600)?;
-    if metadata.len() != KEY_BYTES as u64 {
-        return Err(invalid_key());
-    }
-    let mut bytes = [0; KEY_BYTES];
-    file.read_exact(&mut bytes)?;
-    if file.read(&mut [0])? != 0 {
-        return Err(invalid_key());
-    }
-    Ok(bytes)
+    // One byte past the key's length shows a longer file without reading it.
+    let mut bytes = Vec::with_capacity(KEY_BYTES + 1);
+    file.take(KEY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    bytes.try_into().map_err(|_| invalid_key())
 }
 
 fn create_key(

@@ -558,3 +558,134 @@ fn a_folder_that_others_can_write_is_refused_wherever_it_is() {
         assert!(!dirs.base.join("mora").exists(), "{name}");
     }
 }
+
+#[test]
+fn a_key_folder_that_cannot_be_made_or_is_the_project_is_refused() {
+    let dirs = Fixture::new("key-folder");
+    if !nix::unistd::geteuid().is_root() {
+        fs::set_permissions(&dirs.base, Permissions::from_mode(0o500)).unwrap();
+        let error = dirs.create().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        fs::set_permissions(&dirs.base, Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let private = dirs.base.join("mora");
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, Permissions::from_mode(0o700)).unwrap();
+    let inside = Directory::cache_root(&private).unwrap();
+    let error = cache_key(&dirs.base, &inside).unwrap_err();
+    assert_eq!(error.to_string(), "cache key storage is not private");
+}
+
+#[test]
+fn a_base_with_parent_components_or_the_root_as_project_is_refused() {
+    use super::unix::trusted_base;
+
+    let dirs = Fixture::new("base-shapes");
+    let anchor = dirs.project_anchor();
+    let detour = dirs.base.join("..").join("user");
+    assert!(trusted_base(&detour, &anchor).is_err());
+    let root = Directory::cache_root(Path::new("/")).unwrap();
+    assert!(trusted_base(&dirs.base, &root).is_err());
+}
+
+#[test]
+fn a_link_is_followed_only_to_a_target_inside_its_own_folder_tree() {
+    use super::unix::trusted_base_with;
+
+    let dirs = Fixture::new("link-targets");
+    let root = dirs.base.parent().unwrap().to_owned();
+    let real = root.join("real");
+    fs::create_dir_all(real.join("user")).unwrap();
+    for folder in [&real, &real.join("user")] {
+        fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink("./real", root.join("dotted")).unwrap();
+    symlink("../real", root.join("upward")).unwrap();
+    let anchor = dirs.project_anchor();
+    let any_owner = |_: u32| true;
+    let wanted = fs::metadata(real.join("user")).unwrap().ino();
+    let found = trusted_base_with(&root.join("dotted").join("user"), &anchor, any_owner).unwrap();
+    assert_eq!(found.handle().metadata().unwrap().ino(), wanted);
+    assert!(trusted_base_with(&root.join("upward").join("user"), &anchor, any_owner).is_err());
+}
+
+#[test]
+fn a_group_is_the_users_own_only_when_named_for_the_user_alone() {
+    use nix::unistd::{Gid, Group};
+
+    use super::unix::is_named_for;
+
+    let group = |name: &str, members: &[&str]| Group {
+        name: name.to_owned(),
+        passwd: std::ffi::CString::default(),
+        gid: Gid::from_raw(1000),
+        mem: members.iter().map(|&member| member.to_owned()).collect(),
+    };
+    assert!(is_named_for(Some(&group("ada", &[])), Some("ada")));
+    assert!(is_named_for(Some(&group("ada", &["ada"])), Some("ada")));
+    assert!(!is_named_for(
+        Some(&group("ada", &["ada", "bob"])),
+        Some("ada")
+    ));
+    assert!(!is_named_for(Some(&group("users", &[])), Some("ada")));
+    assert!(!is_named_for(None, Some("ada")));
+    assert!(!is_named_for(Some(&group("ada", &[])), None));
+    // Whatever the group database says of the effective group, it is asked.
+    let effective = nix::unistd::getegid().as_raw();
+    std::hint::black_box(super::unix::is_private_group(effective));
+}
+
+#[test]
+fn key_creation_gives_up_on_names_taken_and_reports_what_it_cannot_install() {
+    let dirs = Fixture::new("create-key");
+    let directory = dirs.base.join("mora");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
+    let pinned = Directory::cache_root(&directory).unwrap();
+    let constant = |bytes: &mut [u8]| {
+        bytes.fill(7);
+        Ok(())
+    };
+
+    // Every attempt names the same temporary file, which is already there.
+    let taken = directory.join(format!("key-{}", "07".repeat(16)));
+    fs::write(&taken, b"another process").unwrap();
+    let error = create_key(&pinned, constant, write_complete_key).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.to_string(), "cannot reserve a temporary cache key");
+    assert_eq!(fs::read(&taken).unwrap(), b"another process");
+    fs::remove_file(&taken).unwrap();
+
+    // Another process installs its key between the check and the link.
+    let winner = [9_u8; 32];
+    let installed_first = |file, key: &[u8; 32]| {
+        write_complete_key(file, key)?;
+        fs::write(directory.join(KEY_FILE), winner)?;
+        fs::set_permissions(directory.join(KEY_FILE), Permissions::from_mode(0o600))
+    };
+    assert_eq!(
+        create_key(&pinned, entropy, installed_first).unwrap(),
+        winner
+    );
+
+    // The temporary file is gone before the link is made.
+    fs::remove_file(directory.join(KEY_FILE)).unwrap();
+    let vanishing = |file, key: &[u8; 32]| {
+        write_complete_key(file, key)?;
+        for entry in fs::read_dir(&directory)? {
+            fs::remove_file(entry?.path())?;
+        }
+        Ok(())
+    };
+    let error = create_key(&pinned, entropy, vanishing).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+    // The folder cannot take a new file.
+    if !nix::unistd::geteuid().is_root() {
+        fs::set_permissions(&directory, Permissions::from_mode(0o500)).unwrap();
+        let error = create_key(&pinned, entropy, write_complete_key).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        fs::set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
+    }
+}

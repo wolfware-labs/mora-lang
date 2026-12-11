@@ -175,13 +175,17 @@ pub(super) fn is_private_group(gid: u32) -> bool {
     if gid != getegid().as_raw() {
         return false;
     }
-    let (Ok(Some(group)), Ok(Some(user))) = (
-        Group::from_gid(Gid::from_raw(gid)),
-        User::from_uid(geteuid()),
-    ) else {
+    let group = Group::from_gid(Gid::from_raw(gid)).ok().flatten();
+    let user = User::from_uid(geteuid()).ok().flatten();
+    is_named_for(group.as_ref(), user.as_ref().map(|user| user.name.as_str()))
+}
+
+/// Whether `group` carries the name of `user` and lists no other member.
+pub(super) fn is_named_for(group: Option<&Group>, user: Option<&str>) -> bool {
+    let (Some(group), Some(user)) = (group, user) else {
         return false;
     };
-    group.name == user.name && group.mem.iter().all(|member| *member == user.name)
+    group.name == user && group.mem.iter().all(|member| member == user)
 }
 
 pub(super) fn check_private(file: &File, mode: u32) -> io::Result<()> {
