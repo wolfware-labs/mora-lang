@@ -47,8 +47,8 @@ pub(crate) fn access_acl_in(query: rustix::io::Result<usize>) -> io::Result<bool
     }
 }
 
-/// macOS keeps extended ACLs outside the mode bits and the attributes, so
-/// they cannot be seen here (§17.1).
+/// macOS keeps extended ACLs outside the mode bits and the attributes, and
+/// they are not read here (§17.1).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn has_access_acl_at(_folder: &Path) -> io::Result<bool> {
     Ok(false)
