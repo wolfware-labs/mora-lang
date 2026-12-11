@@ -347,6 +347,8 @@ fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scrat
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(root.join("mora.toml"), manifest).unwrap();
     std::fs::write(root.join("src/Program.mr"), source).unwrap();
+    searchable(&root);
+    searchable(&root.join("src"));
     root
 }
 
@@ -369,6 +371,20 @@ fn cache_home() -> std::path::PathBuf {
         };
     }
     HOME.with(|home| home.path().to_owned())
+}
+
+/// Clears the group's write bit on `folder`, which an umask of 002 leaves
+/// set: the project search climbs through a group-writable folder only when
+/// the group is the user's private group (§17.1), which depends on the
+/// machine. A test that climbs to a project expects to get there.
+fn searchable(folder: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
 }
 
 fn project_command(root: &std::path::Path) -> Command {
@@ -411,6 +427,7 @@ fn project_check_from_a_subfolder_succeeds_without_output_files() {
     let root = project("cli-check-subfolder", MANIFEST, HELLO);
     let subfolder = root.join("src/deeper/subfolder");
     std::fs::create_dir_all(&subfolder).unwrap();
+    searchable(&root.join("src/deeper"));
     let mut command = project_command(&subfolder);
     #[cfg(windows)]
     command.env("USERPROFILE", root.path());
@@ -1087,16 +1104,38 @@ fn project_search_stops_before_an_others_writable_ancestor() {
     );
 }
 
+/// The search passes an ancestor its group can write only when that group is
+/// the user's private group and the folder has no access ACL (§17.1). Which
+/// one the test folder gets depends on the machine (a private group on most
+/// Linux systems, the shared `staff` on macOS), so the expectation is read the
+/// way the search reads it, and either outcome is asserted.
 #[cfg(unix)]
 #[test]
-fn project_search_passes_an_ancestor_that_only_its_group_can_write() {
+fn project_search_passes_a_group_writable_ancestor_only_for_the_users_own_group() {
     use std::os::unix::fs::PermissionsExt;
     let root = project("cli-group-writable-parent", MANIFEST, HELLO);
     let child = root.join("child/deeper");
     std::fs::create_dir_all(&child).unwrap();
+    // Only the project folder is group-writable, so a stop names it.
+    searchable(&root.join("child"));
+    searchable(&child);
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+    let private = mora_driver::test_support::group_may_write_ancestor(root.path()).unwrap();
     let result = project_command(&child).arg("check").output().unwrap();
-    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    if private {
+        assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    } else {
+        // A group with other members could put a manifest there.
+        assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+        let stopped = format!(
+            "cannot read {}: no project found; stopped here",
+            root.display()
+        );
+        assert!(stderr(&result).contains(&stopped), "{}", stderr(&result));
+    }
+    // The folder the search starts in is searched whatever its mode.
+    let here = project_command(&root).arg("check").output().unwrap();
+    assert_eq!(here.status.code(), Some(0), "{}", stderr(&here));
 }
 
 #[cfg(windows)]

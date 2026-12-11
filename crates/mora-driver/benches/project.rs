@@ -156,6 +156,13 @@ fn session(c: &mut Criterion) {
     let root = Scratch::in_temp("mora-bench-session");
     let third = root.join("src/child/deeper");
     fs::create_dir_all(&third).unwrap();
+    // The search climbs through a group-writable folder only for the user's
+    // private group (§17.1); an umask of 002 must not decide what it finds.
+    #[cfg(unix)]
+    for folder in [root.path(), &root.join("src"), &root.join("src/child")] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::write(root.join("mora.toml"), MANIFEST).unwrap();
     fs::write(root.join("src/Program.mr"), HELLO).unwrap();
     for (name, current) in [
@@ -165,6 +172,23 @@ fn session(c: &mut Criterion) {
         assert_eq!(find_project(current).unwrap(), root.path());
         c.bench_function(name, |b| {
             b.iter(|| black_box(find_project(black_box(current)).unwrap()));
+        });
+    }
+
+    // A search through an ancestor its group can write asks whether the group
+    // is the user's private group (the group and user databases) and, on
+    // Linux, whether the folder has an access ACL (§17.1). Either answer is
+    // fine here: the work of asking is what is measured.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shared = Scratch::in_temp("mora-bench-group-check");
+        let child = shared.join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(shared.join("mora.toml"), MANIFEST).unwrap();
+        fs::set_permissions(shared.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        c.bench_function("find-project/group-check", |b| {
+            b.iter(|| black_box(find_project(black_box(&child)).is_ok()));
         });
     }
 

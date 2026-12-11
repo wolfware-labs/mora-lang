@@ -12,7 +12,11 @@ publish = false
 workspace = true
 
 [features]
+# The cache fixtures, in `mora_driver::test_support`.
 std-cache-fixture = []
+# `mora_driver::test_support::group_may_write_ancestor`, for the tests of the
+# crates above this one.
+test-support = []
 
 [dependencies]
 mora-pkg.workspace = true

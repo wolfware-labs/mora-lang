@@ -11,6 +11,9 @@ mod profile;
 mod project_root;
 mod session;
 mod stack;
+#[cfg(any(feature = "test-support", feature = "std-cache-fixture"))]
+#[doc(hidden)]
+pub mod test_support;
 #[cfg(unix)]
 mod trust;
 
@@ -24,11 +27,3 @@ pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;
 pub use session::{BuildReport, DiskBuild, Emit, Session, TargetChoice, check_loaded};
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};
-
-/// Build fixtures used to exercise the disk cache in development.
-#[cfg(feature = "std-cache-fixture")]
-#[doc(hidden)]
-pub mod test_support {
-    #[cfg(unix)]
-    pub use crate::cache::{CacheFixture, StdCacheSample, executable_producer};
-}

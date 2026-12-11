@@ -27,8 +27,9 @@ serde_json.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 mora-codegen.workspace = true
-# The unit tests build with an explicit cache fixture.
-mora-driver = { workspace = true, features = ["std-cache-fixture"] }
+# The unit tests build with an explicit cache fixture, and read the project
+# search's group rule from the driver.
+mora-driver = { workspace = true, features = ["std-cache-fixture", "test-support"] }
 mora-test-support.workspace = true
 toml.workspace = true
 
