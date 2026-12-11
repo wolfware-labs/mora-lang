@@ -76,7 +76,7 @@ exclude_re = [
     # A lookup of the published sidecar that fails other than for a missing
     # file also fails the rename that follows, on the same path with the
     # same error, and nothing has been moved, so the same error is returned.
-    '^crates/mora-driver/src/layout\.rs:390:27: replace match guard error\.kind\(\) == io::ErrorKind::NotFound with true in Layout::install$',
+    '^crates/mora-driver/src/layout\.rs:396:27: replace match guard error\.kind\(\) == io::ErrorKind::NotFound with true in Layout::install$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a

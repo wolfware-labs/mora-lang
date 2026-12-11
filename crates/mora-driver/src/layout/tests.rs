@@ -931,3 +931,23 @@ fn a_held_folder_that_exists_is_opened_and_a_link_or_file_refused() {
         assert_eq!(source.kind(), io::ErrorKind::InvalidInput, "{name}");
     }
 }
+
+/// A held folder that cannot be made, in a folder the user may not write, is
+/// reported with why the making failed, not with what opening it then says.
+#[cfg(unix)]
+#[test]
+fn a_held_folder_that_cannot_be_made_reports_why() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-unwritable");
+    let project = Directory::root(&root).unwrap();
+    let mode = mora_test_support::ModeGuard::set(root.path(), 0o555);
+    let made = held_folder(&project, "target", &root.join("target"), false);
+    drop(mode);
+    let Err(BuildError::Write { path, source }) = made else {
+        panic!("a folder in a read-only folder should not be made");
+    };
+    assert_eq!(path, root.join("target"));
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+}
