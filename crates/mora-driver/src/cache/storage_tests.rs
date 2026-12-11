@@ -154,6 +154,32 @@ fn a_dropped_cache_work_folder_is_removed_with_what_it_holds_and_no_link_is_foll
     assert_eq!(fs::read(outside.join("mine")).unwrap(), b"mine");
 }
 
+/// The drop removes only the folder the reservation made: one renamed into
+/// its name before the drop, as another process may do in a `tmp` the group
+/// can write, is left with what it holds (§17.3).
+#[test]
+fn a_folder_renamed_into_a_cache_work_folders_name_survives_its_drop() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-swapped");
+    let root = scratch.path().canonicalize().unwrap();
+    let cache = cache_directory(&root, envelope::namespace(envelope::FORMAT_VERSION)).unwrap();
+    let work = cache.reserve_work().unwrap();
+    let path = tmp(&root).join(work.name());
+    let moved = root.join("moved-away");
+    fs::rename(&path, &moved).unwrap();
+    let other = root.join("someone-elses");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("kept"), b"not the cache's").unwrap();
+    fs::rename(&other, &path).unwrap();
+
+    drop(work);
+
+    assert_eq!(fs::read(path.join("kept")).unwrap(), b"not the cache's");
+    assert!(
+        moved.is_dir(),
+        "the reservation's own folder, moved away, is not chased"
+    );
+}
+
 /// As the build's own `target/mora/tmp` is held: a folder its owner cannot
 /// read is one the owner can still make work folders in, on Linux.
 #[cfg(target_os = "linux")]
