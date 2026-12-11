@@ -588,34 +588,6 @@ fn which_setfacl() -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
-/// Only a file system that says the attribute is absent shows that a folder
-/// has no access ACL: one that cannot hold the attribute (NFSv4 keeps its
-/// own ACLs) or fails to read it says nothing about who may write.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_folder_has_no_acl_only_when_the_attribute_is_absent() {
-    use rustix::io::Errno;
-
-    use super::unix::access_acl_in;
-
-    assert!(!access_acl_in(Err(Errno::NODATA)).unwrap());
-    assert!(access_acl_in(Ok(44)).unwrap());
-    for errno in [Errno::NOTSUP, Errno::ACCESS, Errno::IO] {
-        let error = access_acl_in(Err(errno)).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{errno:?}");
-        assert_eq!(
-            error.to_string(),
-            format!("the folder's ACLs cannot be checked ({errno})")
-        );
-    }
-}
-
-#[test]
-fn only_the_effective_group_can_be_the_users_private_group() {
-    let effective = nix::unistd::getegid().as_raw();
-    assert!(!super::unix::is_private_group(effective.wrapping_add(1)));
-}
-
 #[test]
 fn a_folder_that_others_can_write_is_refused_wherever_it_is() {
     for (name, mode) in [("other", 0o757), ("world", 0o777)] {
@@ -696,32 +668,6 @@ fn a_link_is_followed_only_to_a_target_inside_its_own_folder_tree() {
     assert_eq!(found.handle().metadata().unwrap().ino(), wanted);
     assert!(missing.is_empty(), "{missing:?}");
     assert!(trusted_base_with(&root.join("upward").join("user"), &anchor, any_owner).is_err());
-}
-
-#[test]
-fn a_group_is_the_users_own_only_when_named_for_the_user_alone() {
-    use nix::unistd::{Gid, Group};
-
-    use super::unix::is_named_for;
-
-    let group = |name: &str, members: &[&str]| Group {
-        name: name.to_owned(),
-        passwd: std::ffi::CString::default(),
-        gid: Gid::from_raw(1000),
-        mem: members.iter().map(|&member| member.to_owned()).collect(),
-    };
-    assert!(is_named_for(Some(&group("ada", &[])), Some("ada")));
-    assert!(is_named_for(Some(&group("ada", &["ada"])), Some("ada")));
-    assert!(!is_named_for(
-        Some(&group("ada", &["ada", "bob"])),
-        Some("ada")
-    ));
-    assert!(!is_named_for(Some(&group("users", &[])), Some("ada")));
-    assert!(!is_named_for(None, Some("ada")));
-    assert!(!is_named_for(Some(&group("ada", &[])), None));
-    // Whatever the group database says of the effective group, it is asked.
-    let effective = nix::unistd::getegid().as_raw();
-    std::hint::black_box(super::unix::is_private_group(effective));
 }
 
 #[test]

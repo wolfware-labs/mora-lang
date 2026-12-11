@@ -7,9 +7,10 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
-use nix::unistd::{Gid, Group, User, getegid, geteuid};
+use nix::unistd::geteuid;
 
 use crate::fs::Directory;
+use crate::trust;
 
 use super::untrusted;
 
@@ -150,72 +151,17 @@ pub(super) fn check_user_folder(folder: &File) -> io::Result<()> {
 /// Only a group that `private_group` calls the user's own may write
 /// `folder`, one of the folders from the base down to the one that holds
 /// `mora/`, which passed [`check_user_folder`]; and a folder whose group
-/// bits may be an ACL's mask, letting other users write it, is refused.
+/// bits may be an ACL's mask, letting other users write it, is refused
+/// (`trust::group_write_is_private`).
 pub(super) fn check_group_write(
     folder: &File,
     private_group: impl Fn(u32) -> bool,
 ) -> io::Result<()> {
     let metadata = folder.metadata()?;
-    if metadata.mode() & 0o020 != 0 && (!private_group(metadata.gid()) || has_access_acl(folder)?) {
+    if !trust::group_write_is_private(&metadata, private_group, || trust::has_access_acl(folder))? {
         return Err(untrusted());
     }
     Ok(())
-}
-
-/// Whether `folder` has a POSIX access ACL, read through its handle. Its
-/// entries for other users and groups show only as the group bits, which
-/// then hold the ACL's mask.
-#[cfg(target_os = "linux")]
-fn has_access_acl(folder: &File) -> io::Result<bool> {
-    access_acl_in(rustix::fs::fgetxattr_query(
-        folder,
-        c"system.posix_acl_access",
-    ))
-}
-
-/// What the answer to the access ACL `query` says: only an absent attribute
-/// (`ENODATA`) means no ACL. A file system that cannot hold the attribute
-/// (`EOPNOTSUPP`, as NFSv4 with ACLs of its own) or fails to read it leaves
-/// unknown who may write the folder, which refuses the key.
-#[cfg(target_os = "linux")]
-pub(super) fn access_acl_in(query: rustix::io::Result<usize>) -> io::Result<bool> {
-    match query {
-        Ok(_) => Ok(true),
-        Err(rustix::io::Errno::NODATA) => Ok(false),
-        Err(errno) => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("the folder's ACLs cannot be checked ({errno})"),
-        )),
-    }
-}
-
-/// macOS keeps extended ACLs outside the mode bits and the attributes, so
-/// they cannot be seen here (§14.15).
-#[cfg(not(target_os = "linux"))]
-fn has_access_acl(_folder: &File) -> io::Result<bool> {
-    Ok(false)
-}
-
-/// Whether `gid` is the user's private group: the effective group, named
-/// after the user, listing no member but the user. A group that lists no
-/// member can still be the primary group of other users (`users`), which
-/// its name tells apart; the password database itself is not searched for
-/// other users with this primary group. A lookup that fails says no.
-pub(super) fn is_private_group(gid: u32) -> bool {
-    if gid != getegid().as_raw() {
-        return false;
-    }
-    let group = Group::from_gid(Gid::from_raw(gid)).ok().flatten();
-    let user = User::from_uid(geteuid()).ok().flatten();
-    is_named_for(group.as_ref(), user.as_ref().map(|user| user.name.as_str()))
-}
-
-/// Whether `group` carries the name of `user` and lists no other member.
-pub(super) fn is_named_for(group: Option<&Group>, user: Option<&str>) -> bool {
-    let (Some(group), Some(user)) = (group, user) else {
-        return false;
-    };
-    group.name == user && group.mem.iter().all(|member| member == user)
 }
 
 pub(super) fn check_private(file: &File, mode: u32) -> io::Result<()> {

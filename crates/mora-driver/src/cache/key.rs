@@ -77,7 +77,7 @@ fn cache_key_at(
     project: &Directory,
     fill: impl Fn(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<[u8; KEY_BYTES]> {
-    cache_key_for(location, project, fill, unix::is_private_group)
+    cache_key_for(location, project, fill, crate::trust::is_private_group)
 }
 
 /// [`cache_key_at`] with `private_group` deciding whether a group is the
