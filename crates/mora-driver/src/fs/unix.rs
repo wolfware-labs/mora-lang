@@ -13,10 +13,17 @@ use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat};
 use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
-use super::{Kind, OpenProblem};
+use super::{Kind, OpenProblem, replaced};
 
 #[derive(Debug)]
 pub(crate) struct Directory(File);
+
+/// What tells one folder from another: its device and inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FolderId {
+    device: u64,
+    inode: u64,
+}
 
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
@@ -64,15 +71,33 @@ impl Directory {
     }
 
     /// Makes the folder `name`, which must not exist, with the modes the
-    /// umask leaves, as the build's other folders get.
-    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
-        mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)
+    /// umask leaves, as the build's other folders get, and returns it open.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<Self> {
+        mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)?;
+        self.open_created_dir(name)
+    }
+
+    /// Opens the folder `name` this process just made. Unix hands back no
+    /// handle for a new folder, so another could rename a folder onto the
+    /// name first; a folder that is not empty is not the new one, and is
+    /// refused and left as it is. An empty one swapped in has nothing to lose.
+    pub(crate) fn open_created_dir(&self, name: &OsStr) -> io::Result<Self> {
+        let folder = self.open_dir(name)?;
+        if folder.entries()?.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "another folder took the new folder's name",
+            ));
+        }
+        Ok(folder)
     }
 
     /// Makes the folder `name`, which must not exist, for its owner alone
-    /// whatever the umask: the cache's folders and the key's (§14.15).
-    pub(crate) fn create_private_dir(&self, name: &OsStr) -> io::Result<()> {
-        mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)
+    /// whatever the umask, and returns it open: the cache's folders and the
+    /// key's (§14.15).
+    pub(crate) fn create_private_dir(&self, name: &OsStr) -> io::Result<Self> {
+        mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)?;
+        self.open_created_dir(name)
     }
 
     /// Opens the lock file `name` of this folder for reading and writing,
@@ -104,9 +129,21 @@ impl Directory {
         unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir).map_err(io::Error::from)
     }
 
-    /// Removes the empty folder `name`.
-    pub(super) fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
+    /// Removes the empty folder `name` if it is still the folder `id`.
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+        if self.open_dir(name)?.id()? != id {
+            return Err(replaced());
+        }
         unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
+    }
+
+    /// The identity of this folder.
+    pub(crate) fn id(&self) -> io::Result<FolderId> {
+        let metadata = self.0.metadata()?;
+        Ok(FolderId {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {

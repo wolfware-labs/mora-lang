@@ -107,12 +107,11 @@ fn cache_key_for(
 }
 
 fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::Result<Directory> {
-    match parent.create_private_dir(name) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+    let child = match parent.create_private_dir(name) {
+        Ok(child) => child,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => parent.open_dir(name)?,
         Err(error) => return Err(error),
-    }
-    let child = parent.open_dir(name)?;
+    };
     if unix::same_directory(&child, project)? {
         return Err(untrusted());
     }

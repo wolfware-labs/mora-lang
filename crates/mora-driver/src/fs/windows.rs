@@ -27,13 +27,14 @@ use windows_sys::Win32::Foundation::{
     STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    SYNCHRONIZE,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{Kind, OpenProblem};
+use super::{Kind, OpenProblem, replaced};
 
 /// How a held folder and the lock files are shared: others may read and write,
 /// but not delete or rename them while they are open.
@@ -97,17 +98,22 @@ impl Directory {
         self.open_dir(name)
     }
 
-    /// Makes the folder `name`, which must not exist.
-    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
-        self.open_child_as(
+    /// Makes the folder `name`, which must not exist, and returns it open:
+    /// the handle the create gives, so it is the folder this call made.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<Self> {
+        let file = self.open_child_as(
             name,
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_GENERIC_READ,
             SHARE_READ_WRITE,
             FILE_CREATE,
             FILE_DIRECTORY_FILE,
-        )
-        .map(drop)
-        .map_err(io::Error::from)
+        )?;
+        Ok(Self {
+            held: Arc::new(Held {
+                file,
+                _parent: Some(Arc::clone(&self.held)),
+            }),
+        })
     }
 
     /// Opens the lock file `name` of this folder for reading and writing,
@@ -137,9 +143,15 @@ impl Directory {
         self.delete(name, 0)
     }
 
-    /// Removes the empty folder `name`.
-    pub(super) fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
-        self.delete(name, FILE_DIRECTORY_FILE)
+    /// Removes the empty folder `name` if it is still the folder `id`, checked
+    /// on the very handle that deletes it.
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+        self.delete_if(name, FILE_DIRECTORY_FILE, Some(id))
+    }
+
+    /// The identity of this folder.
+    pub(crate) fn id(&self) -> io::Result<FolderId> {
+        identity(&self.held.file)
     }
 
     /// Deletes the child `name`, itself and never what a link there points at.
@@ -153,6 +165,12 @@ impl Directory {
     /// the next clean-up. A child something else is already deleting counts
     /// as deleted.
     fn delete(&self, name: &OsStr, options: u32) -> io::Result<()> {
+        self.delete_if(name, options, None)
+    }
+
+    /// [`Directory::delete`], refusing a child that is not the object `id`
+    /// when one is given.
+    fn delete_if(&self, name: &OsStr, options: u32, id: Option<FolderId>) -> io::Result<()> {
         let opened = self.open_child_as(
             name,
             DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
@@ -169,6 +187,11 @@ impl Directory {
             }
             Err(problem) => return Err(problem.into()),
         };
+        if let Some(id) = id
+            && identity(&file)? != id
+        {
+            return Err(replaced());
+        }
         let status = match set_disposition(&file, true) {
             STATUS_INVALID_PARAMETER
             | STATUS_NOT_SUPPORTED
@@ -302,6 +325,48 @@ fn open_problem(status: NTSTATUS) -> OpenProblem {
         STATUS_DELETE_PENDING => io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32).into(),
         status => status_error(status).into(),
     }
+}
+
+/// What tells one file or folder from another: its volume's serial number
+/// and its file id there, 128 bits wide as ReFS keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FolderId {
+    volume: u64,
+    index: u128,
+}
+
+/// The identity of the open `file`: its 128-bit file id where the system
+/// gives one (`FileIdInfo`), else the 64-bit file index, which ReFS may not
+/// keep unique.
+fn identity(file: &File) -> io::Result<FolderId> {
+    let handle = file.as_raw_handle();
+    let mut wide = FILE_ID_INFO::default();
+    // SAFETY: `wide` is a live local of the structure `FileIdInfo` names,
+    // with its size passed, and the handle stays open through `file`.
+    let given = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut wide).cast(),
+            size_of_val(&wide) as u32,
+        )
+    };
+    if given != 0 {
+        return Ok(FolderId {
+            volume: wide.VolumeSerialNumber,
+            index: u128::from_le_bytes(wide.FileId.Identifier),
+        });
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `info` is a live local the call fills, and the handle stays
+    // open through `file`.
+    if unsafe { GetFileInformationByHandle(handle, &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(FolderId {
+        volume: u64::from(info.dwVolumeSerialNumber),
+        index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+    })
 }
 
 /// Marks the open `file` for deletion: a POSIX delete that ignores the

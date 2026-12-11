@@ -8,12 +8,12 @@ use std::path::Path;
 
 use super::{HeldLock, SETUP_LOCK, WORK_LOCK};
 use crate::cache::{MAX_ENTRY, Namespace, entropy, temporary_name};
-use crate::fs::{Directory, OpenProblem, ReadProblem, Refusal, read_regular};
+use crate::fs::{Directory, FolderId, OpenProblem, ReadProblem, Refusal, read_regular};
 
 const ENTRY: &str = "entry";
 
 /// How a folder on the way to the cache is made when it is missing.
-type Make = fn(&Directory, &OsStr) -> io::Result<()>;
+type Make = fn(&Directory, &OsStr) -> io::Result<Directory>;
 
 pub(crate) struct CacheDirectory {
     project: Directory,
@@ -97,6 +97,9 @@ impl CacheDirectory {
 pub(crate) struct Work {
     parent: Directory,
     directory: Directory,
+    /// The identity of the folder this reservation made, which its removal
+    /// checks the name still refers to.
+    id: FolderId,
     name: String,
     lock: Option<HeldLock>,
 }
@@ -124,18 +127,19 @@ impl Work {
         for _ in 0..8 {
             let name = temporary_name("work", &fill)?;
             // Private, unlike a build's work folder: it holds the entry.
-            match parent.create_private_dir(name.as_ref()) {
-                Ok(()) => {}
+            let directory = match parent.create_private_dir(name.as_ref()) {
+                Ok(directory) => directory,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
-            }
-            // A folder that cannot be opened is left empty and without a
-            // lock, which the next build's clean-up removes.
-            let directory = parent.open_dir(name.as_ref())?;
+            };
+            // A folder whose identity cannot be read is left empty and
+            // without a lock, which the next build's clean-up removes.
+            let id = directory.id()?;
             // From here the folder is removed when the work is dropped.
             let mut work = Work {
                 parent: parent.try_clone()?,
                 directory,
+                id,
                 name,
                 lock: None,
             };
@@ -175,7 +179,7 @@ impl Drop for Work {
     fn drop(&mut self) {
         // Close the lock first: Windows cannot delete a file that is open.
         drop(self.lock.take());
-        let _ = self.parent.remove_tree(self.name.as_ref());
+        let _ = self.parent.remove_tree(self.name.as_ref(), self.id);
     }
 }
 
@@ -189,7 +193,7 @@ fn open_or_make(parent: &Directory, name: &str) -> Result<Directory, ReadProblem
 
 fn make_if_missing(parent: &Directory, name: &str, make: Make) -> Result<(), ReadProblem> {
     match make(parent, name.as_ref()) {
-        Ok(()) => Ok(()),
+        Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error.into()),
     }

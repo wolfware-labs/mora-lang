@@ -22,8 +22,8 @@ mod platform;
 #[path = "fs/windows.rs"]
 mod platform;
 
-pub(crate) use platform::Directory;
 use platform::Entries;
+pub(crate) use platform::{Directory, FolderId};
 
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
@@ -32,15 +32,32 @@ pub(crate) fn real_directory(metadata: &Metadata) -> bool {
 impl Directory {
     /// Removes the folder `name` and everything in it, each entry through the
     /// handle of its own folder and never through a link: a link or junction
-    /// in the tree is removed itself, and what it points at is left alone. A
-    /// tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
-    /// anything below that depth is touched.
-    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_tree_within(name, MAX_TREE_DEPTH)
+    /// in the tree is removed itself, and what it points at is left alone. It
+    /// removes only while the name still refers to the folder `id`, the one
+    /// the caller made or judged: a folder someone renamed into that place is
+    /// left, with an error. Everything in the folder goes through the handle
+    /// that was checked; on Unix the folder itself goes by name once empty, so
+    /// only an empty folder swapped in at that last moment could go in its
+    /// place. A tree more than [`MAX_TREE_DEPTH`] folders deep is refused
+    /// before anything below that depth is touched.
+    pub(crate) fn remove_tree(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+        let folder = self.open_dir(name)?;
+        if folder.id()? != id {
+            return Err(replaced());
+        }
+        self.remove_opened(name, folder, id, MAX_TREE_DEPTH)
     }
 
-    fn remove_tree_within(&self, name: &OsStr, depth: usize) -> io::Result<()> {
-        let folder = self.open_dir(name)?;
+    /// Empties the open `folder`, this folder's child `name` whose identity is
+    /// `id`, through its own handle, then removes it if the name still refers
+    /// to it.
+    fn remove_opened(
+        &self,
+        name: &OsStr,
+        folder: Directory,
+        id: FolderId,
+        depth: usize,
+    ) -> io::Result<()> {
         let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
         for entry in names {
             if folder.kind(&entry)? == Kind::Directory {
@@ -50,14 +67,21 @@ impl Directory {
                         "the folder is nested too deeply to remove",
                     ));
                 };
-                folder.remove_tree_within(&entry, depth)?;
+                let child = folder.open_dir(&entry)?;
+                let child_id = child.id()?;
+                folder.remove_opened(&entry, child, child_id, depth)?;
             } else {
                 folder.remove_entry(&entry)?;
             }
         }
         drop(folder);
-        self.remove_empty_dir(name)
+        self.remove_empty_dir_if(name, id)
     }
+}
+
+/// The error for a name that no longer refers to the folder to remove.
+fn replaced() -> io::Error {
+    io::Error::other("the name no longer refers to the folder to remove")
 }
 
 pub(crate) const MANIFEST: &str = "mora.toml";

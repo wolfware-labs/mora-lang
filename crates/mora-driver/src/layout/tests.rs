@@ -616,7 +616,7 @@ fn a_folder_whose_backup_cannot_be_looked_up_is_left() {
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     let held = Directory::root(&work).unwrap();
-    assert!(matches!(backup_state(&held), Found::Abandoned));
+    assert!(matches!(backup_state(&held), Found::Abandoned(_)));
     fs::write(work.join(BACKUP), b"").unwrap();
     assert!(matches!(backup_state(&held), Found::Backup));
     let _mode = mora_test_support::ModeGuard::set(&work, 0o600);
@@ -866,4 +866,51 @@ mod work_folders {
         let error = failure(Work::reserve_with(&project, entropy));
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
+}
+
+/// A build removes its own work folder only while the name still refers to
+/// it: a folder someone renamed into that place before the drop is left.
+#[cfg(unix)]
+#[test]
+fn a_folder_renamed_into_a_work_folders_name_survives_its_drop() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-work-renamed");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let work = layout.work_dir().unwrap();
+    let path = work.path().to_owned();
+    fs::rename(&path, path.with_extension("moved")).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("mine"), b"mine").unwrap();
+    drop(work);
+    assert_eq!(fs::read(path.join("mine")).unwrap(), b"mine");
+}
+
+/// A kept folder renamed onto a new work folder's name between its making and
+/// its opening is left as it is, and the build takes the next name.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_in_for_a_new_work_folder_is_left_and_another_taken() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-work-swapped-in");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let kept = root.join("kept");
+    fs::create_dir(&kept).unwrap();
+    fs::write(kept.join(BACKUP), b"backup").unwrap();
+    let mut swapped = None;
+    let work = layout
+        .work_dir_made_by(|tmp, name| {
+            if swapped.is_some() {
+                return tmp.create_dir(name);
+            }
+            let made = layout.temp.join(name);
+            fs::create_dir(&made).unwrap();
+            fs::rename(&made, made.with_extension("moved")).unwrap();
+            fs::rename(&kept, &made).unwrap();
+            swapped = Some(made);
+            tmp.open_created_dir(name)
+        })
+        .unwrap();
+    let swapped = swapped.unwrap();
+    assert_ne!(work.path(), swapped);
+    assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
+    drop(work);
+    assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
 }

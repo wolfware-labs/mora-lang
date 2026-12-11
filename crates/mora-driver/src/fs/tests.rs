@@ -22,6 +22,68 @@ fn nested(root: &std::path::Path, name: &str, levels: usize) -> std::path::PathB
     bottom
 }
 
+/// The identity of the folder `name` of `dir`, as a caller that made or
+/// judged it holds it.
+fn id_of(dir: &Directory, name: &str) -> super::FolderId {
+    dir.open_dir(name.as_ref()).unwrap().id().unwrap()
+}
+
+#[test]
+fn a_folder_has_one_identity_however_it_is_opened() {
+    let root = Scratch::in_temp("folder-identity");
+    fs::create_dir(root.join("a")).unwrap();
+    fs::create_dir(root.join("b")).unwrap();
+    let dir = Directory::root(&root).unwrap();
+    let by_name = id_of(&dir, "a");
+    assert_eq!(
+        Directory::root(&root.join("a")).unwrap().id().unwrap(),
+        by_name
+    );
+    assert_ne!(id_of(&dir, "b"), by_name);
+}
+
+#[test]
+fn a_made_folder_is_handed_back_empty() {
+    let root = Scratch::in_temp("create-dir-handle");
+    let dir = Directory::root(&root).unwrap();
+    let made = dir.create_dir("1-0".as_ref()).unwrap();
+    assert!(made.entries().unwrap().next().is_none());
+    assert_eq!(made.id().unwrap(), id_of(&dir, "1-0"));
+}
+
+/// Between making a folder and opening it (Unix gives no handle for a new
+/// folder), another could rename a kept folder onto the new name; a folder
+/// that is not empty is not the one just made, and is left as it is.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_in_for_a_new_one_is_not_taken_for_it() {
+    let root = Scratch::in_temp("create-dir-swapped");
+    let dir = Directory::root(&root).unwrap();
+    fs::create_dir(root.join("1-0")).unwrap();
+    fs::write(root.join("1-0/.previous"), b"backup").unwrap();
+    // The kind `Layout::work_dir` reads as "take the next name".
+    let error = dir.open_created_dir("1-0".as_ref()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(root.join("1-0/.previous")).unwrap(), b"backup");
+}
+
+#[test]
+fn a_folder_renamed_into_the_name_is_not_removed_in_place_of_the_one_judged() {
+    let root = Scratch::in_temp("remove-tree-identity");
+    fs::create_dir(root.join("work")).unwrap();
+    let dir = Directory::root(&root).unwrap();
+    let judged = id_of(&dir, "work");
+    // The folder judged moves away, and another takes its name.
+    fs::rename(root.join("work"), root.join("moved")).unwrap();
+    let other = nested(&root, "work", 1);
+    assert!(dir.remove_tree("work".as_ref(), judged).is_err());
+    assert!(other.join("file").exists());
+    // Under its own identity, the folder the name refers to is removed.
+    let moved = id_of(&dir, "moved");
+    dir.remove_tree("moved".as_ref(), moved).unwrap();
+    assert!(!root.join("moved").exists());
+}
+
 #[test]
 fn a_tree_with_a_read_only_file_is_removed() {
     let root = Scratch::in_temp("remove-tree-read-only");
@@ -29,9 +91,8 @@ fn a_tree_with_a_read_only_file_is_removed() {
     let mut permissions = fs::metadata(&file).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&file, permissions).unwrap();
-    Directory::root(&root)
-        .unwrap()
-        .remove_tree("tree".as_ref())
+    let dir = Directory::root(&root).unwrap();
+    dir.remove_tree("tree".as_ref(), id_of(&dir, "tree"))
         .unwrap();
     assert!(!root.join("tree").exists());
 }
@@ -42,9 +103,8 @@ fn a_tree_whose_file_is_still_open_elsewhere_is_removed() {
     let file = nested(&root, "tree", 1).join("file");
     // Opened as a virus scanner opens a fresh file, sharing delete.
     let held = fs::File::open(&file).unwrap();
-    Directory::root(&root)
-        .unwrap()
-        .remove_tree("tree".as_ref())
+    let dir = Directory::root(&root).unwrap();
+    dir.remove_tree("tree".as_ref(), id_of(&dir, "tree"))
         .unwrap();
     assert!(!root.join("tree").exists());
     drop(held);
@@ -56,9 +116,12 @@ fn a_tree_is_removed_down_to_the_depth_bound_and_refused_below_it() {
     nested(&root, "shallow", MAX_TREE_DEPTH);
     let deep = nested(&root, "deep", MAX_TREE_DEPTH + 1);
     let dir = Directory::root(&root).unwrap();
-    dir.remove_tree("shallow".as_ref()).unwrap();
+    dir.remove_tree("shallow".as_ref(), id_of(&dir, "shallow"))
+        .unwrap();
     assert!(!root.join("shallow").exists());
-    let error = dir.remove_tree("deep".as_ref()).unwrap_err();
+    let error = dir
+        .remove_tree("deep".as_ref(), id_of(&dir, "deep"))
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     // The walk stops before it removes anything below the bound.
     assert!(deep.join("file").exists());
