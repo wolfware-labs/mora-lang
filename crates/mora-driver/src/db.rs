@@ -108,7 +108,7 @@ impl Database {
     }
 
     /// An empty database around `storage`.
-    fn on(storage: salsa::Storage<Self>) -> Self {
+    pub(crate) fn on(storage: salsa::Storage<Self>) -> Self {
         Self {
             storage,
             files: Vec::new(),
@@ -119,7 +119,7 @@ impl Database {
     /// This database with `std`, the standard library, as the dependency
     /// `Std` of every project, showing its files, which were made first and
     /// numbered from 0, under their paths in the repository.
-    fn with_std(mut self, std: Project) -> Self {
+    pub(crate) fn with_std(mut self, std: Project) -> Self {
         self.unlisted = vec![bound_as_std(std)];
         self.files = std
             .files(&self)

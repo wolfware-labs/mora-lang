@@ -286,3 +286,69 @@ mod untrusted_entries {
         assert!(!sample.accepts_entry_bytes(&[1]));
     }
 }
+
+#[cfg(all(unix, feature = "std-cache-fixture"))]
+mod fixture_entries {
+    use std::fs::{self, DirBuilder, Permissions};
+    use std::io;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    use mora_test_support::Scratch;
+
+    use super::super::envelope::MAX_PAYLOAD;
+    use super::super::{CacheFixture, ProducerId, StdCacheSample, executable_producer};
+
+    fn private_folders(name: &str) -> (Scratch, std::path::PathBuf, CacheFixture) {
+        let scratch = Scratch::in_temp(name);
+        fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+        let project = scratch.join("project");
+        fs::create_dir(&project).unwrap();
+        let keys = scratch.join("keys");
+        DirBuilder::new().mode(0o700).create(&keys).unwrap();
+        (scratch, project, CacheFixture::new([63; 32], keys))
+    }
+
+    #[test]
+    fn a_staged_entry_is_published_and_read_back_like_a_build_reads_it() {
+        let (_scratch, project, cache) = private_folders("cache-fixture-entry");
+        let sample = StdCacheSample::default();
+        let payload = sample.encode().unwrap();
+        cache.prepare_key(&project).unwrap();
+        assert!(!cache.has_entry(&project).unwrap());
+        cache
+            .stage_entry(&project, &payload)
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert!(cache.has_entry(&project).unwrap());
+        let report = cache.read_entry(&project, &sample);
+        assert_eq!((report.hits, report.rejected), (1, 0));
+    }
+
+    #[test]
+    fn a_damaged_entry_is_rejected_and_an_oversized_payload_is_not_staged() {
+        let (_scratch, project, cache) = private_folders("cache-fixture-damage");
+        let sample = StdCacheSample::default();
+        let payload = sample.encode().unwrap();
+        let mut entry = cache.stage_entry(&project, &payload).unwrap();
+        entry.damage_tag();
+        entry.publish().unwrap();
+        let report = cache.read_entry(&project, &sample);
+        assert_eq!((report.hits, report.rejected), (0, 1));
+        let oversized = vec![0; MAX_PAYLOAD + 1];
+        let error = cache.stage_entry(&project, &oversized).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn the_producer_of_an_executable_is_the_hash_of_its_file() {
+        let scratch = Scratch::in_temp("cache-fixture-producer");
+        let image = scratch.join("image");
+        fs::write(&image, b"an executable image").unwrap();
+        assert_eq!(
+            executable_producer(&image).unwrap(),
+            ProducerId::of_file(&image).unwrap().0
+        );
+        assert!(executable_producer(&scratch.join("absent")).is_err());
+    }
+}
