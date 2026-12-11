@@ -174,7 +174,11 @@ pub(super) struct Budget(usize);
 
 impl Budget {
     pub(super) fn new() -> Self {
-        Self(MAX_VALIDATION_WORK)
+        Self::with_limit(MAX_VALIDATION_WORK)
+    }
+
+    pub(super) fn with_limit(limit: usize) -> Self {
+        Self(limit)
     }
 
     fn charge(&mut self, count: usize, unit: usize) -> Result<(), CodecError> {

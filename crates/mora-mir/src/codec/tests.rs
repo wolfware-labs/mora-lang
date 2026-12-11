@@ -5,7 +5,7 @@ use mora_hir::{body, body_owners};
 use mora_span::Project;
 
 use super::*;
-use crate::{mir, waiting};
+use crate::{Const, mir, waiting};
 
 fn assert_rebound(
     first: &TestDb,
@@ -219,27 +219,17 @@ fn eligible_member_kinds_are_checked_and_rebound() {
     assert_rebound(&first, project, &second, second.std_project(&files));
 }
 
-#[test]
-fn wire_preserves_every_scalar_and_operator_without_narrowing() {
-    use std::sync::Arc;
-
+/// Fills the first body with a statement of every kind and appends a block
+/// with each terminator, around the given scalar constants.
+fn rich_body(body: &mut crate::Body, scalar: [Const; 8]) {
     use mora_hir::{Primitive, Ty};
 
     use crate::{
-        AggregateKind, BinOp, Block, BlockId, BorrowMode, Callee, CastKind, Const, LocalId,
-        Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
-        UnOp,
+        AggregateKind, BinOp, Block, BlockId, BorrowMode, Callee, CastKind, LocalId, Operand,
+        Place, Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind, UnOp,
     };
 
-    let db = TestDb::isolated();
-    let project = db.std_project(&[("src/Fixture.mr", "public F(): int => 1;")]);
-    let file = project.files(&db)[0];
-    let owner = body_owners(&db, file)[0];
-    let ids = StdIds::new(&db, project).unwrap();
-    let context = validate::Owner::new(&db, &ids, project, file, owner);
-    let shapes = context.shapes().unwrap();
-    let mut wire = mir(&db, project, file, owner).clone();
-    let span = wire.bodies[0].span;
+    let span = body.span;
     let place = Place {
         local: LocalId(0),
         projections: vec![Projection::Deref, Projection::Field(0)],
@@ -250,16 +240,7 @@ fn wire_preserves_every_scalar_and_operator_without_narrowing() {
         kind: StatementKind::Assign(Place::local(LocalId::RETURN), value),
         span,
     };
-    let scalar = [
-        Const::Int(i128::MIN, Primitive::Long),
-        Const::Int(i128::MAX, Primitive::ULong),
-        Const::Real(0x7ff8_0000_0000_abcd, Primitive::Double),
-        Const::Real((-0.0_f64).to_bits(), Primitive::Float),
-        Const::Bool(true),
-        Const::Char('𐐷'),
-        Const::String(Arc::from("é\0四")),
-        Const::Unit,
-    ];
+
     let binary = [
         BinOp::Add,
         BinOp::Sub,
@@ -283,7 +264,7 @@ fn wire_preserves_every_scalar_and_operator_without_narrowing() {
         BinOp::Ge,
     ];
     let unary = [UnOp::Neg, UnOp::Not, UnOp::BitNot];
-    let block = &mut wire.bodies[0].blocks[0];
+    let block = &mut body.blocks[0];
     block.statements = scalar
         .into_iter()
         .map(|value| assign(Rvalue::Use(Operand::Const(value))))
@@ -316,7 +297,7 @@ fn wire_preserves_every_scalar_and_operator_without_narrowing() {
             .map(|kind| Statement { kind, span }),
         )
         .collect();
-    wire.bodies[0].blocks.extend(
+    body.blocks.extend(
         [
             TerminatorKind::Goto(BlockId(1)),
             TerminatorKind::Switch {
@@ -343,6 +324,33 @@ fn wire_preserves_every_scalar_and_operator_without_narrowing() {
             terminator: Terminator { kind, span },
         }),
     );
+}
+
+#[test]
+fn wire_preserves_every_scalar_and_operator_without_narrowing() {
+    use std::sync::Arc;
+
+    use mora_hir::Primitive;
+
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/Fixture.mr", "public F(): int => 1;")]);
+    let file = project.files(&db)[0];
+    let owner = body_owners(&db, file)[0];
+    let ids = StdIds::new(&db, project).unwrap();
+    let context = validate::Owner::new(&db, &ids, project, file, owner);
+    let shapes = context.shapes().unwrap();
+    let mut wire = mir(&db, project, file, owner).clone();
+    let scalar = [
+        Const::Int(i128::MIN, Primitive::Long),
+        Const::Int(i128::MAX, Primitive::ULong),
+        Const::Real(0x7ff8_0000_0000_abcd, Primitive::Double),
+        Const::Real((-0.0_f64).to_bits(), Primitive::Float),
+        Const::Bool(true),
+        Const::Char('𐐷'),
+        Const::String(Arc::from("é\0四")),
+        Const::Unit,
+    ];
+    rich_body(&mut wire.bodies[0], scalar);
     let mut out = Encoder::new(4096);
     encode::mir(&context, &shapes, &mut out, &wire).unwrap();
     let bytes = out.finish();
@@ -478,4 +486,366 @@ fn a_waiting_record_the_reader_rejects_is_not_written() {
     ] {
         assert_eq!(write(&invalid), Err(CodecError::Invalid), "{name}");
     }
+}
+
+const VALIDATION_BUDGET: usize = 4 * 1024 * 1024;
+
+struct Probe {
+    db: TestDb,
+    project: Project,
+    file: mora_span::SourceFile,
+    owner: BodyOwner,
+}
+
+impl Probe {
+    fn new(source: &str, function: &str) -> Self {
+        let db = TestDb::isolated();
+        let project = db.std_project(&[("src/Fixture.mr", source)]);
+        let file = project.files(&db)[0];
+        let item = mora_hir::test_support::item_named(&db, project, file, function);
+        Self {
+            owner: BodyOwner::Item(item.item),
+            db,
+            project,
+            file,
+        }
+    }
+
+    fn mir(&self) -> Mir {
+        mir(&self.db, self.project, self.file, self.owner).clone()
+    }
+
+    fn item(&self, name: &str) -> mora_hir::ItemId {
+        mora_hir::test_support::item_named(&self.db, self.project, self.file, name)
+    }
+
+    fn check(&self, mir: &Mir, limit: usize) -> Result<(), CodecError> {
+        let ids = StdIds::new(&self.db, self.project)?;
+        let context = validate::Owner::new(&self.db, &ids, self.project, self.file, self.owner);
+        let shapes = context.shapes()?;
+        validate::Budget::with_limit(limit).check(&context, &shapes, mir)
+    }
+
+    fn encode(&self, mir: &Mir) -> Result<Vec<u8>, CodecError> {
+        let ids = StdIds::new(&self.db, self.project)?;
+        let context = validate::Owner::new(&self.db, &ids, self.project, self.file, self.owner);
+        let shapes = context.shapes()?;
+        let mut out = Encoder::new(4096);
+        encode::mir(&context, &shapes, &mut out, mir)?;
+        Ok(out.finish())
+    }
+
+    fn replacing_first_statement(&self, kind: crate::StatementKind) -> Mir {
+        let mut wire = self.mir();
+        wire.bodies[0].blocks[0].statements[0].kind = kind;
+        wire
+    }
+
+    fn replacing_terminator(&self, kind: crate::TerminatorKind) -> Mir {
+        let mut wire = self.mir();
+        wire.bodies[0].blocks[0].terminator.kind = kind;
+        wire
+    }
+}
+
+#[test]
+fn validation_rejects_tables_that_disagree_with_the_live_declarations() {
+    use crate::{LocalSource, LocalTy, Operand, Place, Rvalue, StatementKind};
+
+    let probe = Probe::new("public F(move value: int): int => value;", "F");
+    let original = probe.mir();
+    assert_eq!(probe.check(&original, VALIDATION_BUDGET), Ok(()));
+
+    let mut extra_body = original.clone();
+    extra_body.bodies.push(original.bodies[0].clone());
+    let mut receiver = original.clone();
+    receiver.bodies[0].locals[1].source = Some(LocalSource {
+        name: "this".into(),
+        hir: None,
+    });
+    let mut renamed = original.clone();
+    renamed.bodies[0].locals[1].source.as_mut().unwrap().name = "other".into();
+    let mut borrowed = original.clone();
+    let LocalTy::Value(ty) = borrowed.bodies[0].locals[1].ty.clone() else {
+        panic!("a `move` parameter holds its value")
+    };
+    borrowed.bodies[0].locals[1].ty = LocalTy::Borrow(crate::BorrowMode::In, ty);
+    let mut foreign = original.clone();
+    foreign.bodies[0].blocks[0].statements[0].span.file = mora_span::FileId::new(u32::MAX);
+    let evaluation = probe.replacing_first_statement(StatementKind::Assign(
+        Place::local(crate::LocalId::RETURN),
+        Rvalue::Use(Operand::ConstRead(Box::new(crate::ConstRead {
+            project: probe.project,
+            key: crate::eval::ConstKey::Constant {
+                file: probe.file,
+                owner: probe.owner,
+            },
+            ty: mora_hir::Ty::UNIT,
+        }))),
+    ));
+    for (name, invalid) in [
+        ("another body count", extra_body),
+        ("a receiver the owner lacks", receiver),
+        ("another local name", renamed),
+        ("another parameter mode", borrowed),
+        ("a span of another file", foreign),
+        ("an evaluation read", evaluation),
+    ] {
+        assert_eq!(
+            probe.check(&invalid, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn validation_bounds_places_and_types_before_the_checked_validator_runs() {
+    use mora_hir::{Primitive, TupleElem, Ty, Unsupported};
+
+    use crate::{LocalTy, Operand, Place, Projection, Rvalue, StatementKind};
+
+    let probe = Probe::new("public F(): int => 1;", "F");
+    let tuple = |elems: usize, name: usize| {
+        Ty::Tuple(
+            (0..elems)
+                .map(|_| TupleElem {
+                    name: Some("n".repeat(name)),
+                    ty: Ty::String,
+                })
+                .collect(),
+        )
+    };
+    let unsupported = |parts: Vec<Ty>| {
+        Ty::Unsupported(Unsupported {
+            construct: mora_hir::Construct::Array,
+            item: None,
+            parts,
+        })
+    };
+    let nested = (0..32).fold(Ty::String, |ty, _| tuple(1, 0).with_part(ty));
+    for (name, ty) in [
+        ("too many elements", tuple(1025, 0)),
+        ("heavy elements", tuple(40, 30)),
+        ("too many parts", unsupported(vec![Ty::String; 1025])),
+        ("heavy parts", unsupported(vec![tuple(30, 0); 40])),
+        ("too deep", nested),
+    ] {
+        let mut wire = probe.mir();
+        wire.bodies[0].locals[0].ty = LocalTy::Value(ty);
+        assert_eq!(
+            probe.check(&wire, VALIDATION_BUDGET),
+            Err(CodecError::Limit),
+            "{name}"
+        );
+    }
+
+    let long_place = Place {
+        local: crate::LocalId::RETURN,
+        projections: vec![Projection::Deref; 33],
+    };
+    let wire = probe.replacing_first_statement(StatementKind::Assign(
+        Place::local(crate::LocalId::RETURN),
+        Rvalue::Use(Operand::Copy(long_place)),
+    ));
+    assert_eq!(
+        probe.check(&wire, VALIDATION_BUDGET),
+        Err(CodecError::Limit)
+    );
+    let mut small = probe.mir();
+    small.bodies[0].locals[0].ty = LocalTy::Value(Ty::Primitive(Primitive::Int));
+    assert_eq!(probe.check(&small, VALIDATION_BUDGET), Ok(()));
+}
+
+trait WithPart {
+    fn with_part(self, part: mora_hir::Ty) -> mora_hir::Ty;
+}
+
+impl WithPart for mora_hir::Ty {
+    /// A one-element tuple of `part`, for building a deeply nested type.
+    fn with_part(self, part: mora_hir::Ty) -> mora_hir::Ty {
+        let mora_hir::Ty::Tuple(mut elems) = self else {
+            panic!("a tuple")
+        };
+        elems[0].ty = part;
+        mora_hir::Ty::Tuple(elems)
+    }
+}
+
+#[test]
+fn validation_charges_every_reference_and_stops_when_the_budget_is_spent() {
+    use mora_hir::Primitive;
+
+    let probe = Probe::new("public F(): int { G(): int => 1; return G(); }", "F");
+    let mut wire = probe.mir();
+    assert!(wire.bodies.len() > 1);
+    let local = wire.bodies[0].locals[0].clone();
+    wire.bodies[0].locals.extend([local.clone(), local]);
+    let scalar = [
+        Const::Int(5, Primitive::Int),
+        Const::Int(7, Primitive::Byte),
+        Const::Real(1.5_f64.to_bits(), Primitive::Double),
+        Const::Real(2.5_f32.to_bits().into(), Primitive::Float),
+        Const::Bool(true),
+        Const::Char('c'),
+        Const::String(std::sync::Arc::from("text")),
+        Const::Unit,
+    ];
+    rich_body(&mut wire.bodies[0], scalar);
+
+    let mut needed = 0;
+    while probe.check(&wire, needed) == Err(CodecError::Limit) {
+        needed += 1;
+    }
+    assert!(needed > 100, "{needed}");
+    assert_eq!(
+        probe.check(&wire, VALIDATION_BUDGET),
+        probe.check(&wire, needed)
+    );
+    assert_eq!(probe.check(&wire, needed), Err(CodecError::Invalid));
+}
+
+#[test]
+fn validation_checks_aggregates_and_initializer_callees_against_their_structs() {
+    use crate::{AggregateKind, Callee, Place, Rvalue, StatementKind, TerminatorKind};
+
+    let probe = Probe::new(
+        "public struct S { public A: int; public B: int = 3; } public F(): int => 1;",
+        "F",
+    );
+    let strukt = probe.item("S");
+    let aggregate = probe.replacing_first_statement(StatementKind::Assign(
+        Place::local(crate::LocalId::RETURN),
+        Rvalue::Aggregate(AggregateKind::Struct(strukt), Vec::new()),
+    ));
+    let call = |field| {
+        probe.replacing_terminator(TerminatorKind::Call {
+            callee: Callee::Initializer(strukt, field),
+            args: Vec::new(),
+            dest: None,
+            next: None,
+        })
+    };
+    for (name, invalid) in [
+        ("fields missing", aggregate),
+        ("no such field", call(9)),
+        ("a field without an initializer", call(0)),
+    ] {
+        assert_eq!(
+            probe.check(&invalid, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn validation_bounds_the_names_of_nested_local_functions() {
+    let at = |outer: usize, inner: &str, twice: bool| {
+        let second = if twice {
+            format!("{{ {inner}(): int => 2; }}")
+        } else {
+            String::new()
+        };
+        let source = format!(
+            "public {name}(): int {{ {{ {inner}(): int => 1; }} {second} return 0; }}",
+            name = "A".repeat(outer),
+        );
+        Probe::new(&source, &"A".repeat(outer))
+    };
+    let prefix = Probe::new("public A(): int => 1;", "A")
+        .owner_name_len()
+        .saturating_sub(1);
+    let owner = |len: usize| len.saturating_sub(prefix);
+    assert_eq!(
+        at(owner(600), "L", false).shapes_error(),
+        Some(CodecError::Limit)
+    );
+    let inner = "L".repeat(40);
+    let fits = at(owner(470), &inner, false);
+    assert_eq!(fits.shapes_error(), None);
+    assert_eq!(
+        at(owner(480), &inner, false).shapes_error(),
+        Some(CodecError::Limit)
+    );
+    let exact = at(owner(511 - 41), &inner, true);
+    assert_eq!(exact.shapes_error(), Some(CodecError::Limit));
+    let roomy = at(owner(300), &inner, true);
+    assert_eq!(roomy.shapes_error(), None);
+    assert_eq!(roomy.shape_names().last().unwrap().ends_with("#2"), true);
+}
+
+impl Probe {
+    fn owner_name_len(&self) -> usize {
+        mora_hir::owner_name(&self.db, self.project, self.file, self.owner).len()
+    }
+
+    fn shapes_error(&self) -> Option<CodecError> {
+        let ids = StdIds::new(&self.db, self.project).unwrap();
+        let context = validate::Owner::new(&self.db, &ids, self.project, self.file, self.owner);
+        context.shapes().err()
+    }
+
+    fn shape_names(&self) -> Vec<String> {
+        let ids = StdIds::new(&self.db, self.project).unwrap();
+        let context = validate::Owner::new(&self.db, &ids, self.project, self.file, self.owner);
+        context
+            .shapes()
+            .unwrap()
+            .into_iter()
+            .map(|shape| shape.name)
+            .collect()
+    }
+}
+
+#[test]
+fn encoding_refuses_references_the_reader_would_reject() {
+    use crate::{AggregateKind, Callee, Place, Rvalue, StatementKind, TerminatorKind};
+
+    let probe = Probe::new(
+        "public struct S { public A: int; } public F(): int => 1;",
+        "F",
+    );
+    let strukt = probe.item("S");
+    let function = probe.item("F");
+    let aggregate = probe.replacing_first_statement(StatementKind::Assign(
+        Place::local(crate::LocalId::RETURN),
+        Rvalue::Aggregate(AggregateKind::Struct(function), Vec::new()),
+    ));
+    let call = |callee| {
+        probe.replacing_terminator(TerminatorKind::Call {
+            callee,
+            args: Vec::new(),
+            dest: None,
+            next: None,
+        })
+    };
+    for (name, invalid) in [
+        ("an aggregate of a function", aggregate),
+        ("a call of a struct", call(Callee::Item(strukt))),
+        (
+            "an initializer of a function",
+            call(Callee::Initializer(function, 0)),
+        ),
+    ] {
+        assert_eq!(probe.encode(&invalid), Err(CodecError::Invalid), "{name}");
+    }
+    assert!(probe.encode(&call(Callee::Item(function))).is_ok());
+}
+
+#[test]
+fn records_must_come_in_the_files_live_order() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[
+        ("src/Fixture.mr", "public F(): int => 1;"),
+        ("src/Other.mr", "public G(): int => 2;"),
+    ]);
+    let limit = 1024 * 1024;
+    let mut payload = StdBodies::encode(&db, project, limit).unwrap();
+    assert!(StdBodies::decode(&db, project, &payload, limit).is_ok());
+    payload[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    assert_eq!(
+        StdBodies::decode(&db, project, &payload, limit).err(),
+        Some(CodecError::Invalid)
+    );
 }

@@ -284,6 +284,10 @@ fn bin_op(input: &mut Decoder<'_>) -> Result<BinOp, CodecError> {
 
 #[cfg(test)]
 mod tests {
+    use mora_hir::test_support::{TestDb, item_named};
+    use mora_hir::{Encoder, ItemId};
+    use mora_span::{Span, TextRange, TextSize};
+
     use super::*;
 
     #[test]
@@ -293,5 +297,95 @@ mod tests {
             let mut input = Decoder::new(&bytes, 16).unwrap();
             assert_eq!(read_operand(&mut input), Err(CodecError::Invalid));
         }
+    }
+
+    fn encoded_item(ids: &StdIds<'_>, item: ItemId) -> Vec<u8> {
+        let mut out = Encoder::new(64);
+        ids.write_item(&mut out, item).unwrap();
+        out.finish()
+    }
+
+    #[test]
+    fn rvalues_callees_and_operators_reject_what_their_tags_do_not_allow() {
+        let db = TestDb::isolated();
+        let source = "public struct S { public A: int; } public F(): int => 1;";
+        let project = db.std_project(&[("src/Fixture.mr", source)]);
+        let ids = StdIds::new(&db, project).unwrap();
+        let file = project.files(&db)[0];
+        let function = encoded_item(&ids, item_named(&db, project, file, "F"));
+        let strukt = encoded_item(&ids, item_named(&db, project, file, "S"));
+        let with = |head: &[u8], tail: &[u8]| [head, tail].concat();
+
+        let rvalue = |bytes: Vec<u8>| read_rvalue(&ids, &mut Decoder::new(&bytes, 64).unwrap());
+        assert_eq!(rvalue(with(&[5, 0], &function)), Err(CodecError::Invalid));
+        assert_eq!(rvalue(vec![5, 2]), Err(CodecError::Invalid));
+        assert_eq!(rvalue(vec![7]), Err(CodecError::Invalid));
+        assert_eq!(
+            rvalue(with(&[5, 0], &strukt)),
+            Err(CodecError::Invalid),
+            "an aggregate with no operand count is cut short"
+        );
+
+        let callee = |bytes: Vec<u8>| read_callee(&ids, &mut Decoder::new(&bytes, 64).unwrap());
+        assert_eq!(callee(with(&[0], &strukt)), Err(CodecError::Invalid));
+        assert_eq!(callee(with(&[2], &function)), Err(CodecError::Invalid));
+        assert_eq!(callee(vec![4]), Err(CodecError::Invalid));
+        assert!(callee(with(&[0], &function)).is_ok());
+        assert!(callee(with(&[2], &[strukt.clone(), vec![0; 4]].concat())).is_ok());
+
+        for bad in [2, u8::MAX] {
+            let bytes = [bad];
+            assert_eq!(
+                cast_kind(&mut Decoder::new(&bytes, 4).unwrap()),
+                Err(CodecError::Invalid)
+            );
+            assert_eq!(
+                borrow_mode(&mut Decoder::new(&bytes, 4).unwrap()),
+                Err(CodecError::Invalid)
+            );
+        }
+        for bad in [3, u8::MAX] {
+            let bytes = [bad];
+            assert_eq!(
+                un_op(&mut Decoder::new(&bytes, 4).unwrap()),
+                Err(CodecError::Invalid)
+            );
+        }
+        for bad in [20, u8::MAX] {
+            let bytes = [bad];
+            assert_eq!(
+                bin_op(&mut Decoder::new(&bytes, 4).unwrap()),
+                Err(CodecError::Invalid)
+            );
+        }
+    }
+
+    #[test]
+    fn waiting_records_of_another_file_or_without_text_are_rejected() {
+        let db = TestDb::isolated();
+        let project = db.std_project(&[
+            ("src/Fixture.mr", "public F(): int => 1;"),
+            ("src/Other.mr", "public G(): int => 1;"),
+        ]);
+        let ids = StdIds::new(&db, project).unwrap();
+        let [file, other] = [project.files(&db)[0], project.files(&db)[1]];
+        let span = |file: mora_span::SourceFile| {
+            Span::new(file.id(&db), TextRange::empty(TextSize::new(0)))
+        };
+        let record = |what: &str, file| {
+            let mut out = Encoder::new(4096);
+            out.text(what).unwrap();
+            out.byte(1).unwrap();
+            out.byte(2).unwrap();
+            ids.write_span(&mut out, span(file)).unwrap();
+            out.finish()
+        };
+        let read =
+            |bytes: &[u8]| waiting(&ids, &mut Decoder::new(bytes, 4096).unwrap(), file.id(&db));
+        assert!(read(&record("later", file)).is_ok());
+        assert_eq!(read(&record("later", other)), Err(CodecError::Invalid));
+        assert_eq!(read(&record("", file)), Err(CodecError::Invalid));
+        let long = "x".repeat(MAX_WAITING_WHAT + 1);
+        assert_eq!(read(&record(&long, file)), Err(CodecError::Invalid));
     }
 }
