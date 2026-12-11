@@ -101,25 +101,30 @@ impl Work {
     /// Reserves a work folder, every folder on the way opened from `project`
     /// without following a link, and made when it is missing.
     fn reserve(project: &Directory) -> Result<Self, ReadProblem> {
+        Self::reserve_with(project, entropy)
+    }
+
+    /// [`Self::reserve`] with `fill` as the source of the folder's name, so a
+    /// test can make names collide.
+    pub(super) fn reserve_with(
+        project: &Directory,
+        fill: impl Fn(&mut [u8]) -> io::Result<()>,
+    ) -> Result<Self, ReadProblem> {
         let mora = open_or_make(&open_or_make(project, "target")?, "mora")?;
         let parent = open_or_make(&mora, "tmp")?;
         let locks = open_or_make(&mora, "locks")?;
         let setup = locks.open_lock(SETUP_LOCK.as_ref())?;
         setup.lock()?;
         for _ in 0..8 {
-            let name = temporary_name("work", entropy)?;
+            let name = temporary_name("work", &fill)?;
             match parent.make_dir(name.as_ref()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
             }
-            let directory = match parent.open_dir(name.as_ref()) {
-                Ok(directory) => directory,
-                Err(problem) => {
-                    let _ = parent.remove_dir(name.as_ref());
-                    return Err(problem.into());
-                }
-            };
+            // A folder that cannot be opened is left empty and without a
+            // lock, which the next build's clean-up removes.
+            let directory = parent.open_dir(name.as_ref())?;
             // From here the folder is removed when the work is dropped.
             let mut work = Work {
                 parent: parent.try_clone()?,

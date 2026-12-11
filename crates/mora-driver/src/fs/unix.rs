@@ -278,3 +278,44 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), b"original");
     }
 }
+
+#[cfg(test)]
+mod cache_folder_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::fs::{ReadProblem, Refusal};
+
+    #[test]
+    fn a_cache_root_is_an_absolute_path_without_parent_components() {
+        for path in ["relative", "/a/../b"] {
+            let Err(OpenProblem::Io(error)) = Directory::cache_root(Path::new(path)) else {
+                panic!("{path} should be refused");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_cache_parent_that_others_or_the_group_can_write_is_shared() {
+        let root = mora_test_support::Scratch::in_temp("cache-parent-mode");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = Directory::cache_root(root.path()).unwrap();
+        directory.check_cache_parent().unwrap();
+        for mode in [0o770, 0o707] {
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(mode)).unwrap();
+            let error = directory.check_cache_parent().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_refused_read_becomes_an_error_that_says_why() {
+        let long = io::Error::from(ReadProblem::Refused(Refusal::TooLong(5)));
+        assert_eq!(long.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(long.to_string(), "cache entry is too large");
+        let irregular = io::Error::from(ReadProblem::Refused(Refusal::NonRegular));
+        assert_eq!(irregular.to_string(), "expected a regular cache path");
+    }
+}
