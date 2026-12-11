@@ -283,7 +283,13 @@ mod tests {
         let mut calls = 0;
         let error = create_or_open(|_| {
             calls += 1;
-            Err(Errno::ENOENT)
+            // Past the bound by a margin, a different error ends a loop that
+            // no longer counts its tries, so the test fails instead of hanging.
+            if calls > LOCK_CREATE_TRIES + 5 {
+                Err(Errno::EIO)
+            } else {
+                Err(Errno::ENOENT)
+            }
         })
         .unwrap_err();
         assert_eq!(error, Errno::ENOENT);
