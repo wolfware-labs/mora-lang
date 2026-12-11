@@ -133,6 +133,48 @@ fn a_cache_work_folder_is_reserved_under_the_build_work_folder_and_swept_when_ab
     assert!(!path.exists(), "an abandoned cache work folder stayed");
 }
 
+/// The folder goes the way a build's work folder goes (§17.3): everything in
+/// it is removed through its own handle, and a link in it is removed itself.
+#[test]
+fn a_dropped_cache_work_folder_is_removed_with_what_it_holds_and_no_link_is_followed() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-drop");
+    let root = scratch.path().canonicalize().unwrap();
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("mine"), b"mine").unwrap();
+    let cache = cache_directory(&root, envelope::namespace(envelope::FORMAT_VERSION)).unwrap();
+    let work = cache.reserve_work().unwrap();
+    let path = tmp(&root).join(work.name());
+    std::os::unix::fs::symlink(&outside, path.join("link")).unwrap();
+    fs::write(path.join("stray"), b"left by another process").unwrap();
+
+    drop(work);
+
+    assert!(!path.exists(), "the work folder stayed");
+    assert_eq!(fs::read(outside.join("mine")).unwrap(), b"mine");
+}
+
+/// As the build's own `target/mora/tmp` is held: a folder its owner cannot
+/// read is one the owner can still make work folders in, on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cache_work_folder_is_reserved_in_a_work_folder_that_cannot_be_read() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-unread");
+    let root = scratch.path().canonicalize().unwrap();
+    fs::create_dir_all(tmp(&root)).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(tmp(&root), 0o300);
+    let cache = cache_directory(&root, envelope::namespace(envelope::FORMAT_VERSION)).unwrap();
+
+    let work = cache.reserve_work().unwrap();
+    let path = tmp(&root).join(work.name());
+    assert!(path.is_dir(), "{}", path.display());
+    drop(work);
+    assert!(!path.exists(), "the work folder stayed");
+}
+
 #[test]
 fn a_link_or_file_where_the_build_work_folder_belongs_refuses_publication() {
     let version = envelope::FORMAT_VERSION;
