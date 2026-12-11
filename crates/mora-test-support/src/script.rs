@@ -38,9 +38,9 @@ pub fn write_script(path: &Path, body: &str) {
 /// The output of the program `command` builds, a program this process wrote
 /// (a built executable, a kept copy of one): while another thread's child,
 /// forked before the file was closed, has not yet started its own program,
-/// it holds the file open for writing and running it fails with "Text file
-/// busy". The run is tried again, up to 10 times 20 ms apart, as `mora run`
-/// waits for its own copy (D-165).
+/// it holds the file open for writing, and on Linux running it fails with
+/// "Text file busy" (macOS starts it anyway). The run is tried again, up to
+/// 10 times 20 ms apart, as `mora run` waits for its own copy (D-165).
 ///
 /// # Panics
 ///
@@ -83,8 +83,9 @@ mod tests {
         );
     }
 
-    /// A program still open for writing cannot start ("Text file busy"):
-    /// the run waits until it is closed, and gives up after its tries.
+    /// A program still open for writing runs once it is closed; on Linux,
+    /// where it cannot start meanwhile ("Text file busy"), the run waits for
+    /// that and gives up after its tries.
     #[test]
     fn a_program_still_open_for_writing_is_run_once_it_is_closed() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-test-support-busy");
@@ -103,12 +104,17 @@ mod tests {
         closer.join().unwrap();
         assert_eq!(output.stdout, b"ran\n");
 
-        let _writer = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&program)
-            .unwrap();
-        let busy =
-            std::panic::catch_unwind(|| output_of_written_program(|| Command::new(&program)));
-        assert!(busy.is_err(), "a program that stays busy is not run");
+        // Only Linux refuses to start a program open for writing; macOS
+        // starts it, so nothing there is busy for the run to give up on.
+        #[cfg(target_os = "linux")]
+        {
+            let _writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&program)
+                .unwrap();
+            let busy =
+                std::panic::catch_unwind(|| output_of_written_program(|| Command::new(&program)));
+            assert!(busy.is_err(), "a program that stays busy is not run");
+        }
     }
 }
