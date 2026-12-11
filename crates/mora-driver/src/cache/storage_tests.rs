@@ -154,9 +154,10 @@ fn a_dropped_cache_work_folder_is_removed_with_what_it_holds_and_no_link_is_foll
     assert_eq!(fs::read(outside.join("mine")).unwrap(), b"mine");
 }
 
-/// The drop removes only the folder the reservation made: one renamed into
-/// its name before the drop, as another process may do in a `tmp` the group
-/// can write, is left with what it holds (§17.3).
+/// The drop removes the folder the reservation made and no folder that holds
+/// anything: one renamed into its name before the drop, holding a file, as
+/// another process may do in a `tmp` the group can write, is left with what
+/// it holds (§17.3, which states the Unix limit for an empty folder).
 #[test]
 fn a_folder_renamed_into_a_cache_work_folders_name_survives_its_drop() {
     let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-work-swapped");
