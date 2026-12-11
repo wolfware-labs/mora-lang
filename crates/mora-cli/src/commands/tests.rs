@@ -82,7 +82,9 @@ fn a_start_that_works_after_a_busy_one_is_not_tried_again() {
     assert_eq!(result.unwrap(), 3);
 }
 
-#[cfg(unix)]
+/// Only Linux refuses to exec a file that is open for writing (`ETXTBSY`);
+/// macOS runs it, so there the call returns the program's own status.
+#[cfg(target_os = "linux")]
 #[test]
 fn launch_reports_an_executable_that_stays_open_for_writing() {
     use std::os::unix::fs::PermissionsExt;
@@ -430,8 +432,15 @@ fn a_write_failure_while_reporting_an_internal_error_exits_1() {
 fn a_stopped_child_status_is_neither_an_exit_code_nor_a_termination_signal() {
     use std::os::unix::process::ExitStatusExt;
 
-    let stopped = ExitStatus::from_raw((19 << 8) | 0x7f);
-    assert_eq!(stopped.stopped_signal(), Some(19));
+    // SIGSTOP is 19 on Linux but 17 on macOS and the BSDs, where 19 is
+    // SIGCONT, which `WIFSTOPPED` does not count as a stop.
+    const SIGSTOP: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+        19
+    } else {
+        17
+    };
+    let stopped = ExitStatus::from_raw((SIGSTOP << 8) | 0x7f);
+    assert_eq!(stopped.stopped_signal(), Some(SIGSTOP));
     assert_eq!(exit_code_of(stopped), 1);
 }
 

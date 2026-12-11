@@ -107,7 +107,7 @@ fn cache_key_for(
 }
 
 fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::Result<Directory> {
-    match parent.make_dir(name) {
+    match parent.create_dir(name) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
@@ -185,7 +185,7 @@ struct TemporaryKey<'a> {
 
 impl Drop for TemporaryKey<'_> {
     fn drop(&mut self) {
-        let _ = self.parent.remove_file(self.name.as_ref());
+        let _ = self.parent.remove_entry(self.name.as_ref());
     }
 }
 

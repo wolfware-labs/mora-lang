@@ -151,7 +151,6 @@ fn the_project_root_and_the_folders_above_it_may_be_links() {
 #[cfg(unix)]
 #[test]
 fn a_traverse_only_folder_above_the_project_root_is_accepted() {
-    use std::os::unix::fs::PermissionsExt;
     if std::process::Command::new("id")
         .arg("-u")
         .output()
@@ -163,21 +162,15 @@ fn a_traverse_only_folder_above_the_project_root_is_accepted() {
     let root = outer.join("project");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/Inside.mr"), "return 0;").unwrap();
-    /// Gives the folder its normal mode back even when the test fails.
-    struct Restore<'a>(&'a Path);
-    impl Drop for Restore<'_> {
-        fn drop(&mut self) {
-            fs::set_permissions(self.0, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-    }
-    let _restore = Restore(outer.path());
-    fs::set_permissions(outer.path(), fs::Permissions::from_mode(0o311)).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(outer.path(), 0o311);
     let (names, errors) = bounded(&root);
     assert_eq!(names, ["src/Inside.mr"]);
     assert!(errors.iter().all(|(code, _)| code != "MR0507"));
 }
 
-#[cfg(unix)]
+/// Linux file systems take any byte but `/` and NUL in a name; APFS on macOS
+/// refuses a name that is not valid UTF-8 (`EILSEQ`), so the file cannot be made.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_unicode_source_name_is_reported_without_opening_it() {
     use std::ffi::OsStr;

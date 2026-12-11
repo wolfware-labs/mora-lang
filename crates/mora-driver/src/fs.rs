@@ -1,7 +1,7 @@
 //! Bounded project input from regular files (§17.2, §17.3).
 
 use std::ffi::OsStr;
-use std::fs::{File, Metadata};
+use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -15,27 +15,49 @@ use crate::{Database, ProjectFile};
 #[path = "fs/unix.rs"]
 mod platform;
 #[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "opens each child relative to its folder's handle through the NT calls"
+)]
 #[path = "fs/windows.rs"]
 mod platform;
 
 pub(crate) use platform::Directory;
 use platform::Entries;
 
-pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    platform::open_lock(path, &mut options)
-}
-
-/// Opens a lock file that must already exist.
-pub(crate) fn open_existing_lock(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true);
-    platform::open_lock(path, &mut options)
-}
-
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
+}
+
+impl Directory {
+    /// Removes the folder `name` and everything in it, each entry through the
+    /// handle of its own folder and never through a link: a link or junction
+    /// in the tree is removed itself, and what it points at is left alone. A
+    /// tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
+    /// anything below that depth is touched.
+    pub(crate) fn remove_tree(&self, name: &OsStr) -> io::Result<()> {
+        self.remove_tree_within(name, MAX_TREE_DEPTH)
+    }
+
+    fn remove_tree_within(&self, name: &OsStr, depth: usize) -> io::Result<()> {
+        let folder = self.open_dir(name)?;
+        let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
+        for entry in names {
+            if folder.kind(&entry)? == Kind::Directory {
+                let Some(depth) = depth.checked_sub(1) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the folder is nested too deeply to remove",
+                    ));
+                };
+                folder.remove_tree_within(&entry, depth)?;
+            } else {
+                folder.remove_entry(&entry)?;
+            }
+        }
+        drop(folder);
+        self.remove_empty_dir(name)
+    }
 }
 
 pub(crate) const MANIFEST: &str = "mora.toml";
@@ -43,6 +65,11 @@ const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
 /// The most entries (files, folders, links and the rest) that discovery visits
 /// under `src/`. A tree of refused entries is bounded by it as well.
 const MAX_ENTRIES: usize = 65_536;
+/// How many levels of folders below the one it removes
+/// [`Directory::remove_tree`] goes down. A work folder the build makes holds
+/// one level, `.run`; a deeper tree was made by hand, and the walk refuses it
+/// rather than recurse as deep as the tree goes.
+const MAX_TREE_DEPTH: usize = 16;
 
 /// A project path that the driver could not access.
 #[derive(Debug)]
@@ -76,6 +103,17 @@ pub(crate) enum OpenProblem {
     NonRegular,
 }
 
+impl From<OpenProblem> for io::Error {
+    fn from(problem: OpenProblem) -> Self {
+        match problem {
+            OpenProblem::Io(error) => error,
+            OpenProblem::NonRegular => {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected a real directory")
+            }
+        }
+    }
+}
+
 impl From<io::Error> for OpenProblem {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -104,23 +142,13 @@ impl From<OpenProblem> for ReadProblem {
 }
 
 #[cfg(unix)]
-impl From<OpenProblem> for io::Error {
-    fn from(problem: OpenProblem) -> Self {
-        match problem {
-            OpenProblem::Io(error) => error,
-            OpenProblem::NonRegular => {
-                io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
 impl From<ReadProblem> for io::Error {
     fn from(problem: ReadProblem) -> Self {
         match problem {
             ReadProblem::Io(error) => error,
-            ReadProblem::Refused(Refusal::NonRegular) => OpenProblem::NonRegular.into(),
+            ReadProblem::Refused(Refusal::NonRegular) => {
+                io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
+            }
             ReadProblem::Refused(Refusal::TooLong(_)) => {
                 io::Error::new(io::ErrorKind::InvalidData, "cache entry is too large")
             }
@@ -135,7 +163,7 @@ impl From<io::Error> for ReadProblem {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Directory,
     Regular,
     Other,

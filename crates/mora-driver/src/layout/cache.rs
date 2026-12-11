@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-use super::{SETUP_LOCK, WORK_LOCK};
+use super::{HeldLock, SETUP_LOCK, WORK_LOCK};
 use crate::cache::{MAX_ENTRY, Namespace, entropy, temporary_name};
 use crate::fs::{Directory, OpenProblem, ReadProblem, Refusal, read_regular};
 
@@ -69,11 +69,7 @@ impl CacheDirectory {
             return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
         }
         for component in self.missing {
-            match self.directory.make_dir(component.as_ref()) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
+            make_if_missing(&self.directory, &component)?;
             self.directory = self.directory.open_dir(component.as_ref())?;
         }
         self.directory.check_cache_parent()?;
@@ -94,7 +90,7 @@ pub(crate) struct Work {
     parent: Directory,
     directory: Directory,
     name: String,
-    lock: Option<File>,
+    lock: Option<HeldLock>,
 }
 
 impl Work {
@@ -111,13 +107,15 @@ impl Work {
         fill: impl Fn(&mut [u8]) -> io::Result<()>,
     ) -> Result<Self, ReadProblem> {
         let mora = open_or_make(&open_or_make(project, "target")?, "mora")?;
-        let parent = open_or_make(&mora, "tmp")?;
+        // As the build's own `tmp` is held: a folder its owner cannot read is
+        // still one the owner can make work folders in.
+        make_if_missing(&mora, "tmp")?;
+        let parent = mora.open_dir_to_pass_through("tmp".as_ref())?;
         let locks = open_or_make(&mora, "locks")?;
-        let setup = locks.open_lock(SETUP_LOCK.as_ref())?;
-        setup.lock()?;
+        let _setup = HeldLock::wait(locks.open_lock(SETUP_LOCK.as_ref(), true)?)?;
         for _ in 0..8 {
             let name = temporary_name("work", &fill)?;
-            match parent.make_dir(name.as_ref()) {
+            match parent.create_dir(name.as_ref()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
@@ -133,9 +131,8 @@ impl Work {
                 lock: None,
             };
             work.directory.check_cache_parent()?;
-            let lock = work.directory.open_lock(WORK_LOCK.as_ref())?;
-            lock.lock()?;
-            work.lock = Some(lock);
+            let lock = work.directory.open_lock(WORK_LOCK.as_ref(), true)?;
+            work.lock = Some(HeldLock::wait(lock)?);
             return Ok(work);
         }
         Err(io::Error::new(
@@ -167,28 +164,23 @@ impl Work {
 
 impl Drop for Work {
     fn drop(&mut self) {
-        let _ = self.directory.remove_file(ENTRY.as_ref());
-        let _ = self.directory.remove_file(WORK_LOCK.as_ref());
-        if self
-            .parent
-            .is_directory(self.name.as_ref(), &self.directory)
-        {
-            let _ = self.parent.remove_dir(self.name.as_ref());
-        }
-        // Held to the end, though a clean-up that runs once the lock file is
-        // gone finds the folder free and removes it too, which is what this
-        // drop does anyway.
+        // Close the lock first: Windows cannot delete a file that is open.
         drop(self.lock.take());
+        let _ = self.parent.remove_tree(self.name.as_ref());
     }
 }
 
 /// Opens the folder `name` in `parent`, making it first when it is missing.
 /// A link or a file in its place is refused.
 fn open_or_make(parent: &Directory, name: &str) -> Result<Directory, ReadProblem> {
-    match parent.make_dir(name.as_ref()) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
-    }
+    make_if_missing(parent, name)?;
     Ok(parent.open_dir(name.as_ref())?)
+}
+
+fn make_if_missing(parent: &Directory, name: &str) -> Result<(), ReadProblem> {
+    match parent.create_dir(name.as_ref()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }

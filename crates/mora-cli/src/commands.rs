@@ -362,7 +362,7 @@ pub fn report_error(stderr: &mut dyn Write, message: &str, color: bool) -> i32 {
 const BUSY_TRIES: u32 = 10;
 const BUSY_WAIT: Duration = Duration::from_millis(20);
 
-/// Runs the executable. Unix refuses to start a file while any process holds it
+/// Runs the executable. Linux refuses to start a file while any process holds it
 /// open for writing, and a process forked elsewhere in this one can briefly
 /// inherit the descriptor of the copy that was just written, so the start is
 /// tried again a few times before the error is reported.
