@@ -10,6 +10,8 @@ mod profile;
 mod project_root;
 mod session;
 mod stack;
+#[cfg(unix)]
+mod trust;
 
 pub use compile::{BuildError, build, check, jit, object, std_dependency};
 pub use db::Database;
