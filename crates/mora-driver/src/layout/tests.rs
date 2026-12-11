@@ -807,11 +807,10 @@ fn a_released_lock_is_free_while_a_copy_of_its_handle_is_open() {
 
 #[cfg(unix)]
 mod work_folders {
-    use std::fs::{self, Permissions};
+    use std::fs;
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
 
-    use mora_test_support::Scratch;
+    use mora_test_support::{ModeGuard, Scratch};
 
     use super::super::cache::Work;
     use crate::cache::entropy;
@@ -855,17 +854,16 @@ mod work_folders {
         let scratch = Scratch::in_temp("work-read-only");
         let project = Directory::cache_root(scratch.path()).unwrap();
         // `target` cannot be made in a read-only project.
-        fs::set_permissions(scratch.path(), Permissions::from_mode(0o500)).unwrap();
+        let read_only = ModeGuard::set(scratch.path(), 0o500);
         let error = failure(Work::reserve_with(&project, entropy));
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+        drop(read_only);
 
         // Nor can a work folder in a read-only `tmp`.
         let tmp = scratch.join("target/mora/tmp");
         fs::create_dir_all(&tmp).unwrap();
-        fs::set_permissions(&tmp, Permissions::from_mode(0o500)).unwrap();
+        let _read_only_tmp = ModeGuard::set(&tmp, 0o500);
         let error = failure(Work::reserve_with(&project, entropy));
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::set_permissions(&tmp, Permissions::from_mode(0o700)).unwrap();
     }
 }

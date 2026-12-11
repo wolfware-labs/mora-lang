@@ -563,10 +563,9 @@ fn a_folder_that_others_can_write_is_refused_wherever_it_is() {
 fn a_key_folder_that_cannot_be_made_or_is_the_project_is_refused() {
     let dirs = Fixture::new("key-folder");
     if !nix::unistd::geteuid().is_root() {
-        fs::set_permissions(&dirs.base, Permissions::from_mode(0o500)).unwrap();
+        let _mode = mora_test_support::ModeGuard::set(&dirs.base, 0o500);
         let error = dirs.create().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::set_permissions(&dirs.base, Permissions::from_mode(0o700)).unwrap();
     }
 
     let private = dirs.base.join("mora");
@@ -683,9 +682,8 @@ fn key_creation_gives_up_on_names_taken_and_reports_what_it_cannot_install() {
 
     // The folder cannot take a new file.
     if !nix::unistd::geteuid().is_root() {
-        fs::set_permissions(&directory, Permissions::from_mode(0o500)).unwrap();
+        let _mode = mora_test_support::ModeGuard::set(&directory, 0o500);
         let error = create_key(&pinned, entropy, write_complete_key).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
     }
 }

@@ -176,7 +176,7 @@ fn folders_that_cannot_be_made_stop_the_publication_with_their_error() {
     }
     let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-readonly-project");
     let root = scratch.path().canonicalize().unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(&root, 0o500);
     let version = envelope::FORMAT_VERSION;
     let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
     let Err(crate::fs::ReadProblem::Io(error)) = cache.publish(b"snapshot") else {
@@ -184,5 +184,4 @@ fn folders_that_cannot_be_made_stop_the_publication_with_their_error() {
     };
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(!root.join("target").exists());
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
 }
