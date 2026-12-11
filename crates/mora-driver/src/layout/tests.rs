@@ -147,11 +147,25 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
     let another = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-foreign-work");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     let other = Layout::prepare(&another, ProfileName::Dev, None).unwrap();
+    // The same project's release and explicit-target layouts share its
+    // `target/mora/tmp`, but publish into other output folders.
+    let release = Layout::prepare(&root, ProfileName::Release, None).unwrap();
+    let targeted = Layout::prepare(&root, ProfileName::Dev, Some("custom")).unwrap();
     for (work, sidecar, expected) in [
         (
             other.work_dir().unwrap(),
             None,
-            "work directory belongs to a different project",
+            "work directory was reserved by another layout",
+        ),
+        (
+            release.work_dir().unwrap(),
+            None,
+            "work directory was reserved by another layout",
+        ),
+        (
+            targeted.work_dir().unwrap(),
+            None,
+            "work directory was reserved by another layout",
         ),
         (
             layout.work_dir().unwrap(),

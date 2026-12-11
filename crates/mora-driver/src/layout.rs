@@ -50,7 +50,8 @@ pub(crate) const SETUP_LOCK: &str = "work.lock";
 #[derive(Debug)]
 pub struct BuildDir {
     path: PathBuf,
-    /// The folder that holds this one, and this one's name in it.
+    /// The folder that holds this one, and this one's name in it. The handle
+    /// is the reserving [`Layout`]'s own, which `publish` checks.
     parent: Arc<Directory>,
     name: OsString,
     /// The folder's identity when it was made, so the drop removes this
@@ -269,12 +270,15 @@ impl Layout {
         launch: Launch,
     ) -> Result<BuiltProject, BuildError> {
         check_project_name(project)?;
-        if work.path().parent() != Some(&self.temp) {
+        // Layouts of one project for other profiles or targets share its
+        // `target/mora/tmp`, so a path check would accept their work folders;
+        // the held handle is this layout's own.
+        if !Arc::ptr_eq(&work.parent, &self.tmp) {
             return Err(write_error(
                 work.path(),
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "work directory belongs to a different project",
+                    "work directory was reserved by another layout",
                 ),
             ));
         }
