@@ -25,6 +25,19 @@ fn descriptor_handle(path: &Path) -> File {
         .unwrap()
 }
 
+/// The descriptor as the checker reads it, and the user's SID, for a
+/// failure message: the SDDL Windows writes is what `check_dacl` parses.
+fn read_back(descriptor: &SecurityDescriptor, user: &Sid) -> String {
+    let sddl = ConvertSecurityDescriptorToStringSecurityDescriptor(descriptor, SECURITY).unwrap();
+    let user = ConvertSidToStringSid(user).unwrap();
+    format!("{sddl:?} for user {user:?}")
+}
+
+fn read_back_handle(file: &File, user: &Sid) -> String {
+    let descriptor = GetSecurityInfo(file, SeObjectType::SE_FILE_OBJECT, SECURITY).unwrap();
+    read_back(&descriptor, user)
+}
+
 fn set_dacl(file: &mut File, dacl: Option<&Acl>) {
     SetSecurityInfo(
         file,
@@ -67,7 +80,8 @@ fn only_private_non_null_descriptors_are_accepted_for_key_storage() {
         set_dacl(&mut handle, private.dacl());
         assert!(
             private_descriptor(&handle, Policy::Private).is_ok(),
-            "{path:?}"
+            "{path:?}: {}",
+            read_back_handle(&handle, &user)
         );
         for broad in ["(A;OICI;FR;;;WD)", "(A;OICI;FW;;;BU)", "(A;;FA;;;AU)"] {
             let sd: LocalBox<SecurityDescriptor> =
@@ -108,7 +122,38 @@ fn ownership_and_ancestor_write_access_are_checked() {
         assert_eq!(
             check_descriptor(&policy, &user, Policy::Ancestor).is_ok(),
             accepted,
-            "{mask}"
+            "{mask}: {}",
+            read_back(&policy, &user)
         );
     }
+}
+
+/// Windows writes some accounts as SDDL aliases (`LA` for the local
+/// administrator account a CI runner may run as): a trustee is judged by the
+/// account it names, never by its spelling, the owner included.
+#[test]
+fn a_trustee_written_as_an_alias_is_judged_by_its_sid() {
+    use windows_permissions::wrappers::ConvertStringSidToSid;
+
+    let user = ConvertStringSidToSid("LA").unwrap();
+    assert!(check_dacl("P(A;OICI;FA;;;LA)", &user, Policy::Private));
+    assert!(check_dacl(
+        "P(A;;FA;;;LA)(A;;FA;;;SY)(A;;FA;;;BA)",
+        &user,
+        Policy::Private
+    ));
+    assert!(!check_dacl(
+        "P(A;;FA;;;LA)(A;;FR;;;LG)",
+        &user,
+        Policy::Private
+    ));
+    assert!(check_dacl(
+        "P(A;;FA;;;LA)(A;;FRFX;;;LG)",
+        &user,
+        Policy::Ancestor
+    ));
+    assert!(!check_dacl("P(A;;FA;;;LG)", &user, Policy::Private));
+
+    let own: LocalBox<SecurityDescriptor> = "O:LAD:P(A;;FA;;;LA)".parse().unwrap();
+    assert!(check_descriptor(&own, &user, Policy::Private).is_ok());
 }

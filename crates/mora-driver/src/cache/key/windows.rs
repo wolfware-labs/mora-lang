@@ -6,10 +6,10 @@ use std::io;
 use windows_permissions::constants::{SeObjectType, SecurityInformation};
 use windows_permissions::utilities::current_process_sid;
 use windows_permissions::wrappers::{
-    ConvertSecurityDescriptorToStringSecurityDescriptor, ConvertSidToStringSid,
+    ConvertSecurityDescriptorToStringSecurityDescriptor, ConvertStringSidToSid,
     GetSecurityDescriptorOwner, GetSecurityInfo,
 };
-use windows_permissions::{SecurityDescriptor, Sid};
+use windows_permissions::{LocalBox, SecurityDescriptor, Sid};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
@@ -35,18 +35,10 @@ pub(super) fn private_descriptor(file: &File, policy: Policy) -> io::Result<()> 
 
 fn check_descriptor(desc: &SecurityDescriptor, user: &Sid, policy: Policy) -> io::Result<()> {
     let owner = GetSecurityDescriptorOwner(desc)?.ok_or_else(untrusted)?;
-    if owner != user {
-        if policy == Policy::Private {
-            return Err(untrusted());
-        }
-        let owner = ConvertSidToStringSid(owner)?;
-        if !owner.to_str().is_some_and(system_trustee) {
-            return Err(untrusted());
-        }
+    if owner != user && (policy == Policy::Private || !is_system(owner)) {
+        return Err(untrusted());
     }
 
-    let user = ConvertSidToStringSid(user)?;
-    let user = user.to_str().ok_or_else(untrusted)?;
     let sddl = ConvertSecurityDescriptorToStringSecurityDescriptor(desc, SECURITY)?;
     let sddl = sddl.to_str().ok_or_else(untrusted)?;
     let (owner, dacl) = sddl.split_once("D:").ok_or_else(untrusted)?;
@@ -56,11 +48,22 @@ fn check_descriptor(desc: &SecurityDescriptor, user: &Sid, policy: Policy) -> io
     Ok(())
 }
 
-fn system_trustee(sid: &str) -> bool {
-    matches!(sid, "SY" | "S-1-5-18" | "BA" | "S-1-5-32-544")
+/// The account the SDDL text `trustee` names, written as a SID or as an
+/// alias: Windows writes some accounts as aliases (`SY`, `BA`, and `LA` for
+/// the local administrator), so a trustee is compared by its SID, never by
+/// its spelling.
+fn trustee_sid(trustee: &str) -> Option<LocalBox<Sid>> {
+    ConvertStringSidToSid(trustee).ok()
 }
 
-fn check_dacl(mut dacl: &str, user: &str, policy: Policy) -> bool {
+/// Whether `sid` is the local system or the administrators group.
+fn is_system(sid: &Sid) -> bool {
+    ["S-1-5-18", "S-1-5-32-544"]
+        .into_iter()
+        .any(|system| ConvertStringSidToSid(system).is_ok_and(|system| *system == *sid))
+}
+
+fn check_dacl(mut dacl: &str, user: &Sid, policy: Policy) -> bool {
     while let Some(flag) = ["P", "AR", "AI"]
         .into_iter()
         .find(|flag| dacl.starts_with(flag))
@@ -96,9 +99,13 @@ fn check_dacl(mut dacl: &str, user: &str, policy: Policy) -> bool {
         let Some(rights) = access_mask(rights) else {
             return false;
         };
+        let Some(trustee) = trustee_sid(trustee) else {
+            return false;
+        };
         let inherit_only = flags.contains(b"IO");
-        let trusted = user == trustee || system_trustee(trustee);
-        let creator = inherit_only && matches!(trustee, "CO" | "S-1-3-0");
+        let trusted = *trustee == *user || is_system(&trustee);
+        let creator = inherit_only
+            && trustee_sid("S-1-3-0").is_some_and(|creator_owner| *creator_owner == *trustee);
         if !trusted && (policy == Policy::Private || !creator && rights & !TRAVERSE != 0) {
             return false;
         }

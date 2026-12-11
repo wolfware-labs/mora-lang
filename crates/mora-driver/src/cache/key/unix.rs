@@ -58,6 +58,12 @@ pub(super) fn trusted_base_for(
     let mut links = 0;
     while let Some(name) = pending.pop_front() {
         let parent = current.handle().metadata()?;
+        // Only the user or root may own a folder on the way, whether it holds
+        // the next folder or a link to it: anyone else could put another
+        // entry in its place.
+        if !(parent.uid() == user || parent.uid() == 0) {
+            return Err(untrusted());
+        }
         if let Some((owner, target)) = current.link(&name)? {
             links += 1;
             if pending.is_empty()
@@ -90,7 +96,6 @@ pub(super) fn trusted_base_for(
         // it holds.
         let shared = parent.mode() & 0o022 != 0;
         if same_directory(&child, project)?
-            || !(parent.uid() == user || parent.uid() == 0)
             || (shared && owner != user && owner != 0)
             || (parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0)
         {
