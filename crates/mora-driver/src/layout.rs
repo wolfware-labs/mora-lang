@@ -206,7 +206,7 @@ impl Layout {
             let name = OsString::from(format!("{}-{index}", std::process::id()));
             let path = self.temp.join(&name);
             match self.tmp.create_dir(&name) {
-                Ok(()) => return BuildDir::hold(Arc::clone(&self.tmp), name, path),
+                Ok(work) => return BuildDir::hold(Arc::clone(&self.tmp), name, path, work),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(write_error(&path, source)),
             }
@@ -412,17 +412,21 @@ fn restore_sidecar(
 }
 
 impl BuildDir {
-    /// Takes the lock of a directory that was just created. When the lock
-    /// cannot be taken the folder is removed again, only while its name still
-    /// refers to it; one that cannot even be opened is left to the next
-    /// build's clean-up, which finds it empty and without a lock.
-    fn hold(parent: Arc<Directory>, name: OsString, path: PathBuf) -> Result<Self, BuildError> {
+    /// Takes the lock of the directory `work` that was just created, held
+    /// through the handle its making gave (on Unix, checked to be the empty
+    /// new folder), so its identity is the folder's this build made. When the
+    /// lock cannot be taken the folder is removed again, only while its name
+    /// still refers to it.
+    fn hold(
+        parent: Arc<Directory>,
+        name: OsString,
+        path: PathBuf,
+        work: Directory,
+    ) -> Result<Self, BuildError> {
         let lock_path = path.join(WORK_LOCK);
-        let opened = parent
-            .open_dir(&name)
-            .map_err(io::Error::from)
-            .and_then(|work| Ok((work.id()?, work)));
-        let (id, work) = opened.map_err(|source| write_error(&lock_path, source))?;
+        let id = work
+            .id()
+            .map_err(|source| write_error(&lock_path, source))?;
         let held = work
             .open_lock(OsStr::new(WORK_LOCK), true)
             .and_then(HeldLock::wait);

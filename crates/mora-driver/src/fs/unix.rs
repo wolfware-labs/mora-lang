@@ -70,9 +70,25 @@ impl Directory {
         }
     }
 
-    /// Makes the folder `name`, which must not exist.
-    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
-        mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)
+    /// Makes the folder `name`, which must not exist, and returns it open.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<Self> {
+        mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)?;
+        self.open_created_dir(name)
+    }
+
+    /// Opens the folder `name` this process just made. Unix hands back no
+    /// handle for a new folder, so another could rename a folder onto the
+    /// name first; a folder that is not empty is not the new one, and is
+    /// refused and left as it is. An empty one swapped in has nothing to lose.
+    pub(super) fn open_created_dir(&self, name: &OsStr) -> io::Result<Self> {
+        let folder = self.open_dir(name)?;
+        if folder.entries()?.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "another folder took the new folder's name",
+            ));
+        }
+        Ok(folder)
     }
 
     /// Opens the lock file `name` of this folder for reading and writing,

@@ -29,6 +29,43 @@ fn id_of(dir: &Directory, name: &str) -> super::FolderId {
 }
 
 #[test]
+fn a_folder_has_one_identity_however_it_is_opened() {
+    let root = Scratch::in_temp("folder-identity");
+    fs::create_dir(root.join("a")).unwrap();
+    fs::create_dir(root.join("b")).unwrap();
+    let dir = Directory::root(&root).unwrap();
+    let by_name = id_of(&dir, "a");
+    assert_eq!(
+        Directory::root(&root.join("a")).unwrap().id().unwrap(),
+        by_name
+    );
+    assert_ne!(id_of(&dir, "b"), by_name);
+}
+
+#[test]
+fn a_made_folder_is_handed_back_empty() {
+    let root = Scratch::in_temp("create-dir-handle");
+    let dir = Directory::root(&root).unwrap();
+    let made = dir.create_dir("1-0".as_ref()).unwrap();
+    assert!(made.entries().unwrap().next().is_none());
+    assert_eq!(made.id().unwrap(), id_of(&dir, "1-0"));
+}
+
+/// Between making a folder and opening it (Unix gives no handle for a new
+/// folder), another could rename a kept folder onto the new name; a folder
+/// that is not empty is not the one just made, and is left as it is.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_in_for_a_new_one_is_not_taken_for_it() {
+    let root = Scratch::in_temp("create-dir-swapped");
+    let dir = Directory::root(&root).unwrap();
+    fs::create_dir(root.join("1-0")).unwrap();
+    fs::write(root.join("1-0/.previous"), b"backup").unwrap();
+    assert!(dir.open_created_dir("1-0".as_ref()).is_err());
+    assert_eq!(fs::read(root.join("1-0/.previous")).unwrap(), b"backup");
+}
+
+#[test]
 fn a_folder_renamed_into_the_name_is_not_removed_in_place_of_the_one_judged() {
     let root = Scratch::in_temp("remove-tree-identity");
     fs::create_dir(root.join("work")).unwrap();

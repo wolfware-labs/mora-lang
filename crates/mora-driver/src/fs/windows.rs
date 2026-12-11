@@ -28,8 +28,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, SYNCHRONIZE,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -97,17 +98,22 @@ impl Directory {
         self.open_dir(name)
     }
 
-    /// Makes the folder `name`, which must not exist.
-    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<()> {
-        self.open_child_as(
+    /// Makes the folder `name`, which must not exist, and returns it open:
+    /// the handle the create gives, so it is the folder this call made.
+    pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<Self> {
+        let file = self.open_child_as(
             name,
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_GENERIC_READ,
             SHARE_READ_WRITE,
             FILE_CREATE,
             FILE_DIRECTORY_FILE,
-        )
-        .map(drop)
-        .map_err(io::Error::from)
+        )?;
+        Ok(Self {
+            held: Arc::new(Held {
+                file,
+                _parent: Some(Arc::clone(&self.held)),
+            }),
+        })
     }
 
     /// Opens the lock file `name` of this folder for reading and writing,
@@ -322,24 +328,44 @@ fn open_problem(status: NTSTATUS) -> OpenProblem {
 }
 
 /// What tells one file or folder from another: its volume's serial number
-/// and its file index there.
+/// and its file id there, 128 bits wide as ReFS keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FolderId {
-    volume: u32,
-    index: u64,
+    volume: u64,
+    index: u128,
 }
 
-/// The identity of the open `file`.
+/// The identity of the open `file`: its 128-bit file id where the system
+/// gives one (`FileIdInfo`), else the 64-bit file index, which ReFS may not
+/// keep unique.
 fn identity(file: &File) -> io::Result<FolderId> {
+    let handle = file.as_raw_handle();
+    let mut wide = FILE_ID_INFO::default();
+    // SAFETY: `wide` is a live local of the structure `FileIdInfo` names,
+    // with its size passed, and the handle stays open through `file`.
+    let given = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            (&raw mut wide).cast(),
+            size_of_val(&wide) as u32,
+        )
+    };
+    if given != 0 {
+        return Ok(FolderId {
+            volume: wide.VolumeSerialNumber,
+            index: u128::from_le_bytes(wide.FileId.Identifier),
+        });
+    }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `info` is a live local the call fills, and the handle stays
     // open through `file`.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(handle, &raw mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(FolderId {
-        volume: info.dwVolumeSerialNumber,
-        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        volume: u64::from(info.dwVolumeSerialNumber),
+        index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
     })
 }
 
