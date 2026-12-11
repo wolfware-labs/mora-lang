@@ -10,7 +10,7 @@ mod profile;
 mod project_root;
 mod session;
 mod stack;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(unix)]
 mod trust;

@@ -255,6 +255,13 @@ fn nesting_is_refused_only_past_the_limit_for_each_construct() {
         format!("[{}]\n[b]\nk = 0\n{MINIMAL}", segments(32)),
         // A closed inline table no longer counts for the keys after it.
         format!("{} = {{}}\nx.y = 0\n{MINIMAL}", segments(62)),
+        // A scalar ends the dotted key before it: the array after the inline
+        // table counts from the outer array, so 62 nested arrays reach 64.
+        format!(
+            "x = [{{a.b.c = 1}}, {}{}]\n{MINIMAL}",
+            "[".repeat(62),
+            "]".repeat(62)
+        ),
     ];
     for text in &accepted {
         assert!(!refused_for_nesting(text), "{text}");
@@ -268,6 +275,11 @@ fn nesting_is_refused_only_past_the_limit_for_each_construct() {
         format!("{} = {{}}\n{MINIMAL}", segments(64)),
         // 33 header segments jump from 33 to 66 without passing 64.
         format!("[{}]\n{MINIMAL}", segments(33)),
+        format!(
+            "x = [{{a.b.c = 1}}, {}{}]\n{MINIMAL}",
+            "[".repeat(63),
+            "]".repeat(63)
+        ),
     ];
     for text in &refused {
         only_error(text, "MR0506");

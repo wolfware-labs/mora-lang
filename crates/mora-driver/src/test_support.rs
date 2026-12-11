@@ -15,3 +15,18 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
         crate::trust::has_access_acl_at(folder)
     })
 }
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    /// A folder its group cannot write passes whatever the machine's groups
+    /// are; whether a group-writable one passes depends on them.
+    #[test]
+    fn a_folder_its_group_cannot_write_passes() {
+        let folder = mora_test_support::Scratch::in_temp("test-support-not-group-writable");
+        let _mode = mora_test_support::ModeGuard::set(folder.path(), 0o755);
+        assert!(group_may_write_ancestor(folder.path()).unwrap());
+    }
+}
