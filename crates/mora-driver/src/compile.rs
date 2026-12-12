@@ -12,13 +12,16 @@ use std::path::{Path, PathBuf};
 
 use mora_codegen::{
     Backend, BodySource, CodegenError, CollectError, Cranelift, JitBackend, JitProgram, MirSource,
-    Profile, Program,
+    Program,
 };
 use mora_diag::{Code, Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_mir::Waiting;
+use mora_pkg::is_project_name;
 use mora_span::{Db, Dependency, Project, SourceFile, Span};
-use mora_target::{ObjectFormat, RuntimeBuild, Target, is_portable_file_name};
+use mora_target::{RuntimeBuild, Target};
+
+use crate::{Artifact, Profile};
 
 /// The diagnostics of `project` and of the projects it depends on, directly
 /// or not, but the standard library, in the order the passes report them.
@@ -53,7 +56,7 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
 /// `project` reaches, with the MIR `source` gives, when none of them is an
 /// error and the project has an entry point. The program is collected
 /// once, and [`check`] drops it.
-fn analyze<'db>(
+pub(crate) fn analyze<'db>(
     db: &'db dyn Db,
     project: Project,
     source: &'db dyn BodySource,
@@ -175,10 +178,10 @@ pub(crate) fn bound_as_std(std: Project) -> Dependency {
 /// them is an error, or with those and the error of code generation that
 /// is the program's own, such as a function whose frame is too large;
 /// [`BuildError::Internal`] when code generation fails otherwise.
-pub fn jit(db: &dyn Db, project: Project, profile: Profile) -> Result<JitProgram, BuildError> {
+pub fn jit(db: &dyn Db, project: Project, profile: &Profile) -> Result<JitProgram, BuildError> {
     let (diagnostics, program) = collect(db, project)?;
     Cranelift
-        .jit(&program, profile)
+        .jit(&program, &profile.settings)
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
 }
 
@@ -195,11 +198,11 @@ pub fn object(
     db: &dyn Db,
     project: Project,
     target: &Target,
-    profile: Profile,
+    profile: &Profile,
 ) -> Result<Vec<u8>, BuildError> {
     let (diagnostics, program) = collect(db, project)?;
     Cranelift
-        .object(&program, target, profile)
+        .object(&program, target, &profile.settings)
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
 }
 
@@ -225,61 +228,50 @@ pub fn build(
     db: &dyn Db,
     project: Project,
     target: &Target,
-    profile: Profile,
+    profile: &Profile,
     toolchain: &Toolchain,
     out_dir: &Path,
 ) -> Result<PathBuf, BuildError> {
     let name = project.name(db);
-    if !is_project_name(name) {
-        return Err(BuildError::ProjectName(name.clone()));
-    }
+    check_project_name(name)?;
     let bytes = object(db, project, target, profile)?;
-    let object = out_dir.join(format!("{name}.o"));
+    link_object(name, target, profile.runtime, toolchain, out_dir, &bytes)
+}
+
+/// Refuses a `name` that is not a project name ([`is_project_name`], §17.2)
+/// with [`BuildError::ProjectName`]: a build joins the name into the paths
+/// of the files it writes, so every function that does checks it first.
+pub(crate) fn check_project_name(name: &str) -> Result<(), BuildError> {
+    if is_project_name(name) {
+        Ok(())
+    } else {
+        Err(BuildError::ProjectName(name.to_owned()))
+    }
+}
+
+pub(crate) fn link_object(
+    name: &str,
+    target: &Target,
+    runtime: RuntimeBuild,
+    toolchain: &Toolchain,
+    out_dir: &Path,
+    bytes: &[u8],
+) -> Result<PathBuf, BuildError> {
+    check_project_name(name)?;
+    let object = out_dir.join(Artifact::Object.file_name(name));
     std::fs::write(&object, bytes).map_err(|source| BuildError::Write {
         path: object.clone(),
         source,
     })?;
-    let executable = out_dir.join(executable_name(name, target.object_format));
+    let executable = out_dir.join(Artifact::Executable(target.object_format).file_name(name));
     let job = LinkJob {
         target,
         objects: &[object],
         output: &executable,
-        build: runtime_build(profile),
+        build: runtime,
     };
     mora_link::link(toolchain, &job).map_err(BuildError::Link)?;
     Ok(executable)
-}
-
-/// Whether `name` is a project name of the manifest (§17.2): lowercase
-/// ASCII letters, ASCII digits and `-`, starting with a letter or a digit,
-/// no device name Windows reserves and at most 64 bytes
-/// ([`is_portable_file_name`]). Such a name is one plain file name on every
-/// host, which no path separator, `.` or `..` can turn into a path out of the
-/// folder it is joined to and which never reads as an option, so [`build`]
-/// names its files after it.
-pub fn is_project_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && is_portable_file_name(name)
-}
-
-/// The file name of the executable of the project `name` in the object
-/// format `format`: `<name>`, with `.exe` for COFF (§14.14).
-fn executable_name(name: &str, format: ObjectFormat) -> String {
-    match format {
-        ObjectFormat::Coff => format!("{name}.exe"),
-        ObjectFormat::Elf | ObjectFormat::Macho | ObjectFormat::Wasm => name.to_owned(),
-    }
-}
-
-/// The build of the runtime a program built in `profile` links (§13.2).
-fn runtime_build(profile: Profile) -> RuntimeBuild {
-    match profile {
-        Profile::Debug => RuntimeBuild::Debug,
-        Profile::Release => RuntimeBuild::Release,
-    }
 }
 
 /// The diagnostics of [`check`] and the program to generate code for, when
@@ -299,14 +291,23 @@ pub enum BuildError {
     /// The program's own errors, which the front end or code generation
     /// reported, with the other diagnostics of the project.
     Program(Vec<Diagnostic>),
-    /// A failure of the compiler or of the target.
+    /// A failure of the compiler.
     Internal(CodegenError),
+    /// The backend does not support the selected target.
+    UnsupportedTarget(CodegenError),
     /// The object file could not be written.
     Write {
         /// The object file.
         path: PathBuf,
         /// The I/O error.
         source: io::Error,
+    },
+    /// An earlier artifact could not be restored after publication failed.
+    Restore {
+        failed: Box<Self>,
+        artifact: PathBuf,
+        source: io::Error,
+        backup: Option<PathBuf>,
     },
     /// The executable could not be linked.
     Link(LinkError),
@@ -317,15 +318,48 @@ pub enum BuildError {
     ProjectName(String),
 }
 
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Program(_) => f.write_str("the project reported diagnostics"),
+            Self::Internal(error) | Self::UnsupportedTarget(error) => error.fmt(f),
+            Self::Write { path, source } => write!(f, "cannot write {}: {source}", path.display()),
+            Self::Restore {
+                failed,
+                artifact,
+                source,
+                backup,
+            } => {
+                let artifact = artifact.display();
+                match backup {
+                    Some(backup) => write!(
+                        f,
+                        "{failed}; cannot restore {artifact}: {source}; previous artifact is at {}",
+                        backup.display()
+                    ),
+                    None => write!(f, "{failed}; cannot restore {artifact}: {source}"),
+                }
+            }
+            Self::Link(error) => error.fmt(f),
+            Self::ProjectName(name) => write!(f, "invalid project name {name:?}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
 impl BuildError {
     /// The failure of code generation `error` in a project whose checks
     /// reported `diagnostics`: the program's own, after them, when it has a
     /// diagnostic; a failure of the compiler or of the target otherwise.
-    fn from_codegen(mut diagnostics: Vec<Diagnostic>, error: CodegenError) -> Self {
+    pub(crate) fn from_codegen(mut diagnostics: Vec<Diagnostic>, error: CodegenError) -> Self {
         match error.diagnostic() {
             Some(diagnostic) => {
                 diagnostics.push(diagnostic);
                 BuildError::Program(diagnostics)
+            }
+            None if matches!(error, CodegenError::UnsupportedTarget { .. }) => {
+                BuildError::UnsupportedTarget(error)
             }
             None => BuildError::Internal(error),
         }
@@ -338,6 +372,45 @@ mod tests {
     use mora_span::ProjectKind;
 
     use super::*;
+
+    #[test]
+    fn linking_refuses_a_name_that_is_not_a_plain_file_name_before_writing() {
+        let root = mora_test_support::Scratch::new(std::env::temp_dir(), "link-bad-name");
+        let out_dir = root.join("out");
+        std::fs::create_dir(&out_dir).unwrap();
+        let target = Target::host().unwrap();
+        let toolchain = Toolchain::at(root.join("lib"));
+        for name in ["../escape", "a/escape", "..", ""] {
+            let error = link_object(
+                name,
+                &target,
+                RuntimeBuild::Release,
+                &toolchain,
+                &out_dir,
+                b"object",
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, BuildError::ProjectName(refused) if refused == name),
+                "{name}: {error:?}"
+            );
+        }
+        let written = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(written(&out_dir), 0);
+        assert_eq!(written(&root), 1);
+    }
+
+    #[test]
+    fn unsupported_targets_are_not_internal_compiler_failures() {
+        let error = BuildError::from_codegen(
+            Vec::new(),
+            CodegenError::UnsupportedTarget {
+                target: "example".to_owned(),
+                reason: "unsupported in the backend".to_owned(),
+            },
+        );
+        assert!(!matches!(error, BuildError::Internal(_)), "{error}");
+    }
 
     /// `text` as `src/Program.mr`, alone in an app.
     fn program(db: &TestDb, text: &str) -> mora_span::Project {
@@ -594,7 +667,7 @@ mod tests {
     fn a_valid_program_runs_and_gives_its_exit_code() {
         let db = TestDb::new();
         let project = program(&db, "let x = 4;\nreturn x - 1;\n");
-        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        let jit = jit(&db, project, &Profile::dev()).expect("the program builds");
         assert_eq!(jit.run_main(), 3);
     }
 
@@ -602,7 +675,7 @@ mod tests {
     fn a_program_with_an_error_does_not_build() {
         let db = TestDb::new();
         let project = program(&db, "let x: int = \"one\";\nreturn 0;\n");
-        let error = jit(&db, project, Profile::Release).err();
+        let error = jit(&db, project, &Profile::release()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0203"]),
             "{error:?}"
@@ -631,7 +704,7 @@ mod tests {
             ],
         );
         assert_eq!(codes(&check(&db, project)), ["MR0129"]);
-        let error = jit(&db, project, Profile::Debug).err();
+        let error = jit(&db, project, &Profile::dev()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0129"]),
             "{error:?}"
@@ -642,7 +715,7 @@ mod tests {
     fn a_frame_too_large_is_the_program_s_error() {
         let db = TestDb::new();
         let project = program(&db, &format!("{}var t: S28;\nreturn 0;\n", doubling(28)));
-        let error = jit(&db, project, Profile::Debug).err();
+        let error = jit(&db, project, &Profile::dev()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0156"]),
             "{error:?}"
@@ -651,38 +724,17 @@ mod tests {
 
     #[test]
     fn a_coff_executable_ends_in_exe() {
+        use mora_target::ObjectFormat;
         assert_eq!(
-            executable_name("users-api", ObjectFormat::Coff),
+            Artifact::Executable(ObjectFormat::Coff).file_name("users-api"),
             "users-api.exe"
         );
         for format in [ObjectFormat::Elf, ObjectFormat::Macho, ObjectFormat::Wasm] {
             assert_eq!(
-                executable_name("users-api", format),
+                Artifact::Executable(format).file_name("users-api"),
                 "users-api",
                 "{format:?}"
             );
-        }
-    }
-
-    #[test]
-    fn a_project_name_is_lowercase_letters_digits_and_dashes() {
-        for name in ["users-api", "a", "2d", "a-1-b"] {
-            assert!(is_project_name(name), "{name}");
-        }
-        for name in ["", "Users", "a_b", "a.b", "a b", "a/b", "é", "-x", "-"] {
-            assert!(!is_project_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_project_name_is_no_reserved_device_and_at_most_64_bytes() {
-        let at_limit = "a".repeat(64);
-        for name in ["coma", "com10", "com0", "lpt0", at_limit.as_str()] {
-            assert!(is_project_name(name), "{name}");
-        }
-        let over = "a".repeat(65);
-        for name in ["con", "nul", "com1", "lpt9", over.as_str()] {
-            assert!(!is_project_name(name), "{name}");
         }
     }
 
@@ -704,7 +756,7 @@ mod tests {
         let db = TestDb::new();
         let project = program(&db, ARRAY_PARAMETER);
         let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            jit(&db, project, Profile::Debug).err()
+            jit(&db, project, &Profile::dev()).err()
         }));
         assert!(
             matches!(&error, Ok(Some(BuildError::Program(d)))
@@ -754,7 +806,7 @@ mod tests {
         let db = TestDb::new();
         let project = program(&db, "F(xs: int[]): int => 1;\nreturn 3;\n");
         assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
-        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        let jit = jit(&db, project, &Profile::dev()).expect("the program builds");
         assert_eq!(jit.run_main(), 3);
     }
 
@@ -792,7 +844,7 @@ mod tests {
         let db = TestDb::isolated();
         let project = program(&db, "F(): int => 1;\nreturn F();\n");
         db.take_executed();
-        let jit = jit(&db, project, Profile::Debug).expect("the program builds");
+        let jit = jit(&db, project, &Profile::dev()).expect("the program builds");
         assert_eq!(jit.run_main(), 1);
         let lowered: Vec<String> = db
             .take_executed()
@@ -872,7 +924,7 @@ mod tests {
         assert_eq!(codes(&found), ["MR0460"]);
         let lib = util.files(&db)[0].id(&db);
         assert_eq!(found[0].primary.span.file, lib, "{found:?}");
-        let error = jit(&db, app, Profile::Debug).err();
+        let error = jit(&db, app, &Profile::dev()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if *d == found),
             "{error:?}"

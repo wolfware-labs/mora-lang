@@ -1,5 +1,5 @@
 // A `using` directive whose path names nothing.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using UsersApi.Stores; //~ ERROR MR0127
 using UsersApi.Store.Missing; //~ ERROR MR0127

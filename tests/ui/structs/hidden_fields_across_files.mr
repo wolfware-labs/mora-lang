@@ -1,7 +1,7 @@
 // A field that memberwise creation cannot see is reported as any hidden
 // declaration is: with where it is visible, where it is declared, and a
 // fix that widens it.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using UsersApi.Store;
 

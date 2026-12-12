@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use mora_span::{FileId, LineIndex, SourceText, Span, without_bom};
+use mora_span::{FileId, LineIndex, SourceText, Span};
 
 /// The file paths and texts that diagnostics point into. The driver and the
 /// LSP implement it over the analysis database; [`Files`] is a standalone
@@ -90,12 +90,4 @@ pub(crate) fn clamp(text: &str, span: Span) -> Range<usize> {
     let end = text.floor_char_boundary(span.range.end().into());
     let start = text.floor_char_boundary(span.range.start().into()).min(end);
     start..end
-}
-
-/// [`clamp`], moved onto `text` as it is shown, [`without_bom`]: a leading
-/// byte order mark is no column and is not shown in a source line (§3.1).
-pub(crate) fn clamp_shown(text: &str, span: Span) -> Range<usize> {
-    let mark = text.len() - without_bom(text).len();
-    let range = clamp(text, span);
-    range.start.saturating_sub(mark)..range.end.saturating_sub(mark)
 }

@@ -1,5 +1,5 @@
 // Canonically equivalent Greek folder names give one namespace (§4.2).
-//@ project name=users-api kind=lib
+//@ manifest project = { name = 'users-api', kind = 'lib' }
 //@ file src/ᾳ/Two.mr
 internal class Two { //~ ERROR MR0121
 }

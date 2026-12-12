@@ -107,9 +107,9 @@ mod tests {
     fn builds_at_once_get_numbered_folders_of_their_own() {
         let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-builds");
         let aot = aot_in(dir.to_path_buf());
-        let first = aot.build_dir(Profile::Debug);
-        let second = aot.build_dir(Profile::Debug);
-        let release = aot.build_dir(Profile::Release);
+        let first = aot.build_dir(Profile::dev());
+        let second = aot.build_dir(Profile::dev());
+        let release = aot.build_dir(Profile::release());
         let pid = std::process::id();
         assert_eq!(
             [name(&first), name(&second), name(&release)],
@@ -131,7 +131,7 @@ mod tests {
         let aot = aot_in(dir.to_path_buf());
         let mut names: Vec<String> = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| name(&aot.build_dir(Profile::Debug))))
+                .map(|_| scope.spawn(|| name(&aot.build_dir(Profile::dev()))))
                 .collect();
             threads
                 .into_iter()

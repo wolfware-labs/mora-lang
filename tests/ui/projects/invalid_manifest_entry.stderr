@@ -1,0 +1,5 @@
+error[MR0505]: the entry path must use slash-separated filename components below `src/` and end in `.mr`
+ --> mora.toml:3:9
+  |
+3 | entry = '../no.mr' # //~ ERROR MR0505
+  |         ^^^^^^^^^^

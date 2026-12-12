@@ -21,5 +21,5 @@ pub use code::{Code, ParseCodeError};
 pub use diagnostic::{Diagnostic, Fix, Label, Severity, TextEdit};
 pub use json::{JsonDiagnostic, JsonEdit, JsonFix, JsonLabel, JsonSpan, line_column, to_json_line};
 pub use registry::codes;
-pub use render::render;
+pub use render::{render, terminal_text};
 pub use sources::{Files, Sources};

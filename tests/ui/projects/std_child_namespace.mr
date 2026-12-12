@@ -1,3 +1,3 @@
-// A namespace under `Std` belongs to the standard library too. //~ ERROR MR0503
-//@ project namespace=Std.Collections
+// A namespace under `Std` belongs to the standard library too.
+//@ manifest project = { namespace = 'Std.Collections', name = 'app' } # //~ ERROR MR0503
 return 0;

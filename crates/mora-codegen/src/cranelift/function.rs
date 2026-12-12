@@ -826,13 +826,13 @@ pub(in crate::cranelift) mod tests {
     use mora_target::Target;
 
     use super::*;
-    use crate::Profile;
+    use crate::Settings;
     use crate::abi::FnAbi;
     use crate::cranelift::runtime::RuntimeFn;
     use crate::cranelift::{define_functions, isa, jit_builder};
     use crate::jit::JitProgram;
     use crate::program::Program;
-    use crate::test_util::{app_of, func, jit, x86_64};
+    use crate::test_util::{CHECKED_SETTINGS, app_of, func, jit, x86_64};
 
     /// The body of the function `name` of `project`, or of its top-level
     /// statements when `name` is `None`.
@@ -847,12 +847,16 @@ pub(in crate::cranelift) mod tests {
 
     /// The function `name` of the app of `text`, alone, compiled by the JIT.
     pub(in crate::cranelift) fn jit_one(text: &str, name: &str) -> JitProgram {
-        jit_one_in(text, name, Profile::Debug)
+        jit_one_in(text, name, CHECKED_SETTINGS)
     }
 
     /// The function `name` of the app of `text`, alone, compiled by the JIT
     /// for `profile`.
-    pub(in crate::cranelift) fn jit_one_in(text: &str, name: &str, profile: Profile) -> JitProgram {
+    pub(in crate::cranelift) fn jit_one_in(
+        text: &str,
+        name: &str,
+        profile: Settings,
+    ) -> JitProgram {
         jit_one_with_in(text, name, profile, |_| {})
     }
 
@@ -863,7 +867,7 @@ pub(in crate::cranelift) mod tests {
         name: &str,
         edit: impl FnOnce(&mut Body),
     ) -> JitProgram {
-        jit_one_with_in(text, name, Profile::Debug, edit)
+        jit_one_with_in(text, name, CHECKED_SETTINGS, edit)
     }
 
     /// The function `name` of the app of `text`, alone, compiled by the JIT
@@ -871,7 +875,7 @@ pub(in crate::cranelift) mod tests {
     pub(in crate::cranelift) fn jit_one_with_in(
         text: &str,
         name: &str,
-        profile: Profile,
+        profile: Settings,
         edit: impl FnOnce(&mut Body),
     ) -> JitProgram {
         let db = TestDb::default();
@@ -1004,7 +1008,7 @@ pub(in crate::cranelift) mod tests {
     /// The Cranelift IR of the function `name` of the app of `text`, after
     /// `edit` changes its MIR. Every call in it calls the function itself.
     fn lowered_with(text: &str, name: &str, edit: impl FnOnce(&mut Body)) -> String {
-        lowered_in(text, name, Profile::Debug, edit)
+        lowered_in(text, name, CHECKED_SETTINGS, edit)
     }
 
     /// The Cranelift IR of the function `name` of the app of `text` for
@@ -1014,7 +1018,7 @@ pub(in crate::cranelift) mod tests {
     pub(in crate::cranelift) fn lowered_in(
         text: &str,
         name: &str,
-        profile: Profile,
+        profile: Settings,
         edit: impl FnOnce(&mut Body),
     ) -> String {
         let db = TestDb::default();
@@ -1076,7 +1080,7 @@ pub(in crate::cranelift) mod tests {
         let lines = mora_span::line_index(&db, file);
         let strings = std::collections::HashMap::new();
         let env = Env {
-            profile,
+            settings: profile,
             calls,
             functions,
             zero_message,
@@ -1340,7 +1344,7 @@ pub(in crate::cranelift) mod tests {
 
     #[test]
     fn small_plain_in_parameters_are_values() {
-        let program = jit("F(a: int): int => a;\nF(1);\n", Profile::Debug);
+        let program = jit("F(a: int): int => a;\nF(1);\n", CHECKED_SETTINGS);
         let f: extern "C" fn(i32) -> i32 = func(&program, "F");
         assert_eq!(f(41), 41);
         // Two words, read through the borrow the body sees, and passed on
@@ -1349,7 +1353,7 @@ pub(in crate::cranelift) mod tests {
             "struct P {\n    public X: long;\n    public Y: int;\n}\n\
              Y(p: P): int => p.Y;\nF(p: P, u: (), n: int): int => Y(p) * 10 + n;\n\
              G(): int { let p = new P { X = 1, Y = 4 }; return F(p, (), 2); }\nG();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let mut p = [0u8; 16];
         p[8..12].copy_from_slice(&7i32.to_ne_bytes());
@@ -1368,7 +1372,7 @@ pub(in crate::cranelift) mod tests {
             "struct P {\n    public X: int;\n    public Y: int;\n}\n\
              G(move a: int): int => a;\nF(p: P): int => G(p.Y);\n\
              F(new P { X = 1, Y = 2 });\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let mut p = [0u8; 8];
         p[..4].copy_from_slice(&1i32.to_ne_bytes());
@@ -1384,7 +1388,7 @@ pub(in crate::cranelift) mod tests {
             "struct Big {\n    public A: long;\n    public B: long;\n    public C: long;\n}\n\
              F(b: Big): long => b.C;\nG(): long { let b = new Big { A = 1, B = 2, C = 3 }; return F(b); }\n\
              G();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let big = [1i64, 2, 9];
         let f: extern "C" fn(&[i64; 3]) -> i64 = func(&program, "F");
@@ -1394,7 +1398,7 @@ pub(in crate::cranelift) mod tests {
             "struct Big {\n    public A: long;\n    public B: long;\n    public C: long;\n}\n\
              F(b: Big): long => b.C;\n",
             "F",
-            Profile::Debug,
+            CHECKED_SETTINGS,
             |_| {},
         );
         // No copy: the callee has no slot for the value.
@@ -1403,7 +1407,7 @@ pub(in crate::cranelift) mod tests {
 
     #[test]
     fn move_parameters_are_values() {
-        let program = jit("F(move a: long): long => a;\nF(1);\n", Profile::Debug);
+        let program = jit("F(move a: long): long => a;\nF(1);\n", CHECKED_SETTINGS);
         let f: extern "C" fn(i64) -> i64 = func(&program, "F");
         assert_eq!(f(-5), -5);
     }
@@ -1412,7 +1416,7 @@ pub(in crate::cranelift) mod tests {
     fn ref_parameters_write_through() {
         let program = jit(
             "Set(ref x: int) { x = 5; }\nvar n = 0;\nSet(ref n);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let set: extern "C" fn(&mut i32) = func(&program, "Set");
         let mut v = 0;
@@ -1424,14 +1428,14 @@ pub(in crate::cranelift) mod tests {
     fn a_borrowed_local_lives_in_memory() {
         let program = jit(
             "Set(ref x: int) { x = 5; }\nG(): int { var n = 1; Set(ref n); return n; }\nG();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         assert_eq!(func::<extern "C" fn() -> i32>(&program, "G")(), 5);
         // A parameter passed by value whose address is taken is stored in
         // its slot on entry.
         let program = jit(
             "H(x: int): int => x;\nG(move a: int): int => H(a);\nG(1);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         assert_eq!(func::<extern "C" fn(i32) -> i32>(&program, "G")(7), 7);
     }
@@ -1440,18 +1444,18 @@ pub(in crate::cranelift) mod tests {
     fn calls_reach_items_and_local_functions() {
         let program = jit(
             "Outer(): int { Inner(): int => 3; return Inner(); }\nOuter();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         assert_eq!(func::<extern "C" fn() -> i32>(&program, "Outer")(), 3);
         let program = jit(
             "Second(move a: int, move b: int): int => b;\nF(): int => Second(1, 2);\nF();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         assert_eq!(func::<extern "C" fn() -> i32>(&program, "F")(), 2);
         // A zero-sized result is written nowhere.
         let program = jit(
             "G() {}\nF(): int { G(); return 4; }\nF();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         assert_eq!(func::<extern "C" fn() -> i32>(&program, "F")(), 4);
     }
@@ -1460,7 +1464,7 @@ pub(in crate::cranelift) mod tests {
     fn bool_switches_pick_the_branch() {
         let program = jit(
             "Pick(c: bool): int { if c { return 1; } return 2; }\nPick(true);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let pick: extern "C" fn(bool) -> i32 = func(&program, "Pick");
         assert_eq!(pick(true), 1);

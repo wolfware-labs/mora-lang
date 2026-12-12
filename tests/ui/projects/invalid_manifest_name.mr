@@ -1,0 +1,3 @@
+//@ manifest [project]
+//@ manifest name = '../no' # //~ ERROR MR0504
+return 0;

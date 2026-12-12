@@ -1,5 +1,5 @@
 // An item without a visibility modifier is visible only in its folder.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using UsersApi.Store.UserStore; //~ ERROR MR0129
 using UsersApi.Store.Cache; //~ ERROR MR0129

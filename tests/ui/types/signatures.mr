@@ -1,7 +1,7 @@
 // Signatures whose types all resolve: primitives, tuples, structs, nested
 // types, type parameters, and types that later parts of the compiler give
 // meaning to.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using Std.Json;
 

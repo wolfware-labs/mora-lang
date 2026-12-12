@@ -9,7 +9,17 @@ use mora_rt_core::string::{BYTES_OFFSET, CAPACITY_OFFSET, MoraString};
 use mora_span::{Dependency, Project, ProjectKind};
 use mora_target::Target;
 
-use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Profile, Program};
+use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Program, Settings};
+
+pub(crate) const CHECKED_SETTINGS: Settings = Settings {
+    optimize: crate::Optimize::None,
+    overflow_checks: true,
+};
+
+pub(crate) const WRAPPING_SETTINGS: Settings = Settings {
+    optimize: crate::Optimize::Speed,
+    overflow_checks: false,
+};
 
 /// `text` as `src/Program.mr`, alone in an app. The front end and MIR lowering
 /// must report no error for it.
@@ -106,11 +116,11 @@ pub(crate) fn symbol(name: &str) -> String {
 }
 
 /// The app of `text` compiled by the JIT.
-pub(crate) fn jit(text: &str, profile: Profile) -> JitProgram {
+pub(crate) fn jit(text: &str, profile: Settings) -> JitProgram {
     let db = TestDb::default();
     let project = app_of(&db, text);
     let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-    Cranelift.jit(&program, profile).unwrap()
+    Cranelift.jit(&program, &profile).unwrap()
 }
 
 /// What compiling the app of `text`, whose standard library is `std`
@@ -118,12 +128,12 @@ pub(crate) fn jit(text: &str, profile: Profile) -> JitProgram {
 pub(crate) fn jit_with_std(
     std: &str,
     text: &str,
-    profile: Profile,
+    profile: Settings,
 ) -> Result<JitProgram, CodegenError> {
     let db = TestDb::default();
     let project = app_with_std(&db, std, text);
     let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-    Cranelift.jit(&program, profile)
+    Cranelift.jit(&program, &profile)
 }
 
 /// The symbol of the function of the app `jit` compiled whose segment is
@@ -174,7 +184,7 @@ pub(crate) fn func<F: Copy>(jit: &JitProgram, name: &str) -> F {
 }
 
 /// The object file of the app of `text` for `target`.
-pub(crate) fn object_of(text: &str, target: &Target, profile: Profile) -> Vec<u8> {
+pub(crate) fn object_of(text: &str, target: &Target, profile: Settings) -> Vec<u8> {
     build_object(text, target, profile).unwrap()
 }
 
@@ -182,12 +192,12 @@ pub(crate) fn object_of(text: &str, target: &Target, profile: Profile) -> Vec<u8
 pub(crate) fn build_object(
     text: &str,
     target: &Target,
-    profile: Profile,
+    profile: Settings,
 ) -> Result<Vec<u8>, CodegenError> {
     let db = TestDb::default();
     let project = app_of(&db, text);
     let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-    Cranelift.object(&program, target, profile)
+    Cranelift.object(&program, target, &profile)
 }
 
 /// The first `len` bytes of the object of the heap string `string`, which a

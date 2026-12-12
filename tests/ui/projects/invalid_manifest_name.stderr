@@ -1,0 +1,5 @@
+error[MR0504]: the project name must start with a lowercase ASCII letter or digit, use only lowercase ASCII letters, digits and hyphens, and be a portable filename of at most 64 bytes
+ --> mora.toml:2:8
+  |
+2 | name = '../no' # //~ ERROR MR0504
+  |        ^^^^^^^

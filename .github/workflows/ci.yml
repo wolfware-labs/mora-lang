@@ -395,6 +395,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: benchmarks
+      - name: Dev toolchain for build and run benchmarks
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo xtask sysroot
+          cargo xtask runtime
       - name: Build the benchmarks
         run: cargo bench --workspace --locked --bench '*' --no-run
       - name: Run each benchmark once

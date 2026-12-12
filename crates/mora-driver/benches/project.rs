@@ -1,0 +1,284 @@
+//! Project discovery, layout and a fresh driver session for one small app.
+
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+use std::hint::black_box;
+use std::path::Path;
+
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use mora_driver::{
+    Artifact, BuildError, Database, Layout, ProfileName, Session, TargetChoice, discover,
+    find_project, on_compiler_stack,
+};
+use mora_link::Toolchain;
+use mora_pkg::Manifest;
+use mora_span::{FileId, SourceText};
+use mora_target::{ObjectFormat, RuntimeBuild, Target};
+use mora_test_support::Scratch;
+
+const MANIFEST: &str = "[project]\nname = 'sample'\n";
+const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
+
+fn sources(c: &mut Criterion) {
+    let mut group = c.benchmark_group("discover");
+    for count in [10, 100] {
+        let root = Scratch::in_temp(&format!("mora-bench-discover-{count}"));
+        fs::create_dir(root.join("src")).unwrap();
+        for index in 0..count {
+            fs::write(root.join(format!("src/F{index:03}.mr")), "Helper() {}\n").unwrap();
+        }
+        let setup = || {
+            let mut db = Database::new();
+            let manifest = db
+                .file("mora.toml", "mora.toml", SourceText::default())
+                .id(&db);
+            (db, manifest)
+        };
+        let run = |(mut db, manifest)| discover(&mut db, black_box(root.path()), manifest).unwrap();
+        let parsed = run(setup());
+        assert_eq!(parsed.files.len(), count);
+        assert!(parsed.diagnostics.is_empty());
+        group.bench_function(format!("{count}-files"), |b| {
+            b.iter_batched(
+                setup,
+                |inputs| black_box(run(inputs)),
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+/// `Layout::publish` or `Layout::publish_for_run`.
+type Publish = fn(
+    &Layout,
+    mora_driver::BuildDir,
+    &str,
+    ObjectFormat,
+    Option<Artifact>,
+) -> Result<mora_driver::BuiltProject, mora_driver::BuildError>;
+
+fn output(c: &mut Criterion) {
+    let root = Scratch::in_temp("mora-bench-layout");
+    let prepare = || Layout::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
+    let layout = prepare();
+    let setup = |emitted: Option<Artifact>| {
+        let work = layout.work_dir().unwrap();
+        for artifact in [Some(Artifact::Executable(ObjectFormat::Elf)), emitted]
+            .into_iter()
+            .flatten()
+        {
+            fs::write(
+                work.path().join(artifact.file_name("sample")),
+                b"completed output",
+            )
+            .unwrap();
+        }
+        work
+    };
+    let publish = |publish: Publish, work, emitted| {
+        publish(
+            &layout,
+            work,
+            black_box("sample"),
+            ObjectFormat::Elf,
+            emitted,
+        )
+        .unwrap()
+    };
+
+    c.bench_function("layout/prepare", |b| b.iter(|| black_box(prepare())));
+    // The build's own prune: each iteration finds eight work folders left by
+    // killed builds, as a run interrupted several times would leave.
+    c.bench_function("layout/prepare-abandoned-work", |b| {
+        b.iter_batched(
+            || {
+                for index in 0..8 {
+                    let work = root.join(format!("target/mora/tmp/999999-{index}"));
+                    fs::create_dir_all(work.join(".run")).unwrap();
+                    fs::write(work.join(".lock"), b"").unwrap();
+                    fs::write(work.join("sample.o"), b"completed output").unwrap();
+                    fs::write(work.join(".run/sample"), b"completed output").unwrap();
+                }
+            },
+            |()| black_box(prepare()),
+            BatchSize::PerIteration,
+        );
+    });
+    assert_eq!(prepare().kept_backups(), Some(&[][..]));
+    // The same prune when eight folders hold a backup, which it keeps and
+    // names on every build until the user removes them (§17.3).
+    let kept_root = Scratch::in_temp("mora-bench-layout-kept");
+    for index in 0..8 {
+        let work = kept_root.join(format!("target/mora/tmp/999999-{index}"));
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".lock"), b"").unwrap();
+        fs::write(work.join(".previous"), b"replaced output").unwrap();
+    }
+    let prepare_kept =
+        || Layout::prepare(black_box(kept_root.path()), ProfileName::Dev, None).unwrap();
+    assert_eq!(prepare_kept().kept_backups().map(<[_]>::len), Some(8));
+    c.bench_function("layout/prepare-kept-backups", |b| {
+        b.iter(|| black_box(prepare_kept()));
+    });
+    for (name, emitted, how) in [
+        ("layout/publish", None, Layout::publish as Publish),
+        (
+            "layout/publish-obj",
+            Some(Artifact::Object),
+            Layout::publish,
+        ),
+        ("layout/publish-mir", Some(Artifact::Mir), Layout::publish),
+        ("layout/publish-for-run", None, Layout::publish_for_run),
+    ] {
+        let published = publish(how, setup(emitted), emitted);
+        assert_eq!(published.output(), root.join("target/dev/sample"));
+        assert_eq!(
+            fs::read(published.executable()).unwrap(),
+            b"completed output"
+        );
+        if let Some(artifact) = emitted {
+            let sidecar = root.join("target/dev").join(artifact.file_name("sample"));
+            assert_eq!(fs::read(sidecar).unwrap(), b"completed output");
+        }
+        c.bench_function(name, |b| {
+            b.iter_batched(
+                || setup(emitted),
+                |work| black_box(publish(how, work, emitted)),
+                BatchSize::PerIteration,
+            );
+        });
+    }
+}
+
+fn session(c: &mut Criterion) {
+    let root = Scratch::in_temp("mora-bench-session");
+    let third = root.join("src/child/deeper");
+    fs::create_dir_all(&third).unwrap();
+    // The search climbs through a group-writable folder only for the user's
+    // private group (§17.1); an umask of 002 must not decide what it finds.
+    #[cfg(unix)]
+    for folder in [root.path(), &root.join("src"), &root.join("src/child")] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+    fs::write(root.join("src/Program.mr"), HELLO).unwrap();
+    for (name, current) in [
+        ("find-project/here", root.path()),
+        ("find-project/three-up", third.as_path()),
+    ] {
+        assert_eq!(find_project(current).unwrap(), root.path());
+        c.bench_function(name, |b| {
+            b.iter(|| black_box(find_project(black_box(current)).unwrap()));
+        });
+    }
+
+    // A search through an ancestor its group can write asks whether the group
+    // is the user's private group (the group and user databases) and, on
+    // Linux, whether the folder has an access ACL (§17.1). Either answer is
+    // fine here: the work of asking is what is measured.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shared = Scratch::in_temp("mora-bench-group-check");
+        let child = shared.join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(shared.join("mora.toml"), MANIFEST).unwrap();
+        fs::set_permissions(shared.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        c.bench_function("find-project/group-check", |b| {
+            b.iter(|| black_box(find_project(black_box(&child)).is_ok()));
+        });
+    }
+
+    fn check(path: &Path) -> usize {
+        on_compiler_stack(|| Session::open(path).unwrap().check().len()).unwrap()
+    }
+    assert_eq!(check(root.path()), 0);
+    c.bench_function("session/hello", |b| {
+        b.iter(|| black_box(check(black_box(root.path()))))
+    });
+
+    // A build that stops on a program error before it prepares the layout,
+    // with eight work folders that hold a backup: it still finds and names
+    // them, with a scan that changes nothing (§17.3).
+    let failing = Scratch::in_temp("mora-bench-session-kept");
+    fs::create_dir(failing.join("src")).unwrap();
+    fs::write(failing.join("mora.toml"), MANIFEST).unwrap();
+    fs::write(failing.join("src/Program.mr"), "let x = y;\n").unwrap();
+    for index in 0..8 {
+        let work = failing.join(format!("target/mora/tmp/999999-{index}"));
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".previous"), b"replaced output").unwrap();
+    }
+    let host = Target::host().unwrap();
+    let toolchain = Toolchain::at(failing.join("no-toolchain"));
+    let build_failing = || {
+        on_compiler_stack(|| {
+            let report = Session::open(black_box(failing.path())).unwrap().build(
+                TargetChoice::Host(&host),
+                ProfileName::Dev,
+                None,
+                &toolchain,
+            );
+            assert!(matches!(report.result, Err(BuildError::Program(_))));
+            report.kept_backups.len()
+        })
+        .unwrap()
+    };
+    assert_eq!(build_failing(), 8);
+    c.bench_function("session/program-error-kept-backups", |b| {
+        b.iter(|| black_box(build_failing()))
+    });
+
+    let settings =
+        format!("{MANIFEST}\n[profile.dev]\noverflow-checks = false\nruntime = 'release'\n");
+    let manifest = Manifest::parse(&SourceText::new(settings).unwrap(), FileId::new(0)).unwrap();
+    let apply = || {
+        ProfileName::Dev
+            .defaults()
+            .with_manifest(black_box(&manifest))
+    };
+    let profile = apply();
+    assert_eq!(profile.runtime, RuntimeBuild::Release);
+    assert!(!profile.settings.overflow_checks);
+    c.bench_function("profile/runtime-and-overflow", |b| {
+        b.iter(|| black_box(apply()))
+    });
+}
+
+fn mir_artifact(c: &mut Criterion) {
+    let mut db = Database::new();
+    let project = mora_driver::load(
+        &mut db,
+        mora_driver::ProjectInput {
+            name: "sample".to_owned(),
+            namespace: None,
+            kind: mora_span::ProjectKind::App,
+            entry: "src/Program.mr".to_owned(),
+            files: vec![mora_driver::ProjectFile {
+                path: "src/Program.mr".to_owned(),
+                shown: "src/Program.mr".to_owned(),
+                bytes: b"Main(): int { return 7; }\n".to_vec(),
+            }],
+            name_span: None,
+            namespace_span: None,
+        },
+    )
+    .unwrap()
+    .project;
+    let program = mora_codegen::Program::collect(&db, project, &mora_codegen::MirSource).unwrap();
+    assert_eq!(program.functions().len(), 1);
+    let main = program.function(program.entry());
+    let dump = || {
+        let mut text = String::new();
+        mora_mir::write_body_in(&mut text, &db, main.key.file, black_box(main.body));
+        text
+    };
+    assert!(dump().contains("Sample.Main"));
+    c.bench_function("session/emit-mir-body", |b| b.iter(|| black_box(dump())));
+}
+
+criterion_group!(benches, sources, output, session, mir_artifact);
+criterion_main!(benches);

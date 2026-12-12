@@ -1,5 +1,5 @@
 // Two declarations that one name reaches at the same level of the lookup.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using UsersApi.Billing; //~ ERROR MR0128
 using UsersApi.Shipping;

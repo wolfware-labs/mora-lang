@@ -295,8 +295,10 @@ mod tests {
     use super::super::runtime::RuntimeFn;
 
     use super::*;
-    use crate::Profile;
-    use crate::test_util::{func, jit, object_bytes, object_of, string_bytes, x86_64};
+    use crate::test_util::{
+        CHECKED_SETTINGS, WRAPPING_SETTINGS, func, jit, object_bytes, object_of, string_bytes,
+        x86_64,
+    };
     use crate::{JitProgram, Program};
 
     /// A string in place of the empty one, which a test overwrites.
@@ -320,7 +322,7 @@ mod tests {
     fn set(source: &str) -> (MoraString, JitProgram) {
         let program = jit(
             &format!("Set(ref s: string) {{ s = {source}; }}\nvar t = \"\";\nSet(ref t);\n"),
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let mut value = blank();
         func::<extern "C" fn(&mut MoraString)>(&program, "Set")(&mut value);
@@ -377,7 +379,7 @@ mod tests {
              B(ref s: string) { s = \"the same long literal, twice\"; }\n\
              C(ref s: string) { s = \"another long literal, once\"; }\n\
              var t = \"\";\nA(ref t);\nB(ref t);\nC(ref t);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let run = |name: &str| {
             let mut value = blank();
@@ -397,7 +399,7 @@ mod tests {
              Id(move s: string): string => s;\n\
              Through(move s: string, ref t: string) { t = Id(s); }\n\
              var t = \"\";\nCopy(\"\", ref t);\nThrough(\"\", ref t);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         for text in [&b"Ada"[..], b"a string of more than fifteen bytes"] {
             let from = new_string(text);
@@ -424,7 +426,7 @@ mod tests {
              Differs(name: string): bool => \"Hello, \" + name + \"!\" != \"Hello, Ada!\";\n\
              Long(name: string): bool => \"Hello, \" + name + \"!\" == \"Hello, Ada Lovelace!\";\n\
              Check(\"Ada\");\nDiffers(\"Ada\");\nLong(\"Ada\");\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let call = |name: &str, argument: &[u8]| {
             let argument = new_string(argument);
@@ -445,7 +447,7 @@ mod tests {
             "Append(ref s: string) { s = s + \"!\"; }\n\
              Both(ref s: string) { s = s + s; }\n\
              var t = \"\";\nAppend(ref t);\nBoth(ref t);\n",
-            Profile::Release,
+            WRAPPING_SETTINGS,
         );
         for (text, appended, doubled) in [
             (&b"Ada"[..], &b"Ada!"[..], &b"Ada!Ada!"[..]),
@@ -477,7 +479,7 @@ mod tests {
              Other(move a: (string, int), move b: (string, int)): bool => a != b;\n\
              Built(a: string, b: string): bool => (a, 1) == (b, 1);\n\
              Same((\"\", 1), (\"\", 1));\nOther((\"\", 1), (\"\", 1));\nBuilt(\"\", \"\");\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let pair = |text: &[u8], number| Pair {
             text: new_string(text),
@@ -507,7 +509,7 @@ mod tests {
             "F(a: string): string => a + \"{literal}\";\nG(a: string): bool => a == \"short\";\n\
              F(\"\");\nG(\"\");\n"
         );
-        let bytes = object_of(&text, &target, Profile::Debug);
+        let bytes = object_of(&text, &target, CHECKED_SETTINGS);
         let file = object::File::parse(&*bytes).unwrap();
         let held = file
             .sections()
@@ -539,7 +541,7 @@ mod tests {
                     Greet(\"\");\nSame(\"\");\n";
         for name in mora_target::builtin_names() {
             let target = mora_target::Target::builtin(name).unwrap();
-            for profile in [Profile::Debug, Profile::Release] {
+            for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
                 assert!(!object_of(text, &target, profile).is_empty(), "{name}");
             }
         }
@@ -594,16 +596,16 @@ mod tests {
                     B(ref s: string) { s = \"the second long literal\"; }\n\
                     C(ref s: string) { s = \"the third long literal\"; }\n\
                     var t = \"\";\nA(ref t);\nB(ref t);\nC(ref t);\n";
-        let first = object_of(text, &target, Profile::Debug);
+        let first = object_of(text, &target, CHECKED_SETTINGS);
         for _ in 0..20 {
-            assert!(object_of(text, &target, Profile::Debug) == first);
+            assert!(object_of(text, &target, CHECKED_SETTINGS) == first);
         }
     }
 
     /// The text `F`, a function of `text` of three strings and a `ref`
     /// string, writes into the `ref` string.
     fn concatenated3(source: &str, args: [&[u8]; 3]) -> Vec<u8> {
-        let program = jit(source, Profile::Debug);
+        let program = jit(source, CHECKED_SETTINGS);
         let [a, b, c] = args.map(new_string);
         let mut out = blank();
         func::<extern "C" fn(&MoraString, &MoraString, &MoraString, &mut MoraString)>(
@@ -614,7 +616,7 @@ mod tests {
 
     /// The same for four strings.
     fn concatenated4(source: &str, args: [&[u8]; 4]) -> Vec<u8> {
-        let program = jit(source, Profile::Debug);
+        let program = jit(source, CHECKED_SETTINGS);
         let [a, b, c, d] = args.map(new_string);
         let mut out = blank();
         func::<extern "C" fn(&MoraString, &MoraString, &MoraString, &MoraString, &mut MoraString)>(
@@ -646,7 +648,7 @@ mod tests {
         let program = jit(
             "G(ref s: string, t: string) { s = s + t + s; }\n\
              var s = \"\";\nG(ref s, \"\");\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let g = func::<extern "C" fn(&mut MoraString, &MoraString)>(&program, "G");
         for (start, middle, expected) in [
@@ -668,7 +670,7 @@ mod tests {
         lowered_in(
             "F(ref s: string) { s = \"a literal of more than fifteen bytes\"; }\n",
             "F",
-            Profile::Debug,
+            CHECKED_SETTINGS,
             |_| {},
         );
     }
@@ -693,7 +695,7 @@ mod tests {
 
     /// The function the lowering of `F` makes, as text.
     fn ir(text: &str) -> String {
-        lowered_in(text, "F", Profile::Debug, |_| {})
+        lowered_in(text, "F", CHECKED_SETTINGS, |_| {})
     }
 
     /// How many calls of `mora_rt_string_concat` the lowering of `text`
@@ -760,7 +762,7 @@ mod tests {
              { r = a + b + (k ? x : y); }\n\
              var t = \"\";\nCall(\"\", \"\", \"\", ref t);\nBoth(\"\", \"\", \"\", \"\", ref t);\n\
              Pick(\"\", \"\", \"\", \"\", true, ref t);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let [a, b, c, d] = [&b"fifteen bytes!!"[..], b"-", b"cd", b"and some more"].map(new_string);
         let mut out = blank();

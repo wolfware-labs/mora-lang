@@ -1,0 +1,11 @@
+//@ manifest [project]
+//@ manifest name='app'
+//@ manifest [profile.release]
+//@ manifest overflow-checks=true
+// exit: 101
+// stderr[debug]: panic at src/Program.mr:10:11: arithmetic overflow: 2147483647 + 1
+// stderr[release]: panic at src/Program.mr:10:11: arithmetic overflow: 2147483647 + 1
+let max = 2147483647;
+let one = 1;
+let sum = max + one;
+Console.WriteLine(sum);

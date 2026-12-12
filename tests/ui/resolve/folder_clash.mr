@@ -1,6 +1,6 @@
 // Three folders give one namespace. The two Hangul spellings without the
 // underscore differ only in Unicode normalization (§4.2).
-//@ project name=users-api kind=lib
+//@ manifest project = { name = 'users-api', kind = 'lib' }
 //@ file src/_가/One.mr
 internal class One {
 }

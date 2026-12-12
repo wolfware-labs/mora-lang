@@ -1,7 +1,7 @@
 error[MR0503]: the root namespace `Std` belongs to the standard library
- --> tests/ui/projects/std_named_project.mr:1:1
+ --> mora.toml:1:20
   |
-1 | // A project named `std` takes the namespace `Std` by default. //~ ERROR MR0503
-  | ^ in this project
+1 | project = { name = 'std' } # //~ ERROR MR0503
+  |                    ^^^^^ reserved for the standard library
   |
   = note: rename the project or set `[project] namespace` to a name whose first segment is not `Std`

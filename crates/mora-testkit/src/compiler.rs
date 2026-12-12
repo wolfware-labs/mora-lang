@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use mora_diag::{Diagnostic, Sources};
 use mora_driver::{Database, ProjectFile, ProjectInput};
-use mora_span::{FileId, Project, SourceFile};
+use mora_pkg::Manifest;
+use mora_span::{FileId, Project, ProjectKind, SourceFile, SourceText};
+use mora_target::RuntimeBuild;
 
-use crate::case;
-use crate::{Aot, Profile, Runners};
+use crate::{Aot, Profile, Runners, case};
 
 /// What the harnesses need from a compiler. The driver implements it once it
 /// can compile; the self-tests implement it with a fake.
@@ -32,6 +33,18 @@ pub trait Compiler: Sync {
         backend: Backend,
         profile: Profile,
     ) -> Result<Output, Checked>;
+
+    /// Runs the case and reports the runtime selected for it.
+    fn run_with_runtime(
+        &self,
+        path: &str,
+        text: &str,
+        backend: Backend,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
+        self.run(path, text, backend, profile)
+            .map(|output| (output, profile.runtime))
+    }
 
     /// Compiles `text` as the file `path` and returns the text form of its
     /// HIR, or the diagnostics when it reports an error. A compiler that
@@ -107,6 +120,15 @@ pub(crate) struct Analysis {
     pub(crate) db: Database,
     pub(crate) project: Project,
     pub(crate) checked: Checked,
+    manifest: Option<Manifest>,
+}
+
+impl Analysis {
+    pub(crate) fn profile(&self, profile: Profile) -> Profile {
+        self.manifest
+            .as_ref()
+            .map_or(profile, |manifest| profile.with_manifest(manifest))
+    }
 }
 
 impl Default for FrontEnd {
@@ -172,43 +194,67 @@ impl FrontEnd {
     fn analyze(&self, path: &str, text: &str) -> Result<Analysis, Checked> {
         let case = case::split(path, text).unwrap_or_else(|problem| panic!("{problem}"));
         let mut db = Database::shared();
-        // The case's files take the ids after the standard library's, in
-        // the order of the case.
         let first = u32::try_from(mora_std::FILES.len()).expect("a few standard library files");
-        let sources = (first..).take(case.files.len()).map(FileId::new).collect();
-        let input = ProjectInput {
-            name: case.name,
-            namespace: case.namespace,
-            kind: case.kind,
-            entry: case.entry,
-            files: case
-                .files
-                .into_iter()
-                .map(|file| ProjectFile {
-                    path: file.path,
-                    shown: file.shown,
-                    bytes: file.text.into_bytes(),
-                })
-                .collect(),
-            name_span: None,
-            namespace_span: None,
+        let mut source_ids = Vec::new();
+        let config = match case.manifest {
+            Some(text) => {
+                let (id, parsed) = mora_driver::parse_manifest(&mut db, SourceText::new(text));
+                source_ids.push(id);
+                match parsed {
+                    Ok(manifest) => Some(manifest),
+                    Err(diagnostics) => {
+                        return Err(Checked {
+                            files: Box::new(db),
+                            sources: source_ids,
+                            diagnostics,
+                        });
+                    }
+                }
+            }
+            None => None,
+        };
+        let first_file = first + u32::from(!source_ids.is_empty());
+        source_ids.extend((first_file..).take(case.files.len()).map(FileId::new));
+        let entry = config
+            .as_ref()
+            .map_or("src/Program.mr", |manifest| manifest.entry.as_str());
+        let files = case
+            .files
+            .into_iter()
+            .map(|file| ProjectFile {
+                path: file.path.unwrap_or_else(|| entry.to_owned()),
+                shown: file.shown,
+                bytes: file.text.into_bytes(),
+            })
+            .collect();
+        let input = match &config {
+            Some(manifest) => ProjectInput::from_manifest(manifest, files),
+            None => ProjectInput {
+                name: "app".to_owned(),
+                namespace: None,
+                kind: ProjectKind::App,
+                entry: entry.to_owned(),
+                files,
+                name_span: None,
+                namespace_span: None,
+            },
         };
         let loaded = mora_driver::load(&mut db, input);
         let checked = |diagnostics| Checked {
             files: Box::new(db.clone()),
-            sources,
+            sources: source_ids,
             diagnostics,
         };
         match loaded {
             Ok(loaded) => {
                 let project = loaded.project;
-                let mut diagnostics = loaded.diagnostics;
-                diagnostics.extend(mora_driver::check(&db, project));
+                let diagnostics = mora_driver::check_loaded(&db, loaded, config.as_ref());
                 let checked = checked(diagnostics);
                 Ok(Analysis {
                     db,
                     project,
                     checked,
+                    manifest: config,
                 })
             }
             Err(diagnostics) => Err(checked(diagnostics)),
@@ -242,6 +288,17 @@ impl Compiler for FrontEnd {
         backend: Backend,
         profile: Profile,
     ) -> Result<Output, Checked> {
+        self.run_with_runtime(path, text, backend, profile)
+            .map(|(output, _)| output)
+    }
+
+    fn run_with_runtime(
+        &self,
+        path: &str,
+        text: &str,
+        backend: Backend,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
         match backend {
             Backend::Jit => self.run_jit(path, text, profile),
             Backend::Aot => self.run_aot(path, text, profile),
@@ -263,14 +320,21 @@ impl Compiler for FrontEnd {
 
 impl FrontEnd {
     /// Runs the program in a process of the runner of `profile`.
-    fn run_jit(&self, path: &str, text: &str, profile: Profile) -> Result<Output, Checked> {
+    fn run_jit(
+        &self,
+        path: &str,
+        text: &str,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
         let Some(runners) = &self.runners else {
             unimplemented!("this front end has no runner");
         };
         // The analysis is dropped on the compiler's thread.
-        self.analyzed(path, text, |analysis| error_free(analysis).map(drop))?;
+        let profile = self.analyzed(path, text, |analysis| {
+            error_free(analysis).map(|analysis| analysis.profile(profile))
+        })?;
         match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
-            Ok(output) => Ok(output),
+            Ok(output) => Ok((output, profile.runtime)),
             // The program has errors only code generation finds. The build
             // that finds them again here gives them as diagnostics.
             Err(shown) => match crate::runner::build(path, text, profile) {
@@ -282,21 +346,23 @@ impl FrontEnd {
 
     /// Builds the program ahead of time into a folder of its own, runs the
     /// executable and removes the folder.
-    fn run_aot(&self, path: &str, text: &str, profile: Profile) -> Result<Output, Checked> {
+    fn run_aot(
+        &self,
+        path: &str,
+        text: &str,
+        profile: Profile,
+    ) -> Result<(Output, RuntimeBuild), Checked> {
         let Some(aot) = &self.aot else {
             unimplemented!("this front end has no toolchain");
         };
         let dir = aot.build_dir(profile);
         match crate::runner::build_executable(path, text, profile, aot, dir.path()) {
-            Ok(executable) => {
+            Ok((executable, runtime)) => {
                 let command = crate::runner::program_command(&executable);
                 // The program's standard input is empty, as under the JIT,
                 // where the runner has read the case from it.
-                Ok(crate::runner::finished(crate::runner::spawn(
-                    command,
-                    "",
-                    self.timeout,
-                )))
+                let ended = crate::runner::spawn(command, "", self.timeout);
+                Ok((crate::runner::finished(ended), runtime))
             }
             Err(crate::runner::BuildError::Program(checked)) => Err(checked),
             Err(crate::runner::BuildError::Internal(reason)) => panic!("{reason}"),
@@ -386,14 +452,14 @@ pub enum Backend {
 }
 
 /// The profiles a run test goes through, each with every backend (§20.1).
-pub(crate) const PROFILES: [Profile; 2] = [Profile::Debug, Profile::Release];
+pub(crate) const PROFILES: [Profile; 2] = [Profile::dev(), Profile::release()];
 
 /// The name of `profile`, as problems name it and as a run test marks a line
 /// that holds only for it, as in `// exit[debug]: 101`.
 pub(crate) fn profile_name(profile: Profile) -> &'static str {
-    match profile {
-        Profile::Debug => "debug",
-        Profile::Release => "release",
+    match profile.name {
+        mora_driver::ProfileName::Dev => "debug",
+        mora_driver::ProfileName::Release => "release",
     }
 }
 
@@ -484,21 +550,28 @@ mod tests {
     #[test]
     fn a_case_is_loaded_by_the_driver() {
         // The driver's loading checks the namespace a case's name gives.
-        let checked = FrontEnd::new().check("a.mr", "//@ project name=2d\nreturn 0;\n");
+        let checked = FrontEnd::new().check(
+            "a.mr",
+            "//@ manifest project = { name = '2d' }\nreturn 0;\n",
+        );
         let codes: Vec<String> = checked
             .diagnostics
             .iter()
             .map(|d| d.code.to_string())
             .collect();
         assert_eq!(codes, ["MR0504"]);
-        // Its label is at the start of the case, which shows its path.
-        assert_eq!(checked.files.path(checked.sources[0]), "a.mr");
-        assert_eq!(checked.diagnostics[0].primary.span.file, checked.sources[0]);
+        let span = checked.diagnostics[0].primary.span;
+        assert_eq!(checked.files.path(span.file), "mora.toml");
+        let text = checked.files.text(span.file);
+        assert_eq!(
+            &text[usize::from(span.range.start())..usize::from(span.range.end())],
+            "'2d'"
+        );
     }
 
     #[test]
     fn a_case_under_std_is_checked_after_mr0503() {
-        let text = "//@ project namespace=Std\nlet x: int = \"one\";\nreturn 0;\n";
+        let text = "//@ manifest project = { name = 'app', namespace = 'Std' }\nlet x: int = \"one\";\nreturn 0;\n";
         let checked = FrontEnd::new().check("a.mr", text);
         let codes: Vec<String> = checked
             .diagnostics
@@ -527,6 +600,55 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_virtual_manifest_is_parsed_and_shown_separately() {
+        let text = "//@ manifest [project]\r\n//@ manifest name = 'hello'\r\n\
+                    //@ manifest versoin = '1.0.0'\r\nreturn 0;\n";
+        let checked = FrontEnd::new().check("a.mr", text);
+        assert_eq!(checked.diagnostics.len(), 1);
+        let error = &checked.diagnostics[0];
+        assert_eq!(error.code.to_string(), "MR0500");
+        let span = error.primary.span;
+        assert_eq!(checked.files.path(span.file), "mora.toml");
+        let manifest = checked.files.text(span.file);
+        assert_eq!(
+            manifest,
+            "[project]\r\nname = 'hello'\r\nversoin = '1.0.0'\r\n"
+        );
+        assert_eq!(
+            &manifest[usize::from(span.range.start())..usize::from(span.range.end())],
+            "versoin"
+        );
+    }
+
+    #[test]
+    fn a_virtual_manifest_can_select_the_implicit_source_file() {
+        let text = "//@ manifest [project]\n//@ manifest name = 'hello'\n\
+                    //@ manifest entry = 'src/Main.mr'\nreturn 0;\n";
+        FrontEnd::new().analyzed("a.mr", text, |analysis| {
+            let analysis = analysis.unwrap();
+            assert!(analysis.checked.diagnostics.is_empty());
+            let files = analysis.project.files(&analysis.db);
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path(&analysis.db), "src/Main.mr");
+        });
+    }
+
+    #[test]
+    fn explicit_manifest_examples_check_the_application_entry_point() {
+        let source = "Helper() {}\n";
+        let text = format!("//@ manifest [project]\n//@ manifest name = 'app'\n{source}");
+        let compiler = FrontEnd::new();
+        let checked = compiler.check("a.mr", &text);
+        let codes: Vec<_> = checked
+            .diagnostics
+            .iter()
+            .map(|error| error.code.to_string())
+            .collect();
+        assert_eq!(codes, ["MR0511"]);
+        assert!(compiler.check("a.mr", source).diagnostics.is_empty());
+    }
+
+    #[test]
     fn checked_shows_the_paths_of_its_sources_and_its_diagnostics() {
         let checked = FrontEnd::new().check("a.mr", "return 0;\n");
         assert_eq!(
@@ -550,7 +672,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "no runner")]
     fn a_front_end_without_a_runner_cannot_run() {
-        let _ = FrontEnd::new().run("a.mr", "let x = 1;\n", Backend::Jit, Profile::Debug);
+        let _ = FrontEnd::new().run("a.mr", "let x = 1;\n", Backend::Jit, Profile::dev());
     }
 
     #[test]

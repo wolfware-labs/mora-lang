@@ -1,7 +1,7 @@
 //! Where the linker and its inputs come from, and the facts of the machine
 //! that runs it (§14.14).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// An installed toolchain's `lib/` folder (§19.2), and the `xcrun` that
 /// finds the macOS linker and SDK.
@@ -23,6 +23,11 @@ impl Toolchain {
             lib: lib.into(),
             xcrun: PathBuf::from(XCRUN),
         }
+    }
+
+    /// The toolchain installed beside an executable in `bin/` (§19.2).
+    pub fn beside(executable: &Path) -> Option<Self> {
+        Some(Self::at(executable.parent()?.parent()?.join("lib")))
     }
 
     /// Starts `xcrun` from `path` instead of `/usr/bin/xcrun`.

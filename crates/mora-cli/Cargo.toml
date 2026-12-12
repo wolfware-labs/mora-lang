@@ -17,10 +17,20 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+mora-diag.workspace = true
+mora-driver.workspace = true
+mora-link.workspace = true
 mora-target.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+mora-codegen.workspace = true
+mora-driver = { workspace = true, features = ["test-support"] }
 mora-test-support.workspace = true
 toml.workspace = true
+
+[[bench]]
+name = "commands"
+harness = false

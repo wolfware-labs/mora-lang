@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 
 use mora_diag::{Diagnostic, Label, codes};
+use mora_pkg::Manifest;
 use mora_span::{Project, ProjectKind, SourceFile, SourceText, Span};
 
 use crate::Database;
@@ -29,6 +30,21 @@ pub struct ProjectInput {
     pub name_span: Option<Span>,
     /// Where the manifest writes the namespace; `None` when it does not.
     pub namespace_span: Option<Span>,
+}
+
+impl ProjectInput {
+    /// The inputs of a project with a parsed manifest.
+    pub fn from_manifest(manifest: &Manifest, files: Vec<ProjectFile>) -> Self {
+        Self {
+            name: manifest.name.clone(),
+            namespace: manifest.namespace.clone(),
+            kind: manifest.kind,
+            entry: manifest.entry.clone(),
+            files,
+            name_span: Some(manifest.name_span),
+            namespace_span: manifest.namespace_span,
+        }
+    }
 }
 
 /// A source file of a [`ProjectInput`], as read from disk.

@@ -7,6 +7,7 @@
 
 use mora_diag::expectations::{EXIT, EXPECT, STDERR, split_marker};
 use mora_rt::panic::PANIC_EXIT_CODE;
+use mora_target::RuntimeBuild;
 
 use crate::Profile;
 use crate::compiler::{Backend, Compiler, Output, PROFILES, profile_name, profile_named};
@@ -84,7 +85,7 @@ fn marked<'a>(
         return Ok(Some(rest));
     };
     match profile_named(name) {
-        Some(named) => Ok((named == profile).then_some(rest)),
+        Some(named) => Ok((named.name == profile.name).then_some(rest)),
         None => Err(format!("line {number}: `{name}` is not a profile")),
     }
 }
@@ -113,9 +114,9 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
 /// output and exit code with the ones expected in that profile, and those
 /// of the AOT build with the JIT's in the same profile, which must agree
 /// (§20.1). A backtrace after a panic's text is left out of both
-/// comparisons, since its frames differ between backends and targets; a
-/// debug build, which runs with the debug runtime through either backend,
-/// must still print one with frames after a panic that owes one (§11.4).
+/// comparisons because its frames differ between backends and targets.
+/// A run linked with the debug runtime must print a backtrace with frames
+/// after a panic that owes one (§11.4).
 /// Returns the problems, empty when the case passes.
 pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
     let expectations = match expectations(text) {
@@ -131,7 +132,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
     for &backend in backends {
         for (profile, expected) in &expectations {
             let name = format!("{} {}", backend.name(), profile_name(*profile));
-            let output = match compiler.run(path, text, backend, *profile) {
+            let (output, runtime) = match compiler.run_with_runtime(path, text, backend, *profile) {
                 Ok(output) => output,
                 Err(checked) => {
                     problems.push(format!("{name}: the build failed:\n{}", rendered(&checked)));
@@ -148,17 +149,17 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                 ));
             }
             let written = output.stderr.replace("\r\n", "\n");
-            if *profile == Profile::Debug {
+            if runtime == RuntimeBuild::Debug {
                 problems.extend(
                     backtrace_problem(&written, output.exit)
                         .map(|problem| format!("{name}: {problem}:\n{written}")),
                 );
             }
-            let stderr = without_backtrace(&written, output.exit).to_owned();
+            let stderr = without_backtrace(&written, output.exit);
             if stderr != expected.stderr {
                 problems.push(format!(
                     "{name}: stderr differs (- expected, + actual):\n{}",
-                    diff(&expected.stderr, &stderr)
+                    diff(&expected.stderr, stderr)
                 ));
             }
             if output.exit != expected.exit {
@@ -173,7 +174,7 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
                 *profile,
                 Output {
                     stdout,
-                    stderr,
+                    stderr: stderr.to_owned(),
                     exit,
                 },
             ));
@@ -364,7 +365,7 @@ mod tests {
     fn expect_lines_build_stdout_in_order() {
         let text = "// expect: Hello\n// expect:\n//expect: not a marker\nf(); // exit: is not first\n    // expect:  two spaces\n// exit: 3\n";
         assert_eq!(
-            expected(text, Profile::Debug),
+            expected(text, Profile::dev()),
             Ok(Expected {
                 stdout: "Hello\n\n two spaces\n".to_owned(),
                 stderr: String::new(),
@@ -430,7 +431,7 @@ mod tests {
     #[test]
     fn stderr_lines_build_expected_stderr() {
         assert_eq!(
-            expected("// stderr: panic at a\n// stderr: b\n", Profile::Release)
+            expected("// stderr: panic at a\n// stderr: b\n", Profile::release())
                 .unwrap()
                 .stderr,
             "panic at a\nb\n"
@@ -439,13 +440,13 @@ mod tests {
 
     #[test]
     fn exit_defaults_to_zero_and_must_be_a_number() {
-        assert_eq!(expected("f();", Profile::Debug).map(|e| e.exit), Ok(0));
+        assert_eq!(expected("f();", Profile::dev()).map(|e| e.exit), Ok(0));
         assert_eq!(
-            expected("// exit: one", Profile::Debug),
+            expected("// exit: one", Profile::dev()),
             Err("line 1: `one` is not an exit code".to_owned())
         );
         assert_eq!(
-            expected("// exit: 1\n// exit: 2", Profile::Debug),
+            expected("// exit: 1\n// exit: 2", Profile::dev()),
             Err("line 2: `// exit:` gives the debug profile a second exit code".to_owned())
         );
     }
@@ -455,7 +456,7 @@ mod tests {
         let text = "// expect: both\n// expect[debug]: debug\n// expect[release]: release\n\
                     // stderr[debug]: panic\n// exit[debug]: 101\n// expect: last\n";
         assert_eq!(
-            expected(text, Profile::Debug),
+            expected(text, Profile::dev()),
             Ok(Expected {
                 stdout: "both\ndebug\nlast\n".to_owned(),
                 stderr: "panic\n".to_owned(),
@@ -463,7 +464,7 @@ mod tests {
             })
         );
         assert_eq!(
-            expected(text, Profile::Release),
+            expected(text, Profile::release()),
             Ok(Expected {
                 stdout: "both\nrelease\nlast\n".to_owned(),
                 stderr: String::new(),
@@ -472,19 +473,29 @@ mod tests {
         );
         // Not markers: no colon after the name.
         let text = "// expect[debug] x\n// expected: y\n// expect[debug x\n";
-        assert_eq!(expected(text, Profile::Debug).unwrap().stdout, "");
+        assert_eq!(expected(text, Profile::dev()).unwrap().stdout, "");
+    }
+
+    #[test]
+    fn a_marked_line_names_the_profile_even_when_its_runtime_changes() {
+        let release = Profile {
+            runtime: RuntimeBuild::Debug,
+            ..Profile::release()
+        };
+        let text = "// expect[debug]: dev\n// expect[release]: release\n";
+        assert_eq!(expected(text, release).unwrap().stdout, "release\n");
     }
 
     #[test]
     fn a_marked_line_must_name_a_profile_and_one_exit_each() {
         assert_eq!(
-            expected("// expect[fast]: x\n", Profile::Release),
+            expected("// expect[fast]: x\n", Profile::release()),
             Err("line 1: `fast` is not a profile".to_owned())
         );
         let text = "// exit: 1\n// exit[release]: 2\n";
-        assert_eq!(expected(text, Profile::Debug).map(|e| e.exit), Ok(1));
+        assert_eq!(expected(text, Profile::dev()).map(|e| e.exit), Ok(1));
         assert_eq!(
-            expected(text, Profile::Release),
+            expected(text, Profile::release()),
             Err(
                 "line 2: `// exit[release]:` gives the release profile a second exit code"
                     .to_owned()

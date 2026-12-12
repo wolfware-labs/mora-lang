@@ -1,6 +1,6 @@
 // Names in signatures that name no type, with a suggestion of the closest
 // visible name when one is close enough.
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 let count = 1;
 //@ file src/Store/User.mr

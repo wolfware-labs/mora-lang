@@ -27,7 +27,7 @@ use std::mem::ManuallyDrop;
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mora_codegen::{Cranelift, JitBackend, Profile, Program};
+use mora_codegen::{Cranelift, JitBackend, Optimize, Program, Settings};
 use mora_hir::test_support::{TestDb, app};
 use mora_rt_core::string::{BYTES_OFFSET, OBJECT_ALIGN};
 
@@ -150,7 +150,15 @@ fn jit_program() -> i32 {
     let db = TestDb::default();
     let project = app(&db, &[("src/Program.mr", &text)]);
     let program = Program::collect(&db, project, &mora_codegen::MirSource).unwrap();
-    let jit = Cranelift.jit(&program, Profile::Debug).unwrap();
+    let jit = Cranelift
+        .jit(
+            &program,
+            &Settings {
+                optimize: Optimize::None,
+                overflow_checks: true,
+            },
+        )
+        .unwrap();
     ARMED.store(true, Ordering::SeqCst);
     jit.run_main()
 }

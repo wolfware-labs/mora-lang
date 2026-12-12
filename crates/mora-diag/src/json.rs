@@ -1,6 +1,9 @@
+use std::fmt::Write;
+
 use mora_span::{FileId, LineIndex, Span, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
+use crate::render::is_hidden;
 use crate::sources::clamp;
 use crate::{Code, Diagnostic, Label, Severity, Sources};
 
@@ -123,7 +126,30 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32,
 pub fn to_json_line(diagnostic: &Diagnostic, sources: &dyn Sources) -> String {
     let json = JsonDiagnostic::new(diagnostic, sources);
     // Serializing plain structs of strings and integers cannot fail.
-    serde_json::to_string(&json).unwrap_or_default()
+    escape_hidden(serde_json::to_string(&json).unwrap_or_default())
+}
+
+/// Writes the characters a terminal acts on that serde_json leaves raw (the C1
+/// controls, format characters and the line and paragraph separators) as
+/// `\u` escapes. Every one of them is inside a string of the line, where the
+/// escape reads back as the same character.
+fn escape_hidden(line: String) -> String {
+    if !line.contains(is_hidden) {
+        return line;
+    }
+    let mut safe = String::with_capacity(line.len());
+    let mut units = [0u16; 2];
+    for c in line.chars() {
+        if is_hidden(c) {
+            for unit in c.encode_utf16(&mut units) {
+                // Writing to a `String` cannot fail.
+                let _ = write!(safe, "\\u{unit:04x}");
+            }
+        } else {
+            safe.push(c);
+        }
+    }
+    safe
 }
 
 #[cfg(test)]

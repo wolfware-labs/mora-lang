@@ -2,18 +2,21 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
-use std::process::ExitCode;
+use std::panic;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, run_project};
+use mora_driver::ProfileName;
+use mora_link::Toolchain;
 use mora_target::{Runtime, RuntimeBuild};
 use serde::Serialize;
 
 /// The exit codes of §17.1.
 mod exit {
     /// A build or test failed, or the output could not be written.
-    pub const FAILURE: u8 = 1;
+    pub const FAILURE: i32 = 1;
     /// The command line is wrong, or the command does not exist yet.
-    pub const USAGE: u8 = 2;
+    pub const USAGE: i32 = 2;
 }
 
 /// The Mora toolchain.
@@ -26,6 +29,9 @@ struct Cli {
     /// How to print diagnostics: for people, or one JSON object per line.
     #[arg(long, global = true, value_enum, default_value_t = MessageFormat::Human)]
     message_format: MessageFormat,
+    /// Print project progress to stderr.
+    #[arg(long, global = true)]
+    verbose: bool,
     /// What to do.
     #[command(subcommand)]
     command: Command,
@@ -50,15 +56,6 @@ impl From<Color> for clap::ColorChoice {
             Color::Never => Self::Never,
         }
     }
-}
-
-/// How diagnostics and command results are printed.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum MessageFormat {
-    /// Rendered for a terminal (§17.6).
-    Human,
-    /// One JSON object per line (§17.6).
-    Json,
 }
 
 /// A project template for `mora new`.
@@ -112,7 +109,7 @@ enum Command {
         release: bool,
         /// Arguments for the program, after `--`.
         #[arg(last = true)]
-        args: Vec<String>,
+        args: Vec<OsString>,
     },
     /// Run every analysis and check, without generating code.
     Check,
@@ -163,7 +160,11 @@ impl Command {
     }
 }
 
-fn main() -> ExitCode {
+fn main() {
+    std::process::exit(run());
+}
+
+fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().collect();
     let color = color_option(&args);
     let mut command = Cli::command().color(color.into());
@@ -174,14 +175,72 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return clap_exit(&error.format(&mut command), color),
     };
-    match &cli.command {
-        Command::Version => version(cli.message_format, cli.color),
+    let profile = |release| {
+        if release {
+            ProfileName::Release
+        } else {
+            ProfileName::Dev
+        }
+    };
+    let project = match cli.command {
+        Command::Version => return version(cli.message_format, cli.color),
+        Command::Check => ProjectCommand::Check,
+        Command::Build {
+            release,
+            target,
+            emit,
+        } => ProjectCommand::Build {
+            profile: profile(release),
+            target,
+            emit: emit.map(|emit| match emit {
+                Emit::Obj => mora_driver::Emit::Object,
+                Emit::Mir => mora_driver::Emit::Mir,
+                Emit::Clif => mora_driver::Emit::Clif,
+            }),
+        },
+        Command::Run { release, args } => ProjectCommand::Run {
+            profile: profile(release),
+            args,
+        },
         command => {
             let message = format!("`mora {}` is not implemented yet", command.name());
             report_error(&message, cli.color);
-            ExitCode::from(exit::USAGE)
+            return exit::USAGE;
         }
-    }
+    };
+    let current = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            return report_error(
+                &format!("cannot read the current directory: {error}"),
+                cli.color,
+            );
+        }
+    };
+    let options = OutputOptions {
+        format: cli.message_format,
+        color: colored(cli.color),
+        verbose: cli.verbose,
+    };
+    with_compiler_panic_reporting(cli.color, || {
+        run_project(&current, project, options, &mut io::stderr())
+    })
+}
+
+fn with_compiler_panic_reporting(
+    color: Color,
+    compile: impl FnOnce() -> i32 + panic::UnwindSafe,
+) -> i32 {
+    panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("unknown compiler panic");
+        report_error(&format!("internal compiler error: {message}"), color);
+    }));
+    panic::catch_unwind(compile).unwrap_or(101)
 }
 
 /// The `--color` value on the command line, read before clap parses it, so
@@ -211,8 +270,8 @@ fn color_option(args: &[OsString]) -> Color {
 /// Prints what clap stopped on, in clap's colors as `--color` sets them: help
 /// or the version on stdout, a usage error on stderr. `Error::exit` would
 /// drop a failed write to stdout and exit 0.
-fn clap_exit(error: &clap::Error, color: Color) -> ExitCode {
-    let code = ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(exit::USAGE));
+fn clap_exit(error: &clap::Error, color: Color) -> i32 {
+    let code = error.exit_code();
     let written = error.print();
     if error.use_stderr() {
         // As in `report_error`, a failed write to stderr cannot be reported.
@@ -233,22 +292,21 @@ fn write_stdout(text: &str) -> io::Result<()> {
 /// The exit code of a command that ends with `code` once its output is
 /// written. A reader that closed the pipe early, as `head -1` does, is not a
 /// failure; any other write error is one, and is reported on stderr.
-fn finish(written: io::Result<()>, code: ExitCode, color: Color) -> ExitCode {
+fn finish(written: io::Result<()>, code: i32, color: Color) -> i32 {
     match written {
         Ok(()) => code,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => code,
         Err(error) => {
             report_error(&format!("cannot write to stdout: {error}"), color);
-            ExitCode::from(exit::FAILURE)
+            exit::FAILURE
         }
     }
 }
 
 /// Writes `error: <message>` to stderr. A failed write is dropped, since
 /// there is nowhere left to report it.
-fn report_error(message: &str, color: Color) {
-    let error = paint("error", "1;31", colored(color));
-    let _ = writeln!(io::stderr(), "{error}: {message}");
+fn report_error(message: &str, color: Color) -> i32 {
+    mora_cli::report_error(&mut io::stderr(), message, colored(color))
 }
 
 /// Whether stderr gets color.
@@ -261,15 +319,6 @@ fn colored(color: Color) -> bool {
             std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
                 && io::stderr().is_terminal()
         }
-    }
-}
-
-/// `text` in the SGR style `code` when `color` is on.
-fn paint(text: &str, code: &str, color: bool) -> String {
-    if color {
-        format!("\x1b[{code}m{text}\x1b[0m")
-    } else {
-        text.to_owned()
     }
 }
 
@@ -291,7 +340,7 @@ impl VersionJson<'_> {
     const SCHEMA: &'static str = "mora.version/1";
 }
 
-fn version(format: MessageFormat, color: Color) -> ExitCode {
+fn version(format: MessageFormat, color: Color) -> i32 {
     let version = env!("CARGO_PKG_VERSION");
     let commit = env!("MORA_COMMIT");
     let targets = runtime_targets();
@@ -312,7 +361,7 @@ fn version(format: MessageFormat, color: Color) -> ExitCode {
         };
         format!("mora {version}\ncommit: {commit}\nruntime targets: {targets}")
     };
-    finish(write_stdout(&text), ExitCode::SUCCESS, color)
+    finish(write_stdout(&text), 0, color)
 }
 
 /// The targets with a runtime library in the toolchain's `lib/rt/` (§19.2),
@@ -321,7 +370,8 @@ fn runtime_targets() -> Vec<String> {
     let runtime = Runtime::Hosted.library(RuntimeBuild::Release);
     let rt = std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.join("lib").join("rt")))
+        .and_then(|exe| Toolchain::beside(&exe))
+        .map(|toolchain| toolchain.lib.join("rt"))
         .unwrap_or_default();
     let mut targets: Vec<String> = std::fs::read_dir(rt)
         .into_iter()
@@ -337,6 +387,39 @@ fn runtime_targets() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PANIC_MARKER: &str = "MORA_TEST_COMPILER_PANIC_REPORT";
+
+    #[test]
+    fn the_compiler_panic_report_keeps_text_payloads_and_exit_101() {
+        let output =
+            mora_test_support::child_test("tests::compiler_panics_report_in_a_child", PANIC_MARKER)
+                .output()
+                .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for message in ["literal panic", "owned panic", "unknown compiler panic"] {
+            assert!(
+                stderr.contains(&format!("error: internal compiler error: {message}")),
+                "{stderr}"
+            );
+        }
+    }
+
+    /// Replaces the panic hook, so it runs alone in a child process.
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn compiler_panics_report_in_a_child() {
+        mora_test_support::only_in_child(PANIC_MARKER, || {
+            for compile in [
+                (|| panic!("literal panic")) as fn() -> i32,
+                || panic::panic_any("owned panic".to_owned()),
+                || panic::panic_any(7),
+            ] {
+                assert_eq!(with_compiler_panic_reporting(Color::Never, compile), 101);
+            }
+        });
+    }
 
     #[test]
     fn version_json_escapes_quotes_backslashes_and_controls() {

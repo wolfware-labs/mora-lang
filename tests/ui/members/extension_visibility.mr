@@ -1,6 +1,6 @@
 // A `private` extension member is visible only inside its block, and a
 // member that no level of the lookup lets the code see is MR0129 (§4.5, §6.9).
-//@ project name=users-api
+//@ manifest project = { name = 'users-api' }
 //@ file src/Program.mr
 using UsersApi.Text;
 

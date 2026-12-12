@@ -8,5 +8,20 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+mora-diag.workspace = true
+mora-span.workspace = true
+mora-target.workspace = true
+semver.workspace = true
+toml.workspace = true
+toml_parser.workspace = true
+
 [lints]
 workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "manifest"
+harness = false

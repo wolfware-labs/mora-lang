@@ -77,7 +77,7 @@ fn the_runner_runs_a_program_and_returns_its_output() {
             "a.mr",
             "Console.WriteLine(1);\nreturn 3;\n",
             Backend::Jit,
-            Profile::Debug,
+            Profile::dev(),
         )
         .unwrap();
     assert_eq!(output.stdout, "1\n");
@@ -90,7 +90,7 @@ fn an_interpolated_string_is_formatted_by_std() {
     let text = "Console.WriteLine($\"{1}\");\n";
     let mir = front_end().mir("a.mr", text).unwrap();
     assert!(mir.contains("Std.Formatter.Begin"), "{mir}");
-    for profile in [Profile::Debug, Profile::Release] {
+    for profile in [Profile::dev(), Profile::release()] {
         let output = front_end()
             .run("a.mr", text, Backend::Jit, profile)
             .unwrap();
@@ -103,7 +103,7 @@ fn an_interpolated_string_is_formatted_by_std() {
 fn a_panic_reaches_stderr_with_exit_101() {
     let text = "Console.WriteLine(\"before\");\nlet max = 2147483647;\nlet one = 1;\nlet sum = max + one;\nConsole.WriteLine(sum);\n";
     let output = front_end()
-        .run("a.mr", text, Backend::Jit, Profile::Debug)
+        .run("a.mr", text, Backend::Jit, Profile::dev())
         .unwrap();
     assert_eq!(output.stdout, "before\n");
     assert!(
@@ -123,7 +123,7 @@ fn each_profile_runs_with_its_runtime() {
     // `MORA_BACKTRACE`. A division by zero panics in both profiles.
     let text = "Div(a: int, b: int): int => a / b;\nConsole.WriteLine(Div(7, 0));\n";
     let debug = front_end()
-        .run("a.mr", text, Backend::Jit, Profile::Debug)
+        .run("a.mr", text, Backend::Jit, Profile::dev())
         .unwrap();
     assert!(
         debug.stderr.contains("\nbacktrace:\n   0: "),
@@ -131,16 +131,107 @@ fn each_profile_runs_with_its_runtime() {
         debug.stderr
     );
     let release = front_end()
-        .run("a.mr", text, Backend::Jit, Profile::Release)
+        .run("a.mr", text, Backend::Jit, Profile::release())
         .unwrap();
     assert_eq!(release.exit, 101, "{}", release.stderr);
     assert!(!release.stderr.contains("backtrace:"), "{}", release.stderr);
 }
 
+const PROFILE_OVERFLOW: &str =
+    "let max = 2147483647;\nlet one = 1;\nConsole.WriteLine(max + one);\n";
+
+fn check_public_profile(name: &str, text: &str, profile: Profile, expected: &mora_testkit::Output) {
+    let dir = run_dir(name);
+    let compiler = with_aot(&dir);
+    for backend in [Backend::Aot, Backend::Jit] {
+        let output = compiler.run("a.mr", text, backend, profile).unwrap();
+        assert_eq!(output.exit, expected.exit, "{backend:?}: {output:?}");
+        assert_eq!(
+            output.stdout.replace("\r\n", "\n"),
+            expected.stdout,
+            "{backend:?}"
+        );
+        assert_eq!(
+            output.stderr.replace("\r\n", "\n"),
+            expected.stderr,
+            "{backend:?}"
+        );
+    }
+}
+
+#[test]
+fn public_profile_keeps_caller_overflow_checks_without_a_manifest() {
+    let mut profile = Profile::release();
+    profile.settings.optimize = mora_codegen::Optimize::None;
+    profile.settings.overflow_checks = true;
+    let expected = mora_testkit::Output {
+        stdout: String::new(),
+        stderr: "panic at src/Program.mr:3:19: arithmetic overflow: 2147483647 + 1\n".into(),
+        exit: 101,
+    };
+    check_public_profile(
+        "profile-caller-overflow",
+        PROFILE_OVERFLOW,
+        profile,
+        &expected,
+    );
+}
+
+#[test]
+fn public_profile_keeps_caller_runtime_without_a_manifest() {
+    let profile = Profile {
+        runtime: mora_target::RuntimeBuild::Release,
+        ..Profile::dev()
+    };
+    let expected = mora_testkit::Output {
+        stdout: String::new(),
+        stderr: "panic at src/Program.mr:1:1: caller selected its runtime\n".into(),
+        exit: 101,
+    };
+    check_public_profile(
+        "profile-caller-runtime",
+        "panic(\"caller selected its runtime\");\n",
+        profile,
+        &expected,
+    );
+}
+
+#[test]
+fn public_profile_manifest_overrides_written_fields_and_keeps_the_others() {
+    let mut profile = Profile::dev();
+    profile.settings.overflow_checks = false;
+    let text = format!(
+        "//@ manifest [project]\n//@ manifest name='app'\n//@ manifest [profile.dev]\n//@ manifest runtime='release'\n{PROFILE_OVERFLOW}panic(\"manifest selected its runtime\");\n"
+    );
+    let expected = mora_testkit::Output {
+        stdout: "-2147483648\n".into(),
+        stderr: "panic at src/Program.mr:8:1: manifest selected its runtime\n".into(),
+        exit: 101,
+    };
+    check_public_profile("profile-manifest-precedence", &text, profile, &expected);
+}
+
+#[test]
+fn public_profile_manifest_overflow_overrides_the_caller_without_changing_the_runtime() {
+    let profile = Profile {
+        runtime: mora_target::RuntimeBuild::Release,
+        ..Profile::dev()
+    };
+    let text = format!(
+        "//@ manifest [project]\n//@ manifest name='app'\n//@ manifest [profile.dev]\n//@ manifest overflow-checks=false\n{PROFILE_OVERFLOW}panic(\"caller kept its runtime\");\n"
+    );
+    let expected = mora_testkit::Output {
+        stdout: "-2147483648\n".into(),
+        stderr: "panic at src/Program.mr:8:1: caller kept its runtime\n".into(),
+        exit: 101,
+    };
+    check_public_profile("profile-manifest-overflow", &text, profile, &expected);
+}
+
 #[test]
 fn a_program_with_errors_is_not_run() {
     let checked = front_end()
-        .run("a.mr", "let x = y;\n", Backend::Jit, Profile::Debug)
+        .run("a.mr", "let x = y;\n", Backend::Jit, Profile::dev())
         .unwrap_err();
     assert_eq!(checked.diagnostics.len(), 1);
 }
@@ -152,7 +243,7 @@ fn a_program_that_runs_too_long_fails_its_case() {
         "a.mr",
         "while (true) {}\n",
         Backend::Jit,
-        Profile::Debug,
+        Profile::dev(),
     );
 }
 
@@ -164,7 +255,7 @@ fn a_missing_runner_fails_the_case() {
         debug: "/nonexistent/jit-runner-debug".into(),
     };
     let _ =
-        FrontEnd::with_runners(missing).run("a.mr", "return 0;\n", Backend::Jit, Profile::Debug);
+        FrontEnd::with_runners(missing).run("a.mr", "return 0;\n", Backend::Jit, Profile::dev());
 }
 
 #[test]
@@ -172,7 +263,7 @@ fn a_missing_runner_fails_the_case() {
 fn a_program_the_runner_cannot_build_fails_the_case() {
     // The parent only analyzes; a program with no entry point passes that and
     // the runner reports it.
-    let _ = front_end().run("a.mr", "", Backend::Jit, Profile::Debug);
+    let _ = front_end().run("a.mr", "", Backend::Jit, Profile::dev());
 }
 
 #[test]
@@ -247,7 +338,7 @@ fn an_error_only_code_generation_finds_is_a_compile_error() {
         "{stderr}"
     );
     let checked = front_end()
-        .run("a.mr", &text, Backend::Jit, Profile::Debug)
+        .run("a.mr", &text, Backend::Jit, Profile::dev())
         .unwrap_err();
     let codes: Vec<String> = checked
         .diagnostics
@@ -260,7 +351,7 @@ fn an_error_only_code_generation_finds_is_a_compile_error() {
 #[test]
 fn a_tuple_too_large_is_shown_as_its_diagnostic() {
     let checked = front_end()
-        .run("a.mr", &tuple_too_large(), Backend::Jit, Profile::Debug)
+        .run("a.mr", &tuple_too_large(), Backend::Jit, Profile::dev())
         .unwrap_err();
     let shown = mora_testkit::ui::rendered(&checked);
     assert!(
@@ -274,7 +365,7 @@ fn the_aot_build_runs_a_program_and_leaves_no_files() {
     let dir = run_dir("aot-runs");
     let front_end = with_aot(&dir);
     assert_eq!(front_end.backends(), [Backend::Jit, Backend::Aot]);
-    for profile in [Profile::Debug, Profile::Release] {
+    for profile in [Profile::dev(), Profile::release()] {
         let output = front_end
             .run(
                 "tests/run/a.mr",
@@ -300,7 +391,7 @@ fn a_case_named_with_a_percent_builds_ahead_of_time() {
             "tests/run/foo%bar.mr",
             "return 4;\n",
             Backend::Aot,
-            Profile::Debug,
+            Profile::dev(),
         )
         .unwrap();
     assert_eq!(output.exit, 4);
@@ -313,7 +404,7 @@ fn a_panic_of_an_aot_build_reaches_stderr_with_exit_101() {
     let text =
         "let max = 2147483647;\nlet one = 1;\nlet sum = max + one;\nConsole.WriteLine(sum);\n";
     let output = with_aot(&dir)
-        .run("a.mr", text, Backend::Aot, Profile::Debug)
+        .run("a.mr", text, Backend::Aot, Profile::dev())
         .unwrap();
     assert!(
         output
@@ -330,12 +421,12 @@ fn an_aot_build_with_errors_returns_them() {
     let dir = run_dir("aot-errors");
     let front_end = with_aot(&dir);
     let checked = front_end
-        .run("a.mr", "let x = y;\n", Backend::Aot, Profile::Debug)
+        .run("a.mr", "let x = y;\n", Backend::Aot, Profile::dev())
         .unwrap_err();
     assert_eq!(checked.diagnostics.len(), 1);
     // An error only code generation finds comes back as its diagnostic too.
     let checked = front_end
-        .run("a.mr", &tuple_too_large(), Backend::Aot, Profile::Debug)
+        .run("a.mr", &tuple_too_large(), Backend::Aot, Profile::dev())
         .unwrap_err();
     let codes: Vec<String> = checked
         .diagnostics
@@ -354,7 +445,7 @@ fn an_aot_build_that_runs_too_long_fails_its_case() {
         "a.mr",
         "while (true) {}\n",
         Backend::Aot,
-        Profile::Debug,
+        Profile::dev(),
     );
 }
 
@@ -370,7 +461,7 @@ fn a_build_folder_left_by_another_run_is_not_in_the_way() {
         std::fs::write(folder.join("kept"), "x").unwrap();
     }
     let output = with_aot(&dir)
-        .run("a.mr", "return 4;\n", Backend::Aot, Profile::Debug)
+        .run("a.mr", "return 4;\n", Backend::Aot, Profile::dev())
         .unwrap();
     assert_eq!(output.exit, 4);
     for folder in &left {
@@ -385,13 +476,13 @@ fn a_build_folder_of_this_run_that_exists_is_not_reused() {
     let dir = run_dir("aot-taken");
     // The folder of the first build of this run's front end.
     std::fs::create_dir(dir.join(format!("build-0-debug-{}", std::process::id()))).unwrap();
-    let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+    let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::dev());
 }
 
 #[test]
 #[should_panic(expected = "this front end has no toolchain")]
 fn an_aot_run_on_a_front_end_without_a_toolchain_is_a_bug() {
-    let _ = front_end().run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+    let _ = front_end().run("a.mr", "return 0;\n", Backend::Aot, Profile::dev());
 }
 
 /// A link that fails is no error of the program: the case fails with it.
@@ -406,7 +497,7 @@ fn an_aot_build_whose_link_fails_fails_its_case() {
     );
     let _ = front_end()
         .with_aot(aot)
-        .run("a.mr", "return 0;\n", Backend::Aot, Profile::Debug);
+        .run("a.mr", "return 0;\n", Backend::Aot, Profile::dev());
 }
 
 #[test]

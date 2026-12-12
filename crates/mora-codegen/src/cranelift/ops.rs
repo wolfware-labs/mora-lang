@@ -10,7 +10,6 @@ use mora_mir::{BinOp, Operand, UnOp};
 
 use super::checks::Arith;
 use super::function::{Lowering, Source, broken, scalar_type};
-use crate::Profile;
 use crate::layout::{Scalar, Shape};
 
 /// The condition codes of a comparison.
@@ -118,7 +117,7 @@ impl Lowering<'_, '_> {
         if matches!(op, BinOp::Div | BinOp::Rem) {
             return self.divide(op, scalar, left, right);
         }
-        if self.env.profile == Profile::Debug
+        if self.env.settings.overflow_checks
             && let (Some(arith), Scalar::Int { signed, .. }) = (Arith::of(op), scalar)
         {
             return self.checked(arith, signed, left, right);
@@ -299,7 +298,7 @@ impl Lowering<'_, '_> {
     pub(super) fn unary(&mut self, op: UnOp, operand: &Operand) -> Value {
         let (scalar, value) = self.scalar(operand);
         match (op, scalar) {
-            (UnOp::Neg, Scalar::Int { signed, .. }) if self.env.profile == Profile::Debug => {
+            (UnOp::Neg, Scalar::Int { signed, .. }) if self.env.settings.overflow_checks => {
                 let ty = self.builder.func.dfg.value_type(value);
                 let zero = self.builder.ins().iconst(ty, 0);
                 self.checked(Arith::Neg, signed, value, zero)
@@ -402,9 +401,8 @@ mod tests {
     use mora_mir::{BinOp, Const, LocalTy, Operand, Rvalue, StatementKind, UnOp};
 
     use super::super::function::tests::{jit_one, jit_one_with};
-    use crate::Profile;
     use crate::jit::JitProgram;
-    use crate::test_util::{CHAIN, func, jit, struct_chain};
+    use crate::test_util::{CHAIN, CHECKED_SETTINGS, WRAPPING_SETTINGS, func, jit, struct_chain};
 
     /// The functions of a program, each compiled alone for a debug build,
     /// since the program of an app holds only what its entry reaches.
@@ -524,7 +522,7 @@ mod tests {
              Mul(move a: int, move b: int): int => a * b;\n\
              Neg(move a: int): int => -a;\n\
              Add(1, 1);\nSub(1, 1);\nMul(1, 1);\nNeg(1);\n",
-            Profile::Release,
+            WRAPPING_SETTINGS,
         );
         let int = |name| func::<extern "C" fn(i32, i32) -> i32>(&program, name);
         assert_eq!(int("Add")(i32::MAX, 1), i32::MIN);
@@ -532,6 +530,42 @@ mod tests {
         assert_eq!(int("Mul")(1 << 20, 1 << 20), 0);
         let neg = func::<extern "C" fn(i32) -> i32>(&program, "Neg");
         assert_eq!((neg(i32::MIN), neg(5)), (i32::MIN, -5));
+    }
+
+    #[test]
+    fn unoptimized_arithmetic_wraps_when_overflow_checks_are_off() {
+        let program = jit(
+            "Add(move a: int, move b: int): int => a + b;\nAdd(1, 1);\n",
+            crate::Settings {
+                optimize: crate::Optimize::None,
+                overflow_checks: false,
+            },
+        );
+        let add = func::<extern "C" fn(i32, i32) -> i32>(&program, "Add");
+        assert_eq!(add(i32::MAX, 1), i32::MIN);
+    }
+
+    #[test]
+    fn optimized_arithmetic_can_still_report_overflow() {
+        let out = crate::test_util::child("cranelift::ops::tests::child_optimized_with_checks");
+        assert_eq!(out.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("arithmetic overflow"));
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_optimized_with_checks() {
+        crate::test_util::only_in_child(|| {
+            let program = jit(
+                "Add(move a: int, move b: int): int => a + b;\nAdd(1, 1);\n",
+                crate::Settings {
+                    optimize: crate::Optimize::Speed,
+                    overflow_checks: true,
+                },
+            );
+            let add = func::<extern "C" fn(i32, i32) -> i32>(&program, "Add");
+            add(i32::MAX, 1);
+        });
     }
 
     #[test]
@@ -1166,7 +1200,7 @@ mod tests {
              Flags(a: bool, b: bool): bool => (a, 'x', 1.5f) == (b, 'x', 1.5f);\n\
              Tup(1, 2);\nZero(1);\nSame(1, 2);\nDiffers(1, 2);\nMiddle(1.0, 2.0);\n\
              Last(1, 2);\nNan(1.0);\nNanNe(1.0);\nNested(1, 2);\nFlags(true, false);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let ints = |name| func::<extern "C" fn(i32, i32) -> bool>(&program, name);
         assert!(ints("Tup")(3, 3));
@@ -1232,7 +1266,7 @@ mod tests {
              Holder(x: int, y: int): bool {\n    let a = new H { E = new E {}, X = x };\n\
              \x20   var b = a;\n    b = new H { E = new E {}, X = y };\n    return a == b;\n}\n\
              Empty();\nHolder(1, 2);\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         assert!(func::<extern "C" fn() -> bool>(&program, "Empty")());
         let holder = func::<extern "C" fn(i32, i32) -> bool>(&program, "Holder");
@@ -1244,7 +1278,7 @@ mod tests {
     fn a_comparison_may_start_with_a_constant() {
         let program = jit(
             "Left(a: int): bool => 1 == a;\nUnits(): bool => () == ();\nLeft(1);\nUnits();\n",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let left = func::<extern "C" fn(i32) -> bool>(&program, "Left");
         assert!(left(1));

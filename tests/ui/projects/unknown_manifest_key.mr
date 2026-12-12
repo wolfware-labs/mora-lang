@@ -1,0 +1,4 @@
+//@ manifest [project]
+//@ manifest name = 'app'
+//@ manifest versoin = '1.0.0' # //~ ERROR MR0500
+return 0;

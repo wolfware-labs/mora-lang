@@ -4,6 +4,46 @@ use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
+/// Lowers the mode of a folder or file for a test and gives the old mode back
+/// when it drops, a panic of the test included.
+///
+/// Declare it after the [`Scratch`] that holds the path: values drop in the
+/// reverse order, so the mode is back before the folder is removed, and a
+/// test that fails midway still leaves a tree that can be deleted.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct ModeGuard {
+    path: PathBuf,
+    original: fs::Permissions,
+}
+
+#[cfg(unix)]
+impl ModeGuard {
+    /// Sets the mode of `path` to `mode`, keeping the old one.
+    ///
+    /// # Panics
+    ///
+    /// When the mode of `path` cannot be read or set.
+    pub fn set(path: impl AsRef<Path>, mode: u32) -> ModeGuard {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = path.as_ref().to_owned();
+        let original = fs::metadata(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        ModeGuard { path, original }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.path, self.original.clone());
+    }
+}
+
 /// A new, empty folder of one test's own, removed with what it holds when
 /// the value drops, a panic of the test included.
 ///
@@ -18,11 +58,33 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// When `parent` or the folder cannot be created, or the folder exists.
+    /// When `parent` or the folder cannot be created, the folder exists, or
+    /// `name` holds a character Windows rejects in a file name (`<>:"/\|?*`,
+    /// or a control character), so a name built with `{:?}` of a struct
+    /// fails on Linux as it would on Windows.
     pub fn new(parent: impl AsRef<Path>, name: &str) -> Scratch {
+        assert!(
+            !name
+                .chars()
+                .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)),
+            "{name:?} is not a name every platform accepts"
+        );
         let parent = parent.as_ref();
         fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
         Scratch::create(parent.join(format!("{name}-{}", std::process::id())))
+    }
+
+    /// Creates a scratch folder under the resolved system temporary directory.
+    ///
+    /// # Panics
+    ///
+    /// When the temporary directory cannot be resolved or the folder cannot be created.
+    pub fn in_temp(name: &str) -> Scratch {
+        let parent = std::env::temp_dir();
+        let resolved = parent
+            .canonicalize()
+            .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+        Scratch::new(resolved, name)
     }
 
     /// The folder `dir`, which must not exist; its parent must.
@@ -71,6 +133,43 @@ mod tests {
     /// folder, which unit tests have no cargo folder for.
     fn parent(name: &str) -> Scratch {
         Scratch::new(std::env::temp_dir(), &format!("mora-test-support-{name}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_comes_back_when_the_test_panics() {
+        let parent = parent("mode-guard");
+        let path = parent.join("case");
+        let inner = path.join("inner");
+        let ended = std::panic::catch_unwind(|| {
+            let dir = Scratch::create(path.clone());
+            fs::create_dir(dir.join("inner")).unwrap();
+            let _guard = ModeGuard::set(&*dir, 0o0);
+            panic!("the test fails");
+        });
+        assert!(ended.is_err());
+        // The folder and what it held are gone, so the mode was given back.
+        assert!(!inner.exists());
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_guard_whose_path_is_gone_drops_quietly() {
+        let parent = parent("mode-guard-gone");
+        let file = parent.join("file");
+        fs::write(&file, "x").unwrap();
+        let guard = ModeGuard::set(&file, 0o0);
+        fs::remove_file(&file).unwrap();
+        drop(guard);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    #[should_panic(expected = "not a name every platform accepts")]
+    fn a_name_windows_rejects_is_refused_on_every_platform() {
+        let parent = parent("refused");
+        let _ = Scratch::new(&*parent, "imports-Profile { name: Dev }");
     }
 
     #[test]

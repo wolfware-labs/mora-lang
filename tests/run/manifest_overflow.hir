@@ -1,0 +1,6 @@
+top-level {
+    let max#0: int = 2147483647;
+    let one#1: int = 1;
+    let sum#2: int = max#0 + one#1;
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(sum#2);
+}

@@ -1,2 +1,2 @@
-﻿//@ project kind=lib
+﻿//@ manifest project = { kind = 'lib', name = 'app' }
 let x = 1; //~ ERROR MR0125

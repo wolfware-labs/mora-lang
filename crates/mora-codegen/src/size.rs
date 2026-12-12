@@ -231,8 +231,8 @@ mod tests {
     use super::*;
     use mora_mir::{BorrowMode, LocalTy};
 
-    use crate::test_util::{app_of, doubling, tuple, x86_64};
-    use crate::{Backend, Cranelift, JitBackend, Profile};
+    use crate::test_util::{CHECKED_SETTINGS, app_of, doubling, tuple, x86_64};
+    use crate::{Backend, Cranelift, JitBackend};
 
     /// The text a span covers in the one file of `project`.
     fn text_at(db: &TestDb, project: Project, span: Span) -> String {
@@ -320,7 +320,7 @@ mod tests {
         let project = app_of(&db, &format!("{}return 0;\n", doubling(29)));
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         assert!(matches!(
-            Cranelift.jit(&program, Profile::Debug),
+            Cranelift.jit(&program, &CHECKED_SETTINGS),
             Err(CodegenError::TypeTooLarge { .. })
         ));
     }
@@ -403,7 +403,7 @@ mod tests {
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         with_temporary_limit(limit, || {
             Cranelift
-                .object(&program, &x86_64(), Profile::Debug)
+                .object(&program, &x86_64(), &CHECKED_SETTINGS)
                 .map(drop)
         })
     }

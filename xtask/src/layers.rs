@@ -39,6 +39,7 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("mora-diag", 2),
     ("mora-std", 2),
     ("mora-syntax", 3),
+    ("mora-pkg", 3),
     ("mora-hir", 4),
     ("mora-check", 5),
     ("mora-mir", 5),
@@ -46,7 +47,6 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("mora-fmt", 6),
     ("mora-link", 6),
     ("mora-macro", 7),
-    ("mora-pkg", 7),
     ("mora-driver", 7),
     ("mora-lsp", 8),
     ("mora-repl", 8),
@@ -336,6 +336,17 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn package_manifests_are_in_layer_three_without_compiler_dependencies() {
+        assert_eq!(layer("mora-pkg"), Some(3));
+        let mut meta = workspace_json();
+        let manifest = package(&mut meta, "mora-pkg");
+        for dep in manifest["dependencies"].as_array().unwrap() {
+            let name = dep["name"].as_str().unwrap();
+            assert!(!matches!(name, "mora-syntax" | "mora-hir"), "{name}");
+        }
     }
 
     #[test]

@@ -1,0 +1,9 @@
+//@ manifest [project]
+//@ manifest name='app'
+//@ manifest [profile.dev]
+//@ manifest runtime='release'
+//@ manifest [profile.release]
+//@ manifest runtime='debug'
+// exit: 101
+// stderr: panic at src/Program.mr:9:1: selected runtime
+panic("selected runtime");

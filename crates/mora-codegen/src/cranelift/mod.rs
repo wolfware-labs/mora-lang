@@ -33,7 +33,7 @@ use crate::error::CodegenError;
 use crate::jit::JitProgram;
 use crate::layout::{Layout, Layouts};
 use crate::program::{ExternFunction, FunctionId, Program};
-use crate::{Backend, JitBackend, Profile};
+use crate::{Backend, JitBackend, Optimize, Settings};
 
 /// The symbol of the function the runtime's `main` calls (§13.8).
 pub(crate) const MAIN: &str = "__mora_main";
@@ -46,30 +46,34 @@ impl Backend for Cranelift {
         &self,
         program: &Program<'_>,
         target: &Target,
-        profile: Profile,
+        settings: &Settings,
     ) -> Result<Vec<u8>, CodegenError> {
         // Cranelift's object writer lacks the COFF relocations of its
         // position-independent sequences on aarch64 (see `data_symbol`), so
         // a COFF object holds absolute addresses, which the linker's base
         // relocations adjust.
-        let isa = isa(target, profile, target.object_format != ObjectFormat::Coff)?;
+        let isa = isa(
+            target,
+            *settings,
+            target.object_format != ObjectFormat::Coff,
+        )?;
         let builder =
             ObjectBuilder::new(isa, "mora", default_libcall_names()).map_err(cranelift_error)?;
         let mut module = ObjectModule::new(builder);
         let layouts = Layouts::new(program.db(), target);
-        define_program(&mut module, program, &layouts, profile)?;
+        define_program(&mut module, program, &layouts, *settings)?;
         module.finish().emit().map_err(cranelift_error)
     }
 }
 
 impl JitBackend for Cranelift {
-    fn jit(&self, program: &Program<'_>, profile: Profile) -> Result<JitProgram, CodegenError> {
+    fn jit(&self, program: &Program<'_>, settings: &Settings) -> Result<JitProgram, CodegenError> {
         let target = Target::host().map_err(unsupported_host)?;
         runtime_defines_imports(program)?;
-        let isa = isa(&target, profile, false)?;
+        let isa = isa(&target, *settings, false)?;
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(program.db(), &target);
-        define_program(jit.module_mut(), program, &layouts, profile)?;
+        define_program(jit.module_mut(), program, &layouts, *settings)?;
         jit.module_mut()
             .finalize_definitions()
             .map_err(cranelift_error)?;
@@ -275,11 +279,11 @@ fn check_triple(target: &Target, triple: &Triple) -> Result<(), CodegenError> {
     Ok(())
 }
 
-/// Cranelift's `opt_level` setting for `profile`.
-fn opt_level(profile: Profile) -> &'static str {
-    match profile {
-        Profile::Debug => "none",
-        Profile::Release => "speed",
+/// Cranelift's `opt_level` setting for `settings`.
+fn opt_level(settings: Settings) -> &'static str {
+    match settings.optimize {
+        Optimize::None => "none",
+        Optimize::Speed => "speed",
     }
 }
 
@@ -293,11 +297,11 @@ fn opt_level(profile: Profile) -> &'static str {
 /// does not accept or does not match the description (see
 /// [`check_triple`]), or when the convention the triple implies is not the
 /// one the description names.
-fn isa(target: &Target, profile: Profile, pic: bool) -> Result<OwnedTargetIsa, CodegenError> {
+fn isa(target: &Target, settings: Settings, pic: bool) -> Result<OwnedTargetIsa, CodegenError> {
     let call_conv = call_conv(target)?;
     let mut flags = settings::builder();
     flags
-        .set("opt_level", opt_level(profile))
+        .set("opt_level", opt_level(settings))
         .map_err(cranelift_error)?;
     flags
         .set("is_pic", if pic { "true" } else { "false" })
@@ -358,14 +362,14 @@ fn define_program<M: Module>(
     module: &mut M,
     program: &Program<'_>,
     layouts: &Layouts<'_>,
-    profile: Profile,
+    settings: Settings,
 ) -> Result<(), CodegenError> {
     let entry = program.function(program.entry());
     // Before the sizes, which need a layout of the result.
     let exit = Exit::of(entry.body, layouts);
     crate::size::check_structs(layouts, entry.key.project)?;
     crate::size::check_locals(layouts, program)?;
-    let ids = define_functions(module, program, layouts, profile)?;
+    let ids = define_functions(module, program, layouts, settings)?;
     let call_conv = module.isa().default_call_conv();
     let mut signature = Signature::new(call_conv);
     signature.returns.push(AbiParam::new(types::I32));
@@ -399,7 +403,7 @@ fn define_functions<M: Module>(
     module: &mut M,
     program: &Program<'_>,
     layouts: &Layouts<'_>,
-    profile: Profile,
+    settings: Settings,
 ) -> Result<Vec<FuncId>, CodegenError> {
     let runtime = Runtime::define(module, program)?;
     let call_conv = module.isa().default_call_conv();
@@ -431,7 +435,14 @@ fn define_functions<M: Module>(
             layouts,
             &mut context.func,
         );
-        let env = runtime.env(module, program, function, &mut context.func, profile, calls);
+        let env = runtime.env(
+            module,
+            program,
+            function,
+            &mut context.func,
+            settings,
+            calls,
+        );
         crate::size::check_temporaries(layouts, function)?;
         function::lower(
             &mut context.func,
@@ -678,8 +689,8 @@ mod tests {
 
     use super::*;
     use crate::test_util::{
-        app_of, app_with_std, build_object, child, doubling, func, jit, jit_with_std, object_of,
-        only_in_child, symbol, x86_64,
+        CHECKED_SETTINGS, WRAPPING_SETTINGS, app_of, app_with_std, build_object, child, doubling,
+        func, jit, jit_with_std, object_of, only_in_child, symbol, x86_64,
     };
 
     /// A program with a string literal on the heap, whose data symbol
@@ -697,9 +708,9 @@ mod tests {
             target: name.into(),
             reason: reason.into(),
         };
-        assert_eq!(isa(&target, Profile::Debug, true).err().unwrap(), error);
+        assert_eq!(isa(&target, CHECKED_SETTINGS, true).err().unwrap(), error);
         assert_eq!(
-            build_object(HEAP_LITERAL, &target, Profile::Debug)
+            build_object(HEAP_LITERAL, &target, CHECKED_SETTINGS)
                 .err()
                 .unwrap(),
             error
@@ -743,7 +754,7 @@ mod tests {
     fn dropping_a_program_frees_its_memory() {
         let freed = Arc::new(AtomicBool::new(false));
         let target = Target::host().unwrap();
-        let mut builder = jit_builder(isa(&target, Profile::Debug, false).unwrap());
+        let mut builder = jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap());
         builder.memory_provider(Box::new(Recording {
             memory: cranelift_jit::SystemMemoryProvider::new(),
             freed: Arc::clone(&freed),
@@ -753,7 +764,7 @@ mod tests {
         let project = app_of(&db, "Main(): int { return 7; }\n");
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let layouts = Layouts::new(&db, &target);
-        define_program(jit.module_mut(), &program, &layouts, Profile::Debug).unwrap();
+        define_program(jit.module_mut(), &program, &layouts, CHECKED_SETTINGS).unwrap();
         jit.module_mut().finalize_definitions().unwrap();
         assert_eq!(jit.run_main(), 7);
         assert!(!freed.load(Ordering::SeqCst));
@@ -764,7 +775,7 @@ mod tests {
     #[test]
     fn main_returning_int_is_the_exit_code() {
         assert_eq!(
-            jit("Main(): int { return 7; }\n", Profile::Debug).run_main(),
+            jit("Main(): int { return 7; }\n", CHECKED_SETTINGS).run_main(),
             7
         );
     }
@@ -772,27 +783,27 @@ mod tests {
     #[test]
     fn a_negative_exit_code_keeps_its_value() {
         assert_eq!(
-            jit("Main(): int { return -1; }\n", Profile::Debug).run_main(),
+            jit("Main(): int { return -1; }\n", CHECKED_SETTINGS).run_main(),
             -1
         );
     }
 
     #[test]
     fn top_level_statements_exit_with_zero() {
-        assert_eq!(jit("let x = 1;\n", Profile::Debug).run_main(), 0);
+        assert_eq!(jit("let x = 1;\n", CHECKED_SETTINGS).run_main(), 0);
     }
 
     #[test]
     fn the_release_profile_returns_the_exit_code() {
         assert_eq!(
-            jit("Main(): int { return 3; }\n", Profile::Release).run_main(),
+            jit("Main(): int { return 3; }\n", WRAPPING_SETTINGS).run_main(),
             3
         );
     }
 
     #[test]
     fn the_entry_is_callable_under_its_own_symbol() {
-        let program = jit("Main(): int { return 7; }\n", Profile::Debug);
+        let program = jit("Main(): int { return 7; }\n", CHECKED_SETTINGS);
         let main: extern "C" fn() -> i32 = func(&program, "Main");
         assert_eq!(main(), 7);
     }
@@ -808,7 +819,7 @@ mod tests {
         // An inline string and one on the heap, both passed by address.
         let text = "Main(): int => Std.Length(\"abcdef\") * 100 \
                     + Std.Length(\"more than fifteen bytes\");\n";
-        for profile in [Profile::Debug, Profile::Release] {
+        for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
             let program = jit_with_std(LENGTH_STD, text, profile).unwrap();
             assert_eq!(program.run_main(), 623, "{profile:?}");
         }
@@ -823,7 +834,7 @@ mod tests {
                 "@Import(Lib = \"mora_rt\", Name = \"{name}\")\n\
                  internal extern Nope(in s: string): int;\npublic Call(): int => Nope(\"a\");\n"
             );
-            let error = jit_with_std(&std, "Main(): int => Std.Call();\n", Profile::Debug).err();
+            let error = jit_with_std(&std, "Main(): int => Std.Call();\n", CHECKED_SETTINGS).err();
             let expected = format!("the runtime has no function `{name}`");
             assert_eq!(error, Some(CodegenError::Cranelift(expected)));
         }
@@ -835,7 +846,7 @@ mod tests {
         let project = app_with_std(&db, LENGTH_STD, "Main(): int => Std.Length(\"ab\");\n");
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let bytes = Cranelift
-            .object(&program, &x86_64(), Profile::Debug)
+            .object(&program, &x86_64(), &CHECKED_SETTINGS)
             .unwrap();
         let object = object::File::parse(&*bytes).unwrap();
         let undefined: Vec<&str> = object
@@ -872,7 +883,7 @@ mod tests {
     fn child_fail_debug() {
         only_in_child(|| {
             let text = "let message = \"boom\";\nFail(message);\n";
-            jit_with_std(FAIL_STD, text, Profile::Debug)
+            jit_with_std(FAIL_STD, text, CHECKED_SETTINGS)
                 .unwrap()
                 .run_main();
         });
@@ -883,7 +894,7 @@ mod tests {
     fn child_fail_release() {
         only_in_child(|| {
             let text = "let message = \"boom\";\nFail(message);\n";
-            jit_with_std(FAIL_STD, text, Profile::Release)
+            jit_with_std(FAIL_STD, text, WRAPPING_SETTINGS)
                 .unwrap()
                 .run_main();
         });
@@ -904,7 +915,7 @@ mod tests {
         assert_eq!(builtin_names().count(), expected.len());
         for (name, format, architecture) in expected {
             let target = Target::builtin(name).unwrap();
-            let bytes = object_of("Main(): int { return 7; }\n", &target, Profile::Debug);
+            let bytes = object_of("Main(): int { return 7; }\n", &target, CHECKED_SETTINGS);
             // A pair comes back in two words and a triple of `long`s
             // through a pointer, on every target.
             let aggregates = object_of(
@@ -915,14 +926,14 @@ mod tests {
                  Take(move p: P, move b: Big): long => p.X + b.C;\n\
                  Main(): int { return Take(MakeP(1), MakeBig(2)) == 3 ? 0 : 1; }\n",
                 &target,
-                Profile::Debug,
+                CHECKED_SETTINGS,
             );
             // Two overloads, each under a symbol of its own.
             let overloads = object_of(
                 "F(x: int): int => 1;\nF(x: uint): int => 2;\n\
                  Main(): int { return F(1) + F(1u); }\n",
                 &target,
-                Profile::Debug,
+                CHECKED_SETTINGS,
             );
             let defined = |file: &object::File<'_>, wanted: &str, global: bool| {
                 file.symbols().any(|s| {
@@ -972,7 +983,7 @@ mod tests {
                     F(x: int): int => 1;\nF(x: uint): int => 2;\nF(x: string): int => 3;\n\
                     F(p: P): int => p.X;\nF(t: (int, long)): int => 5;\n\
                     Main(): int { return F(1) * 10000 + F(1u) * 1000 + F(\"s\") * 100 + F(new P { X = 4 }) * 10 + F((1, 2L)); }\n";
-        let program = jit(text, Profile::Debug);
+        let program = jit(text, CHECKED_SETTINGS);
         assert_eq!(program.run_main(), 12345);
         let int: extern "C" fn(i32) -> i32 = func(&program, "F(int)");
         let uint: extern "C" fn(u32) -> i32 = func(&program, "F(uint)");
@@ -982,15 +993,20 @@ mod tests {
     #[test]
     fn objects_are_position_independent_and_the_jit_is_not() {
         let target = x86_64();
-        assert!(isa(&target, Profile::Debug, true).unwrap().flags().is_pic());
         assert!(
-            !isa(&target, Profile::Debug, false)
+            isa(&target, CHECKED_SETTINGS, true)
                 .unwrap()
                 .flags()
                 .is_pic()
         );
         assert!(
-            isa(&target, Profile::Debug, false)
+            !isa(&target, CHECKED_SETTINGS, false)
+                .unwrap()
+                .flags()
+                .is_pic()
+        );
+        assert!(
+            isa(&target, CHECKED_SETTINGS, false)
                 .unwrap()
                 .flags()
                 .enable_multi_ret_implicit_sret()
@@ -1078,7 +1094,7 @@ mod tests {
         for (name, triple) in ACCEPTED {
             let mut target = Target::builtin(name).unwrap();
             target.triple = triple.into();
-            let bytes = object_of(HEAP_LITERAL, &target, Profile::Debug);
+            let bytes = object_of(HEAP_LITERAL, &target, CHECKED_SETTINGS);
             let file = object::File::parse(&*bytes).unwrap();
             let format = match target.object_format {
                 ObjectFormat::Elf => BinaryFormat::Elf,
@@ -1108,8 +1124,8 @@ mod tests {
             let mut changed = builtin.clone();
             changed.triple = triple.into();
             assert_eq!(
-                object_of(HEAP_LITERAL, &changed, Profile::Debug),
-                object_of(HEAP_LITERAL, &builtin, Profile::Debug),
+                object_of(HEAP_LITERAL, &changed, CHECKED_SETTINGS),
+                object_of(HEAP_LITERAL, &builtin, CHECKED_SETTINGS),
                 "{triple}"
             );
         }
@@ -1121,7 +1137,7 @@ mod tests {
         let minos = |triple: &str| {
             let mut target = Target::builtin("aarch64-macos").unwrap();
             target.triple = triple.into();
-            let bytes = object_of(HEAP_LITERAL, &target, Profile::Debug);
+            let bytes = object_of(HEAP_LITERAL, &target, CHECKED_SETTINGS);
             let file = MachOFile64::<object::Endianness>::parse(&*bytes).unwrap();
             let (command, _) = file.build_version().unwrap().unwrap();
             command.minos.get(object::Endianness::Little)
@@ -1518,12 +1534,12 @@ mod tests {
 
     #[test]
     fn profiles_choose_the_optimization_level() {
-        assert_eq!(opt_level(Profile::Debug), "none");
-        assert_eq!(opt_level(Profile::Release), "speed");
+        assert_eq!(opt_level(CHECKED_SETTINGS), "none");
+        assert_eq!(opt_level(WRAPPING_SETTINGS), "speed");
         let target = x86_64();
-        let debug = isa(&target, Profile::Debug, false).unwrap();
+        let debug = isa(&target, CHECKED_SETTINGS, false).unwrap();
         assert_eq!(debug.flags().opt_level(), OptLevel::None);
-        let release = isa(&target, Profile::Release, false).unwrap();
+        let release = isa(&target, WRAPPING_SETTINGS, false).unwrap();
         assert_eq!(release.flags().opt_level(), OptLevel::Speed);
     }
 
@@ -1543,7 +1559,7 @@ mod tests {
             let target = Target::builtin(name).unwrap();
             assert_eq!(call_conv(&target).unwrap(), conv, "{name}");
             assert_eq!(
-                isa(&target, Profile::Debug, true)
+                isa(&target, CHECKED_SETTINGS, true)
                     .unwrap()
                     .default_call_conv(),
                 conv,
@@ -1562,7 +1578,7 @@ mod tests {
         let project =
             mora_hir::test_support::app(&db, &[("src/Program.mr", "Main(): long { return 7; }\n")]);
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-        let _ = Cranelift.jit(&program, Profile::Debug);
+        let _ = Cranelift.jit(&program, &CHECKED_SETTINGS);
     }
 
     /// The panic message of compiling an entry point whose result is
@@ -1578,7 +1594,7 @@ mod tests {
         body.locals[LocalId::RETURN.index()].ty = LocalTy::Value(ty);
         let program = Program::from_body(&db, project, file, &body);
         let payload = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let _ = Cranelift.jit(&program, Profile::Debug);
+            let _ = Cranelift.jit(&program, &CHECKED_SETTINGS);
         }))
         .expect_err("the entry point compiled");
         payload.downcast::<String>().map(|text| *text).unwrap()
@@ -1644,7 +1660,7 @@ mod tests {
         let item = mora_hir::test_support::item_named(&db, project, file, "F");
         let mir = mora_mir::mir(&db, project, file, mora_hir::BodyOwner::Item(item.item));
         let program = Program::from_body(&db, project, file, &mir.bodies[0]);
-        let _ = Cranelift.jit(&program, Profile::Debug);
+        let _ = Cranelift.jit(&program, &CHECKED_SETTINGS);
     }
 
     #[test]
@@ -1656,14 +1672,14 @@ mod tests {
         let item = mora_hir::test_support::item_named(&db, project, file, "F");
         let mir = mora_mir::mir(&db, project, file, mora_hir::BodyOwner::Item(item.item));
         let program = Program::from_body(&db, project, file, &mir.bodies[0]);
-        let _ = Cranelift.jit(&program, Profile::Debug);
+        let _ = Cranelift.jit(&program, &CHECKED_SETTINGS);
     }
 
     #[test]
     fn every_target_probes_the_stack_inline() {
         for name in builtin_names() {
             let target = Target::builtin(name).unwrap();
-            for profile in [Profile::Debug, Profile::Release] {
+            for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
                 let isa = isa(&target, profile, true).unwrap();
                 assert!(isa.flags().enable_probestack(), "{name}");
                 assert_eq!(
@@ -1699,7 +1715,7 @@ mod tests {
     #[test]
     fn a_large_frame_runs_with_its_pages_probed() {
         let text = large_frame();
-        for profile in [Profile::Debug, Profile::Release] {
+        for profile in [CHECKED_SETTINGS, WRAPPING_SETTINGS] {
             let program = jit(&text, profile);
             assert_eq!(func::<extern "C" fn() -> i64>(&program, "F")(), 7);
         }
@@ -1708,7 +1724,7 @@ mod tests {
     /// The code of the function `F()` in the object of `text` built for
     /// `target`.
     fn code_of_f(text: &str, target: &Target) -> Vec<u8> {
-        let bytes = object_of(text, target, Profile::Release);
+        let bytes = object_of(text, target, WRAPPING_SETTINGS);
         let file = object::File::parse(&*bytes).unwrap();
         let f = file
             .symbols()
@@ -1864,7 +1880,7 @@ mod tests {
 
     /// What building the app of `text` for x86_64 gives.
     fn build(text: &str) -> Result<Vec<u8>, CodegenError> {
-        build_object(text, &x86_64(), Profile::Debug)
+        build_object(text, &x86_64(), CHECKED_SETTINGS)
     }
 
     #[test]
@@ -1945,7 +1961,7 @@ mod tests {
         let program = function::tests::jit_one_in(
             &format!("{}F(a: S28): int => 1;\n", doubling(28)),
             "F",
-            Profile::Debug,
+            CHECKED_SETTINGS,
         );
         let _ = func::<extern "C" fn(*const u8) -> i32>(&program, "F");
     }

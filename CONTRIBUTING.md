@@ -53,6 +53,11 @@ CI sets `RUSTFLAGS=-D warnings`, so a warning fails the build. Set the same flag
 
 ## Benchmarks
 
+The CLI build and run benchmarks use the development toolchain from Setup,
+step 4. `cargo xtask bench-compare` uses the working tree's prepared sysroot
+for both revisions. Set `MORA_LIB` to the absolute path of an existing
+toolchain to reuse it.
+
 The criterion benchmarks in `crates/*/benches/` time the compiler on generated projects: the lexer and the parser on one file (`mora-syntax`), each query layer on its own, the whole front end from a fresh database, and the work after an edit (§14.3). Before opening a pull request that changes Rust code, compare it with `main`:
 
 ```sh
@@ -72,7 +77,7 @@ The specification, its examples and the golden files under `tests/` define how M
 
 ## Code rules
 
-- `unsafe` Rust is allowed only in `mora-rt-core`, `mora-rt`, `mora-codegen` (calling JIT-compiled code) and `mora-macro` (running macros). Every `unsafe` block carries a `// SAFETY:` comment.
+- `unsafe` Rust is allowed only in `mora-rt-core`, `mora-rt`, `mora-codegen` (calling JIT-compiled code) and `mora-macro` (running macros), and in `mora-driver`'s Windows file module `fs/windows.rs` (opening each project folder's children relative to its handle). Every `unsafe` block carries a `// SAFETY:` comment.
 - `unwrap()` and `expect()` are denied in product code. Tests, benchmarks, `mora-testkit` and `xtask` may use them. An `expect` in product code that encodes an invariant needs `#[allow(clippy::expect_used)]` and a comment stating the invariant.
 - No code outside `mora-target`, `mora-link` and the backends may branch on a target name, and no code outside `mora-target` may assume a pointer width or byte order (§19.4).
 - Every compiler diagnostic has a registered `MR` code and a page in `docs/errors/` (§17.6).

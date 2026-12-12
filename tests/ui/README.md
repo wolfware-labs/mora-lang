@@ -23,7 +23,7 @@ A case is the entry file, `src/Program.mr`, of an app named `app`, whose root na
 
 ```mora
 // Text before the first file line may only be comments.
-//@ project kind=lib name=users-api
+//@ manifest project = { kind = 'lib', name = 'users-api' }
 //@ file src/Store/UserStore.mr
 internal class UserStore {
 }
@@ -31,7 +31,7 @@ internal class UserStore {
 using UsersApi.Store.UserStore;
 ```
 
-- `//@ project` sets the manifest values `kind` (`app` or `lib`), `name`, `namespace` and `entry`, each optional, as `key=value` pairs. It comes before the first `//@ file` line.
+- Each `//@ manifest` line supplies one line of `mora.toml`. Keep these lines before the source files. The manifest follows §17.2. Mark an expected manifest diagnostic with a TOML comment such as `# //~ ERROR MR0500`.
 - `//@ file` starts a file at the path after it, which starts with `src/`. The lines after it, up to the next `//@ file` line, are its text, so its line numbers start after the `//@ file` line.
 
 Annotations belong to the file they are in, and the snapshot shows each file under its own path. A case without `//@ file` lines is shown under the case's path.
