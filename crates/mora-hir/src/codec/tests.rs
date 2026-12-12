@@ -5,7 +5,10 @@ use mora_span::{FileId, Span, TextRange, TextSize};
 
 use super::*;
 use crate::test_support::TestDb;
-use crate::{ExtensionMemberId, ItemId, ItemIdx, ItemKind, TupleElem, Ty, item_tree};
+use crate::{
+    BodyOwner, Construct, ExtensionMemberId, ItemId, ItemIdx, ItemKind, TupleElem, Ty, Unsupported,
+    item_tree,
+};
 
 fn size(value: u32) -> TextSize {
     TextSize::new(value)
@@ -438,4 +441,256 @@ fn extension_members_and_locals_are_checked_against_their_arenas() {
         StdIds::read_local(&mut reader, hir),
         Err(CodecError::Invalid)
     );
+}
+
+#[test]
+fn wide_numbers_survive_a_round_trip_and_trailing_bytes_are_refused() {
+    let unsigned = [2_u64, 0x0123_4567_89AB_CDEF, u64::MAX];
+    let signed = [2_i128, -2, i128::MIN + 7, i128::MAX - 7, 1 << 100];
+    let mut writer = Encoder::new(1024);
+    for value in unsigned {
+        writer.u64(value).unwrap();
+    }
+    for value in signed {
+        writer.i128(value).unwrap();
+    }
+    let bytes = writer.finish();
+    assert_eq!(bytes.len(), unsigned.len() * 8 + signed.len() * 16);
+    let mut reader = Decoder::new(&bytes, 1024).unwrap();
+    for value in unsigned {
+        assert_eq!(reader.u64().unwrap(), value);
+    }
+    for value in signed {
+        assert_eq!(reader.i128().unwrap(), value);
+    }
+    assert_eq!(reader.finish(), Ok(()));
+    assert_eq!(Encoder::new(7).u64(2), Err(CodecError::Limit));
+    assert_eq!(Encoder::new(15).i128(2), Err(CodecError::Limit));
+
+    let mut reader = Decoder::new(&[0, 0], 1024).unwrap();
+    reader.byte().unwrap();
+    assert_eq!(reader.finish(), Err(CodecError::Invalid));
+}
+
+fn owners() -> [BodyOwner; 5] {
+    let item = |index| ItemIdx::from_raw(RawIdx::from_u32(index));
+    [
+        BodyOwner::TopLevel,
+        BodyOwner::Item(item(3)),
+        BodyOwner::Value(item(4), 5),
+        BodyOwner::Member(item(6), 7),
+        BodyOwner::Extension(8, 9),
+    ]
+}
+
+#[test]
+fn every_kind_of_body_owner_round_trips_and_only_its_own_value_is_accepted() {
+    let all = owners();
+    for owner in all {
+        let mut writer = Encoder::new(1024);
+        StdIds::write_owner(&mut writer, owner).unwrap();
+        let bytes = writer.finish();
+        assert!(!bytes.is_empty(), "{owner:?}");
+        for expected in all {
+            let mut reader = Decoder::new(&bytes, 1024).unwrap();
+            let read = StdIds::read_owner(&mut reader, expected);
+            if owner == expected {
+                assert_eq!(read, Ok(()), "{owner:?}");
+                assert_eq!(reader.finish(), Ok(()), "{owner:?}");
+            } else {
+                assert_eq!(read, Err(CodecError::Invalid), "{owner:?} as {expected:?}");
+            }
+        }
+    }
+    let bumped = |owner| match owner {
+        BodyOwner::Item(_) => BodyOwner::Item(ItemIdx::from_raw(RawIdx::from_u32(4))),
+        BodyOwner::Value(item, _) => BodyOwner::Value(item, 6),
+        BodyOwner::Member(item, _) => BodyOwner::Member(item, 8),
+        BodyOwner::Extension(block, _) => BodyOwner::Extension(block, 10),
+        BodyOwner::TopLevel => BodyOwner::TopLevel,
+    };
+    for owner in all.into_iter().skip(1) {
+        let mut writer = Encoder::new(1024);
+        StdIds::write_owner(&mut writer, owner).unwrap();
+        let bytes = writer.finish();
+        let mut reader = Decoder::new(&bytes, 1024).unwrap();
+        assert_eq!(
+            StdIds::read_owner(&mut reader, bumped(owner)),
+            Err(CodecError::Invalid),
+            "{owner:?}"
+        );
+    }
+    assert_eq!(
+        StdIds::write_owner(&mut Encoder::new(0), BodyOwner::TopLevel),
+        Err(CodecError::Limit)
+    );
+    let mut reader = Decoder::new(&[5], 1024).unwrap();
+    assert_eq!(
+        StdIds::read_owner(&mut reader, BodyOwner::TopLevel),
+        Err(CodecError::Invalid)
+    );
+}
+
+#[test]
+fn an_empty_span_is_accepted_and_a_reversed_one_is_not() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/File.mr", "/* é */")]);
+    let ids = StdIds::new(&db, project).unwrap();
+    let read = |start: u32, end: u32| {
+        let mut bytes = Vec::new();
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend(start.to_le_bytes());
+        bytes.extend(end.to_le_bytes());
+        ids.read_span(&mut Decoder::new(&bytes, 1024).unwrap())
+    };
+    for at in [0_u32, 3, 7] {
+        let span = read(at, at).unwrap();
+        assert_eq!(span.range, TextRange::empty(size(at)));
+        let mut writer = Encoder::new(1024);
+        ids.write_span(&mut writer, span).unwrap();
+        let bytes = writer.finish();
+        let mut reader = Decoder::new(&bytes, 1024).unwrap();
+        assert_eq!(ids.read_span(&mut reader).unwrap(), span);
+    }
+    assert_eq!(read(3, 2), Err(CodecError::Invalid));
+    assert_eq!(read(7, 6), Err(CodecError::Invalid));
+}
+
+#[test]
+fn an_item_of_another_project_or_file_has_no_kind() {
+    let db = TestDb::isolated();
+    let source = "struct A { }";
+    let project = db.std_project(&[("src/File.mr", source)]);
+    let other = db.std_project(&[("src/File.mr", source)]);
+    let file = project.files(&db)[0];
+    let other_file = other.files(&db)[0];
+    let outside = db.file("src/Outside.mr", source);
+    let item = item_tree(&db, file).items().next().unwrap().0;
+    let ids = StdIds::new(&db, project).unwrap();
+    let kind = |project, file| {
+        ids.item_kind(ItemId {
+            project,
+            file,
+            item,
+        })
+    };
+    assert_eq!(kind(project, file), Ok(ItemKind::Struct));
+    assert_eq!(kind(other, file), Err(CodecError::Invalid));
+    assert_eq!(kind(project, other_file), Err(CodecError::Invalid));
+    assert_eq!(kind(project, outside), Err(CodecError::Invalid));
+}
+
+#[test]
+fn unsupported_nesting_is_bounded_at_exactly_the_depth_limit() {
+    let db = TestDb::isolated();
+    let ids = StdIds::new(&db, db.embedded_std()).unwrap();
+    let wrap = |ty| {
+        Ty::Unsupported(Unsupported {
+            construct: Construct::Array,
+            item: None,
+            parts: vec![ty],
+        })
+    };
+    let with_depth = |depth| (1..depth).fold(Ty::String, |ty, _| wrap(ty));
+    let at_limit = with_depth(32);
+    let mut writer = Encoder::new(1024);
+    ids.write_type(&mut writer, &at_limit).unwrap();
+    let valid = writer.finish();
+    let mut reader = Decoder::new(&valid, 1024).unwrap();
+    assert_eq!(ids.read_type(&mut reader).unwrap(), at_limit);
+    assert_eq!(reader.finish(), Ok(()));
+    assert_eq!(
+        ids.write_type(&mut Encoder::new(1024), &with_depth(33)),
+        Err(CodecError::Limit)
+    );
+    let mut too_deep = vec![4, 6, 0, 1, 0, 0, 0];
+    too_deep.extend(valid);
+    let mut reader = Decoder::new(&too_deep, 1024).unwrap();
+    assert_eq!(ids.read_type(&mut reader), Err(CodecError::Limit));
+}
+
+#[test]
+fn a_type_item_must_be_of_the_kind_its_tag_names() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/Items.mr", "struct S {} class C {}")]);
+    let ids = StdIds::new(&db, project).unwrap();
+    let file = project.files(&db)[0];
+    let mut items = item_tree(&db, file).items().map(|(item, _)| ItemId {
+        project,
+        file,
+        item,
+    });
+    let (structure, class) = (items.next().unwrap(), items.next().unwrap());
+    let unsupported = |construct, item| {
+        Ty::Unsupported(Unsupported {
+            construct,
+            item,
+            parts: Vec::new(),
+        })
+    };
+    let wrong = [
+        Ty::Struct(class),
+        unsupported(Construct::Generic, Some(class)),
+        unsupported(Construct::Class, Some(structure)),
+        unsupported(Construct::Class, None),
+        unsupported(Construct::Array, Some(structure)),
+    ];
+    for ty in &wrong {
+        assert_eq!(
+            ids.write_type(&mut Encoder::new(1024), ty),
+            Err(CodecError::Invalid),
+            "{ty:?}"
+        );
+    }
+    let mut struct_bytes = Encoder::new(1024);
+    ids.write_item(&mut struct_bytes, structure).unwrap();
+    let mut class_bytes = Encoder::new(1024);
+    ids.write_item(&mut class_bytes, class).unwrap();
+    let (struct_item, class_item) = (struct_bytes.finish(), class_bytes.finish());
+    let read = |bytes: Vec<u8>| ids.read_type(&mut Decoder::new(&bytes, 1024).unwrap());
+    let tagged = |tag: &[u8], item: &[u8]| [tag, item].concat();
+    assert_eq!(read(tagged(&[3], &struct_item)), Ok(Ty::Struct(structure)));
+    assert_eq!(read(tagged(&[3], &class_item)), Err(CodecError::Invalid));
+    let unsupported_with = |construct: u8, item: &[u8], some: bool| {
+        let mut bytes = vec![4, construct, u8::from(some)];
+        bytes.extend(item);
+        bytes.extend([0, 0, 0, 0]);
+        bytes
+    };
+    assert!(read(unsupported_with(2, &class_item, true)).is_ok());
+    assert_eq!(
+        read(unsupported_with(2, &struct_item, true)),
+        Err(CodecError::Invalid)
+    );
+    assert_eq!(
+        read(unsupported_with(2, &[], false)),
+        Err(CodecError::Invalid)
+    );
+    assert_eq!(
+        read(unsupported_with(6, &struct_item, true)),
+        Err(CodecError::Invalid)
+    );
+}
+
+#[test]
+fn declaration_walk_finds_functions_inside_is_and_match_patterns() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Patterns.mr",
+        r#"
+        public F(value: int): int {
+            let a = value is > (() => { P(): int => 1; return 2; })();
+            let b = match (value) { > (() => { Q(): int => 1; return 2; })() => 1, _ => 0 };
+            return 0;
+        }
+    "#,
+    )]);
+    let file = project.files(&db)[0];
+    let owner = crate::body_owners(&db, file)[0];
+    let hir = crate::body(&db, file, owner);
+    let names: Vec<_> = local_declarations(hir)
+        .iter()
+        .map(|entry| hir.locals[entry.function.local].name.as_str())
+        .collect();
+    assert_eq!(names, ["P", "Q"]);
 }
