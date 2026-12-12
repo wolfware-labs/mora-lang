@@ -144,7 +144,7 @@ fn only_root_owned_links_above_the_base_are_followed() {
         let base = root.join(link).join("user");
         let (found, missing) = trusted_base_with(&base, &anchor, any_owner).unwrap();
         assert_eq!(identity(&found), wanted, "{link}");
-        assert!(missing.is_empty(), "{link}: {missing:?}");
+        assert!(missing.is_empty(), "{link}: folders were left to make");
     }
     // The base itself is never a link.
     assert!(trusted_base_with(&root.join("last"), &anchor, any_owner).is_err());
@@ -666,7 +666,7 @@ fn a_link_is_followed_only_to_a_target_inside_its_own_folder_tree() {
     let (found, missing) =
         trusted_base_with(&root.join("dotted").join("user"), &anchor, any_owner).unwrap();
     assert_eq!(found.handle().metadata().unwrap().ino(), wanted);
-    assert!(missing.is_empty(), "{missing:?}");
+    assert!(missing.is_empty(), "folders were left to make");
     assert!(trusted_base_with(&root.join("upward").join("user"), &anchor, any_owner).is_err());
 }
 
