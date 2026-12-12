@@ -49,7 +49,8 @@ pub(super) fn mir(
         let name = input.text()?;
         let params = input.index()?;
         let span = owner.ids.read_span(input)?;
-        if local != shape.local || name != shape.name || span != shape.span {
+        // The name and span are held to the shape by `Budget::check`.
+        if local != shape.local {
             return Err(CodecError::Invalid);
         }
         let locals = input.sequence(1, |input| read_local(owner, input))?;

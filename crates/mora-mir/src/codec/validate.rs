@@ -4,15 +4,15 @@ use std::collections::HashMap;
 
 use mora_hir::{
     Body as HirBody, BodyOwner, CodecError, LocalId as HirLocal, ParamMode, StdIds, Ty, body,
-    body_source_map, instance_fields, item_tree, local_declarations, owner_name, signature,
+    body_source_map, instance_fields, local_declarations, owner_name, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
 use crate::lower::consts::value_ty;
 use crate::validate::{CallShape, extension_shape, function_shape};
 use crate::{
-    AggregateKind, BlockId, Body, BorrowMode, Callee, Const, LocalId, LocalTy, Mir, Operand, Place,
-    Rvalue, StatementKind, TerminatorKind, validate,
+    Body, BorrowMode, Callee, Const, LocalTy, Mir, Operand, Place, Rvalue, StatementKind,
+    TerminatorKind, validate,
 };
 
 const MAX_VALIDATION_WORK: usize = 4 * 1024 * 1024;
@@ -163,11 +163,13 @@ impl Shape<'_> {
             .locals
             .get(1..=body.params)
             .ok_or(CodecError::Invalid)?;
+        // A local with no HIR id is the receiver, and the reader holds its
+        // name to `this` (`decode::read_local`), which no HIR local bears.
         let receiver = |local: &crate::LocalDecl| {
             local
                 .source
                 .as_ref()
-                .is_some_and(|source| source.hir.is_none() && source.name == "this")
+                .is_some_and(|source| source.name == "this")
         };
         if let Some((types, ret)) = &self.declared
             && (!matches!(&body.locals[0].ty, LocalTy::Value(ty) if ty == ret)
@@ -268,14 +270,13 @@ impl Budget {
                 for statement in &block.statements {
                     refs.span(statement.span)?;
                     match &statement.kind {
-                        StatementKind::StorageLive(id) | StatementKind::StorageDead(id) => {
-                            refs.local(*id)?
-                        }
+                        StatementKind::StorageLive(_)
+                        | StatementKind::StorageDead(_)
+                        | StatementKind::Nop => {}
                         StatementKind::Assign(place, value) => {
                             refs.place(place, self)?;
                             refs.rvalue(value, self)?;
                         }
-                        StatementKind::Nop => {}
                     }
                 }
                 refs.span(block.terminator.span)?;
@@ -337,22 +338,6 @@ impl References<'_> {
         }
     }
 
-    fn local(&self, id: LocalId) -> Result<(), CodecError> {
-        if id.index() < self.body.locals.len() {
-            Ok(())
-        } else {
-            Err(CodecError::Invalid)
-        }
-    }
-
-    fn block(&self, id: BlockId) -> Result<(), CodecError> {
-        if id.index() < self.body.blocks.len() {
-            Ok(())
-        } else {
-            Err(CodecError::Invalid)
-        }
-    }
-
     fn place(&self, place: &Place, budget: &mut Budget) -> Result<(), CodecError> {
         if place.projections.len() > 32 {
             return Err(CodecError::Limit);
@@ -360,8 +345,7 @@ impl References<'_> {
         budget.charge(
             place.projections.len() + 1,
             self.type_weight + self.body.name.len(),
-        )?;
-        self.local(place.local)
+        )
     }
 
     fn operand(&self, operand: &Operand, budget: &mut Budget) -> Result<(), CodecError> {
@@ -374,14 +358,6 @@ impl References<'_> {
 
     fn constant(&self, value: &Const, budget: &mut Budget) -> Result<(), CodecError> {
         match value {
-            Const::Int(value, primitive)
-                if !primitive
-                    .integer_range()
-                    .is_some_and(|(min, max)| (min..=max).contains(value)) =>
-            {
-                Err(CodecError::Invalid)
-            }
-            Const::Real(_, primitive) if !primitive.is_floating_point() => Err(CodecError::Invalid),
             Const::String(text) => budget.charge(text.len() + 1, 1),
             _ => budget.charge(1, self.body.name.len()),
         }
@@ -399,16 +375,9 @@ impl References<'_> {
                 self.operand(operand, budget)?;
                 budget.charge(1, ty_weight(ty, 0)?)
             }
-            Rvalue::Aggregate(kind, operands) => {
-                if let AggregateKind::Struct(item) = kind
-                    && (item_tree(self.db, item.file).item(item.item).is_positional
-                        || instance_fields(self.db, *item).count() != operands.len())
-                {
-                    return Err(CodecError::Invalid);
-                }
+            Rvalue::Aggregate(_, operands) | Rvalue::Concat(operands) => {
                 self.operands(operands, budget)
             }
-            Rvalue::Concat(operands) => self.operands(operands, budget),
         }
     }
 
@@ -423,20 +392,15 @@ impl References<'_> {
         let edge_cost = self.body.locals.len() + self.body.name.len();
         match term {
             TerminatorKind::Return | TerminatorKind::Unreachable => Ok(()),
-            TerminatorKind::Goto(block) => {
-                budget.charge(1, edge_cost)?;
-                self.block(*block)
-            }
+            TerminatorKind::Goto(_) => budget.charge(1, edge_cost),
             TerminatorKind::Switch {
                 discr,
                 targets,
-                otherwise,
+                otherwise: _,
             } => {
                 budget.charge(targets.len() + 1, edge_cost)?;
                 self.operand(discr, budget)?;
-                self.block(*otherwise)?;
-                for (value, block) in targets {
-                    self.block(*block)?;
+                for (value, _) in targets {
                     self.constant(value, budget)?;
                 }
                 Ok(())
@@ -445,16 +409,13 @@ impl References<'_> {
                 callee,
                 args,
                 dest,
-                next,
+                next: _,
             } => {
                 budget.charge(1, edge_cost)?;
                 self.callee(callee)?;
                 self.operands(args, budget)?;
                 if let Some(dest) = dest {
                     self.place(dest, budget)?;
-                }
-                if let Some(next) = next {
-                    self.block(*next)?;
                 }
                 Ok(())
             }
