@@ -140,12 +140,15 @@ fn a_session_build_publishes_the_mir_it_was_asked_for() {
     let target = Target::host().unwrap();
     let toolchain = dev_toolchain(&target);
     let report = mora_driver::on_compiler_stack(|| {
-        mora_driver::Session::open(&root).unwrap().build(
-            mora_driver::TargetChoice::Host(&target),
-            mora_driver::ProfileName::Dev,
-            Some(mora_driver::Emit::Mir),
-            &toolchain,
-        )
+        mora_driver::Session::open(&root)
+            .unwrap()
+            .build(mora_driver::DiskBuild {
+                target: mora_driver::TargetChoice::Host(&target),
+                profile: mora_driver::ProfileName::Dev,
+                emit: Some(mora_driver::Emit::Mir),
+                toolchain: &toolchain,
+                keep_for_run: false,
+            })
     })
     .unwrap();
     let (built, diagnostics) = report.result.unwrap();
