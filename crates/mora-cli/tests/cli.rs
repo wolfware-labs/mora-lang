@@ -352,6 +352,27 @@ fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scrat
     root
 }
 
+/// A private folder that stands for the user's home and cache folder, so the
+/// builds of a test keep their cache key out of the real one. Each test gets
+/// its own, made on first use and removed when the test's thread ends.
+#[cfg(unix)]
+fn cache_home() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static HOME: mora_test_support::Scratch = {
+            let key = NEXT.fetch_add(1, Ordering::Relaxed);
+            // Under the system temporary folder, whose parents the key store trusts.
+            let home = mora_test_support::Scratch::in_temp(&format!("cli-cache-home-{key}"));
+            std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            home
+        };
+    }
+    HOME.with(|home| home.path().to_owned())
+}
+
 /// Clears the group's write bit on `folder`, which an umask of 002 leaves
 /// set: the project search climbs through a group-writable folder only when
 /// the group is the user's private group (§17.1), which depends on the
@@ -367,12 +388,20 @@ fn searchable(folder: &std::path::Path) {
 }
 
 fn project_command(root: &std::path::Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mora"));
+    project_command_of(env!("CARGO_BIN_EXE_mora"), root)
+}
+
+fn project_command_of(program: impl AsRef<std::ffi::OsStr>, root: &std::path::Path) -> Command {
+    let mut command = Command::new(program);
     command
         .current_dir(root)
         .env_remove("MORA_LIB")
         .env_remove("NO_COLOR")
         .env_remove("MORA_BACKTRACE");
+    #[cfg(unix)]
+    command
+        .env("HOME", cache_home())
+        .env("XDG_CACHE_HOME", cache_home());
     command
 }
 
@@ -407,6 +436,127 @@ fn project_check_from_a_subfolder_succeeds_without_output_files() {
     assert!(result.stdout.is_empty());
     assert!(result.stderr.is_empty());
     assert!(!root.join("target").exists());
+}
+
+/// The `std cache:` counters line of a verbose build.
+#[cfg(unix)]
+fn std_cache_line(output: &Output) -> String {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    stderr(output)
+        .lines()
+        .find(|line| line.starts_with("std cache: "))
+        .unwrap_or_else(|| panic!("no std cache line in:\n{}", stderr(output)))
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_build_process_reads_the_cache_the_first_one_wrote() {
+    let root = project("cli-std-cache-processes", MANIFEST, HELLO);
+    let build = || {
+        project_command_with_runtime(&root)
+            .args(["build", "--verbose"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        std_cache_line(&build()),
+        "std cache: 0 hit, 1 miss, 0 rejected"
+    );
+    assert_eq!(
+        std_cache_line(&build()),
+        "std cache: 1 hit, 0 miss, 0 rejected"
+    );
+    let ran = project_command_with_runtime(&root)
+        .args(["run", "--verbose"])
+        .output()
+        .unwrap();
+    assert_eq!(std_cache_line(&ran), "std cache: 1 hit, 0 miss, 0 rejected");
+}
+
+/// The `std cache:` lines of a verbose build, in order.
+#[cfg(any(unix, windows))]
+fn std_cache_lines(output: &Output) -> Vec<String> {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    stderr(output)
+        .lines()
+        .filter(|line| line.starts_with("std cache: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_with_no_home_says_why_the_cache_is_unavailable() {
+    let root = project("cli-std-cache-no-home", MANIFEST, HELLO);
+    let output = project_command_with_runtime(&root)
+        .env_remove("HOME")
+        .env_remove("XDG_CACHE_HOME")
+        .args(["build", "--verbose"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        std_cache_lines(&output),
+        [
+            "std cache: 0 hit, 0 miss, 0 rejected",
+            "std cache: cache identity unavailable (no absolute HOME or XDG_CACHE_HOME)",
+        ]
+    );
+    // The build itself went on from source.
+    assert!(root.join("target/dev/hello").exists() || root.join("target/dev/hello.exe").exists());
+    assert!(!root.join("target/mora/std-cache").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_build_says_the_cache_is_not_available_on_this_platform() {
+    let root = project("cli-std-cache-windows", MANIFEST, HELLO);
+    let output = project_command_with_runtime(&root)
+        .args(["build", "--verbose"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        std_cache_lines(&output),
+        [
+            "std cache: 0 hit, 0 miss, 0 rejected",
+            "std cache: not available on this platform",
+        ]
+    );
+    assert!(!root.join("target/mora/std-cache").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = project("cli-std-cache-producers", MANIFEST, HELLO);
+    // Inside the project folder, so it goes with the scratch even when the test fails.
+    let other = root.join("other-compiler");
+    std::fs::copy(env!("CARGO_BIN_EXE_mora"), &other).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&other)
+        .unwrap()
+        .write_all(b"another build")
+        .unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let line = |program: &std::path::Path| {
+        let output = project_command_of(program, &root)
+            .env("MORA_LIB", support::development_lib(None).unwrap())
+            .args(["build", "--verbose"])
+            .output()
+            .unwrap();
+        std_cache_line(&output)
+    };
+    let own = std::path::Path::new(env!("CARGO_BIN_EXE_mora"));
+    assert_eq!(line(own), "std cache: 0 hit, 1 miss, 0 rejected");
+    assert_eq!(line(&other), "std cache: 0 hit, 0 miss, 1 rejected");
+    assert_eq!(line(&other), "std cache: 1 hit, 0 miss, 0 rejected");
+    assert_eq!(line(own), "std cache: 0 hit, 0 miss, 1 rejected");
+    assert_eq!(line(own), "std cache: 1 hit, 0 miss, 0 rejected");
 }
 
 #[test]

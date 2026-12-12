@@ -7,8 +7,8 @@
 use std::rc::Rc;
 
 use mora_hir::{
-    Primitive, Signature, Ty, converts_implicitly, extension_receiver, extension_signature,
-    instance_fields, is_known, item_tree, same, signature, this_type,
+    ExtensionMemberId, ItemId, Primitive, Signature, Ty, converts_implicitly, extension_receiver,
+    extension_signature, instance_fields, is_known, item_tree, same, signature, this_type,
 };
 use mora_span::Db;
 
@@ -725,42 +725,18 @@ impl Checker<'_> {
         }
     }
 
+    /// The shape a declaration gives, or `None` after reporting why it gives
+    /// none.
+    fn declared(&mut self, at: &str, shape: Result<CallShape, &str>) -> Option<CallShape> {
+        shape.map_err(|problem| self.error(at, problem)).ok()
+    }
+
     /// What the callee takes, in order, and what it returns; `None` after
     /// reporting a callee that is not valid. A
     /// method takes its receiver first.
-    fn callee_shape(&mut self, at: &str, callee: &Callee) -> Option<(Vec<LocalTy>, Ty)> {
+    fn callee_shape(&mut self, at: &str, callee: &Callee) -> Option<CallShape> {
         match callee {
-            Callee::Item(item) => match signature(self.db, *item) {
-                Signature::Function(function) => {
-                    let receiver = match function.receiver {
-                        Some(mode) => match this_type(self.db, *item) {
-                            Some(ty) => Some(param_ty(mode, ty)),
-                            None => {
-                                self.error(
-                                    at,
-                                    "receiver of a method of a type that is not a struct",
-                                );
-                                return None;
-                            }
-                        },
-                        None => None,
-                    };
-                    let params = receiver
-                        .into_iter()
-                        .chain(
-                            function
-                                .params
-                                .iter()
-                                .map(|param| param_ty(param.mode, param.ty.clone())),
-                        )
-                        .collect();
-                    Some((params, function.ret.clone()))
-                }
-                _ => {
-                    self.error(at, "callee item is not a function");
-                    None
-                }
-            },
+            Callee::Item(item) => self.declared(at, function_shape(self.db, *item)),
             Callee::Local(index) => {
                 let Some(target) = self.mir.bodies.get(*index) else {
                     self.error(at, format!("no local function {index}"));
@@ -792,23 +768,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            Callee::Extension(member) => {
-                let function = extension_signature(self.db, *member);
-                let receiver = extension_receiver(self.db, *member);
-                let (Some(receiver), Some(mode)) = (receiver, function.receiver) else {
-                    self.error(at, "extension member without a receiver");
-                    return None;
-                };
-                let params = std::iter::once(param_ty(mode, receiver))
-                    .chain(
-                        function
-                            .params
-                            .iter()
-                            .map(|param| param_ty(param.mode, param.ty.clone())),
-                    )
-                    .collect();
-                Some((params, function.ret.clone()))
-            }
+            Callee::Extension(member) => self.declared(at, extension_shape(self.db, *member)),
         }
     }
 }
@@ -905,6 +865,56 @@ fn widens(from: &Ty, to: &Ty) -> bool {
 /// Whether `ty` is one of the integer types.
 fn is_integer(ty: &Ty) -> bool {
     matches!(ty, Ty::Primitive(primitive) if primitive.is_integer())
+}
+
+/// What a function takes, in order, and what it returns.
+pub(crate) type CallShape = (Vec<LocalTy>, Ty);
+
+/// The shape the function or method `item` declares, its receiver first; or
+/// why it declares none.
+pub(crate) fn function_shape(db: &dyn Db, item: ItemId) -> Result<CallShape, &'static str> {
+    let Signature::Function(function) = signature(db, item) else {
+        return Err("callee item is not a function");
+    };
+    let receiver = match function.receiver {
+        Some(mode) => match this_type(db, item) {
+            Some(ty) => Some(param_ty(mode, ty)),
+            None => return Err("receiver of a method of a type that is not a struct"),
+        },
+        None => None,
+    };
+    let params = receiver
+        .into_iter()
+        .chain(
+            function
+                .params
+                .iter()
+                .map(|param| param_ty(param.mode, param.ty.clone())),
+        )
+        .collect();
+    Ok((params, function.ret.clone()))
+}
+
+/// The shape the extension member `member` declares, the receiver its block
+/// names first; or why it declares none.
+pub(crate) fn extension_shape(
+    db: &dyn Db,
+    member: ExtensionMemberId,
+) -> Result<CallShape, &'static str> {
+    let function = extension_signature(db, member);
+    let receiver = extension_receiver(db, member);
+    let (Some(receiver), Some(mode)) = (receiver, function.receiver) else {
+        return Err("extension member without a receiver");
+    };
+    let params = std::iter::once(param_ty(mode, receiver))
+        .chain(
+            function
+                .params
+                .iter()
+                .map(|param| param_ty(param.mode, param.ty.clone())),
+        )
+        .collect();
+    Ok((params, function.ret.clone()))
 }
 
 #[cfg(test)]

@@ -1,0 +1,140 @@
+//! Codec, key, authenticated read and atomic publication costs for the standard library cache.
+
+#![allow(clippy::unwrap_used)]
+
+#[cfg(unix)]
+mod unix {
+    use std::fs::{self, DirBuilder, Permissions};
+    use std::hint::black_box;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::PathBuf;
+
+    use criterion::{BatchSize, Criterion};
+    use mora_driver::test_support::{CacheFixture, StdCacheSample, executable_producer};
+    use mora_test_support::Scratch;
+
+    /// The size of a release `mora` executable (`ls -l target/release/mora`).
+    const RELEASE_EXECUTABLE_BYTES: usize = 16_445_032;
+
+    struct Directories {
+        _scratch: Scratch,
+        project: PathBuf,
+        cache: CacheFixture,
+    }
+
+    impl Directories {
+        fn new() -> Self {
+            let scratch = Scratch::in_temp("mora-std-cache-component");
+            fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+            let project = scratch.join("project");
+            fs::create_dir(&project).unwrap();
+            let keys = scratch.join("keys");
+            DirBuilder::new().mode(0o700).create(&keys).unwrap();
+            let cache = CacheFixture::new([63; 32], keys);
+            Self {
+                _scratch: scratch,
+                project,
+                cache,
+            }
+        }
+    }
+
+    pub(super) fn main() {
+        let mut criterion = Criterion::default().configure_from_args();
+        let mut group = criterion.benchmark_group("std-cache");
+        let payload = StdCacheSample::default().encode().unwrap();
+        let std_sample = StdCacheSample::default();
+        std_sample.decode(&payload).unwrap();
+
+        group.bench_function("encode-cold", |b| {
+            b.iter_batched_ref(
+                StdCacheSample::default,
+                |std| black_box(std.encode().unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+        group.bench_function("decode-checked", |b| {
+            b.iter_batched_ref(
+                StdCacheSample::default,
+                |std| black_box(std.decode(black_box(&payload)).unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+
+        let keys = Directories::new();
+        keys.cache.prepare_key(&keys.project).unwrap();
+        group.bench_function("read-private-key", |b| {
+            b.iter(|| keys.cache.prepare_key(black_box(&keys.project)).unwrap());
+        });
+        drop(keys);
+        group.bench_function("create-private-key", |b| {
+            b.iter_batched_ref(
+                Directories::new,
+                |dirs| dirs.cache.prepare_key(black_box(&dirs.project)).unwrap(),
+                BatchSize::PerIteration,
+            );
+        });
+
+        for (name, rejected) in [("read-valid", false), ("read-rejected", true)] {
+            let dirs = Directories::new();
+            let mut entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
+            if rejected {
+                entry.damage_tag();
+            }
+            entry.publish().unwrap();
+            let report = dirs.cache.read_entry(&dirs.project, &std_sample);
+            assert_eq!(
+                (report.hits, report.rejected),
+                (u8::from(!rejected), u8::from(rejected))
+            );
+            group.bench_function(name, |b| {
+                b.iter_batched_ref(
+                    StdCacheSample::default,
+                    |std| black_box(dirs.cache.read_entry(black_box(&dirs.project), std)),
+                    BatchSize::PerIteration,
+                );
+            });
+        }
+
+        // The running executable is hashed once per build. A release `mora`
+        // is 16,445,032 bytes at this commit; the file here has that size.
+        let executable = Directories::new();
+        let image = executable.project.join("mora");
+        fs::write(&image, vec![0x5a_u8; RELEASE_EXECUTABLE_BYTES]).unwrap();
+        assert_eq!(
+            fs::metadata(&image).unwrap().len(),
+            RELEASE_EXECUTABLE_BYTES as u64
+        );
+        group.bench_function("hash-compiler-executable", |b| {
+            b.iter(|| executable_producer(black_box(&image)).unwrap());
+        });
+        drop(executable);
+
+        group.bench_function("publish-entry", |b| {
+            b.iter_batched(
+                || {
+                    let dirs = Directories::new();
+                    let entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
+                    (dirs, entry)
+                },
+                |(dirs, entry)| {
+                    entry.publish().unwrap();
+                    dirs
+                },
+                BatchSize::PerIteration,
+            );
+        });
+        group.finish();
+        criterion.final_summary();
+    }
+}
+
+#[cfg(unix)]
+fn main() {
+    unix::main();
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("standard library cache publication is unavailable on this platform");
+}

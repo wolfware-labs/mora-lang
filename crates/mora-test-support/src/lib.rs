@@ -21,5 +21,5 @@ pub use roadmap::{roadmap_ids, workspace_roadmap_ids};
 pub use scratch::ModeGuard;
 pub use scratch::Scratch;
 #[cfg(unix)]
-pub use script::write_script;
+pub use script::{output_of_written_program, write_script};
 pub use toolchain::{dev_toolchain, toolchain_at};

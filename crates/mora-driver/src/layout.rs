@@ -13,6 +13,19 @@ use crate::compile::check_project_name;
 use crate::fs::{Directory, FolderId, Kind};
 use crate::{BuildError, ProfileName};
 
+#[cfg(unix)]
+mod cache;
+#[cfg(unix)]
+pub(crate) use cache::CacheDirectory;
+
+#[cfg(unix)]
+pub(crate) fn cache_directory(
+    root: &Path,
+    namespace: crate::cache::Namespace,
+) -> Result<CacheDirectory, crate::fs::ReadProblem> {
+    cache::CacheDirectory::open(root, namespace)
+}
+
 /// Build outputs for one project, profile and optional explicit target.
 #[derive(Debug)]
 pub struct Layout {
@@ -499,29 +512,18 @@ impl Drop for BuildDir {
     }
 }
 
-/// Makes the folder `name` inside the held folder `parent`, or opens it when
-/// it is there already, through that handle and never through a link, so a
-/// folder above swapped for a link after it was opened does not move where
-/// this one is made. `pass_through` opens an existing folder as
-/// [`Directory::open_dir_to_pass_through`] does. `path` names the folder in
-/// errors; a link or a file in its place is refused.
+/// Makes the folder `name` inside the held folder `parent` as the build's
+/// other folders are made, or opens it, as
+/// [`Directory::make_or_open_dir`] does. `path` names the folder in errors.
 fn held_folder(
     parent: &Directory,
     name: &str,
     path: &Path,
     pass_through: bool,
 ) -> Result<Directory, BuildError> {
-    let name = OsStr::new(name);
-    match parent.create_dir(name) {
-        Ok(folder) => Ok(folder),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => if pass_through {
-            parent.open_dir_to_pass_through(name)
-        } else {
-            parent.open_dir(name)
-        }
-        .map_err(|problem| write_error(path, problem.into())),
-        Err(source) => Err(write_error(path, source)),
-    }
+    parent
+        .make_or_open_dir(OsStr::new(name), Directory::create_dir, pass_through)
+        .map_err(|problem| write_error(path, problem.into()))
 }
 
 /// The real directories in `tmp`, by name, each with what the clean-up does

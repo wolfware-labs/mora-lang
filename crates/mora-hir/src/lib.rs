@@ -25,6 +25,7 @@
 mod arena;
 mod bodies;
 mod captures;
+mod codec;
 mod defs;
 mod diverging;
 mod extensions;
@@ -55,6 +56,10 @@ pub use bodies::{
     owner_name,
 };
 pub use captures::{Captured, LocalFunctionCaptures, local_functions};
+pub use codec::{
+    CodecError, Decoder, Encoder, LocalDeclaration, StdIds, local_declarations, read_primitive,
+    write_primitive,
+};
 pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
 };

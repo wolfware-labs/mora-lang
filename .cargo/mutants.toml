@@ -71,12 +71,12 @@ exclude_re = [
     # same memory as `-1`.
     '^crates/mora-rt/src/stack_overflow/unix\.rs:638:17: delete - in AltStack::map$',
     # Lock-file flags of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:222:44: replace \| with \^ in create_or_open$',
-    '^crates/mora-driver/src/fs/unix\.rs:222:61: replace \| with \^ in create_or_open$',
+    '^crates/mora-driver/src/fs/unix\.rs:243:44: replace \| with \^ in create_or_open$',
+    '^crates/mora-driver/src/fs/unix\.rs:243:61: replace \| with \^ in create_or_open$',
     # A lookup of the published sidecar that fails other than for a missing
     # file also fails the rename that follows, on the same path with the
     # same error, and nothing has been moved, so the same error is returned.
-    '^crates/mora-driver/src/layout\.rs:402:27: replace match guard error\.kind\(\) == io::ErrorKind::NotFound with true in Layout::install$',
+    '^crates/mora-driver/src/layout\.rs:415:27: replace match guard error\.kind\(\) == io::ErrorKind::NotFound with true in Layout::install$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a
@@ -88,7 +88,7 @@ exclude_re = [
     #   group can write: whether that is right depends on the machine's
     #   groups, so no test can make it say no everywhere. A folder its group
     #   cannot write is tested (`a_folder_its_group_cannot_write_passes`).
-    '^crates/mora-driver/src/test_support\.rs:13:5: replace group_may_write_ancestor -> io::Result<bool> with Ok\(true\)$',
+    '^crates/mora-driver/src/test_support\.rs:16:5: replace group_may_write_ancestor -> io::Result<bool> with Ok\(true\)$',
 
     # Not equivalent, but checked outside `cargo test`, which is all that
     # cargo-mutants runs. CI's `runtime` job covers both:
@@ -129,5 +129,5 @@ exclude_re = [
     '^crates/mora-driver/src/project_root\.rs:100:5: replace qualifies -> Result<bool, ProjectIoError> with Ok\(true\)$',
     # - Hosts other than Linux: macOS ACLs are not read (§17.1), so the
     #   answer is a constant no.
-    '^crates/mora-driver/src/trust\.rs:54:5: replace has_access_acl_at -> io::Result<bool> with Ok\(true\)$',
+    '^crates/mora-driver/src/trust\.rs:64:5: replace has_access_acl_at -> io::Result<bool> with Ok\(true\)$',
 ]

@@ -44,7 +44,11 @@ impl Default for Database {
 impl Database {
     /// A database with a storage of its own, the standard library loaded.
     pub fn new() -> Self {
-        let db = Self::on(salsa::Storage::default());
+        Self::with_storage(salsa::Storage::default())
+    }
+
+    pub(crate) fn with_storage(storage: salsa::Storage<Self>) -> Self {
+        let db = Self::on(storage);
         let mut file = std_files();
         let std = mora_std::project(&db, |path, text| file(&db, path, text));
         db.with_std(std)
@@ -104,7 +108,7 @@ impl Database {
     }
 
     /// An empty database around `storage`.
-    fn on(storage: salsa::Storage<Self>) -> Self {
+    pub(crate) fn on(storage: salsa::Storage<Self>) -> Self {
         Self {
             storage,
             files: Vec::new(),
@@ -115,7 +119,7 @@ impl Database {
     /// This database with `std`, the standard library, as the dependency
     /// `Std` of every project, showing its files, which were made first and
     /// numbered from 0, under their paths in the repository.
-    fn with_std(mut self, std: Project) -> Self {
+    pub(crate) fn with_std(mut self, std: Project) -> Self {
         self.unlisted = vec![bound_as_std(std)];
         self.files = std
             .files(&self)

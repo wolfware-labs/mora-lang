@@ -161,6 +161,8 @@ impl Command {
 }
 
 fn main() {
+    // The cache names the compiler by the image that runs, before anything else.
+    mora_driver::pin_running_executable();
     std::process::exit(run());
 }
 

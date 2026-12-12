@@ -11,6 +11,13 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# The cache fixtures, in `mora_driver::test_support`.
+std-cache-fixture = []
+# `mora_driver::test_support::group_may_write_ancestor`, for the tests of the
+# crates above this one.
+test-support = []
+
 [dependencies]
 mora-pkg.workspace = true
 mora-check.workspace = true
@@ -26,6 +33,8 @@ mora-target.workspace = true
 salsa.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+blake3.workspace = true
+getrandom.workspace = true
 nix = { workspace = true, features = ["dir", "user"] }
 
 # A folder's POSIX access ACL, which only Linux keeps as an attribute.
@@ -42,15 +51,21 @@ windows-sys = { workspace = true, features = [
     "Win32_System_IO",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The tests of the entry format run on Windows too; the cache itself does not.
+blake3.workspace = true
+windows-permissions.workspace = true
+
 [dev-dependencies]
+# The test database, which holds helpers and no query code.
 mora-hir = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
+# This package itself, as Cargo allows for a dev-dependency: it turns on the
+# fixtures for the unit tests and every bench here, so they need no
+# `required-features` (`cargo xtask layers` allows the self edge).
+mora-driver = { workspace = true, features = ["std-cache-fixture"] }
 mora-test-support.workspace = true
 object.workspace = true
-
-[features]
-# `mora_driver::test_support`, for the tests of the crates above this one.
-test-support = []
 
 [[bench]]
 name = "compile"
@@ -59,3 +74,11 @@ harness = false
 [[bench]]
 name = "project"
 harness = false
+
+[[bench]]
+name = "std_cache_components"
+harness = false
+
+[[example]]
+name = "std_cache_seeds"
+required-features = ["std-cache-fixture"]

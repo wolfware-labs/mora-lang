@@ -100,3 +100,33 @@ fn structs_at_one_index_of_two_files_keep_their_members_apart() {
         Some("`H` has no initializer and is private to `Q`")
     );
 }
+
+#[test]
+fn reinferring_one_owner_drops_its_removed_subexpressions() {
+    let mut db = TestDb::isolated();
+    let project = app(
+        &db,
+        &[("src/Program.mr", "A(): int => 1 + 2; B(): bool => true;")],
+    );
+    let file = file_named(&db, project, "src/Program.mr");
+    let owners = body_owners(&db, file);
+    let (edited, other) = (owners[0], owners[1]);
+    let previous_root = body(&db, file, edited).root.unwrap();
+    assert_eq!(
+        infer(&db, project, file, edited).expr(previous_root),
+        Some(&Ty::Primitive(Primitive::Int))
+    );
+    let untouched = infer(&db, project, file, other).clone();
+
+    file.set_text(&mut db)
+        .to(source_text("A(): int => 7; B(): bool => true;"));
+    let current_root = body(&db, file, edited).root.unwrap();
+    assert_ne!(current_root, previous_root);
+    let inference = infer(&db, project, file, edited);
+    assert_eq!(inference.expr(previous_root), None);
+    assert_eq!(
+        inference.expr(current_root),
+        Some(&Ty::Primitive(Primitive::Int))
+    );
+    assert_eq!(infer(&db, project, file, other), &untouched);
+}
