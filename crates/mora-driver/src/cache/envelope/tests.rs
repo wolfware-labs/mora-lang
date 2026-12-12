@@ -121,3 +121,22 @@ fn decoding_and_use_see_the_verified_snapshot_after_path_changes() {
         );
     }
 }
+
+/// The bound the specification gives a cache entry (§14.15), typed out: 64
+/// MiB, of which the header takes 48 bytes and the tag 32.
+#[test]
+fn an_entry_is_at_most_64_mib_and_its_payload_what_the_header_and_tag_leave() {
+    assert_eq!(MAX_ENTRY, 67_108_864);
+    assert_eq!(MAX_PAYLOAD, 67_108_784);
+}
+
+#[test]
+fn a_payload_that_fills_the_bound_makes_an_entry_of_exactly_the_bound() {
+    let full = write_entry(PRODUCER, &KEY, &vec![5; 67_108_784]).unwrap();
+    assert_eq!(full.len(), 67_108_864);
+    assert_eq!(read(PRODUCER, &KEY, full).unwrap().len(), 67_108_784);
+    assert_eq!(
+        write_entry(PRODUCER, &KEY, &vec![5; 67_108_785]),
+        Err(EntryError::Framing)
+    );
+}

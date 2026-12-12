@@ -129,3 +129,6 @@ impl StdCacheSample {
         .is_ok()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -158,7 +158,8 @@ fn only_root_owned_links_above_the_base_are_followed() {
 
 /// A folder that others or the group can write may hold only folders of the
 /// user or root on the way: walked for another user, the test's own folder
-/// right below `/tmp` (root's, sticky, writable by all) is someone else's.
+/// right below `/tmp` (root's, sticky, writable by all) is someone else's, and
+/// the walk through it to a base below it stops there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
@@ -183,9 +184,10 @@ fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
     let root_only = |owner: u32| owner == 0;
 
     let owner = |metadata: &fs::Metadata| metadata.uid();
-    assert!(trusted_base_for(scratch.path(), &anchor, user, root_only, owner).is_ok());
+    let base = scratch.join("below");
+    assert!(trusted_base_for(&base, &anchor, user, root_only, owner).is_ok());
     let other = user.wrapping_add(1);
-    assert!(trusted_base_for(scratch.path(), &anchor, other, root_only, owner).is_err());
+    assert!(trusted_base_for(&base, &anchor, other, root_only, owner).is_err());
 }
 
 /// A link the walk may follow that leads into the project is refused: after
@@ -547,10 +549,6 @@ fn from_the_base_down_a_folder_is_group_writable_only_for_a_private_group() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_with_an_access_acl_is_refused_whatever_its_group() {
-    let Some(setfacl) = which_setfacl() else {
-        eprintln!("skipped: setfacl is not installed");
-        return;
-    };
     let dirs = Fixture::new("acl");
     let cache = dirs.base.join(".cache");
     fs::create_dir(&cache).unwrap();
@@ -565,27 +563,23 @@ fn a_folder_with_an_access_acl_is_refused_whatever_its_group() {
     fs::remove_dir_all(cache.join("mora")).unwrap();
 
     // An entry for the user's own uid needs no other account to exist.
-    let user = nix::unistd::geteuid().as_raw();
-    let status = std::process::Command::new(setfacl)
-        .args(["-m", &format!("u:{user}:rwx")])
-        .arg(&cache)
-        .status()
-        .unwrap();
-    if !status.success() {
-        eprintln!("skipped: this file system takes no ACL");
-        return;
+    let acl = crate::trust::tests::acl_naming(nix::unistd::geteuid().as_raw());
+    match rustix::fs::setxattr(
+        &cache,
+        c"system.posix_acl_access",
+        &acl,
+        rustix::fs::XattrFlags::empty(),
+    ) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::NOTSUP) => {
+            eprintln!("skipped: this file system takes no ACL");
+            return;
+        }
+        Err(errno) => panic!("the ACL was refused: {errno}"),
     }
     assert_eq!(fs::metadata(&cache).unwrap().mode() & 0o070, 0o070);
     assert!(cache_key_for(&location, &anchor, entropy, private).is_err());
     assert!(!cache.join("mora").exists(), "a key folder was made");
-}
-
-#[cfg(target_os = "linux")]
-fn which_setfacl() -> Option<PathBuf> {
-    ["/usr/bin/setfacl", "/bin/setfacl"]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|path| path.exists())
 }
 
 #[test]
@@ -752,4 +746,142 @@ fn a_missing_base_below_a_folder_that_is_not_the_users_is_refused() {
     let error = cache_key(&nowhere.join("cache"), &dirs.project_anchor()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
     assert!(!nowhere.exists());
+}
+
+/// Tells [`from_environment_in_child`] it runs in the child process.
+const ENVIRONMENT_CHILD: &str = "MORA_KEY_TEST_ENVIRONMENT_CHILD";
+
+/// Reads the location from the environment the parent gave this process, and
+/// checks it against the one the parent expects: `MORA_KEY_TEST_EXPECT_BASE`
+/// (unset when none is) and the names below it, joined by spaces.
+#[test]
+#[ignore = "runs in a child process"]
+fn from_environment_in_child() {
+    mora_test_support::only_in_child(ENVIRONMENT_CHILD, || {
+        let location = KeyLocation::from_environment();
+        let Some(base) = std::env::var_os("MORA_KEY_TEST_EXPECT_BASE") else {
+            assert!(location.is_none());
+            return;
+        };
+        let location = location.unwrap();
+        let children = std::env::var("MORA_KEY_TEST_EXPECT_CHILDREN").unwrap();
+        assert_eq!(location.base, PathBuf::from(base));
+        assert_eq!(
+            location.children,
+            children
+                .split(' ')
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+        );
+    });
+}
+
+/// The environment names the location: `XDG_CACHE_HOME` first, else `HOME`.
+#[test]
+fn the_location_comes_from_the_home_and_cache_variables() {
+    type Case = (
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<(&'static str, &'static str)>,
+    );
+    #[cfg(target_os = "linux")]
+    let cases: [Case; 4] = [
+        (Some("/home/u"), Some("/xdg"), Some(("/xdg", ""))),
+        (Some("/home/u"), None, Some(("/home/u", ".cache"))),
+        (None, Some("/xdg"), Some(("/xdg", ""))),
+        (None, None, None),
+    ];
+    #[cfg(target_os = "macos")]
+    let cases: [Case; 3] = [
+        (
+            Some("/home/u"),
+            Some("/xdg"),
+            Some(("/home/u", "Library Caches")),
+        ),
+        (Some("/home/u"), None, Some(("/home/u", "Library Caches"))),
+        (None, Some("/xdg"), None),
+    ];
+    for (home, xdg, expected) in cases {
+        let mut child = mora_test_support::child_test(
+            "cache::key::tests::from_environment_in_child",
+            ENVIRONMENT_CHILD,
+        );
+        child.env_remove("HOME").env_remove("XDG_CACHE_HOME");
+        child.env_remove("MORA_KEY_TEST_EXPECT_BASE");
+        if let Some(home) = home {
+            child.env("HOME", home);
+        }
+        if let Some(xdg) = xdg {
+            child.env("XDG_CACHE_HOME", xdg);
+        }
+        if let Some((base, children)) = expected {
+            child
+                .env("MORA_KEY_TEST_EXPECT_BASE", base)
+                .env("MORA_KEY_TEST_EXPECT_CHILDREN", children);
+        }
+        mora_test_support::assert_child_passes(&mut child);
+    }
+}
+
+/// A key that exists but cannot be used is reported as it is: no new key is
+/// made over it, so the source of bytes is never asked.
+#[test]
+fn an_existing_key_that_is_invalid_never_asks_for_new_bytes() {
+    let dirs = Fixture::new("invalid-key-no-fill");
+    dirs.create().unwrap();
+    fs::write(dirs.path(), [4; 31]).unwrap();
+    fs::set_permissions(dirs.path(), Permissions::from_mode(0o600)).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let counting = |bytes: &mut [u8]| {
+        asked.set(asked.get() + 1);
+        bytes.fill(9);
+        Ok(())
+    };
+    let error = cache_key_with(&dirs.base, &dirs.project_anchor(), counting).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+    assert_eq!(asked.get(), 0);
+    assert_eq!(fs::read(dirs.path()).unwrap(), [4; 31]);
+}
+
+/// A folder on the way that cannot be searched stops the walk with its
+/// error: only a name that is not there is a folder to make.
+#[test]
+fn a_base_below_a_folder_the_user_cannot_search_is_an_error() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let dirs = Fixture::new("unsearchable");
+    let blocked = dirs.base.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::set_permissions(&blocked, Permissions::from_mode(0o700)).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(&blocked, 0o600);
+    let result = super::unix::trusted_base(&blocked.join("cache"), &dirs.project_anchor());
+    let Err(error) = result else {
+        panic!("a folder that cannot be searched has nothing to make below it");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+}
+
+/// A chain of links is followed up to 16 of them, whatever each one points
+/// at; the 17th ends the walk (a loop of links ends there too).
+#[test]
+fn sixteen_links_in_a_row_are_followed_and_a_seventeenth_is_refused() {
+    use super::unix::trusted_base_with;
+
+    for (count, followed) in [(16, true), (17, false)] {
+        let dirs = Fixture::new("link-chain");
+        let root = dirs.base.parent().unwrap().to_owned();
+        let user = root.join("real").join("user");
+        fs::create_dir_all(&user).unwrap();
+        for folder in [root.join("real"), user] {
+            fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+        }
+        for step in 1..count {
+            symlink(format!("l{}", step + 1), root.join(format!("l{step}"))).unwrap();
+        }
+        symlink("real", root.join(format!("l{count}"))).unwrap();
+        let base = root.join("l1").join("user");
+        let walked = trusted_base_with(&base, &dirs.project_anchor(), |_| true);
+        assert_eq!(walked.is_ok(), followed, "{count} links");
+    }
 }

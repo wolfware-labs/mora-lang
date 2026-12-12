@@ -285,6 +285,54 @@ fn an_entry_over_its_bound_is_refused_before_any_folder_is_made() {
 }
 
 #[test]
+fn an_entry_of_exactly_its_bound_is_published_and_read_back() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-entry-at-bound");
+    let root = scratch.path().canonicalize().unwrap();
+    let version = envelope::FORMAT_VERSION;
+    let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
+    cache.publish(&vec![1; super::MAX_ENTRY]).unwrap();
+    let stored = fs::metadata(directory(&root, version).join("entry")).unwrap();
+    assert_eq!(stored.len(), 67_108_864);
+    let again = cache_directory(&root, envelope::namespace(version)).unwrap();
+    assert_eq!(again.read().unwrap().unwrap().len(), 67_108_864);
+}
+
+#[test]
+fn a_cache_folder_with_no_entry_in_it_reads_as_no_entry() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-no-entry");
+    let root = scratch.path().canonicalize().unwrap();
+    let version = envelope::FORMAT_VERSION;
+    let dir = directory(&root, version);
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
+    assert!(cache.read().unwrap().is_none());
+}
+
+#[test]
+fn a_link_or_file_where_the_cache_folder_belongs_is_refused_on_open() {
+    let version = envelope::FORMAT_VERSION;
+    for linked in [true, false] {
+        let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-folder-linked");
+        let root = scratch.path().canonicalize().unwrap();
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(root.join("target/mora")).unwrap();
+        let place = root.join("target/mora/std-cache");
+        if linked {
+            std::os::unix::fs::symlink(&elsewhere, &place).unwrap();
+        } else {
+            fs::write(&place, b"not a folder").unwrap();
+        }
+        assert!(
+            cache_directory(&root, envelope::namespace(version)).is_err(),
+            "linked: {linked}"
+        );
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn folders_that_cannot_be_made_stop_the_publication_with_their_error() {
     if nix::unistd::geteuid().is_root() {
         return;

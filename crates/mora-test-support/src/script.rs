@@ -83,6 +83,19 @@ mod tests {
         );
     }
 
+    /// A program that is not there fails at once with its own error: only a
+    /// program that is busy is tried again.
+    #[test]
+    fn a_missing_program_panics_with_its_own_error() {
+        let dir = Scratch::new(std::env::temp_dir(), "mora-test-support-missing");
+        let program = dir.join("absent");
+        let panic =
+            std::panic::catch_unwind(|| output_of_written_program(|| Command::new(&program)))
+                .unwrap_err();
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert_eq!(message, "No such file or directory (os error 2)");
+    }
+
     /// A program still open for writing runs once it is closed; on Linux,
     /// where it cannot start meanwhile ("Text file busy"), the run waits for
     /// that and gives up after its tries.

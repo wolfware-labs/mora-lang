@@ -93,7 +93,7 @@ pub(crate) fn is_named_for(group: Option<&Group>, user: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Only a file system that says the attribute is absent shows that a folder
@@ -120,7 +120,7 @@ mod tests {
     /// of `system.posix_acl_access`: version 2, then each entry's tag, rights
     /// and id, in tag order.
     #[cfg(target_os = "linux")]
-    fn acl_naming(uid: u32) -> Vec<u8> {
+    pub(crate) fn acl_naming(uid: u32) -> Vec<u8> {
         const ANY: u32 = u32::MAX;
         let mut bytes = 2u32.to_le_bytes().to_vec();
         for (tag, rights, id) in [
