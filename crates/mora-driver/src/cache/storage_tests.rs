@@ -333,6 +333,24 @@ fn a_link_or_file_where_the_cache_folder_belongs_is_refused_on_open() {
 }
 
 #[test]
+fn a_cache_folder_that_cannot_be_opened_is_an_error_not_a_folder_to_make() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-folder-closed");
+    let root = scratch.path().canonicalize().unwrap();
+    let place = root.join("target/mora/std-cache");
+    fs::create_dir_all(&place).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(&place, 0o000);
+    let Err(crate::fs::ReadProblem::Io(error)) =
+        cache_directory(&root, envelope::namespace(envelope::FORMAT_VERSION))
+    else {
+        panic!("a folder that cannot be opened is not one to make");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
 fn folders_that_cannot_be_made_stop_the_publication_with_their_error() {
     if nix::unistd::geteuid().is_root() {
         return;
