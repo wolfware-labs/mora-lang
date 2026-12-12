@@ -177,6 +177,30 @@ fn a_file_that_grew_during_the_read_is_still_bounded() {
     ));
 }
 
+/// §17.2: a manifest over 1 MiB is refused. The other limit tests are written
+/// against the constant, so they hold whatever its value is.
+#[test]
+fn the_manifest_limit_is_one_mebibyte() {
+    assert_eq!(MAX_MANIFEST_LEN, 1 << 20);
+}
+
+#[test]
+fn a_reader_whose_size_is_exactly_the_limit_is_read() {
+    assert_eq!(read_bounded(&b"1234"[..], 4, 4).unwrap(), b"1234");
+}
+
+#[test]
+fn a_project_io_error_names_the_path_and_the_cause() {
+    let error = super::ProjectIoError {
+        path: std::path::PathBuf::from("/project/mora.toml"),
+        source: io::Error::other("busy disk"),
+    };
+    assert_eq!(
+        error.to_string(),
+        "cannot read /project/mora.toml: busy disk"
+    );
+}
+
 #[test]
 fn the_virtual_and_disk_manifest_limit_is_inclusive() {
     let mut db = Database::new();

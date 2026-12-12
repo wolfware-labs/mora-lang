@@ -401,3 +401,22 @@ help: use good
   |";
     assert_eq!(render(&diagnostic, &files, false), expected);
 }
+
+/// A hidden character shorter in bytes than U+FFFD (a C1 control is two)
+/// moves every offset after it in the shown text; a span starting right after
+/// it keeps its column and its underline.
+#[test]
+fn a_span_right_after_a_shorter_hidden_character_keeps_its_place() {
+    let mut files = Files::new();
+    let text = "a\u{9b}bad;\n";
+    let file = files.add("src/Main.mr", text);
+    let span = span_of(file, text, "bad", 0);
+    let diagnostic = Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here"));
+    let expected = "\
+error[MR0201]: no `bad` here
+ --> src/Main.mr:1:3
+  |
+1 | a\u{fffd}bad;
+  |   ^^^ here";
+    assert_eq!(render(&diagnostic, &files, false), expected);
+}

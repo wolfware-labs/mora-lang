@@ -46,13 +46,13 @@ fn launch_waits_for_an_executable_that_is_still_open_for_writing() {
     });
 }
 
-/// An attempt that is always busy, and that fails differently when the
-/// retries do not stop, so that a loop which does not end is a failed
-/// assertion and not a hang.
+/// An attempt that is always busy, and that succeeds when the retries do not
+/// stop, so that a loop which does not end is a failed assertion and not a
+/// hang, even one that retries any error.
 fn busy_attempts(calls: &mut u32) -> io::Result<()> {
     *calls += 1;
     if *calls > BUSY_TRIES + 5 {
-        return Err(io::Error::other("retried without end"));
+        return Ok(());
     }
     Err(io::ErrorKind::ExecutableFileBusy.into())
 }
@@ -66,6 +66,25 @@ fn a_start_that_stays_busy_is_tried_exactly_the_tries_allowed_and_then_reported(
     assert_eq!(calls, BUSY_TRIES);
     // One wait between two tries, none after the last.
     assert!(started.elapsed() >= BUSY_WAIT * (BUSY_TRIES - 1));
+}
+
+/// Only a busy file is tried again: any other error is reported at once. The
+/// attempt succeeds on a later try, so a loop that retried it would end with
+/// a success and fail the assertion instead of hanging.
+#[test]
+fn a_start_that_fails_otherwise_is_not_tried_again() {
+    let mut calls = 0;
+    let error = retry_busy(|| {
+        calls += 1;
+        if calls == 1 {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(calls, 1);
 }
 
 #[test]

@@ -116,6 +116,61 @@ mod tests {
         }
     }
 
+    /// A POSIX access ACL that gives the user `uid` all rights, as the bytes
+    /// of `system.posix_acl_access`: version 2, then each entry's tag, rights
+    /// and id, in tag order.
+    #[cfg(target_os = "linux")]
+    fn acl_naming(uid: u32) -> Vec<u8> {
+        const ANY: u32 = u32::MAX;
+        let mut bytes = 2u32.to_le_bytes().to_vec();
+        for (tag, rights, id) in [
+            (0x01u16, 7u16, ANY), // the owner
+            (0x02, 7, uid),       // the named user
+            (0x04, 5, ANY),       // the owning group
+            (0x10, 7, ANY),       // the mask
+            (0x20, 5, ANY),       // others
+        ] {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(rights.to_le_bytes());
+            bytes.extend(id.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// A folder made here has no access ACL; one given an ACL has. A file
+    /// system that refuses the ACL is then asked what it says of it: never
+    /// that the folder has one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_has_an_access_acl_only_once_it_is_given_one() {
+        let folder = mora_test_support::Scratch::in_temp("trust-acl");
+        assert!(!has_access_acl_at(folder.path()).unwrap());
+        let acl = acl_naming(geteuid().as_raw());
+        match rustix::fs::setxattr(
+            folder.path(),
+            c"system.posix_acl_access",
+            &acl,
+            rustix::fs::XattrFlags::empty(),
+        ) {
+            Ok(()) => assert!(has_access_acl_at(folder.path()).unwrap()),
+            Err(errno) => {
+                assert_eq!(errno, rustix::io::Errno::NOTSUP, "the ACL was refused");
+                assert!(!has_access_acl_at(folder.path()).unwrap_or(false));
+            }
+        }
+    }
+
+    /// The effective group is the user's private group exactly when the group
+    /// database names it for the user and lists no one else.
+    #[test]
+    fn the_effective_group_is_private_as_the_group_database_says() {
+        let effective = getegid();
+        let group = Group::from_gid(effective).ok().flatten();
+        let user = User::from_uid(geteuid()).ok().flatten();
+        let expected = is_named_for(group.as_ref(), user.as_ref().map(|user| user.name.as_str()));
+        assert_eq!(is_private_group(effective.as_raw()), expected);
+    }
+
     #[test]
     fn only_the_effective_group_can_be_the_users_private_group() {
         let effective = getegid().as_raw();

@@ -241,6 +241,29 @@ fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
 }
 
 #[test]
+fn a_published_sidecar_leaves_no_backup_while_its_build_is_alive() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-dropped");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let destination = layout.output.join("app.o");
+    fs::write(&destination, b"old object").unwrap();
+    let work = layout.work_dir().unwrap();
+    let folder = work.path().to_owned();
+    fs::write(folder.join("app.o"), b"new object").unwrap();
+    fs::write(folder.join("app"), b"new executable").unwrap();
+    // The build stays alive, as `mora run` holds it while the program runs:
+    // a kill now would leave this folder behind.
+    let build = layout
+        .publish_for_run(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+        .unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), b"new object");
+    assert!(
+        !folder.join(BACKUP).exists(),
+        "the replaced sidecar was kept after a successful publication"
+    );
+    drop(build);
+}
+
+#[test]
 fn publication_reports_an_unreadable_destination() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-output-replaced");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
@@ -386,8 +409,11 @@ fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
     let (prepared, preparing) = channel();
 
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        // The sender moves into the thread, so a prepare that panics drops it
+        // and the wait below fails instead of waiting for ever.
+        let root = &root;
+        scope.spawn(move || {
+            Layout::prepare(root, ProfileName::Dev, None).unwrap();
             prepared.send(()).unwrap();
         });
         let before = preparing.recv_timeout(Duration::from_millis(150));
@@ -928,4 +954,86 @@ fn a_folder_swapped_in_for_a_new_work_folder_is_left_and_another_taken() {
     assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
     drop(work);
     assert_eq!(fs::read(swapped.join(BACKUP)).unwrap(), b"backup");
+}
+
+/// A folder that cannot be made is reported with why it could not; only one
+/// that is there already is checked to be a real folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_made_reports_why() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-cannot-make");
+    let mode = mora_test_support::ModeGuard::set(root.path(), 0o555);
+    let made = make_directory(root.path(), "target");
+    drop(mode);
+    let Err(BuildError::Write { path, source }) = made else {
+        panic!("a folder in a read-only folder should not be made: {made:?}");
+    };
+    assert_eq!(path, root.join("target"));
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+}
+
+/// The build's own folders are made each inside the handle of the one above:
+/// a `target/mora` swapped for a link after it was made does not move where
+/// `tmp` and `locks` are made, so nothing is made outside the project.
+#[cfg(unix)]
+#[test]
+fn folders_made_after_a_swap_go_into_the_held_folder_not_through_the_link() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-making");
+    let outside = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-outside");
+    let project = Directory::root(&root).unwrap();
+    let target = held_folder(&project, "target", &root.join("target"), false).unwrap();
+    let mora = held_folder(&target, "mora", &root.join("target/mora"), false).unwrap();
+    swap_for_link(&root.join("target/mora"), &outside);
+    held_folder(&mora, "tmp", &root.join("target/mora/tmp"), true).unwrap();
+    held_folder(&mora, "locks", &root.join("target/mora/locks"), false).unwrap();
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(root.join("target/mora.moved/tmp").is_dir());
+    assert!(root.join("target/mora.moved/locks").is_dir());
+}
+
+/// An existing folder is opened, never through a link, and a file in its
+/// place is refused.
+#[cfg(unix)]
+#[test]
+fn a_held_folder_that_exists_is_opened_and_a_link_or_file_refused() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-existing");
+    fs::create_dir(root.join("there")).unwrap();
+    fs::write(root.join("there/kept"), b"kept").unwrap();
+    fs::write(root.join("file"), b"").unwrap();
+    std::os::unix::fs::symlink(root.join("there"), root.join("link")).unwrap();
+    let project = Directory::root(&root).unwrap();
+    let there = held_folder(&project, "there", &root.join("there"), false).unwrap();
+    assert_eq!(there.entries().unwrap().count(), 1);
+    for name in ["link", "file"] {
+        let Err(BuildError::Write { path, source }) =
+            held_folder(&project, name, &root.join(name), false)
+        else {
+            panic!("{name} should be refused");
+        };
+        assert_eq!(path, root.join(name));
+        assert_eq!(source.kind(), io::ErrorKind::InvalidInput, "{name}");
+    }
+}
+
+/// A held folder that cannot be made, in a folder the user may not write, is
+/// reported with why the making failed, not with what opening it then says.
+#[cfg(unix)]
+#[test]
+fn a_held_folder_that_cannot_be_made_reports_why() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-held-unwritable");
+    let project = Directory::root(&root).unwrap();
+    let mode = mora_test_support::ModeGuard::set(root.path(), 0o555);
+    let made = held_folder(&project, "target", &root.join("target"), false);
+    drop(mode);
+    let Err(BuildError::Write { path, source }) = made else {
+        panic!("a folder in a read-only folder should not be made");
+    };
+    assert_eq!(path, root.join("target"));
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
 }

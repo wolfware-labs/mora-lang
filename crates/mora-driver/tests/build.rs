@@ -125,6 +125,37 @@ fn hello_builds_and_runs_in_both_profiles() {
     }
 }
 
+/// A build asked for the MIR writes it beside the executable: each function
+/// once, one line between two, and none before the first.
+#[test]
+fn a_session_build_publishes_the_mir_it_was_asked_for() {
+    let root = scratch("session-mir");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("mora.toml"), "[project]\nname = 'app'\n").unwrap();
+    fs::write(
+        root.join("src/Program.mr"),
+        "Helper(): int { return 2; }\nreturn Helper();\n",
+    )
+    .unwrap();
+    let target = Target::host().unwrap();
+    let toolchain = dev_toolchain(&target);
+    let report = mora_driver::on_compiler_stack(|| {
+        mora_driver::Session::open(&root).unwrap().build(
+            mora_driver::TargetChoice::Host(&target),
+            mora_driver::ProfileName::Dev,
+            Some(mora_driver::Emit::Mir),
+            &toolchain,
+        )
+    })
+    .unwrap();
+    let (built, diagnostics) = report.result.unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mir = fs::read_to_string(built.output().with_extension("mir")).unwrap();
+    assert!(!mir.starts_with('\n'), "{mir:?}");
+    assert!(mir.contains("Helper"), "{mir}");
+    assert!(mir.contains("\n\n"), "two functions, one line apart: {mir}");
+}
+
 #[test]
 fn a_project_in_an_odd_folder_builds_and_runs() {
     let dir = scratch("odd");

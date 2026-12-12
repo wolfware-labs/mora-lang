@@ -876,3 +876,11 @@ fn a_toolchain_in_a_folder_with_a_percent_lists_its_files() {
         files_of(&plain, &target, &host)
     );
 }
+
+#[test]
+fn the_toolchain_beside_an_executable_is_the_lib_folder_next_to_its_bin_folder() {
+    let toolchain = Toolchain::beside(Path::new("/prefix/bin/mora")).unwrap();
+    assert_eq!(toolchain.lib, PathBuf::from("/prefix/lib"));
+    // An executable with no folder above its own has no toolchain beside it.
+    assert!(Toolchain::beside(Path::new("/mora")).is_none());
+}
