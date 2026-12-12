@@ -885,3 +885,99 @@ fn sixteen_links_in_a_row_are_followed_and_a_seventeenth_is_refused() {
         assert_eq!(walked.is_ok(), followed, "{count} links");
     }
 }
+
+/// Someone else's folder (not root's) inside a folder that others can write
+/// stops the walk wherever the walk meets it. The seam names `victim` as
+/// owned by another account, since a test cannot make a folder of one.
+mod foreign_owner {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::*;
+    use crate::cache::key::unix::{check_user_folder, trusted_base_for};
+
+    struct Walk {
+        dirs: Fixture,
+        root: PathBuf,
+        victim: PathBuf,
+    }
+
+    /// `root/open` (sticky, writable by all) holds `victim`; `root/via` is a
+    /// link to `open`.
+    fn walk(name: &str) -> Walk {
+        let dirs = Fixture::new(name);
+        let root = dirs.base.parent().unwrap().to_owned();
+        let open = root.join("open");
+        let victim = open.join("victim");
+        let mine = open.join("mine");
+        fs::create_dir_all(victim.join("leaf")).unwrap();
+        fs::create_dir(&mine).unwrap();
+        for (folder, mode) in [
+            (&open, 0o1777),
+            (&mine, 0o700),
+            (&victim, 0o700),
+            (&victim.join("leaf"), 0o700),
+        ] {
+            fs::set_permissions(folder, Permissions::from_mode(mode)).unwrap();
+        }
+        symlink("open", root.join("via")).unwrap();
+        Walk { dirs, root, victim }
+    }
+
+    fn base_walk(walk: &Walk, base: &Path) -> io::Result<()> {
+        let identity = |metadata: &fs::Metadata| (metadata.dev(), metadata.ino());
+        let foreign = identity(&fs::metadata(&walk.victim).unwrap());
+        let user = nix::unistd::geteuid().as_raw();
+        let owner = move |metadata: &fs::Metadata| {
+            if identity(metadata) == foreign {
+                user.wrapping_add(1)
+            } else {
+                metadata.uid()
+            }
+        };
+        trusted_base_for(base, &walk.dirs.project_anchor(), user, |_| true, owner).map(|_| ())
+    }
+
+    #[test]
+    fn a_foreign_folder_in_the_middle_of_the_way_is_refused() {
+        let walk = walk("foreign-middle");
+        assert!(base_walk(&walk, &walk.victim.join("leaf")).is_err());
+        // Its own folder, the same walk is accepted.
+        assert!(base_walk(&walk, &walk.root.join("open/mine")).is_ok());
+    }
+
+    #[test]
+    fn a_foreign_folder_reached_through_a_followed_link_is_refused() {
+        let walk = walk("foreign-link");
+        let base = walk.root.join("via").join("victim").join("leaf");
+        assert!(base_walk(&walk, &base).is_err());
+        let own = walk.root.join("via").join("mine");
+        assert!(base_walk(&walk, &own).is_ok());
+    }
+
+    /// The owner of the folder being left is judged before anything in it is
+    /// looked up: a folder that cannot be searched is refused as untrusted, not
+    /// with the error of the lookup.
+    #[test]
+    fn the_owner_is_judged_before_the_folders_children_are_opened() {
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let walk = walk("foreign-first");
+        let _mode = mora_test_support::ModeGuard::set(&walk.victim, 0o400);
+        let error = base_walk(&walk, &walk.victim.join("leaf")).unwrap_err();
+        assert_eq!(error.to_string(), "cache key storage is not private");
+    }
+
+    /// The last folder is judged by `check_user_folder` against the real
+    /// user: `/tmp`, root's and open to all, is not the user's.
+    #[test]
+    fn a_last_folder_that_is_not_the_users_is_refused() {
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let tmp = fs::File::open("/tmp").unwrap();
+        assert!(check_user_folder(&tmp).is_err());
+        let anchor = Fixture::new("foreign-last").project_anchor();
+        assert!(super::super::unix::trusted_base(Path::new("/tmp"), &anchor).is_err());
+    }
+}
