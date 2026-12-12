@@ -363,7 +363,12 @@ impl Layout {
 
     /// Moves `source` to `output` and, when `emitted` names a sidecar, first
     /// the staged sidecar into the output folder, putting back the sidecar it
-    /// replaced if a move fails. Every move goes by path and relies on the
+    /// replaced if a move fails. Once both moves have succeeded the replaced
+    /// sidecar is removed from the work folder, so a build that is killed
+    /// while its [`BuiltProject`] is alive leaves no backup behind. When that
+    /// removal fails the publication still succeeded: the call returns `Ok`
+    /// and the folder keeps the `.previous` file, which later builds name as a
+    /// kept backup. Every move goes by path and relies on the
     /// checks [`Layout::prepare`] made; a folder changed since then is outside
     /// what it defends against (§17.3).
     fn install(
@@ -399,7 +404,12 @@ impl Layout {
 
         let (failed, installed) = match replace(&staged, &destination) {
             Ok(()) => match replace(source, output) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    if let Some(previous) = saved {
+                        let _ = fs::remove_file(previous);
+                    }
+                    return Ok(());
+                }
                 Err(error) => (error, true),
             },
             Err(error) => (error, false),

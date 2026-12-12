@@ -241,6 +241,29 @@ fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
 }
 
 #[test]
+fn a_published_sidecar_leaves_no_backup_while_its_build_is_alive() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-dropped");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let destination = layout.output.join("app.o");
+    fs::write(&destination, b"old object").unwrap();
+    let work = layout.work_dir().unwrap();
+    let folder = work.path().to_owned();
+    fs::write(folder.join("app.o"), b"new object").unwrap();
+    fs::write(folder.join("app"), b"new executable").unwrap();
+    // The build stays alive, as `mora run` holds it while the program runs:
+    // a kill now would leave this folder behind.
+    let build = layout
+        .publish_for_run(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+        .unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), b"new object");
+    assert!(
+        !folder.join(BACKUP).exists(),
+        "the replaced sidecar was kept after a successful publication"
+    );
+    drop(build);
+}
+
+#[test]
 fn publication_reports_an_unreadable_destination() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-output-replaced");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
