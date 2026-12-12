@@ -367,10 +367,11 @@ impl Layout {
     /// sidecar is removed from the work folder, so a build that is killed
     /// while its [`BuiltProject`] is alive leaves no backup behind. When that
     /// removal fails the publication still succeeded: the call returns `Ok`
-    /// and the folder keeps the `.previous` file, which later builds name as a
-    /// kept backup. Every move goes by path and relies on the
-    /// checks [`Layout::prepare`] made; a folder changed since then is outside
-    /// what it defends against (§17.3).
+    /// and the folder keeps the `.previous` file until the build's
+    /// [`BuildDir`] drops and removes the folder; only a build killed before
+    /// that leaves it for later builds to name as a kept backup. Every move
+    /// goes by path and relies on the checks [`Layout::prepare`] made; a
+    /// folder changed since then is outside what it defends against (§17.3).
     fn install(
         &self,
         work: &mut BuildDir,
