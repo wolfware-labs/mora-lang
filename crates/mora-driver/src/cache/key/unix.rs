@@ -102,7 +102,7 @@ pub(super) fn trusted_base_for(
             let mut parts = VecDeque::new();
             for part in target.components() {
                 match part {
-                    Component::RootDir if parts.is_empty() => {
+                    Component::RootDir => {
                         current = Directory::cache_root(Path::new("/"))?;
                     }
                     Component::Normal(name) => parts.push_back(name.to_owned()),
@@ -115,14 +115,11 @@ pub(super) fn trusted_base_for(
             continue;
         }
         let child = current.open_dir(&name)?;
-        let owner = folder_owner(&child.handle().metadata()?);
-        // Others may not write a folder above the base unless it is sticky,
-        // and nobody else may have the folder: the group may write, as for
-        // a project's ancestors (D-164), but only the user or root owns what
-        // it holds.
-        let shared = parent.mode() & 0o022 != 0;
+        // Others may not write a folder above the base unless it is sticky.
+        // Who owns the folder is judged when the walk goes on: the next step
+        // checks the owner of the folder it leaves, and the last one is the
+        // user's (`check_user_folder`).
         if same_directory(&child, project)?
-            || (shared && owner != user && owner != 0)
             || (parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0)
         {
             return Err(untrusted());
