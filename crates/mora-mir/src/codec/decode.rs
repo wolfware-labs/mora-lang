@@ -386,6 +386,8 @@ mod tests {
         assert!(read(&record("later", file)).is_ok());
         assert_eq!(read(&record("later", other)), Err(CodecError::Invalid));
         assert_eq!(read(&record("", file)), Err(CodecError::Invalid));
+        let longest = "x".repeat(MAX_WAITING_WHAT);
+        assert!(read(&record(&longest, file)).is_ok());
         let long = "x".repeat(MAX_WAITING_WHAT + 1);
         assert_eq!(read(&record(&long, file)), Err(CodecError::Invalid));
     }

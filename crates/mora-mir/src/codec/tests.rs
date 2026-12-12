@@ -839,6 +839,11 @@ fn validation_charges_every_reference_and_stops_when_the_budget_is_spent() {
     ];
     rich_body(&mut wire.bodies[0], scalar);
 
+    // The search below ends only for a table the default budget lets through.
+    assert_ne!(
+        probe.check(&wire, VALIDATION_BUDGET),
+        Err(CodecError::Limit)
+    );
     let mut needed = 0;
     while probe.check(&wire, needed) == Err(CodecError::Limit) {
         needed += 1;
@@ -993,5 +998,630 @@ fn records_must_come_in_the_files_live_order() {
     assert_eq!(
         StdBodies::decode(&db, project, &payload, limit).err(),
         Some(CodecError::Invalid)
+    );
+}
+
+impl Probe {
+    /// What the reader makes of a table whose only record is `mir`, written
+    /// by the encoder's own writer, which checks nothing of the references.
+    fn decode(&self, mir: &Mir) -> Result<StdBodies, CodecError> {
+        let ids = StdIds::new(&self.db, self.project)?;
+        let context = validate::Owner::new(&self.db, &ids, self.project, self.file, self.owner);
+        let shapes = context.shapes()?;
+        let mut out = Encoder::new(1 << 16);
+        out.count::<StdBody>(1)?;
+        ids.write_file(&mut out, self.file)?;
+        StdIds::write_owner(&mut out, self.owner)?;
+        out.byte(1)?;
+        encode::mir(&context, &shapes, &mut out, mir)?;
+        StdBodies::decode(&self.db, self.project, &out.finish(), 1 << 16)
+    }
+
+    /// Both ways a table can reach the validator, each of which must refuse
+    /// `mir` with an error and never a panic.
+    fn assert_refused(&self, name: &str, mir: &Mir) {
+        assert_eq!(
+            self.check(mir, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "check: {name}"
+        );
+        assert_eq!(
+            self.decode(mir).err(),
+            Some(CodecError::Invalid),
+            "decode: {name}"
+        );
+    }
+}
+
+/// The checks the reader's own bounds pass leaves to the compiler's MIR
+/// validator: nothing between decoding and that validator indexes with these
+/// values, and each payload is still refused.
+#[test]
+fn references_out_of_bounds_or_of_the_wrong_kind_are_refused_by_the_checked_validator() {
+    use mora_hir::Primitive;
+
+    use crate::{BlockId, Callee, LocalId, Operand, Place, Rvalue, StatementKind, TerminatorKind};
+
+    let probe = Probe::new("public F(): int => 1;", "F");
+    let function = probe.item("F");
+    let ret = Place::local(LocalId::RETURN);
+    let assign = |value| StatementKind::Assign(ret.clone(), value);
+    let constant = |value| Rvalue::Use(Operand::Const(value));
+    let at = |bad: u32| BlockId(bad);
+
+    let statements = [
+        (
+            "a storage start of a missing local",
+            StatementKind::StorageLive(LocalId(99)),
+        ),
+        (
+            "a storage end of a missing local",
+            StatementKind::StorageDead(LocalId(u32::MAX)),
+        ),
+        (
+            "a place of a missing local",
+            StatementKind::Assign(Place::local(LocalId(7)), constant(Const::Unit)),
+        ),
+        (
+            "an integer beyond its type",
+            assign(constant(Const::Int(
+                i128::from(i32::MAX) + 1,
+                Primitive::Int,
+            ))),
+        ),
+        (
+            "an integer of a type that is not an integer",
+            assign(constant(Const::Int(1, Primitive::Double))),
+        ),
+        (
+            "a real of a type that is not a float",
+            assign(constant(Const::Real(0, Primitive::Int))),
+        ),
+        (
+            "an integer beyond its type in an operation",
+            assign(Rvalue::Binary(
+                crate::BinOp::Add,
+                Operand::Const(Const::Int(i128::MAX, Primitive::Int)),
+                Operand::Const(Const::Int(1, Primitive::Int)),
+            )),
+        ),
+    ];
+    for (name, kind) in statements {
+        probe.assert_refused(name, &probe.replacing_first_statement(kind));
+    }
+
+    let terminators = [
+        ("a goto of a missing block", TerminatorKind::Goto(at(9))),
+        (
+            "a switch to a missing block",
+            TerminatorKind::Switch {
+                discr: Operand::Const(Const::Bool(true)),
+                targets: vec![(Const::Bool(true), at(9))],
+                otherwise: at(0),
+            },
+        ),
+        (
+            "a switch with no block to fall to",
+            TerminatorKind::Switch {
+                discr: Operand::Const(Const::Bool(true)),
+                targets: vec![(Const::Bool(true), at(0))],
+                otherwise: at(u32::MAX),
+            },
+        ),
+        (
+            "a switch on an integer beyond its type",
+            TerminatorKind::Switch {
+                discr: Operand::Const(Const::Int(1, Primitive::Int)),
+                targets: vec![(Const::Int(i128::MAX, Primitive::Int), at(0))],
+                otherwise: at(0),
+            },
+        ),
+        (
+            "a call continuing in a missing block",
+            TerminatorKind::Call {
+                callee: Callee::Item(function),
+                args: Vec::new(),
+                dest: None,
+                next: Some(at(9)),
+            },
+        ),
+    ];
+    for (name, kind) in terminators {
+        probe.assert_refused(name, &probe.replacing_terminator(kind));
+    }
+    assert_eq!(
+        probe.check(&probe.mir(), VALIDATION_BUDGET),
+        Ok(()),
+        "the untouched table passes"
+    );
+}
+
+#[test]
+fn an_aggregate_of_the_wrong_shape_is_refused_by_the_checked_validator() {
+    use crate::{AggregateKind, Operand, Place, Rvalue, StatementKind};
+
+    let probe = Probe::new(
+        "public struct P(Id: int); public struct S { public A: int; public B: int; } \
+         public F(): int => 1;",
+        "F",
+    );
+    let aggregate = |item, operands| {
+        probe.replacing_first_statement(StatementKind::Assign(
+            Place::local(crate::LocalId::RETURN),
+            Rvalue::Aggregate(AggregateKind::Struct(item), operands),
+        ))
+    };
+    let one = || Operand::Const(Const::Int(1, mora_hir::Primitive::Int));
+    for (name, invalid) in [
+        (
+            "a positional struct",
+            aggregate(probe.item("P"), vec![one()]),
+        ),
+        (
+            "a struct short of a field",
+            aggregate(probe.item("S"), vec![one()]),
+        ),
+        (
+            "a struct with a field too many",
+            aggregate(probe.item("S"), vec![one(), one(), one()]),
+        ),
+    ] {
+        assert_eq!(
+            probe.check(&invalid, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_body_of_another_name_or_span_is_refused_alone() {
+    use mora_span::{Span, TextRange, TextSize};
+
+    let probe = Probe::new("public F(): int => 1;", "F");
+    let mut renamed = probe.mir();
+    renamed.bodies[0].name = "G".into();
+    probe.assert_refused("another name", &renamed);
+
+    let mut moved = probe.mir();
+    let span = moved.bodies[0].span;
+    moved.bodies[0].span = Span::new(span.file, TextRange::empty(TextSize::new(1 << 20)));
+    assert_ne!(moved.bodies[0].span, span);
+    probe.assert_refused("another span", &moved);
+}
+
+#[test]
+fn a_record_of_another_local_function_is_refused_by_the_reader() {
+    let probe = Probe::new("public F(): int { G(): int => 1; return G(); }", "F");
+    let ids = StdIds::new(&probe.db, probe.project).unwrap();
+    let context = validate::Owner::new(&probe.db, &ids, probe.project, probe.file, probe.owner);
+    let mut shapes = context.shapes().unwrap();
+    let mut out = Encoder::new(1 << 16);
+    encode::mir(&context, &shapes, &mut out, &probe.mir()).unwrap();
+    let bytes = out.finish();
+    let read = |shapes: &[validate::Shape<'_>]| {
+        decode::mir(
+            &context,
+            shapes,
+            &mut Decoder::new(&bytes, 1 << 16).unwrap(),
+        )
+    };
+    assert!(read(&shapes).is_ok());
+
+    let (local, parent) = shapes[1].local.expect("a local function has its local");
+    assert_eq!(parent, None);
+    shapes[1].local = Some((local, Some(0)));
+    assert_eq!(read(&shapes), Err(CodecError::Invalid), "another parent");
+    shapes[1].local = None;
+    assert_eq!(read(&shapes), Err(CodecError::Invalid), "no local");
+    shapes[1].local = Some((local, parent));
+    shapes[0].local = Some((local, None));
+    assert_eq!(
+        read(&shapes),
+        Err(CodecError::Invalid),
+        "a local for the owner"
+    );
+}
+
+#[test]
+fn names_at_and_one_past_the_limit_are_told_apart() {
+    const MAX: usize = 512;
+    let prefix = Probe::new("public A(): int => 1;", "A")
+        .owner_name_len()
+        .saturating_sub(1);
+    let owner = |len: usize| len.saturating_sub(prefix);
+    let alone = |len: usize| {
+        let name = "A".repeat(owner(len));
+        let probe = Probe::new(&format!("public {name}(): int => 1;"), &name);
+        assert_eq!(probe.owner_name_len(), len);
+        probe
+    };
+    assert_eq!(alone(MAX).shapes_error(), None);
+    assert_eq!(alone(MAX + 1).shapes_error(), Some(CodecError::Limit));
+
+    // The local function `L...` of an owner of `outer` characters is named
+    // `<owner>.<local>`, and a second one of the same name gets `#2`.
+    let local = "L".repeat(40);
+    let with = |outer: usize, twice: bool| {
+        let name = "A".repeat(owner(outer));
+        let second = if twice {
+            format!("{{ {local}(): int => 2; }}")
+        } else {
+            String::new()
+        };
+        Probe::new(
+            &format!("public {name}(): int {{ {{ {local}(): int => 1; }} {second} return 0; }}"),
+            &name,
+        )
+    };
+    let base = MAX - 1 - local.len();
+    assert_eq!(with(base, false).shapes_error(), None, "exactly the limit");
+    assert_eq!(
+        with(base, false).shape_names().last().map(String::len),
+        Some(MAX)
+    );
+    assert_eq!(
+        with(base + 1, false).shapes_error(),
+        Some(CodecError::Limit),
+        "one past the limit"
+    );
+    // The `#2` of the second takes two more.
+    assert_eq!(with(base - 2, true).shapes_error(), None);
+    assert_eq!(
+        with(base - 2, true).shape_names().last().map(String::len),
+        Some(MAX)
+    );
+    assert_eq!(
+        with(base - 1, true).shapes_error(),
+        Some(CodecError::Limit),
+        "the suffix puts it one past"
+    );
+    // A local function that is longer than the function around it.
+    assert_eq!(with(5, false).shapes_error(), None);
+}
+
+#[test]
+fn a_type_weighs_at_most_1024_and_nests_at_most_32_deep() {
+    use mora_hir::{TupleElem, Ty, Unsupported};
+
+    use crate::LocalTy;
+
+    let probe = Probe::new("public F(): int { G(): int => 1; return G(); }", "F");
+    let tuple = |elems: usize, name: usize| {
+        Ty::Tuple(
+            (0..elems)
+                .map(|_| TupleElem {
+                    name: (name > 0).then(|| "n".repeat(name)),
+                    ty: Ty::String,
+                })
+                .collect(),
+        )
+    };
+    let unsupported = |parts: Vec<Ty>| {
+        Ty::Unsupported(Unsupported {
+            construct: mora_hir::Construct::Array,
+            item: None,
+            parts,
+        })
+    };
+    // A type weighs 1 and what is in it: each element is its name and its type.
+    let heavy_last = |name: usize| {
+        let Ty::Tuple(mut elems) = tuple(31, 32) else {
+            unreachable!()
+        };
+        elems[30].name = Some("n".repeat(name));
+        Ty::Tuple(elems)
+    };
+    let part = |n| tuple(n, 0);
+    let mut parts = vec![part(32); 30];
+    parts.push(part(33));
+    let nested = |depth: usize| (0..depth).fold(Ty::String, |ty, _| unsupported(vec![ty]));
+    for (name, ty, limit) in [
+        ("1023 elements", tuple(1023, 0), false),
+        ("1024 elements", tuple(1024, 0), true),
+        ("elements of 1024", tuple(31, 32), false),
+        ("elements of 1025", heavy_last(33), true),
+        ("1023 parts", unsupported(vec![Ty::String; 1023]), false),
+        ("1024 parts", unsupported(vec![Ty::String; 1024]), true),
+        ("parts of 1024", unsupported(vec![part(32); 31]), false),
+        ("parts of 1025", unsupported(parts), true),
+        ("31 parts deep", nested(31), false),
+        ("32 parts deep", nested(32), true),
+    ] {
+        let mut wire = probe.mir();
+        wire.bodies[1].locals[0].ty = LocalTy::Value(ty);
+        let result = probe.check(&wire, VALIDATION_BUDGET);
+        assert_eq!(
+            result == Err(CodecError::Limit),
+            limit,
+            "{name}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_place_of_32_projections_is_charged_and_one_of_33_is_refused() {
+    use crate::{Operand, Place, Projection, Rvalue, StatementKind};
+
+    let probe = Probe::new("public F(): int => 1;", "F");
+    let through = |count| {
+        probe.replacing_first_statement(StatementKind::Assign(
+            Place::local(crate::LocalId::RETURN),
+            Rvalue::Use(Operand::Copy(Place {
+                local: crate::LocalId::RETURN,
+                projections: vec![Projection::Deref; count],
+            })),
+        ))
+    };
+    assert_eq!(
+        probe.check(&through(32), VALIDATION_BUDGET),
+        Err(CodecError::Invalid)
+    );
+    assert_eq!(
+        probe.check(&through(33), VALIDATION_BUDGET),
+        Err(CodecError::Limit)
+    );
+}
+
+/// A table whose cost is worked out by hand from the charges of
+/// `Budget::check`, with 4 locals of which the heaviest type weighs 3 and a
+/// body name of 5 characters.
+#[test]
+fn the_budget_charges_each_reference_its_worked_out_cost() {
+    use mora_hir::{Primitive, Ty, Unsupported};
+
+    use crate::{
+        AggregateKind, BinOp, Block, BlockId, Callee, CastKind, LocalId, Operand, Place,
+        Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind, UnOp,
+    };
+
+    let probe = Probe::new("public F(): int => 1;", "F");
+    let mut wire = probe.mir();
+    let span = wire.bodies[0].span;
+    let body = &mut wire.bodies[0];
+    assert_eq!(body.name.len(), 5);
+    let pair = Ty::Unsupported(Unsupported {
+        construct: mora_hir::Construct::Array,
+        item: None,
+        parts: vec![Ty::String, Ty::String],
+    });
+    let int = body.locals[0].clone();
+    let mut heavy = int.clone();
+    heavy.ty = crate::LocalTy::Value(pair.clone());
+    body.locals.extend([heavy, int.clone(), int]);
+
+    let ret = || Place::local(LocalId::RETURN);
+    let deep = |local: u32, fields: usize| Place {
+        local: LocalId(local),
+        projections: vec![Projection::Field(0); fields],
+    };
+    let assign = |dest: Place, value| Statement {
+        kind: StatementKind::Assign(dest, value),
+        span,
+    };
+    let int_const = |n: i128| Operand::Const(Const::Int(n, Primitive::Int));
+    let text = |s: &str| Operand::Const(Const::String(std::sync::Arc::from(s)));
+    let end = |kind| Block {
+        statements: Vec::new(),
+        terminator: Terminator { kind, span },
+    };
+
+    let statements = vec![
+        // No charge: storage markers name a local only.
+        Statement {
+            kind: StatementKind::StorageLive(LocalId(2)),
+            span,
+        },
+        // A place of 0 projections: 1 * (3 + 1); a string of 2: 3 * 1.
+        assign(ret(), Rvalue::Use(text("ab"))),
+        // 3 * 4, then 2 * 4 and a constant of 1 * 1.
+        assign(
+            deep(2, 2),
+            Rvalue::Binary(BinOp::Add, Operand::Copy(deep(1, 1)), int_const(1)),
+        ),
+        // 4, a constant of 1, a cast of the pair: 1 * 3.
+        assign(
+            ret(),
+            Rvalue::Cast(CastKind::Numeric, Operand::Const(Const::Bool(true)), pair),
+        ),
+        // 4, and two constants of 1.
+        assign(
+            ret(),
+            Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![
+                    Operand::Const(Const::Unit),
+                    Operand::Const(Const::Char('c')),
+                ],
+            ),
+        ),
+        // 4, and strings of 3 and 0: 4 * 1 and 1 * 1.
+        assign(ret(), Rvalue::Concat(vec![text("xyz"), text("")])),
+        // 4 and a constant of 1.
+        assign(
+            ret(),
+            Rvalue::Unary(
+                UnOp::Neg,
+                Operand::Const(Const::Real(1.0_f64.to_bits(), Primitive::Double)),
+            ),
+        ),
+    ];
+    body.blocks[0].statements = statements;
+    // 3 targets and the fall-through: (2 + 1) * (4 + 1); the discriminant 4;
+    // two constants of 1.
+    body.blocks[0].terminator.kind = TerminatorKind::Switch {
+        discr: Operand::Copy(ret()),
+        targets: vec![
+            (Const::Bool(true), BlockId(1)),
+            (Const::Bool(false), BlockId(2)),
+        ],
+        otherwise: BlockId(2),
+    };
+    body.blocks.push(end(TerminatorKind::Goto(BlockId(2))));
+    body.blocks.push(end(TerminatorKind::Call {
+        callee: Callee::Item(probe.item("F")),
+        args: vec![int_const(1)],
+        dest: Some(ret()),
+        next: Some(BlockId(1)),
+    }));
+
+    // A place costs (projections + 1) * (3 + 5), a block's edge or
+    // statements 9 each, a constant 5 and a string its length plus 1.
+    let cost = [
+        4 * (3 + 5),       // 4 locals of weight 3 and a name of 5
+        3 * (4 + 5),       // 3 blocks
+        7 * (4 + 5),       // 7 statements in the first block
+        8 + 3,             // `ret = "ab"`
+        24 + 16 + 5,       // the binary operation
+        8 + 5 + 3,         // the cast, of weight 3
+        8 + 5 + 5,         // the tuple
+        8 + 4 + 1,         // the concatenation
+        8 + 5,             // the negation
+        3 * 9 + 8 + 2 * 5, // the switch: its edges, discriminant and targets
+        9,                 // the goto
+        9 + 5 + 8,         // the call: its edge, an argument, its destination
+    ]
+    .into_iter()
+    .sum::<usize>();
+    assert_eq!(cost, 314);
+    assert_eq!(probe.check(&wire, cost - 1), Err(CodecError::Limit));
+    assert_ne!(probe.check(&wire, cost), Err(CodecError::Limit));
+}
+
+#[test]
+fn crafted_parameters_and_locals_of_a_local_function_are_refused() {
+    use crate::{BorrowMode, LocalDecl, LocalSource, LocalTy};
+
+    let named = |name: &str, hir| {
+        Some(LocalSource {
+            name: name.into(),
+            hir,
+        })
+    };
+
+    // `G` is never called, so nothing but its own record is altered.
+    let probe = Probe::new(
+        "public F(): int { G(move x: int): int => 1; return 0; }",
+        "F",
+    );
+    let original = probe.mir();
+    assert_eq!(probe.check(&original, VALIDATION_BUDGET), Ok(()));
+    assert_eq!(original.bodies[1].params, 1);
+
+    let mut this_in_a_static_owner = original.clone();
+    let mut local = this_in_a_static_owner.bodies[1].locals[1].clone();
+    local.source = named("this", None);
+    this_in_a_static_owner.bodies[1].locals.insert(1, local);
+    this_in_a_static_owner.bodies[1].params = 2;
+
+    let mut missing_parameter = original.clone();
+    missing_parameter.bodies[1].locals.remove(1);
+    missing_parameter.bodies[1].params = 0;
+
+    let mut other_mode = original.clone();
+    let LocalTy::Value(ty) = other_mode.bodies[1].locals[1].ty.clone() else {
+        panic!("a `move` parameter holds its value")
+    };
+    other_mode.bodies[1].locals[1].ty = LocalTy::Borrow(BorrowMode::In, ty);
+
+    let mut after_the_parameter = original.clone();
+    let mut extra: LocalDecl = after_the_parameter.bodies[1].locals[1].clone();
+    extra.source = named("this", None);
+    after_the_parameter.bodies[1].locals.push(extra);
+
+    // A HIR id one past the owner's locals, from a copy of its arena.
+    let ids = StdIds::new(&probe.db, probe.project).unwrap();
+    let context = validate::Owner::new(&probe.db, &ids, probe.project, probe.file, probe.owner);
+    let mut hir = context.hir.clone();
+    let first = hir.locals.iter().next().expect("the body has a local").0;
+    let past = hir.locals.alloc(hir.locals[first].clone());
+    let mut past_the_locals = original.clone();
+    let mut extra = past_the_locals.bodies[1].locals[1].clone();
+    extra.source = named(&hir.locals[past].name.clone(), Some(past));
+    past_the_locals.bodies[1].locals.push(extra);
+
+    for (name, invalid) in [
+        ("a receiver inside a static owner", this_in_a_static_owner),
+        ("a missing parameter", missing_parameter),
+        ("a parameter of another mode", other_mode),
+        ("a receiver after the parameters", after_the_parameter),
+        ("a HIR local that is not the owner's", past_the_locals),
+    ] {
+        assert_eq!(
+            probe.check(&invalid, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "{name}"
+        );
+    }
+
+    // A function with no receiver, with a local named `this` that has no HIR
+    // id, and a method with one behind its receiver.
+    let function = Probe::new("public F(): int => 1;", "F");
+    let mut stray = function.mir();
+    let mut local = stray.bodies[0].locals[0].clone();
+    local.source = named("this", None);
+    stray.bodies[0].locals.push(local);
+    let method = Probe::new("public struct P { public Get(): int => 1; }", "Get");
+    let mut behind = method.mir();
+    let mut local = behind.bodies[0].locals[0].clone();
+    local.source = named("this", None);
+    behind.bodies[0].locals.push(local);
+    assert_eq!(method.check(&method.mir(), VALIDATION_BUDGET), Ok(()));
+    for (name, probe, invalid) in [
+        ("a stray `this` in a function", &function, stray),
+        ("a stray `this` behind the receiver", &method, behind),
+    ] {
+        assert_eq!(
+            probe.check(&invalid, VALIDATION_BUDGET),
+            Err(CodecError::Invalid),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_call_of_the_body_itself_or_of_no_body_is_refused() {
+    use crate::{Callee, TerminatorKind};
+
+    let probe = Probe::new("public F(): int { G(): int => 1; return G(); }", "F");
+    let call = |index| {
+        probe.replacing_terminator(TerminatorKind::Call {
+            callee: Callee::Local(index),
+            args: Vec::new(),
+            dest: None,
+            next: None,
+        })
+    };
+    assert_eq!(probe.check(&call(1), VALIDATION_BUDGET), Ok(()));
+    assert_eq!(
+        probe.check(&call(0), VALIDATION_BUDGET),
+        Err(CodecError::Invalid)
+    );
+    assert_eq!(
+        probe.check(&call(2), VALIDATION_BUDGET),
+        Err(CodecError::Invalid)
+    );
+}
+
+#[test]
+fn the_default_budget_allows_nearly_two_million_units_of_work() {
+    let probe = Probe::new("public F(): int => 1;", "F");
+    let mut wire = probe.mir();
+    let local = wire.bodies[0].locals[0].clone();
+    wire.bodies[0].locals.extend(vec![local; 1399]);
+    let mut block = wire.bodies[0].blocks[0].clone();
+    block.statements.clear();
+    wire.bodies[0].blocks.extend(vec![block; 1399]);
+    // 1400 blocks of 1400 locals and a name of 5 cost 1400 * 1405 = 1967000
+    // together with the 1400 locals' 8400, more than a limit of 4 + 1024 * 1024.
+    let ids = StdIds::new(&probe.db, probe.project).unwrap();
+    let context = validate::Owner::new(&probe.db, &ids, probe.project, probe.file, probe.owner);
+    let shapes = context.shapes().unwrap();
+    let result = validate::Budget::new().check(&context, &shapes, &wire);
+    assert_ne!(result, Err(CodecError::Limit));
+    assert_eq!(
+        probe.check(&wire, 1_970_000),
+        Err(CodecError::Limit),
+        "the work is more than that"
     );
 }
