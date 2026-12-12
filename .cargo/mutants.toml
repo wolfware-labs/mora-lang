@@ -73,10 +73,20 @@ exclude_re = [
     # Lock-file flags of distinct bits: `|` and `^` give the same bits.
     '^crates/mora-driver/src/fs/unix\.rs:243:44: replace \| with \^ in create_or_open$',
     '^crates/mora-driver/src/fs/unix\.rs:243:61: replace \| with \^ in create_or_open$',
+    # The file is made with `O_CREAT` and `O_EXCL` beside the shared flags, all
+    # of distinct bits: `|` and `^` give the same bits.
+    '^crates/mora-driver/src/fs/unix\.rs:307:32: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:307:50: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:307:67: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:308:52: replace \| with \^ in Directory::make_file$',
     # A lookup of the published sidecar that fails other than for a missing
     # file also fails the rename that follows, on the same path with the
     # same error, and nothing has been moved, so the same error is returned.
     '^crates/mora-driver/src/layout\.rs:415:27: replace match guard error\.kind\(\) == io::ErrorKind::NotFound with true in Layout::install$',
+    # An install that fails for another reason than a lost race also fails
+    # the read of the key that follows, since no key was installed, so the
+    # build stops either way; only which error it reports differs.
+    '^crates/mora-driver/src/cache/key\.rs:160:27: replace match guard error\.kind\(\) == io::ErrorKind::AlreadyExists with true in create_key$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a
@@ -130,4 +140,18 @@ exclude_re = [
     # - Hosts other than Linux: macOS ACLs are not read (§17.1), so the
     #   answer is a constant no.
     '^crates/mora-driver/src/trust\.rs:64:5: replace has_access_acl_at -> io::Result<bool> with Ok\(true\)$',
+    # - Hosts only, so the Linux run cannot reach them: the executable's
+    #   image is pinned by path on other Unix hosts (Linux's procfs link names
+    #   the running inode at any time), macOS picks its key location
+    #   differently, the Windows build has no cache, and macOS ACLs are not
+    #   read. CI's `platforms` job runs these paths on each host.
+    '^crates/mora-driver/src/cache\.rs:94:5: replace pin_running_executable with \(\)$',
+    '^crates/mora-driver/src/cache\.rs:119:5: replace open_running_image -> std::io::Result<std::fs::File> with Ok\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache\.rs:175:9: replace CacheContext::production -> Result<Self, String> with Ok\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache\.rs:190:9: replace CacheBuild::begin -> Self with Default::default\(\)$',
+    '^crates/mora-driver/src/cache\.rs:194:9: replace CacheBuild::source -> &dyn mora_codegen::BodySource with Box::leak\(Box::new\(Default::default\(\)\)\)$',
+    '^crates/mora-driver/src/cache\.rs:198:9: replace CacheBuild::finish -> CacheReport with Default::default\(\)$',
+    '^crates/mora-driver/src/cache/key\.rs:67:9: replace KeyLocation::select -> Option<Self> with None$',
+    '^crates/mora-driver/src/cache/key\.rs:67:9: replace KeyLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/trust\.rs:70:5: replace has_access_acl -> io::Result<bool> with Ok\(true\)$',
 ]
