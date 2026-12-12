@@ -76,9 +76,12 @@ impl CacheDirectory {
         if bytes.len() > MAX_ENTRY {
             return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
         }
+        // A folder at a name already, whether there before the build or put
+        // there as it was made, is opened and judged on its handle below.
         for (component, make) in self.missing {
-            make_if_missing(&self.directory, &component, make)?;
-            self.directory = self.directory.open_dir(component.as_ref())?;
+            self.directory = self
+                .directory
+                .make_or_open_dir(component.as_ref(), make, false)?;
         }
         self.directory.check_cache_parent()?;
         let work = Work::reserve(&self.project)?;
@@ -117,12 +120,15 @@ impl Work {
         project: &Directory,
         fill: impl Fn(&mut [u8]) -> io::Result<()>,
     ) -> Result<Self, ReadProblem> {
-        let mora = open_or_make(&open_or_make(project, "target")?, "mora")?;
+        // The build's own folders, made or opened as `Layout::prepare` does.
+        let held = |parent: &Directory, name: &str, pass_through| {
+            parent.make_or_open_dir(name.as_ref(), Directory::create_dir, pass_through)
+        };
+        let mora = held(&held(project, "target", false)?, "mora", false)?;
         // As the build's own `tmp` is held: a folder its owner cannot read is
         // still one the owner can make work folders in.
-        make_if_missing(&mora, "tmp", Directory::create_dir)?;
-        let parent = mora.open_dir_to_pass_through("tmp".as_ref())?;
-        let locks = open_or_make(&mora, "locks")?;
+        let parent = held(&mora, "tmp", true)?;
+        let locks = held(&mora, "locks", false)?;
         let _setup = HeldLock::wait(locks.open_lock(SETUP_LOCK.as_ref(), true)?)?;
         for _ in 0..8 {
             let name = temporary_name("work", &fill)?;
@@ -180,26 +186,5 @@ impl Drop for Work {
         // Close the lock first: Windows cannot delete a file that is open.
         drop(self.lock.take());
         let _ = self.parent.remove_tree(self.name.as_ref(), self.id);
-    }
-}
-
-/// Opens the folder `name` in `parent`, making it first when it is missing.
-/// A link or a file in its place is refused.
-/// The build's own folders (`target`, `mora`, `locks`), made as it makes them.
-fn open_or_make(parent: &Directory, name: &str) -> Result<Directory, ReadProblem> {
-    make_if_missing(parent, name, Directory::create_dir)?;
-    Ok(parent.open_dir(name.as_ref())?)
-}
-
-/// Makes the folder `name` in `parent` when nothing is there. A folder that
-/// is already there, or one another put at the name as it was made (see
-/// [`Directory::open_created_dir`]), is left to the caller, which opens what
-/// is at the name without following a link and judges it as it would one
-/// that was there before the build.
-fn make_if_missing(parent: &Directory, name: &str, make: Make) -> Result<(), ReadProblem> {
-    match make(parent, name.as_ref()) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.into()),
     }
 }

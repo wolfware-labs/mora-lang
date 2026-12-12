@@ -30,6 +30,31 @@ pub(crate) fn real_directory(metadata: &Metadata) -> bool {
 }
 
 impl Directory {
+    /// Makes the folder `name` with `make`, or opens it when it is there
+    /// already, through this handle and never through a link, so a folder
+    /// above swapped for a link after this one was opened does not move where
+    /// `name` is made; a link or a file in its place is refused. A folder made
+    /// here is the handle `make` returned. `pass_through` opens an existing
+    /// folder as [`Directory::open_dir_to_pass_through`] does.
+    pub(crate) fn make_or_open_dir(
+        &self,
+        name: &OsStr,
+        make: fn(&Self, &OsStr) -> io::Result<Self>,
+        pass_through: bool,
+    ) -> Result<Self, OpenProblem> {
+        match make(self, name) {
+            Ok(folder) => Ok(folder),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if pass_through {
+                    self.open_dir_to_pass_through(name)
+                } else {
+                    self.open_dir(name)
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Removes the folder `name` and everything in it, each entry through the
     /// handle of its own folder and never through a link: a link or junction
     /// in the tree is removed itself, and what it points at is left alone. It
