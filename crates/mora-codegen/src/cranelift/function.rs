@@ -392,6 +392,9 @@ impl Lowering<'_, '_> {
         if self.spans.last() != Some(&span) {
             self.spans.push(span);
         }
+        // A body has far fewer than 2^32 distinct places (each is a span of
+        // its own source text, which is below 4 GiB), so the index fits; a
+        // default of 0 would only name the first span.
         let index = u32::try_from(self.spans.len() - 1).unwrap_or_default();
         self.builder.set_srcloc(ir::SourceLoc::new(index));
     }

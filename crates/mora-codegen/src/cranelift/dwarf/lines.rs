@@ -19,7 +19,7 @@ use mora_span::{Db, SourceFile};
 
 use super::Section;
 use crate::cranelift::cranelift_error;
-use crate::cranelift::observer::Compiled;
+use crate::cranelift::observer::{Compiled, Location};
 use crate::error::CodegenError;
 
 /// The comp dir of every compile unit.
@@ -42,19 +42,29 @@ pub(super) fn sections(
     functions: &[Compiled],
     offsets: &[u64],
 ) -> Result<Vec<(&'static str, Section)>, CodegenError> {
-    let described: Vec<(usize, &Compiled)> = functions
+    // The functions with a place of their own and rows: each with its index
+    // in `functions` and the place it is declared at.
+    let described: Vec<(usize, &Compiled, Location)> = functions
         .iter()
         .enumerate()
-        .filter(|(_, function)| function.own.is_some() && !function.rows.is_empty())
+        .filter_map(|(index, function)| {
+            let own = function.own.filter(|_| !function.rows.is_empty())?;
+            Some((index, function, own))
+        })
         .collect();
-    let Some(&(_, first)) = described.first() else {
+    let Some(&(_, _, first)) = described.first() else {
         return Ok(Vec::new());
     };
     // An address `extra` bytes into function `index`: against the code
     // section, with the function's offset in it.
     let address = |index: usize, extra: i64| Address::Symbol {
         symbol: functions.len(),
-        addend: i64::try_from(offsets[index]).unwrap_or(i64::MAX) + extra,
+        // An offset in the code section is below 2^32 (a section's size is a
+        // `u32` in the object formats written), so it fits an `i64`; the
+        // saturation only keeps the addition from overflowing.
+        addend: i64::try_from(offsets[index])
+            .unwrap_or(i64::MAX)
+            .saturating_add(extra),
     };
     let encoding = Encoding {
         format: Format::Dwarf32,
@@ -63,10 +73,7 @@ pub(super) fn sections(
     };
     let mut dwarf = DwarfUnit::new(encoding);
     let path_of = |file: SourceFile| file.path(db).as_bytes().to_vec();
-    let first_file = first
-        .own
-        .map(|own| own.file)
-        .ok_or_else(|| cranelift_error("no file"))?;
+    let first_file = first.file;
     let working = LineString::new(COMP_DIR, encoding, &mut dwarf.line_strings);
     let source = LineString::new(path_of(first_file), encoding, &mut dwarf.line_strings);
     dwarf.unit.line_program = LineProgram::new(
@@ -88,7 +95,7 @@ pub(super) fn sections(
         files.push((file, id));
         id
     };
-    for &(index, function) in &described {
+    for &(index, function, _) in &described {
         let ids: Vec<_> = function
             .rows
             .iter()
@@ -117,9 +124,8 @@ pub(super) fn sections(
         AttributeValue::String(path_of(first_file)),
     );
     die.set(constants::DW_AT_comp_dir, string(COMP_DIR));
-    for &(index, function) in &described {
+    for &(index, function, own) in &described {
         let (name, linkage) = (mora_name(&function.symbol), function.symbol.as_str());
-        let Some(own) = function.own else { continue };
         let declared = file_id(&mut dwarf, own.file);
         let subprogram = dwarf.unit.add(root, constants::DW_TAG_subprogram);
         let die = dwarf.unit.get_mut(subprogram);
