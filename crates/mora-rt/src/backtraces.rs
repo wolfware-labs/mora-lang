@@ -3,12 +3,14 @@
 //! is for out of memory.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::io::Write;
 use std::sync::OnceLock;
 
-use backtrace::Backtrace;
+use backtrace::{Backtrace, BacktraceFmt, BytesOrWideString, PrintFmt, SymbolName};
 use mora_rt_core::DEBUG;
 use mora_rt_core::panic::panicking_for_out_of_memory;
+use mora_rt_core::symbol::demangle;
 
 /// The environment variable that asks for backtraces (§11.4); tests that
 /// expect a panic's exact text clear it in the processes they start.
@@ -43,9 +45,68 @@ pub(crate) fn wanted() -> bool {
 /// `backtrace:` line, in one write so that other output does not land
 /// inside it.
 pub(crate) fn print() {
-    let text = format!("backtrace:\n{:?}", Backtrace::new());
+    let text = backtrace_text();
     // Nothing is left to report a failed write to.
     let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
+/// The text [`print`] writes: a `backtrace:` line and one entry for each
+/// frame of the calling thread, where a frame whose symbol is a mangled
+/// Mora name (§13.7) shows the name it stands for, and every other frame
+/// shows what the `backtrace` crate gives it.
+#[doc(hidden)]
+pub fn backtrace_text() -> String {
+    format!("backtrace:\n{}", Frames(&Backtrace::new()))
+}
+
+/// A backtrace written in the `backtrace` crate's short format, with Mora
+/// names demangled.
+struct Frames<'a>(&'a Backtrace);
+
+impl fmt::Display for Frames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // As the crate's own `Debug` does, a path under the working folder
+        // is shown relative to it.
+        let cwd = std::env::current_dir();
+        let mut print_path = move |f: &mut fmt::Formatter<'_>, path: BytesOrWideString<'_>| {
+            let path = path.into_path_buf();
+            match cwd
+                .as_ref()
+                .ok()
+                .and_then(|cwd| path.strip_prefix(cwd).ok())
+            {
+                Some(suffix) => fmt::Display::fmt(&suffix.display(), f),
+                None => fmt::Display::fmt(&path.display(), f),
+            }
+        };
+        let mut out = BacktraceFmt::new(f, PrintFmt::Short, &mut print_path);
+        out.add_context()?;
+        for frame in self.0.frames() {
+            let mut entry = out.frame();
+            for symbol in frame.symbols() {
+                let name = symbol
+                    .name()
+                    .and_then(|name| demangle(name.as_bytes()))
+                    .map(|name| name.to_string());
+                match name {
+                    Some(name) => entry.print_raw_with_column(
+                        frame.ip(),
+                        Some(SymbolName::new(name.as_bytes())),
+                        symbol.filename().and_then(|path| {
+                            Some(BytesOrWideString::Bytes(path.to_str()?.as_bytes()))
+                        }),
+                        symbol.lineno(),
+                        symbol.colno(),
+                    )?,
+                    None => entry.backtrace_symbol(frame, symbol)?,
+                }
+            }
+            if frame.symbols().is_empty() {
+                entry.print_raw(frame.ip(), None, None, None)?;
+            }
+        }
+        out.finish()
+    }
 }
 
 #[cfg(test)]
@@ -57,6 +118,20 @@ mod tests {
     use crate::entry::run_entry;
     use crate::panic::PANIC_EXIT_CODE;
     use crate::test_util::{child, child_with_backtraces, only_in_child, panic_text};
+
+    #[test]
+    fn a_frame_that_is_not_a_symbol_prints_as_before() {
+        let text = backtrace_text();
+        assert!(text.starts_with("backtrace:\n"), "{text}");
+        // Rust's own frames keep their names, and the test's own function
+        // is among them. The frames of Mora code are in `tests/backtrace_names.rs`,
+        // since a function exported under a mangled name cannot be in these
+        // sources (`symbols.rs`, the export scan).
+        assert!(
+            text.contains("a_frame_that_is_not_a_symbol_prints_as_before"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn the_setting_is_the_variable_the_spec_names() {

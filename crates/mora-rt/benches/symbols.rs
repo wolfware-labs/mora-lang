@@ -5,12 +5,20 @@
 //!   name into a stack buffer, on a short symbol (`UsersApi.Main`), on a long
 //!   one of eight segments with a hash, and on an invalid one that the check
 //!   refuses at its last byte, which is the longest the refusal can take.
+//! - `backtrace-text/*` time the backtrace printer's text, through the hidden
+//!   `mora_rt::backtrace_text`, at a stack of 8 and of 64 frames below one
+//!   frame whose symbol is a mangled Mora name. The printer symbolizes each
+//!   frame, so this is the cost of a panic's backtrace.
 //!
 //! `cargo bench -p mora-rt --bench symbols`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.
 
 // Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// The frame below the stack takes a mangled name as its symbol, which needs
+// `export_name`, in a benchmark of `mora-rt`, a crate allowed `unsafe` code
+// (CONTRIBUTING.md).
+#![allow(unsafe_code)]
 
 use std::fmt::Write;
 use std::hint::black_box;
@@ -50,5 +58,37 @@ fn demangle_symbols(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, demangle_symbols);
+/// A function whose symbol is the mangled name of `UsersApi.Program.Main`,
+/// which calls `then`.
+#[inline(never)]
+#[unsafe(export_name = "_M8UsersApi7Program4MainE")]
+fn mora_main(then: fn() -> String) -> String {
+    black_box(then())
+}
+
+/// The text of a backtrace with `depth` frames of this function above the
+/// call, below the Mora frame.
+#[inline(never)]
+fn nest(depth: usize) -> String {
+    if depth == 0 {
+        mora_main(mora_rt::backtrace_text)
+    } else {
+        black_box(nest(black_box(depth - 1)))
+    }
+}
+
+fn backtrace_text(c: &mut Criterion) {
+    let mut group = c.benchmark_group("backtrace-text");
+    // Each run symbolizes the stack, which takes milliseconds.
+    group.sample_size(10);
+    for (name, depth) in [("8", 8), ("64", 64)] {
+        let text = nest(depth);
+        assert!(text.contains(": UsersApi.Program.Main\n"), "{text}");
+        assert!(text.lines().count() > depth, "{name}");
+        group.bench_function(name, |b| b.iter(|| black_box(nest(black_box(depth)))));
+    }
+    group.finish();
+}
+
+criterion_group!(benches, demangle_symbols, backtrace_text);
 criterion_main!(benches);
