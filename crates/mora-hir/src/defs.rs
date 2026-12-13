@@ -714,13 +714,8 @@ mod tests {
                 }
             }
         }
-        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut next = |bound: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
-        };
+        let mut random = mora_test_support::Xorshift::new(0x9e37_79b9_7f4a_7c15);
+        let mut next = |bound: usize| random.below(bound);
         for _ in 0..3000 {
             let files = 1 + next(5);
             let mut paths = Vec::new();

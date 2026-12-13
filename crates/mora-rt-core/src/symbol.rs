@@ -279,17 +279,7 @@ mod tests {
         hash_ok.then_some(names)
     }
 
-    /// A fixed-seed generator, as `mora-hir`'s `defs.rs` tests use.
-    struct Xorshift(u64);
-
-    impl Xorshift {
-        fn below(&mut self, bound: usize) -> usize {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
-        }
-    }
+    use mora_test_support::Xorshift;
 
     /// The text of the segments a symbol is built from.
     const POOL: [&str; 9] = [
@@ -335,7 +325,7 @@ mod tests {
 
     #[test]
     fn demangle_agrees_with_an_independent_reader_on_random_input() {
-        let mut random = Xorshift(0x9e37_79b9_7f4a_7c15);
+        let mut random = Xorshift::new(0x9e37_79b9_7f4a_7c15);
         let alphabet: &[u8] = b"_M_EH0123456789abcdefABCDEF()., \xc3\xa9\xff\x80";
         let mut accepted = 0;
         for _ in 0..4000 {

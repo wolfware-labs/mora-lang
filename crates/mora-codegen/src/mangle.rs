@@ -104,15 +104,11 @@ mod tests {
             "日本",
             "file(src/Tools.mr)",
         ];
-        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-        let mut next = |bound: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
-        };
+        let mut random = mora_test_support::Xorshift::new(0x2545_f491_4f6c_dd1d);
         for _ in 0..500 {
-            let segments: Vec<&str> = (0..=next(5)).map(|_| pool[next(pool.len())]).collect();
+            let segments: Vec<&str> = (0..=random.below(5))
+                .map(|_| pool[random.below(pool.len())])
+                .collect();
             let symbol = mangle(segments.iter().copied());
             let name =
                 demangle(symbol.as_bytes()).unwrap_or_else(|| panic!("{symbol} is not a symbol"));

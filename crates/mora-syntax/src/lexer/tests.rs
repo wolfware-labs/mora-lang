@@ -529,13 +529,8 @@ fn random_inputs_are_lossless() {
         "$", "@", "{", "}", "\"", "'", "\\", "/", "*", "\n", "\r", "#", "x", "u8", "0", "1e", ".",
         "_", ":", ",", " ", "é", "𝄞", "\u{301}", "\"\"\"", "\\u{", "0x", "`",
     ];
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
+    let mut random = mora_test_support::Xorshift::new(0x9E37_79B9_7F4A_7C15);
+    let mut next = move || random.next_u64();
     for _ in 0..20_000 {
         let len = next() % 24;
         let text: String = (0..len)
