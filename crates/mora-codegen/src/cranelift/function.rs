@@ -193,7 +193,9 @@ fn export_scalar(kind: AbiKind) -> Scalar {
 
 /// Lowers `body` into `func`, whose signature is already set from `abi`.
 /// `env` holds what the code reaches outside the function: the function
-/// each call terminator reaches, and the runtime.
+/// each call terminator reaches, and the runtime. When the profile asks for
+/// line tables, each instruction of a statement or terminator is given the
+/// source location that is the position of its span in the list returned.
 pub(super) fn lower(
     func: &mut ir::Function,
     context: &mut FunctionBuilderContext,
@@ -202,7 +204,7 @@ pub(super) fn lower(
     abi: &FnAbi,
     config: TargetFrontendConfig,
     env: &Env<'_>,
-) {
+) -> Vec<Span> {
     let pointer = config.pointer_type();
     let mut builder = FunctionBuilder::new(func, context);
     let (variables, slots) = storage(body, layouts, pointer)
@@ -230,7 +232,11 @@ pub(super) fn lower(
         blocks,
         env,
         span: body.span,
+        spans: Vec::new(),
     };
+    // The prologue and the stores of the parameters come from the function
+    // itself.
+    lowering.at(body.span);
     for (index, block) in body.blocks.iter().enumerate() {
         lowering.builder.switch_to_block(lowering.blocks[index]);
         if index == BlockId::ENTRY.index() {
@@ -243,6 +249,7 @@ pub(super) fn lower(
     }
     lowering.builder.seal_all_blocks();
     lowering.builder.finalize(config);
+    lowering.spans
 }
 
 /// A new stack slot of `size` bytes aligned to `align`, a power of two.
@@ -331,6 +338,9 @@ pub(super) struct Lowering<'a, 'f> {
     pub(super) env: &'a Env<'a>,
     /// The source of the statement being lowered.
     pub(super) span: Span,
+    /// The spans the instructions were given as source locations, by the
+    /// number each was given.
+    spans: Vec<Span>,
 }
 
 impl Lowering<'_, '_> {
@@ -373,8 +383,21 @@ impl Lowering<'_, '_> {
         }
     }
 
+    /// Makes `span` the source of the instructions that follow.
+    fn at(&mut self, span: Span) {
+        self.span = span;
+        if !self.env.settings.line_tables {
+            return;
+        }
+        if self.spans.last() != Some(&span) {
+            self.spans.push(span);
+        }
+        let index = u32::try_from(self.spans.len() - 1).unwrap_or_default();
+        self.builder.set_srcloc(ir::SourceLoc::new(index));
+    }
+
     fn statement(&mut self, statement: &Statement) {
-        self.span = statement.span;
+        self.at(statement.span);
         match &statement.kind {
             StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop => {}
             StatementKind::Assign(place, Rvalue::Use(operand)) => {
@@ -415,7 +438,7 @@ impl Lowering<'_, '_> {
 
     /// Lowers the terminator of the block at `index`.
     fn terminator(&mut self, index: usize, terminator: &Terminator) {
-        self.span = terminator.span;
+        self.at(terminator.span);
         match &terminator.kind {
             TerminatorKind::Goto(target) => {
                 self.builder.ins().jump(self.blocks[target.index()], &[]);
@@ -879,11 +902,29 @@ pub(in crate::cranelift) mod tests {
         profile: Settings,
         edit: impl FnOnce(&mut Body),
     ) -> JitProgram {
+        jit_one_with_files_in(&[("src/Program.mr", text)], name, profile, |body, _| {
+            edit(body)
+        })
+    }
+
+    /// The function `name` of `src/Program.mr` in the app of `files`, alone,
+    /// compiled by the JIT for `profile` after `edit` changes its MIR; `edit`
+    /// is given the ids of the files, in order.
+    pub(in crate::cranelift) fn jit_one_with_files_in(
+        files: &[(&str, &str)],
+        name: &str,
+        profile: Settings,
+        edit: impl FnOnce(&mut Body, &[mora_span::FileId]),
+    ) -> JitProgram {
         let db = TestDb::default();
-        let project = app_of(&db, text);
+        let project = crate::test_util::app_of_files(&db, files);
+        let ids: Vec<mora_span::FileId> = files
+            .iter()
+            .map(|(path, _)| file_named(&db, project, path).id(&db))
+            .collect();
         let file = file_named(&db, project, "src/Program.mr");
         let mut body = body_of(&db, project, Some(name));
-        edit(&mut body);
+        edit(&mut body, &ids);
         let program = Program::from_body(&db, project, file, &body);
         let target = Target::host().unwrap();
         let isa = isa(&target, profile, false).unwrap();
@@ -1085,7 +1126,7 @@ pub(in crate::cranelift) mod tests {
             })
         };
         let (zero_message, path) = (data(0), data(1));
-        let lines = mora_span::line_index(&db, file);
+        let files = crate::cranelift::runtime::Files::of(&db, [project]);
         let strings = std::collections::HashMap::new();
         let env = Env {
             settings: profile,
@@ -1098,7 +1139,7 @@ pub(in crate::cranelift) mod tests {
             colocated: true,
             big_endian: false,
             file,
-            lines,
+            files: &files,
             db: &db,
         };
         lower(

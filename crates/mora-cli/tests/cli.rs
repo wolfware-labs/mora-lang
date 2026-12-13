@@ -631,6 +631,64 @@ fn project_hello_builds_and_runs_in_both_profiles() {
     }
 }
 
+/// The lines of a backtrace under the frame of `function`, up to the next
+/// frame: the place the frame is at.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn place_of_frame(backtrace: &str, function: &str) -> String {
+    let lines: Vec<&str> = backtrace.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.trim_end().ends_with(function))
+        .unwrap_or_else(|| panic!("no frame {function} in:\n{backtrace}"));
+    lines
+        .get(at + 1)
+        .copied()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// A panic below `Main` names the line and column of each frame of Mora code
+/// in the debug build, as the panic's own message names its place, whether
+/// the program is started directly or by `mora run` (§11.4, §13.7).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_backtrace_names_the_source_place_of_each_mora_frame() {
+    let source = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
+    let root = project("cli-backtrace-places", MANIFEST, source);
+    let built = project_command_with_runtime(&root)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let executable = root
+        .join("target/dev")
+        .join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    let direct = Command::new(&executable).output().unwrap();
+    let ran = project_command_with_runtime(&root)
+        .arg("run")
+        .output()
+        .unwrap();
+    for (how, output) in [("directly", direct), ("by mora run", ran)] {
+        assert_eq!(output.status.code(), Some(101), "{how}");
+        let text = stderr(&output);
+        // The panic's own place, and the frames of the two functions: `F` at
+        // the panic call, `Main` at the call of `F`.
+        assert!(
+            text.starts_with("panic at src/Program.mr:1:13: boom\n"),
+            "{how}: {text}"
+        );
+        assert!(
+            place_of_frame(&text, "Hello.F()").ends_with("src/Program.mr:1:13"),
+            "{how}: {text}"
+        );
+        assert!(
+            place_of_frame(&text, "Hello.Main").ends_with("src/Program.mr:2:22"),
+            "{how}: {text}"
+        );
+    }
+}
+
 #[test]
 fn project_selects_targets_and_publishes_object_and_mir() {
     let root = project("cli-emit-formats", MANIFEST, "Main(): int { return 7; }\n");

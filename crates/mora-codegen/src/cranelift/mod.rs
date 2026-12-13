@@ -30,7 +30,7 @@ use target_lexicon::{
     Riscv64Architecture, Triple,
 };
 
-use self::observer::{NoObserver, ObjectObserver, Observer};
+use self::observer::{Lines, Location, NoObserver, ObjectObserver, Observer};
 use self::runtime::{Call, Runtime};
 use crate::abi::FnAbi;
 use crate::error::CodegenError;
@@ -71,7 +71,7 @@ impl Backend for Cranelift {
             target.object_format,
             ObjectFormat::Elf | ObjectFormat::Macho
         );
-        let mut observer = ObjectObserver::new(unwind, false);
+        let mut observer = ObjectObserver::new(unwind, unwind && settings.line_tables, false);
         define_program(&mut module, program, &layouts, *settings, &mut observer)?;
         let product = module.finish();
         let (functions, _clif) = observer.finish();
@@ -80,7 +80,7 @@ impl Backend for Cranelift {
             .map(|function| product.function_symbol(function.id))
             .collect();
         let mut object = product.object;
-        dwarf::write(&mut object, &*isa, &symbols, &functions)?;
+        dwarf::write(&mut object, &*isa, program.db(), &symbols, &functions)?;
         object.write().map_err(cranelift_error)
     }
 }
@@ -422,7 +422,11 @@ fn define_program<M: Module>(
     module
         .define_function(main, &mut context)
         .map_err(cranelift_error)?;
-    compiled(module, &context, main, MAIN, observer)
+    let none = Lines {
+        own: None,
+        spans: &[],
+    };
+    compiled(module, &context, main, MAIN, observer, &none)
 }
 
 /// Tells `observer` that `context` holds the compiled function `id`, whose
@@ -438,11 +442,12 @@ fn compiled<M: Module>(
     id: FuncId,
     symbol: &str,
     observer: &mut dyn Observer,
+    lines: &Lines<'_>,
 ) -> Result<(), CodegenError> {
     let code = context
         .compiled_code()
         .ok_or_else(|| cranelift_error(format!("`{symbol}` has no compiled code")))?;
-    observer.after_compile(id, symbol, code, module.isa())
+    observer.after_compile(id, symbol, code, module.isa(), lines)
 }
 
 /// Declares every function of `program` in `module`, then defines them.
@@ -493,7 +498,7 @@ fn define_functions<M: Module>(
             calls,
         );
         crate::size::check_temporaries(layouts, function)?;
-        function::lower(
+        let spans = function::lower(
             &mut context.func,
             &mut function_context,
             function.body,
@@ -515,7 +520,22 @@ fn define_functions<M: Module>(
                 }
                 error => cranelift_error(error),
             })?;
-        compiled(module, &context, *id, &function.symbol, observer)?;
+        let db = program.db();
+        let (own, spans) = if observer.wants_lines() {
+            let place = |span| {
+                runtime
+                    .source_location(db, span)
+                    .map(|(file, line, column)| Location { file, line, column })
+            };
+            (
+                place(function.body.span),
+                spans.into_iter().map(place).collect(),
+            )
+        } else {
+            (None, Vec::new())
+        };
+        let lines = Lines { own, spans: &spans };
+        compiled(module, &context, *id, &function.symbol, observer, &lines)?;
         module.clear_context(&mut context);
     }
     Ok(ids)

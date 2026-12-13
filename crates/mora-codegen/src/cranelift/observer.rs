@@ -2,29 +2,56 @@
 //! each function it compiles (§14.13): once before Cranelift compiles it,
 //! with its IR, and once after, with the compiled code, while the compiler's
 //! context still holds it. The JIT ignores both; an object keeps what its
-//! unwind tables and, on request, its debug information and its Cranelift
-//! IR text need.
+//! unwind tables and, on request, its line tables and its Cranelift IR text
+//! need.
 
 use cranelift_codegen::CompiledCode;
 use cranelift_codegen::ir;
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_codegen::isa::unwind::UnwindInfo;
 use cranelift_module::FuncId;
+use mora_span::SourceFile;
 
 use super::cranelift_error;
 use crate::error::CodegenError;
+
+/// A place in a source file: the line and the column, counting from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Location {
+    pub(super) file: SourceFile,
+    pub(super) line: u32,
+    pub(super) column: u32,
+}
+
+/// Where the code of a function comes from in the source.
+pub(super) struct Lines<'a> {
+    /// Where the function is declared, where its first instruction is.
+    pub(super) own: Option<Location>,
+    /// The place of each source location the lowering gave an instruction
+    /// (the number it set is the position here), `None` for one outside its
+    /// file.
+    pub(super) spans: &'a [Option<Location>],
+}
 
 /// What [`define_program`](super::define_program) tells about each function
 /// it compiles: every function of the program, in definition order, and then
 /// `__mora_main`.
 pub(super) trait Observer {
+    /// Whether [`Observer::after_compile`] reads the places of the code, so
+    /// that the code generator looks them up.
+    fn wants_lines(&self) -> bool {
+        false
+    }
+
     /// The function with the symbol `symbol`, lowered and about to be
     /// compiled; `function` is its IR as the code generator built it, before
     /// Cranelift optimizes it.
     fn before_compile(&mut self, symbol: &str, function: &ir::Function);
 
-    /// The function `id`, compiled: `code` holds its machine code, its size
-    /// and its unwind information for `isa`.
+    /// The function `id`, compiled: `code` holds its machine code and what
+    /// its unwind information for `isa` is made from, and `lines` says where
+    /// in the source its code comes from (empty unless
+    /// [`Observer::wants_lines`]).
     ///
     /// # Errors
     ///
@@ -36,6 +63,7 @@ pub(super) trait Observer {
         symbol: &str,
         code: &CompiledCode,
         isa: &dyn TargetIsa,
+        lines: &Lines<'_>,
     ) -> Result<(), CodegenError>;
 }
 
@@ -51,34 +79,54 @@ impl Observer for NoObserver {
         _symbol: &str,
         _code: &CompiledCode,
         _isa: &dyn TargetIsa,
+        _lines: &Lines<'_>,
     ) -> Result<(), CodegenError> {
         Ok(())
     }
+}
+
+/// A row of a function's line table: from `offset` bytes into the function's
+/// code, the code comes from `location`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Row {
+    pub(super) offset: u32,
+    pub(super) location: Location,
 }
 
 /// What the observer of an object keeps of one function.
 pub(super) struct Compiled {
     /// The function's id in the module, which names its symbol in the object.
     pub(super) id: FuncId,
+    /// Its symbol, as the code generator wrote it.
+    pub(super) symbol: String,
+    /// The size of its code in bytes.
+    pub(super) size: u32,
     /// Its System V unwind information, when the object has unwind tables.
     pub(super) unwind: Option<UnwindInfo>,
+    /// Where it is declared, when the object has line tables.
+    pub(super) own: Option<Location>,
+    /// Its line table: rows in increasing order of offset, the first at 0.
+    pub(super) rows: Vec<Row>,
 }
 
 /// The observer of an object: it keeps, for each function in the order it was
-/// compiled, what the object's unwind tables need, and optionally the text of
-/// the Cranelift IR each function was compiled from.
+/// compiled, what the object's unwind tables and line tables need, and
+/// optionally the text of the Cranelift IR each function was compiled from.
 pub(super) struct ObjectObserver {
     unwind: bool,
+    lines: bool,
     clif: Option<String>,
     functions: Vec<Compiled>,
 }
 
 impl ObjectObserver {
     /// An observer that keeps the unwind information of each function when
-    /// `unwind` is set, and the text of its IR when `clif` is.
-    pub(super) fn new(unwind: bool, clif: bool) -> Self {
+    /// `unwind` is set, the places of its code when `lines` is, and the text
+    /// of its IR when `clif` is.
+    pub(super) fn new(unwind: bool, lines: bool, clif: bool) -> Self {
         Self {
             unwind,
+            lines,
             clif: clif.then(String::new),
             functions: Vec::new(),
         }
@@ -92,6 +140,10 @@ impl ObjectObserver {
 }
 
 impl Observer for ObjectObserver {
+    fn wants_lines(&self) -> bool {
+        self.lines
+    }
+
     fn before_compile(&mut self, _symbol: &str, function: &ir::Function) {
         if let Some(text) = &mut self.clif {
             if !text.is_empty() {
@@ -104,18 +156,62 @@ impl Observer for ObjectObserver {
     fn after_compile(
         &mut self,
         id: FuncId,
-        _symbol: &str,
+        symbol: &str,
         code: &CompiledCode,
         isa: &dyn TargetIsa,
+        lines: &Lines<'_>,
     ) -> Result<(), CodegenError> {
         let unwind = if self.unwind {
             code.create_unwind_info(isa).map_err(cranelift_error)?
         } else {
             None
         };
-        self.functions.push(Compiled { id, unwind });
+        self.functions.push(Compiled {
+            id,
+            symbol: symbol.to_owned(),
+            size: code.code_info().total_size,
+            unwind,
+            own: lines.own,
+            rows: rows(code, lines),
+        });
         Ok(())
     }
+}
+
+/// The line table of a function: a row at its start, on the line it is
+/// declared on, since its prologue has no place of its own, and a row at
+/// each change of place in its code. Two places at one offset leave the
+/// later one, and a place the row before already has is not repeated.
+fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    let srclocs = code.buffer.get_srclocs_sorted();
+    if let Some(own) = lines.own
+        && srclocs.first().is_none_or(|first| first.start > 0)
+    {
+        rows.push(Row {
+            offset: 0,
+            location: own,
+        });
+    }
+    for srcloc in srclocs {
+        if !srcloc.loc.is_abs() || srcloc.loc.as_abs().is_default() {
+            continue;
+        }
+        let index = srcloc.loc.as_abs().bits() as usize;
+        let Some(Some(location)) = lines.spans.get(index) else {
+            continue;
+        };
+        let row = Row {
+            offset: srcloc.start,
+            location: *location,
+        };
+        match rows.last_mut() {
+            Some(last) if last.offset == row.offset => *last = row,
+            Some(last) if last.location == row.location => {}
+            _ => rows.push(row),
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -128,19 +224,29 @@ mod tests {
     use mora_hir::test_support::TestDb;
 
     use super::*;
+    use crate::Settings;
     use crate::cranelift::{MAIN, cranelift_error, define_program, isa};
     use crate::error::CodegenError;
     use crate::layout::Layouts;
     use crate::program::Program;
     use crate::test_util::{CHECKED_SETTINGS, app_of, x86_64};
 
-    /// What an observer was told, in order.
+    /// A function's symbol, its own place and its statements', as (line, column).
+    type Place = (String, Option<(u32, u32)>, Vec<(u32, u32)>);
+
+    /// What an observer was told, in order, and where each function and its
+    /// statements are, by symbol.
     #[derive(Default)]
     struct Recording {
         calls: Vec<String>,
+        places: Vec<Place>,
     }
 
     impl Observer for Recording {
+        fn wants_lines(&self) -> bool {
+            true
+        }
+
         fn before_compile(&mut self, symbol: &str, function: &ir::Function) {
             self.calls
                 .push(format!("before {symbol}: {}", function.dfg.num_insts() > 0));
@@ -152,7 +258,14 @@ mod tests {
             symbol: &str,
             code: &CompiledCode,
             _isa: &dyn TargetIsa,
+            lines: &Lines<'_>,
         ) -> Result<(), CodegenError> {
+            let place = |location: &Location| (location.line, location.column);
+            self.places.push((
+                symbol.to_owned(),
+                lines.own.as_ref().map(place),
+                lines.spans.iter().flatten().map(place).collect(),
+            ));
             self.calls.push(format!(
                 "after {symbol}: {}",
                 !code.buffer.data().is_empty()
@@ -174,7 +287,11 @@ mod tests {
             .unwrap();
         let mut module = ObjectModule::new(builder);
         let layouts = Layouts::new(program.db(), &target);
-        define_program(&mut module, &program, &layouts, CHECKED_SETTINGS, observer).unwrap();
+        let settings = Settings {
+            line_tables: true,
+            ..CHECKED_SETTINGS
+        };
+        define_program(&mut module, &program, &layouts, settings, observer).unwrap();
         program
             .functions()
             .iter()
@@ -197,6 +314,27 @@ mod tests {
         }
         assert_eq!(recording.calls, expected);
         assert_eq!(symbols.len(), 2);
+    }
+
+    #[test]
+    fn an_observer_is_told_where_a_function_and_its_statements_are() {
+        let mut recording = Recording::default();
+        let symbols = define("Main(): int {\n    return 3;\n}\n", &mut recording);
+        let find = |symbol: &str| {
+            recording
+                .places
+                .iter()
+                .find(|place| place.0 == symbol)
+                .unwrap()
+        };
+        // The function starts where its body does, and a statement is on the
+        // line it is written on.
+        let main = find(&symbols[0]);
+        assert_eq!(main.1, Some((1, 13)));
+        assert!(main.2.iter().any(|(line, _)| *line == 2), "{:?}", main.2);
+        // `__mora_main` is not Mora source.
+        let entry = find(MAIN);
+        assert_eq!((entry.1, entry.2.len()), (None, 0));
     }
 
     #[test]

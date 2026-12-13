@@ -7,7 +7,9 @@
 //!   project depends on the standard library embedded in the toolchain, so
 //!   the program holds the functions of `Console` it calls, and imports of
 //!   the runtime. `object-debug` and `object-release` differ in the
-//!   optimization level.
+//!   optimization level and have the line tables and unwind tables the
+//!   profiles ask for; `object-no-debug-info` is `object-debug` with line
+//!   tables off.
 //! - `program/collect` times `Program::collect` on the same project, once its
 //!   queries have run: the walk over the bodies and the check that no two
 //!   functions share a symbol.
@@ -209,7 +211,7 @@ fn collect(c: &mut Criterion, name: &str, db: &TestDb, project: Project) {
     group.finish();
 }
 
-/// `object-debug` and `object-release` of `program` in the group `name`.
+/// The object variants of `program` in the group `name`.
 fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
     let host = Target::host().unwrap();
     let mut group = c.benchmark_group(name);
@@ -219,7 +221,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::None,
                 overflow_checks: true,
-                line_tables: false,
+                line_tables: true,
             },
         ),
         (
@@ -227,6 +229,14 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::Speed,
                 overflow_checks: false,
+                line_tables: true,
+            },
+        ),
+        (
+            "object-no-debug-info",
+            Settings {
+                optimize: Optimize::None,
+                overflow_checks: true,
                 line_tables: false,
             },
         ),

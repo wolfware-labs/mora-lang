@@ -1,0 +1,451 @@
+//! The DWARF of an object: one compile unit with a subprogram for each
+//! function, and a line program that has a sequence for each, from the rows
+//! the lowering's source locations gave (§13.7, D-170).
+//!
+//! The compile unit names the first function's file and has the constant
+//! comp dir `.` (D-119): `ld64` writes the debug map `dsymutil` needs only
+//! for a unit that has one, and no checkout path may reach the object.
+//! Every address is written against the section that holds the code with
+//! the function's offset in it, as clang does, so that a reader that applies
+//! no relocation (the `backtrace` crate reading the unlinked object through
+//! the debug map, `dsymutil`) finds each function where it is.
+
+use cranelift_codegen::gimli::write::{
+    Address, AttributeValue, DwarfUnit, LineProgram, LineString, Sections,
+};
+use cranelift_codegen::gimli::{Encoding, Format, LineEncoding, constants};
+use cranelift_codegen::isa::TargetIsa;
+use mora_span::{Db, SourceFile};
+
+use super::Section;
+use crate::cranelift::cranelift_error;
+use crate::cranelift::observer::Compiled;
+use crate::error::CodegenError;
+
+/// The comp dir of every compile unit.
+const COMP_DIR: &str = ".";
+
+/// The DWARF version written.
+const VERSION: u16 = 4;
+
+/// The sections of the DWARF of `functions`, by name (`.debug_info`, ...),
+/// the empty ones left out; `offsets` are the functions' offsets in the code
+/// section, and the symbol after theirs, `functions.len()`, is the section's.
+/// A function with no line table is not described.
+///
+/// # Errors
+///
+/// [`CodegenError::Cranelift`] when `gimli` cannot write the DWARF.
+pub(super) fn sections(
+    db: &dyn Db,
+    isa: &dyn TargetIsa,
+    functions: &[Compiled],
+    offsets: &[u64],
+) -> Result<Vec<(&'static str, Section)>, CodegenError> {
+    let described: Vec<(usize, &Compiled)> = functions
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| function.own.is_some() && !function.rows.is_empty())
+        .collect();
+    let Some(&(_, first)) = described.first() else {
+        return Ok(Vec::new());
+    };
+    // An address `extra` bytes into function `index`: against the code
+    // section, with the function's offset in it.
+    let address = |index: usize, extra: i64| Address::Symbol {
+        symbol: functions.len(),
+        addend: i64::try_from(offsets[index]).unwrap_or(i64::MAX) + extra,
+    };
+    let encoding = Encoding {
+        format: Format::Dwarf32,
+        version: VERSION,
+        address_size: isa.pointer_bytes(),
+    };
+    let mut dwarf = DwarfUnit::new(encoding);
+    let path_of = |file: SourceFile| file.path(db).as_bytes().to_vec();
+    let first_file = first
+        .own
+        .map(|own| own.file)
+        .ok_or_else(|| cranelift_error("no file"))?;
+    let working = LineString::new(COMP_DIR, encoding, &mut dwarf.line_strings);
+    let source = LineString::new(path_of(first_file), encoding, &mut dwarf.line_strings);
+    dwarf.unit.line_program = LineProgram::new(
+        encoding,
+        LineEncoding::default(),
+        working,
+        None,
+        source,
+        None,
+    );
+    let mut files = Vec::new();
+    let directory = dwarf.unit.line_program.default_directory();
+    let mut file_id = |dwarf: &mut DwarfUnit, file: SourceFile| {
+        if let Some((_, id)) = files.iter().find(|(known, _)| *known == file) {
+            return *id;
+        }
+        let name = LineString::new(path_of(file), encoding, &mut dwarf.line_strings);
+        let id = dwarf.unit.line_program.add_file(name, directory, None);
+        files.push((file, id));
+        id
+    };
+    for &(index, function) in &described {
+        let ids: Vec<_> = function
+            .rows
+            .iter()
+            .map(|row| file_id(&mut dwarf, row.location.file))
+            .collect();
+        let program = &mut dwarf.unit.line_program;
+        program.begin_sequence(Some(address(index, 0)));
+        for (row, id) in function.rows.iter().zip(ids) {
+            let line = program.row();
+            line.file = id;
+            line.line = u64::from(row.location.line);
+            line.column = u64::from(row.location.column);
+            line.address_offset = u64::from(row.offset);
+            line.is_statement = true;
+            program.generate_row();
+        }
+        program.end_sequence(u64::from(function.size));
+    }
+
+    let root = dwarf.unit.root();
+    let string = |text: &str| AttributeValue::String(text.as_bytes().to_vec());
+    let die = dwarf.unit.get_mut(root);
+    die.set(constants::DW_AT_producer, string("mora"));
+    die.set(
+        constants::DW_AT_name,
+        AttributeValue::String(path_of(first_file)),
+    );
+    die.set(constants::DW_AT_comp_dir, string(COMP_DIR));
+    for &(index, function) in &described {
+        let (name, linkage) = (mora_name(&function.symbol), function.symbol.as_str());
+        let Some(own) = function.own else { continue };
+        let declared = file_id(&mut dwarf, own.file);
+        let subprogram = dwarf.unit.add(root, constants::DW_TAG_subprogram);
+        let die = dwarf.unit.get_mut(subprogram);
+        die.set(constants::DW_AT_name, string(&name));
+        die.set(constants::DW_AT_linkage_name, string(linkage));
+        die.set(
+            constants::DW_AT_low_pc,
+            AttributeValue::Address(address(index, 0)),
+        );
+        die.set(
+            constants::DW_AT_high_pc,
+            AttributeValue::Udata(u64::from(function.size)),
+        );
+        die.set(
+            constants::DW_AT_decl_file,
+            AttributeValue::FileIndex(Some(declared)),
+        );
+        die.set(
+            constants::DW_AT_decl_line,
+            AttributeValue::Udata(u64::from(own.line)),
+        );
+    }
+
+    let mut written = Sections::new(Section::default());
+    dwarf.write(&mut written).map_err(cranelift_error)?;
+    let mut out = Vec::new();
+    written.for_each(|id, section| -> Result<(), CodegenError> {
+        if !section.data.is_empty() {
+            out.push((id.name(), section.clone()));
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// The name of the function with the symbol `symbol`, as people read it
+/// (`UsersApi.Program.Main`), or the symbol itself when it is not one.
+fn mora_name(symbol: &str) -> String {
+    match mora_rt_core::symbol::demangle(symbol.as_bytes()) {
+        Some(name) => name.to_string(),
+        None => symbol.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gimli::{EndianSlice, LittleEndian, constants};
+    use mora_target::Target;
+    use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind};
+
+    use crate::Settings;
+    use crate::test_util::{CHECKED_SETTINGS, object_of};
+
+    /// The settings of a profile with line tables.
+    const WITH_LINES: Settings = Settings {
+        line_tables: true,
+        ..CHECKED_SETTINGS
+    };
+
+    /// `F` adds its arguments, on the first line; `Main` calls it, on the
+    /// second.
+    const TEXT: &str =
+        "F(move a: int, move b: int): int => a + b;\nMain(): int { return F(1, 2); }\n";
+
+    /// The targets that carry DWARF: ELF and Mach-O.
+    const TARGETS: [&str; 4] = [
+        "x86_64-linux",
+        "aarch64-linux",
+        "aarch64-macos",
+        "x86_64-macos",
+    ];
+
+    /// The data of the section `name` (as ELF spells it) of `file`, or
+    /// of `__<name>` in Mach-O.
+    fn section<'a>(file: &'a object::File<'a>, name: &str) -> Option<object::Section<'a, 'a>> {
+        file.section_by_name(name)
+            .or_else(|| file.section_by_name(&format!("__{}", &name[1..])))
+    }
+
+    fn debug_sections(file: &object::File<'_>) -> Vec<String> {
+        file.sections()
+            .filter_map(|section| section.name().ok().map(str::to_owned))
+            .filter(|name| name.contains("debug"))
+            .collect()
+    }
+
+    #[test]
+    fn an_object_has_no_debug_section_unless_the_profile_asks_for_line_tables() {
+        for name in TARGETS {
+            let target = Target::builtin(name).unwrap();
+            let bytes = object_of(TEXT, &target, CHECKED_SETTINGS);
+            let file = object::File::parse(&*bytes).unwrap();
+            assert_eq!(debug_sections(&file), Vec::<String>::new(), "{name}");
+            let bytes = object_of(TEXT, &target, WITH_LINES);
+            let file = object::File::parse(&*bytes).unwrap();
+            for wanted in [".debug_info", ".debug_abbrev", ".debug_line"] {
+                assert!(section(&file, wanted).is_some(), "{name}: no {wanted}");
+            }
+        }
+    }
+
+    /// The rows of each sequence of the object's line table, as
+    /// `(offset in the function, file, line, column)`, and the names of the
+    /// subprograms of its compile unit, with the compile unit's own
+    /// attributes as `(name, value)`.
+    #[derive(Debug)]
+    struct Dwarf {
+        version: u16,
+        unit: Vec<(String, String)>,
+        subprograms: Vec<String>,
+        sequences: Vec<Vec<(u64, String, u64, u64)>>,
+    }
+
+    fn read(file: &object::File<'_>) -> Dwarf {
+        let load = |id: gimli::SectionId| -> Result<std::borrow::Cow<'_, [u8]>, ()> {
+            Ok(section(file, id.name())
+                .and_then(|section| section.uncompressed_data().ok())
+                .unwrap_or_default())
+        };
+        let owned = gimli::DwarfSections::load(load).unwrap();
+        let dwarf = owned.borrow(|data| EndianSlice::new(data, LittleEndian));
+        let mut headers = dwarf.units();
+        let header = headers.next().unwrap().expect("a compile unit");
+        assert!(headers.next().unwrap().is_none(), "one compile unit");
+        let unit = dwarf.unit(header).unwrap();
+        let mut found = Dwarf {
+            version: header.version(),
+            unit: Vec::new(),
+            subprograms: Vec::new(),
+            sequences: Vec::new(),
+        };
+        let text = |value: gimli::AttributeValue<_>| {
+            dwarf
+                .attr_string(&unit, value)
+                .map(|string| string.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let mut entries = unit.entries();
+        while let Some(entry) = entries.next_dfs().unwrap() {
+            if entry.tag() == constants::DW_TAG_compile_unit {
+                for attribute in entry.attrs() {
+                    let name = attribute.name().to_string();
+                    found.unit.push((name, text(attribute.value())));
+                }
+            } else if entry.tag() == constants::DW_TAG_subprogram {
+                let name = entry.attr_value(constants::DW_AT_name).unwrap();
+                found.subprograms.push(text(name));
+            }
+        }
+        let program = unit.line_program.clone().expect("a line program");
+        let mut rows = program.rows();
+        let mut current: Vec<(u64, String, u64, u64)> = Vec::new();
+        let mut base = None;
+        while let Some((header, row)) = rows.next_row().unwrap() {
+            let start = *base.get_or_insert(row.address());
+            if row.end_sequence() {
+                found.sequences.push(std::mem::take(&mut current));
+                base = None;
+                continue;
+            }
+            let file = row.file(header).unwrap();
+            let path = text(file.path_name());
+            let directory = file.directory(header).map(text).unwrap_or_default();
+            let path = if directory.is_empty() || path.starts_with('/') {
+                path
+            } else {
+                format!("{directory}/{path}")
+            };
+            // The file is in the comp dir, `.`.
+            let path = path.strip_prefix("./").map_or(path.clone(), str::to_owned);
+            let (line, column) = (
+                row.line().map_or(0, |line| line.get()),
+                match row.column() {
+                    gimli::ColumnType::LeftEdge => 0,
+                    gimli::ColumnType::Column(column) => column.get(),
+                },
+            );
+            current.push((row.address() - start, path, line, column));
+        }
+        found
+    }
+
+    #[test]
+    fn the_rows_map_each_function_to_its_declaration_and_a_statement_to_its_place() {
+        let add = TEXT.find("a + b").unwrap() as u64 + 1;
+        let second_line = TEXT.find('\n').unwrap() + 1;
+        let column = |needle: &str| (TEXT.find(needle).unwrap() - second_line) as u64 + 1;
+        let (brace, call) = (column("{"), column("F(1, 2)"));
+        for name in TARGETS {
+            let target = Target::builtin(name).unwrap();
+            let bytes = object_of(TEXT, &target, WITH_LINES);
+            let file = object::File::parse(&*bytes).unwrap();
+            let dwarf = read(&file);
+            // The functions in definition order, `__mora_main` not among
+            // them: it is not Mora source.
+            assert_eq!(
+                dwarf.subprograms,
+                ["UsersApi.Main", "UsersApi.F(int,int)"],
+                "{name}"
+            );
+            let [main, f] = dwarf.sequences.as_slice() else {
+                panic!("{name}: {:?}", dwarf.sequences);
+            };
+            // A function starts where its body does.
+            for (rows, declaration, statement) in
+                [(f, (1, add), (1, add)), (main, (2, brace), (2, call))]
+            {
+                let places: Vec<(u64, u64)> = rows.iter().map(|row| (row.2, row.3)).collect();
+                // The first row is at the function's own start, on its line.
+                // Cranelift gives the prologue the place of the first
+                // instruction, so the column may be the first statement's.
+                assert_eq!(
+                    (rows[0].0, places[0].0),
+                    (0, declaration.0),
+                    "{name}: {rows:?}"
+                );
+                assert!(
+                    places.contains(&statement),
+                    "{name}: {places:?} lacks {statement:?}"
+                );
+                assert!(
+                    rows.iter().all(|row| row.1 == "src/Program.mr"),
+                    "{name}: {rows:?}"
+                );
+                assert!(
+                    rows.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                    "{name}: {rows:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_compile_unit_is_version_4_with_a_placeholder_folder_and_the_project_relative_name() {
+        for name in TARGETS {
+            let target = Target::builtin(name).unwrap();
+            let bytes = object_of(TEXT, &target, WITH_LINES);
+            let file = object::File::parse(&*bytes).unwrap();
+            let dwarf = read(&file);
+            assert_eq!(dwarf.version, 4, "{name}");
+            let attribute = |wanted: &str| {
+                dwarf
+                    .unit
+                    .iter()
+                    .find(|(name, _)| name == wanted)
+                    .map(|(_, value)| value.as_str())
+            };
+            // ld64 writes a debug map only for a unit that has one: the same
+            // constant on every machine, so no checkout path reaches the object.
+            assert_eq!(
+                attribute("DW_AT_comp_dir"),
+                Some("."),
+                "{name}: {:?}",
+                dwarf.unit
+            );
+            assert_eq!(attribute("DW_AT_name"), Some("src/Program.mr"), "{name}");
+            assert!(attribute("DW_AT_producer").is_some(), "{name}");
+            assert!(attribute("DW_AT_stmt_list").is_some(), "{name}");
+        }
+    }
+
+    /// The function symbols' offsets in the code section, which is where an
+    /// unlinked object has them.
+    fn function_offsets(file: &object::File<'_>) -> Vec<u64> {
+        let mut offsets: Vec<u64> = file
+            .symbols()
+            .filter(|symbol| symbol.is_definition() && symbol.kind() == SymbolKind::Text)
+            .map(|symbol| symbol.address())
+            .collect();
+        offsets.sort_unstable();
+        offsets
+    }
+
+    #[test]
+    fn every_address_in_the_dwarf_is_against_the_code_section_with_the_functions_offset() {
+        // A reader of the unlinked object that applies no relocation (the
+        // `backtrace` crate through `N_OSO`, `dsymutil`) must see each
+        // function where it is: with a relocation against its symbol and a
+        // zero addend, both functions began at 0 and the frame of one was
+        // named after the other.
+        for name in TARGETS {
+            let target = Target::builtin(name).unwrap();
+            let bytes = object_of(TEXT, &target, WITH_LINES);
+            let file = object::File::parse(&*bytes).unwrap();
+            let offsets = function_offsets(&file);
+            assert_eq!(offsets.len(), 3, "{name}: {offsets:?}");
+            let mut found = std::collections::BTreeSet::new();
+            for wanted in [".debug_info", ".debug_line"] {
+                let section = section(&file, wanted).unwrap();
+                let data = section.data().unwrap();
+                for (at, relocation) in section.relocations() {
+                    // ELF names a section by its symbol, Mach-O by its number.
+                    let against_the_section = match relocation.target() {
+                        RelocationTarget::Section(_) => true,
+                        RelocationTarget::Symbol(index) => {
+                            file.symbol_by_index(index).unwrap().kind() == SymbolKind::Section
+                        }
+                        _ => false,
+                    };
+                    assert!(
+                        against_the_section,
+                        "{name}: {wanted} at {at}: {:?}",
+                        relocation.target()
+                    );
+                    // Mach-O keeps the addend in the field, as clang's
+                    // object does; ELF has it in the relocation.
+                    let value = if file.format() == object::BinaryFormat::MachO {
+                        let at = usize::try_from(at).unwrap();
+                        u64::from_le_bytes(data[at..at + 8].try_into().unwrap())
+                    } else {
+                        u64::try_from(relocation.addend()).unwrap()
+                    };
+                    found.insert(value);
+                }
+            }
+            // The two functions of the program, in the order they were
+            // defined, are what the DWARF names.
+            let wanted: std::collections::BTreeSet<u64> = offsets[..2].iter().copied().collect();
+            assert!(
+                wanted.is_subset(&found),
+                "{name}: {found:?} lacks {wanted:?}"
+            );
+            assert!(
+                found.len() >= 2 && found.iter().all(|value| *value < 0x1000),
+                "{name}: {found:?}"
+            );
+        }
+    }
+}

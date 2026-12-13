@@ -3,12 +3,13 @@
 //! Cranelift's object writer has none for Mach-O and its CIE uses absolute
 //! FDE pointers, which `ld64` refuses.
 
+mod lines;
 mod unwind;
 
 use cranelift_codegen::gimli::write::{
     Address, Error as WriteError, Result as WriteResult, Writer,
 };
-use cranelift_codegen::gimli::{DwEhPe, LittleEndian, constants};
+use cranelift_codegen::gimli::{DwEhPe, LittleEndian, SectionId as DwarfSection, constants};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_object::object::write::{
     Object, Relocation, SectionId, Symbol, SymbolId, SymbolSection,
@@ -17,6 +18,7 @@ use cranelift_object::object::{
     BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionFlags, SectionKind,
     SymbolFlags, SymbolKind, SymbolScope, macho,
 };
+use mora_span::Db;
 
 use super::cranelift_error;
 use super::observer::Compiled;
@@ -30,14 +32,23 @@ pub(super) struct Section {
     relocs: Vec<Reloc>,
 }
 
+/// What a relocation refers to.
+#[derive(Clone, Copy)]
+enum Target {
+    /// An index into the symbols the section is added with.
+    Symbol(usize),
+    /// Another DWARF section of the object, whose own bytes are what the
+    /// field is an offset into.
+    Section(DwarfSection),
+}
+
 /// An address in a section that the linker fills in.
 #[derive(Clone)]
 struct Reloc {
     offset: usize,
     /// The width of the field in bytes.
     size: u8,
-    /// An index into the symbols the section is added with.
-    symbol: usize,
+    target: Target,
     addend: i64,
     /// Relative to the place, as `DW_EH_PE_pcrel` says.
     pcrel: bool,
@@ -77,13 +88,44 @@ impl Writer for Section {
                 self.relocs.push(Reloc {
                     offset: self.data.len(),
                     size,
-                    symbol,
+                    target: Target::Symbol(symbol),
                     addend,
                     pcrel: false,
                 });
                 self.write_udata(0, size)
             }
         }
+    }
+
+    /// An offset into another DWARF section. The field holds it, and an ELF
+    /// object also has a relocation, since its linker puts the sections of
+    /// every object one after the other.
+    fn write_offset(&mut self, val: usize, section: DwarfSection, size: u8) -> WriteResult<()> {
+        self.relocs.push(Reloc {
+            offset: self.data.len(),
+            size,
+            target: Target::Section(section),
+            addend: i64::try_from(val).map_err(|_| WriteError::ValueTooLarge)?,
+            pcrel: false,
+        });
+        self.write_udata(val as u64, size)
+    }
+
+    fn write_offset_at(
+        &mut self,
+        offset: usize,
+        val: usize,
+        section: DwarfSection,
+        size: u8,
+    ) -> WriteResult<()> {
+        self.relocs.push(Reloc {
+            offset,
+            size,
+            target: Target::Section(section),
+            addend: i64::try_from(val).map_err(|_| WriteError::ValueTooLarge)?,
+            pcrel: false,
+        });
+        self.write_udata_at(offset, val as u64, size)
     }
 
     fn write_eh_pointer(&mut self, address: Address, eh_pe: DwEhPe, size: u8) -> WriteResult<()> {
@@ -101,7 +143,7 @@ impl Writer for Section {
                 self.relocs.push(Reloc {
                     offset: self.data.len(),
                     size: width,
-                    symbol,
+                    target: Target::Symbol(symbol),
                     addend,
                     pcrel: true,
                 });
@@ -112,43 +154,136 @@ impl Writer for Section {
     }
 }
 
-/// Adds the unwind tables of `functions` to `object`, which Cranelift's
-/// module finished: for an ELF or Mach-O object whose functions carry
-/// unwind information, one `.eh_frame` (ELF) or `__TEXT,__eh_frame`
-/// (Mach-O) with a CIE, an FDE for each function, in order, and one for
-/// `__mora_main`. `symbols` are the functions' symbols in the same order.
+/// Adds the unwind tables and the line tables of `functions` to `object`,
+/// which Cranelift's module finished. For an ELF or Mach-O object whose
+/// functions carry unwind information it adds one `.eh_frame` (ELF) or
+/// `__TEXT,__eh_frame` (Mach-O) with a CIE, an FDE for each function, in
+/// order, and one for `__mora_main`; for one whose functions carry rows,
+/// the DWARF sections of [`lines`]. `symbols` are the functions' symbols in
+/// the same order.
 ///
 /// # Errors
 ///
 /// [`CodegenError::Cranelift`] when `gimli` or the object writer rejects
-/// the table.
+/// the tables.
 pub(super) fn write(
     object: &mut Object<'static>,
     isa: &dyn TargetIsa,
+    db: &dyn Db,
     symbols: &[SymbolId],
     functions: &[Compiled],
 ) -> Result<(), CodegenError> {
     let format = object.format();
-    if !matches!(format, BinaryFormat::Elf | BinaryFormat::MachO)
-        || functions.iter().all(|function| function.unwind.is_none())
-    {
+    let unwind = functions.iter().any(|function| function.unwind.is_some());
+    let lines = functions.iter().any(|function| function.own.is_some());
+    if !matches!(format, BinaryFormat::Elf | BinaryFormat::MachO) || !(unwind || lines) {
         return Ok(());
     }
-    let eh = unwind::eh_frame(isa, functions)?;
-    let (segment, name, flags) = match format {
-        BinaryFormat::MachO => ("__TEXT", "__eh_frame", Some(macho_eh_flags())),
-        _ => ("", ".eh_frame", None),
+    // The code section's symbol follows the functions': an address in the
+    // DWARF is against it, with the function's offset in it.
+    let text = match symbols.first().map(|symbol| object.symbol(*symbol).section) {
+        Some(SymbolSection::Section(text)) => text,
+        _ => return Err(cranelift_error("the functions are not in a section")),
     };
-    add_section(
-        object,
-        segment,
-        name,
-        SectionKind::ReadOnlyData,
-        flags,
-        &eh,
-        symbols,
-        3,
-    )
+    // An address in a Mach-O object file is the section's address in it and
+    // the offset (what a relocation against the section, which adds the
+    // section's final address less its address here, expects the field to
+    // hold); an ELF object's sections all start at 0.
+    let base = if lines && format == BinaryFormat::MachO {
+        macho_text_address(object)?
+    } else {
+        0
+    };
+    let offsets: Vec<u64> = symbols
+        .iter()
+        .map(|symbol| base + object.symbol(*symbol).value)
+        .collect();
+    let mut symbols = symbols.to_vec();
+    symbols.push(object.section_symbol(text));
+    if unwind {
+        let eh = unwind::eh_frame(isa, functions)?;
+        let (segment, name, flags) = match format {
+            BinaryFormat::MachO => ("__TEXT", "__eh_frame", Some(macho_eh_flags())),
+            _ => ("", ".eh_frame", None),
+        };
+        let kind = SectionKind::ReadOnlyData;
+        let id = add_section(object, segment, name, kind, flags, &eh, 3);
+        add_relocations(object, id, &eh, &symbols, &[])?;
+    }
+    if lines {
+        let mut added = Vec::new();
+        for (name, section) in lines::sections(db, isa, functions, &offsets)? {
+            let (segment, object_name) = match format {
+                // `.debug_info` is `__debug_info` in the segment `__DWARF`.
+                BinaryFormat::MachO => ("__DWARF", format!("__{}", &name[1..])),
+                _ => ("", name.to_owned()),
+            };
+            let kind = SectionKind::Debug;
+            let id = add_section(object, segment, &object_name, kind, None, &section, 0);
+            added.push((name, id, section));
+        }
+        // A DWARF section's offsets into the others are relocations in an ELF
+        // object only.
+        let sections: Vec<(&str, SectionId)> = if format == BinaryFormat::Elf {
+            added.iter().map(|(name, id, _)| (*name, *id)).collect()
+        } else {
+            Vec::new()
+        };
+        for (_, id, section) in &added {
+            add_relocations(object, *id, section, &symbols, &sections)?;
+        }
+    }
+    Ok(())
+}
+
+/// The address `__text` has in `object`, a Mach-O object that has no
+/// sections after it that matter: the writer lays the sections out one after
+/// the other from address 0, in the order they were added, and the data the
+/// functions use is added before them. It is read from the object as the
+/// writer writes it, since the writer does not say.
+///
+/// # Errors
+///
+/// [`CodegenError::Cranelift`] when the object cannot be written or has no
+/// `__text`.
+fn macho_text_address(object: &Object<'static>) -> Result<u64, CodegenError> {
+    /// `LC_SEGMENT_64`.
+    const SEGMENT: u32 = 0x19;
+    let bytes = object.write().map_err(cranelift_error)?;
+    let number = |at: usize, size: usize| -> Option<u64> {
+        let field = bytes.get(at..at.checked_add(size)?)?;
+        Some(
+            field
+                .iter()
+                .rev()
+                .fold(0, |value, byte| value << 8 | u64::from(*byte)),
+        )
+    };
+    let missing = || cranelift_error("the object has no `__text` section");
+    // The header is 32 bytes, then each load command: `cmd` and `cmdsize`.
+    let mut at = 32;
+    for _ in 0..number(16, 4).ok_or_else(missing)? {
+        let (command, size) = (
+            number(at, 4).ok_or_else(missing)?,
+            number(at + 4, 4).ok_or_else(missing)?,
+        );
+        if command == u64::from(SEGMENT) {
+            // 72 bytes of segment command, then 80 of each section: its
+            // name, its segment's name, its address.
+            let count = number(at + 64, 4).ok_or_else(missing)? as usize;
+            for index in 0..count {
+                let section = at + 72 + index * 80;
+                if bytes
+                    .get(section..section + 16)
+                    .is_some_and(|name| name.starts_with(b"__text\0"))
+                {
+                    return number(section + 32, 8).ok_or_else(missing);
+                }
+            }
+        }
+        at += usize::try_from(size).map_err(|_| missing())?;
+    }
+    Err(missing())
 }
 
 /// `S_COALESCED`, `S_ATTR_NO_TOC`, `S_ATTR_STRIP_STATIC_SYMS` and
@@ -161,8 +296,7 @@ fn macho_eh_flags() -> macho::SectionFlags {
 }
 
 /// Adds `section` to `object` as `segment,name` (`name` alone for ELF), with
-/// its relocations against `symbols`, aligned to `1 << align_log2`.
-#[expect(clippy::too_many_arguments, reason = "the parts of one object section")]
+/// aligned to `1 << align_log2`.
 fn add_section(
     object: &mut Object<'static>,
     segment: &str,
@@ -170,9 +304,8 @@ fn add_section(
     kind: SectionKind,
     flags: Option<macho::SectionFlags>,
     section: &Section,
-    symbols: &[SymbolId],
     align_log2: u32,
-) -> Result<(), CodegenError> {
+) -> SectionId {
     let id = object.add_section(segment.as_bytes().to_vec(), name.as_bytes().to_vec(), kind);
     if let Some(flags) = flags {
         object.section_mut(id).flags = SectionFlags::MachO {
@@ -181,9 +314,33 @@ fn add_section(
         };
     }
     object.set_section_data(id, section.data.clone(), 1 << align_log2);
+    id
+}
+
+/// Adds the relocations of `section`, which is the object's section `id`:
+/// against `symbols`, and against the DWARF sections `sections`, named by
+/// their ELF names (none when an offset into another section needs no
+/// relocation).
+fn add_relocations(
+    object: &mut Object<'static>,
+    id: SectionId,
+    section: &Section,
+    symbols: &[SymbolId],
+    sections: &[(&str, SectionId)],
+) -> Result<(), CodegenError> {
     let mut anchor = None;
     for reloc in &section.relocs {
-        add_relocation(object, id, reloc, symbols[reloc.symbol], &mut anchor)?;
+        let symbol = match reloc.target {
+            Target::Symbol(index) => symbols[index],
+            Target::Section(other) => {
+                let Some((_, other)) = sections.iter().find(|(name, _)| *name == other.name())
+                else {
+                    continue;
+                };
+                object.section_symbol(*other)
+            }
+        };
+        add_relocation(object, id, reloc, symbol, &mut anchor)?;
     }
     Ok(())
 }

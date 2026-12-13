@@ -229,9 +229,16 @@ impl Lowering<'_, '_> {
     /// With an internal error when the statement's source starts outside its
     /// file, which no MIR lowering gives.
     pub(super) fn location_args(&mut self) -> [Value; 4] {
-        let Some((line, column)) = self.env.location(self.span) else {
+        let Some((file, line, column)) = self.env.source_location(self.span) else {
             broken(self.body, "a source location outside its file");
         };
+        // The runtime call carries the path of the body's file alone.
+        if file != self.env.file {
+            broken(
+                self.body,
+                "a source location in another file than the body's",
+            );
+        }
         let path = self.builder.ins().symbol_value(self.pointer, self.env.path);
         let length = self.constant_of(self.pointer, self.env.path_len as i64);
         let line = self.constant_of(types::I32, i64::from(line));
@@ -276,7 +283,9 @@ mod tests {
     use mora_hir::{Primitive, Ty};
     use mora_mir::LocalTy;
 
-    use super::super::function::tests::{jit_one_in, jit_one_with_in, lowered_in};
+    use super::super::function::tests::{
+        jit_one_in, jit_one_with_files_in, jit_one_with_in, lowered_in,
+    };
     use crate::Settings;
     use crate::test_util::{
         CHECKED_SETTINGS, WRAPPING_SETTINGS, child, func, object_of, only_in_child, x86_64,
@@ -337,6 +346,31 @@ mod tests {
                 statement.span.range = past;
             }
         });
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "internal error generating code for UsersApi.F: invalid MIR: a source \
+                    location in another file than the body's"
+    )]
+    fn a_check_at_a_span_in_another_file_is_an_internal_error() {
+        // The runtime call of a check carries the path of the body's file
+        // alone, so a place in another file would name the wrong file.
+        jit_one_with_files_in(
+            &[("src/Program.mr", INT_ADD), ("src/Other.mr", "\n")],
+            "F",
+            CHECKED_SETTINGS,
+            |body, ids| {
+                for statement in body
+                    .blocks
+                    .iter_mut()
+                    .flat_map(|block| &mut block.statements)
+                {
+                    // The start of `Other.mr`, which is inside it.
+                    statement.span = mora_span::Span::file_start(ids[1]);
+                }
+            },
+        );
     }
 
     #[test]
