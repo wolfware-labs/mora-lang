@@ -694,6 +694,9 @@ fn a_macos_job_with_a_debug_bundle_gets_a_dsymutil_line() {
             output.clone().into_os_string(),
             "-o".into(),
             dsym.clone().into_os_string(),
+            // The debug map names the objects relative to the work folder.
+            "--oso-prepend-path".into(),
+            project.clone().into_os_string(),
         ];
         assert_eq!(line.args, args, "{name}");
         assert!(output.is_absolute() && dsym.is_absolute(), "{name}");

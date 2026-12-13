@@ -85,13 +85,20 @@ pub fn dsymutil(
     if !matches!(linker(job.target)?, SupportedLinker::Macho { .. }) {
         return Ok(None);
     }
+    let output = absolute(job.output)?;
+    // The link line's `-oso_prefix` made the debug map's object paths
+    // relative to the output's folder: `--oso-prepend-path` (dsymutil's own
+    // option, LLVM's command guide) puts that folder back in front of them.
+    let folder = output.parent().map(Path::to_owned).unwrap_or_default();
     Ok(Some(LinkCommand {
         program: toolchain.xcrun.clone(),
         args: vec![
             "dsymutil".into(),
-            absolute(job.output)?.into_os_string(),
+            output.into_os_string(),
             "-o".into(),
             absolute(dsym)?.into_os_string(),
+            "--oso-prepend-path".into(),
+            folder.into_os_string(),
         ],
     }))
 }
@@ -554,6 +561,15 @@ fn macho(
     line.arg(&sdk.version);
     line.arg("-syslibroot");
     line.arg(&sdk.path);
+    // The debug map names each object relative to the output's folder, so
+    // the executable holds no path of the machine that built it; `dsymutil`
+    // is given the folder to find them in (see `dsymutil`).
+    if let Some(folder) = parts.output.parent() {
+        let mut prefix = folder.as_os_str().to_owned();
+        prefix.push("/");
+        line.arg("-oso_prefix");
+        line.arg(prefix);
+    }
     line.arg("-o");
     line.arg(&parts.output);
     line.inputs(parts.objects.iter().cloned());

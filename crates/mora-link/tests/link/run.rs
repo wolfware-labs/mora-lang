@@ -332,7 +332,12 @@ fn a_macos_link_with_a_debug_bundle_runs_dsymutil_after_the_linker() {
         recorded(&log),
         [
             "ld".to_owned(),
-            format!("dsymutil {} -o {}", output.display(), dsym.display()),
+            format!(
+                "dsymutil {} -o {} --oso-prepend-path {}",
+                output.display(),
+                dsym.display(),
+                output.parent().unwrap().display()
+            ),
         ]
     );
 }
