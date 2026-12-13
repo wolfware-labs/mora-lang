@@ -454,4 +454,55 @@ mod tests {
             );
         }
     }
+
+    /// An ELF linker puts the DWARF sections of every object one after the
+    /// other, so each offset into another section needs a relocation against
+    /// that section, whose addend is the offset the field holds.
+    #[test]
+    fn an_elf_objects_offsets_into_other_dwarf_sections_are_relocations() {
+        let target = Target::builtin("x86_64-linux").unwrap();
+        let bytes = object_of(TEXT, &target, WITH_LINES);
+        let file = object::File::parse(&*bytes).unwrap();
+        let mut targets = std::collections::BTreeSet::new();
+        for wanted in [".debug_info", ".debug_line"] {
+            let section = section(&file, wanted).unwrap();
+            let data = section.data().unwrap();
+            for (at, relocation) in section.relocations() {
+                let RelocationTarget::Symbol(index) = relocation.target() else {
+                    continue;
+                };
+                let symbol = file.symbol_by_index(index).unwrap();
+                if symbol.kind() != SymbolKind::Section {
+                    continue;
+                }
+                let other = file
+                    .section_by_index(symbol.section_index().unwrap())
+                    .unwrap();
+                // The addresses against the code section are the other test's.
+                if !other.name().unwrap().starts_with(".debug_") {
+                    continue;
+                }
+                let at = usize::try_from(at).unwrap();
+                let field = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                assert_eq!(
+                    relocation.addend(),
+                    i64::from(field),
+                    "{wanted} at {at} into {}",
+                    other.name().unwrap()
+                );
+                targets.insert((wanted, other.name().unwrap().to_owned()));
+            }
+        }
+        // The compile unit names its abbreviations and its line program; the
+        // strings are inline in version 4.
+        for expected in [
+            (".debug_info", ".debug_abbrev"),
+            (".debug_info", ".debug_line"),
+        ] {
+            assert!(
+                targets.contains(&(expected.0, expected.1.to_owned())),
+                "{expected:?} not in {targets:?}"
+            );
+        }
+    }
 }
