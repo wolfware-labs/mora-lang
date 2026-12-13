@@ -1095,6 +1095,8 @@ type Refuse<'a> = Box<dyn FnMut(usize, &Call) -> bool + 'a>;
 struct Scripted<'a> {
     calls: Vec<Call>,
     refuse: Refuse<'a>,
+    /// Whether a folder is swapped for another just before its removal.
+    swap: bool,
 }
 
 impl<'a> Scripted<'a> {
@@ -1102,6 +1104,7 @@ impl<'a> Scripted<'a> {
         Self {
             calls: Vec::new(),
             refuse: Box::new(refuse),
+            swap: false,
         }
     }
 
@@ -1122,10 +1125,64 @@ impl Disk for Scripted<'_> {
         Real.rename(from, to)
     }
 
-    fn remove(&mut self, path: &Path, folder: bool) -> io::Result<()> {
-        self.record(Call::Remove(path.to_owned()))?;
-        Real.remove(path, folder)
+    fn remove(&mut self, removal: Removal<'_>) -> io::Result<()> {
+        self.record(Call::Remove(removal.path().to_owned()))?;
+        if self.swap {
+            Swapping.remove_swapped(removal)
+        } else {
+            Real.remove(removal)
+        }
     }
+}
+
+/// A disk that, before it removes a folder, renames that folder away and puts
+/// another in its name, holding `swapped`: what someone else could do between
+/// the publish's move and its removal.
+struct Swapping;
+
+impl Swapping {
+    fn remove_swapped(&mut self, removal: Removal<'_>) -> io::Result<()> {
+        let path = removal.path();
+        if matches!(removal, Removal::Folder { .. }) {
+            let mut moved = path.as_os_str().to_owned();
+            moved.push(".moved");
+            fs::rename(path, moved)?;
+            fs::create_dir(path)?;
+            fs::write(path.join("swapped"), "someone else's")?;
+        }
+        Real.remove(removal)
+    }
+}
+
+/// A folder renamed into the place of a sidecar this build installed, between
+/// the move and the undo's removal, is left with an error, not removed.
+#[test]
+fn an_undo_leaves_a_folder_swapped_into_an_installed_sidecars_place() {
+    let (_root, layout, mut work) = replacing("layout-swapped-installed");
+    // The executable cannot be installed, so the debug folder is undone.
+    let mut refuse_app =
+        Scripted::new(|_, call| matches!(call, Call::Rename(_, to) if file_name(to) == "app"));
+    refuse_app.swap = true;
+    let error = install_on(&mut refuse_app, &layout, &mut work, &BOTH).unwrap_err();
+    assert!(matches!(error, BuildError::Restore { .. }), "{error}");
+    assert_eq!(
+        fs::read_to_string(layout.output.join("app.dSYM/swapped")).unwrap(),
+        "someone else's"
+    );
+}
+
+/// A folder renamed into the place of a backup, between the move and the
+/// removal of the backups, is left where it is.
+#[test]
+fn a_backup_swapped_for_another_folder_is_left() {
+    let (_root, layout, mut work) = replacing("layout-swapped-backup");
+    let mut disk = Scripted::new(|_, _| false);
+    disk.swap = true;
+    install_on(&mut disk, &layout, &mut work, &BOTH).unwrap();
+    assert_eq!(
+        fs::read_to_string(work.path().join(BACKUP).join("app.dSYM/swapped")).unwrap(),
+        "someone else's"
+    );
 }
 
 /// `install_through` of the build in `work` with `sidecars`, on `disk`.

@@ -31,6 +31,10 @@ pub(crate) fn cache_directory(
 pub struct Layout {
     /// The folder the build publishes to.
     output: PathBuf,
+    /// The output folder, held open from `prepare` on: a sidecar folder this
+    /// build installed is removed through it, by the identity it had when it
+    /// was moved in.
+    out: Directory,
     /// `target/mora/tmp`, where the work folders are made.
     temp: PathBuf,
     /// This build's publishing lock file, in `target/mora/locks`.
@@ -221,9 +225,32 @@ trait Disk {
     /// Moves `from` to `to`, replacing a file there.
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
 
-    /// Removes the file, or the folder with all it holds when `folder`, at
-    /// `path`; a link there is removed and not followed.
-    fn remove(&mut self, path: &Path, folder: bool) -> io::Result<()>;
+    /// Removes what `removal` names.
+    fn remove(&mut self, removal: Removal<'_>) -> io::Result<()>;
+}
+
+/// What a publish removes.
+#[derive(Clone, Copy)]
+enum Removal<'a> {
+    /// The file or link at the path; a link is removed and not followed.
+    File(&'a Path),
+    /// The folder `name` of `parent`, at `path`, with all it holds, only
+    /// while it is still the folder `id` ([`Directory::remove_tree`]).
+    Folder {
+        path: &'a Path,
+        parent: &'a Directory,
+        name: &'a OsStr,
+        id: FolderId,
+    },
+}
+
+impl Removal<'_> {
+    /// The path removed.
+    fn path(&self) -> &Path {
+        match self {
+            Removal::File(path) | Removal::Folder { path, .. } => path,
+        }
+    }
 }
 
 /// The disk.
@@ -234,11 +261,12 @@ impl Disk for Real {
         fs::rename(from, to)
     }
 
-    fn remove(&mut self, path: &Path, folder: bool) -> io::Result<()> {
-        if folder {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
+    fn remove(&mut self, removal: Removal<'_>) -> io::Result<()> {
+        match removal {
+            Removal::File(path) => fs::remove_file(path),
+            Removal::Folder {
+                parent, name, id, ..
+            } => parent.remove_tree(name, id),
         }
     }
 }
@@ -255,6 +283,9 @@ struct Step {
     /// Whether something holds its name in the output folder: a file or a
     /// link, or for a folder a real folder or a link.
     held: bool,
+    /// Whether what holds the name is a real folder, which a backup removes
+    /// by its identity; a link or a file goes as a file.
+    held_folder: bool,
 }
 
 /// What a publish did for one [`Step`], which an undo reverses.
@@ -265,16 +296,34 @@ struct Placed {
     folder: bool,
     /// Where what held the name went, in `.previous`.
     backup: Option<PathBuf>,
+    /// The identity the folder that held the name had just before it was
+    /// moved aside, when it was a real folder: the backup is removed only
+    /// while it is still that folder.
+    backup_id: Option<FolderId>,
     /// Whether this build's own sidecar is in `destination`.
     installed: bool,
+    /// The identity of the folder this build staged, read before it was moved
+    /// into place: an undo removes `destination` only while it is still that
+    /// folder.
+    installed_id: Option<FolderId>,
 }
 
 impl Placed {
-    /// Removes what this build installed and puts back what it moved aside.
-    /// A removal that fails leaves the backup where it is.
-    fn undo(&self, disk: &mut dyn Disk) -> io::Result<()> {
+    /// Removes what this build installed, through `out`, the output folder's
+    /// handle, and puts back what it moved aside. A removal that fails leaves
+    /// the backup where it is.
+    fn undo(&self, disk: &mut dyn Disk, out: &Directory) -> io::Result<()> {
         if self.installed {
-            disk.remove(&self.destination, self.folder)?;
+            let name = self.destination.file_name().unwrap_or_default();
+            match self.installed_id {
+                Some(id) if self.folder => disk.remove(Removal::Folder {
+                    path: &self.destination,
+                    parent: out,
+                    name,
+                    id,
+                })?,
+                _ => disk.remove(Removal::File(&self.destination))?,
+            }
         }
         match &self.backup {
             Some(backup) => disk.rename(backup, &self.destination),
@@ -314,7 +363,15 @@ impl Layout {
             Some(target) => make_directory(&target_dir, target)?,
             None => target_dir.clone(),
         };
-        let output = make_directory(&output, profile)?;
+        let output_path = make_directory(&output, profile)?;
+        let held_output = match target {
+            Some(target) => {
+                let held = held_folder(&held_target, target, &target_dir.join(target), false)?;
+                held_folder(&held, profile, &output_path, false)?
+            }
+            None => held_folder(&held_target, profile, &output_path, false)?,
+        };
+        let output = output_path;
         let internal = target_dir.join("mora");
         let mora = held_folder(&held_target, "mora", &internal, false)?;
         let temp = internal.join("tmp");
@@ -327,6 +384,7 @@ impl Layout {
         };
         let mut layout = Self {
             output,
+            out: held_output,
             temp,
             lock: locks.join(&lock_name),
             setup: locks.join(SETUP_LOCK),
@@ -567,17 +625,31 @@ impl Layout {
         let mut placed = Vec::new();
         match self.move_in(disk, work, &steps, (source, output), &mut placed) {
             Ok(()) => {
+                // A failure here leaves the backup, which the drop of the work
+                // folder removes.
+                let previous = work
+                    .open()
+                    .and_then(|dir| dir.open_dir(OsStr::new(BACKUP)).map_err(Into::into));
                 for step in &placed {
-                    if let Some(backup) = &step.backup {
-                        let _ = disk.remove(backup, step.folder);
-                    }
+                    let Some(backup) = &step.backup else { continue };
+                    let name = backup.file_name().unwrap_or_default();
+                    let _ = match (&previous, step.backup_id) {
+                        (Ok(previous), Some(id)) => disk.remove(Removal::Folder {
+                            path: backup,
+                            parent: previous,
+                            name,
+                            id,
+                        }),
+                        (_, Some(_)) => continue,
+                        (_, None) => disk.remove(Removal::File(backup)),
+                    };
                 }
                 // Empty now, unless a removal failed, which the drop of the
                 // work folder makes good.
                 let _ = fs::remove_dir(work.path().join(BACKUP));
                 Ok(())
             }
-            Err(failed) => Err(roll_back(disk, work, placed, failed)),
+            Err(failed) => Err(roll_back(disk, &self.out, work, placed, failed)),
         }
     }
 
@@ -594,8 +666,10 @@ impl Layout {
         let name = artifact.file_name(project);
         let destination = self.output.join(&name);
         let folder = artifact.is_folder();
+        let mut held_folder = false;
         let held = match fs::symlink_metadata(&destination) {
             Ok(metadata) => {
+                held_folder = folder && crate::fs::real_directory(&metadata);
                 let fits = metadata.is_symlink()
                     || if folder {
                         crate::fs::real_directory(&metadata)
@@ -623,6 +697,7 @@ impl Layout {
             destination,
             folder,
             held,
+            held_folder,
         })
     }
 
@@ -637,7 +712,38 @@ impl Layout {
         placed: &mut Vec<Placed>,
     ) -> Result<(), BuildError> {
         let previous = work.path().join(BACKUP);
+        let staged_folders = steps
+            .iter()
+            .any(|step| step.folder && step.staged.is_some());
+        let work_dir = if staged_folders {
+            Some(
+                work.open()
+                    .map_err(|error| write_error(work.path(), error))?,
+            )
+        } else {
+            None
+        };
         for step in steps {
+            let name = step.destination.file_name().unwrap_or_default();
+            // The identities of the folders about to move, read before they do.
+            let backup_id = if step.held_folder {
+                let held = self
+                    .out
+                    .open_dir(name)
+                    .and_then(|dir| dir.id().map_err(Into::into));
+                Some(held.map_err(|error| write_error(&step.destination, error.into()))?)
+            } else {
+                None
+            };
+            let installed_id = match (&work_dir, &step.staged) {
+                (Some(dir), Some(staged)) if step.folder => {
+                    let id = dir
+                        .open_dir(name)
+                        .and_then(|folder| folder.id().map_err(Into::into));
+                    Some(id.map_err(|error| write_error(staged, error.into()))?)
+                }
+                _ => None,
+            };
             let backup = if step.held {
                 match fs::create_dir(&previous) {
                     Ok(()) => {}
@@ -655,7 +761,9 @@ impl Layout {
                 destination: step.destination.clone(),
                 folder: step.folder,
                 backup,
+                backup_id,
                 installed: false,
+                installed_id,
             });
             if let Some(staged) = &step.staged {
                 disk.rename(staged, &step.destination)
@@ -676,13 +784,14 @@ impl Layout {
 /// and the work folder is kept while it holds an entry.
 fn roll_back(
     disk: &mut dyn Disk,
+    out: &Directory,
     work: &mut BuildDir,
     placed: Vec<Placed>,
     failed: BuildError,
 ) -> BuildError {
     let mut unrestored = Vec::new();
     for step in placed.iter().rev() {
-        if let Err(source) = step.undo(disk) {
+        if let Err(source) = step.undo(disk, out) {
             unrestored.push(Unrestored {
                 artifact: step.destination.clone(),
                 source,
@@ -750,6 +859,19 @@ fn copy_folder(from: &Path, to: &Path, depth: usize) -> Result<(), BuildError> {
 }
 
 impl BuildDir {
+    /// Opens this folder through its parent's handle, only while the name
+    /// still refers to the folder this build made: the handle the publish
+    /// reads the staged folders' identities and removes backups through.
+    fn open(&self) -> io::Result<Directory> {
+        let folder = self.parent.open_dir(&self.name)?;
+        if folder.id()? != self.id {
+            return Err(io::Error::other(
+                "the name no longer refers to the work folder",
+            ));
+        }
+        Ok(folder)
+    }
+
     /// Takes the lock of the directory `work` that was just created, held
     /// through the handle its making gave (on Unix, checked to be the empty
     /// new folder), so its identity is the folder's this build made. When the
