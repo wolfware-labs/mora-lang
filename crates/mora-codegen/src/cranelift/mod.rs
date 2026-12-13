@@ -30,7 +30,7 @@ use target_lexicon::{
     Riscv64Architecture, Triple,
 };
 
-use self::observer::{Lines, Location, NoObserver, ObjectObserver, Observer};
+use self::observer::{Keeps, Lines, Location, NoObserver, ObjectObserver, Observer};
 use self::runtime::{Call, Runtime};
 use crate::abi::FnAbi;
 use crate::error::CodegenError;
@@ -83,39 +83,42 @@ fn object(
     settings: &Settings,
     clif: bool,
 ) -> Result<(Vec<u8>, Option<String>), CodegenError> {
-    {
-        // Cranelift's object writer lacks the COFF relocations of its
-        // position-independent sequences on aarch64 (see `data_symbol`), so
-        // a COFF object holds absolute addresses, which the linker's base
-        // relocations adjust.
-        let isa = isa(
-            target,
-            *settings,
-            target.object_format != ObjectFormat::Coff,
-        )?;
-        let builder = ObjectBuilder::new(isa.clone(), "mora", default_libcall_names())
-            .map_err(cranelift_error)?;
-        let mut module = ObjectModule::new(builder);
-        let layouts = Layouts::new(program.db(), target);
-        // Linux and macOS objects carry unwind tables whatever the profile
-        // says (§13.7): a COFF object has none yet.
-        let unwind = matches!(
-            target.object_format,
-            ObjectFormat::Elf | ObjectFormat::Macho
-        );
-        let mut observer = ObjectObserver::new(unwind, unwind && settings.line_tables, clif);
-        define_program(&mut module, program, &layouts, *settings, &mut observer)?;
-        let product = module.finish();
-        let (functions, clif) = observer.finish();
-        let symbols: Vec<SymbolId> = functions
-            .iter()
-            .map(|function| product.function_symbol(function.id))
-            .collect();
-        let mut object = product.object;
-        dwarf::write(&mut object, &*isa, program.db(), &symbols, &functions)?;
-        let bytes = object.write().map_err(cranelift_error)?;
-        Ok((bytes, clif))
-    }
+    // Cranelift's object writer lacks the COFF relocations of its
+    // position-independent sequences on aarch64 (see `data_symbol`), so
+    // a COFF object holds absolute addresses, which the linker's base
+    // relocations adjust.
+    let isa = isa(
+        target,
+        *settings,
+        target.object_format != ObjectFormat::Coff,
+    )?;
+    let builder = ObjectBuilder::new(isa.clone(), "mora", default_libcall_names())
+        .map_err(cranelift_error)?;
+    let mut module = ObjectModule::new(builder);
+    let layouts = Layouts::new(program.db(), target);
+    // Linux and macOS objects carry unwind tables whatever the profile
+    // says (§13.7): a COFF object has none yet.
+    let unwind = matches!(
+        target.object_format,
+        ObjectFormat::Elf | ObjectFormat::Macho
+    );
+    let keeps = Keeps {
+        unwind,
+        lines: unwind && settings.line_tables,
+        clif,
+    };
+    let mut observer = ObjectObserver::new(keeps);
+    define_program(&mut module, program, &layouts, *settings, &mut observer)?;
+    let product = module.finish();
+    let (functions, clif) = observer.finish();
+    let symbols: Vec<SymbolId> = functions
+        .iter()
+        .map(|function| product.function_symbol(function.id))
+        .collect();
+    let mut object = product.object;
+    dwarf::write(&mut object, &*isa, program.db(), &symbols, &functions)?;
+    let bytes = object.write().map_err(cranelift_error)?;
+    Ok((bytes, clif))
 }
 
 impl JitBackend for Cranelift {

@@ -113,21 +113,34 @@ pub(super) struct Compiled {
 /// compiled, what the object's unwind tables and line tables need, and
 /// optionally the text of the Cranelift IR each function was compiled from.
 pub(super) struct ObjectObserver {
+    /// Whether it keeps each function's unwind information.
     unwind: bool,
+    /// Whether it keeps the places of each function's code.
     lines: bool,
+    /// The text of the IR so far, when it keeps it.
     clif: Option<String>,
+    /// The functions compiled so far, in order.
     functions: Vec<Compiled>,
 }
 
+/// What an [`ObjectObserver`] keeps.
+#[derive(Clone, Copy)]
+pub(super) struct Keeps {
+    /// The unwind information of each function.
+    pub(super) unwind: bool,
+    /// The places of each function's code.
+    pub(super) lines: bool,
+    /// The text of the IR of each function.
+    pub(super) clif: bool,
+}
+
 impl ObjectObserver {
-    /// An observer that keeps the unwind information of each function when
-    /// `unwind` is set, the places of its code when `lines` is, and the text
-    /// of its IR when `clif` is.
-    pub(super) fn new(unwind: bool, lines: bool, clif: bool) -> Self {
+    /// An observer that keeps what `keeps` names.
+    pub(super) fn new(keeps: Keeps) -> Self {
         Self {
-            unwind,
-            lines,
-            clif: clif.then(String::new),
+            unwind: keeps.unwind,
+            lines: keeps.lines,
+            clif: keeps.clif.then(String::new),
             functions: Vec::new(),
         }
     }
