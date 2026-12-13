@@ -294,9 +294,6 @@ fn ty_weight(ty: &Ty, depth: usize) -> Result<usize, CodecError> {
     let mut total = 1;
     match ty {
         Ty::Tuple(elems) => {
-            if elems.len() > 1024 {
-                return Err(CodecError::Limit);
-            }
             for elem in elems {
                 total +=
                     elem.name.as_ref().map_or(0, String::len) + ty_weight(&elem.ty, depth + 1)?;
@@ -306,9 +303,6 @@ fn ty_weight(ty: &Ty, depth: usize) -> Result<usize, CodecError> {
             }
         }
         Ty::Unsupported(ty) => {
-            if ty.parts.len() > 1024 {
-                return Err(CodecError::Limit);
-            }
             for part in &ty.parts {
                 total += ty_weight(part, depth + 1)?;
                 if total > 1024 {
