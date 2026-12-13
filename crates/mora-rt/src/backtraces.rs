@@ -70,6 +70,12 @@ impl fmt::Display for Frames<'_> {
         let cwd = std::env::current_dir();
         let mut print_path = move |f: &mut fmt::Formatter<'_>, path: BytesOrWideString<'_>| {
             let path = path.into_path_buf();
+            // The compilation folder of Mora's debug information is `.`
+            // (§13.7), which the crate puts in front of a relative name.
+            let path = match path.strip_prefix(".") {
+                Ok(rest) if !rest.as_os_str().is_empty() => rest.to_owned(),
+                _ => path,
+            };
             match cwd
                 .as_ref()
                 .ok()

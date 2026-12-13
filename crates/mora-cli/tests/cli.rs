@@ -678,12 +678,16 @@ fn a_backtrace_names_the_source_place_of_each_mora_frame() {
             text.starts_with("panic at src/Program.mr:1:13: boom\n"),
             "{how}: {text}"
         );
-        assert!(
-            place_of_frame(&text, "Hello.F()").ends_with("src/Program.mr:1:13"),
+        // The whole place line: the path is the panic line's, with no
+        // compilation folder in front of it.
+        assert_eq!(
+            place_of_frame(&text, "Hello.F()"),
+            "at src/Program.mr:1:13",
             "{how}: {text}"
         );
-        assert!(
-            place_of_frame(&text, "Hello.Main").ends_with("src/Program.mr:2:22"),
+        assert_eq!(
+            place_of_frame(&text, "Hello.Main"),
+            "at src/Program.mr:2:22",
             "{how}: {text}"
         );
     }
