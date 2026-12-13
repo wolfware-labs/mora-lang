@@ -177,6 +177,7 @@ impl<'db> Program<'db> {
             }
         }
         if waits.waiting.is_empty() {
+            unique_symbols(&program.functions);
             Ok(program)
         } else {
             Err(CollectError::Waiting(waits.waiting))
@@ -396,6 +397,25 @@ fn target_key<'db>(db: &'db dyn Db, from: BodyKey, callee: &Callee) -> Option<Ta
         },
     };
     Some(Target::Body(body))
+}
+
+/// Checks that no two of `functions` share a symbol, which would make the
+/// object hold two functions of one name (§13.7).
+///
+/// # Panics
+///
+/// With an internal error that names the symbol and both bodies, when two
+/// functions share one.
+fn unique_symbols(functions: &[Function<'_>]) {
+    let mut seen: HashMap<&str, &Function<'_>> = HashMap::with_capacity(functions.len());
+    for function in functions {
+        if let Some(other) = seen.insert(function.symbol.as_str(), function) {
+            panic!(
+                "internal error collecting the program: {} names both {} and {}",
+                function.symbol, other.body.name, function.body.name
+            );
+        }
+    }
 }
 
 /// The symbol of a body named `name`. A body in the top-level statements is
@@ -940,6 +960,45 @@ mod tests {
             "the source answers that every body waits: {:?}",
             collected.as_ref().err()
         );
+    }
+
+    #[test]
+    fn two_bodies_that_get_one_symbol_are_an_internal_error() {
+        let db = TestDb::default();
+        let project = app_of(&db, "F(): int => 1;\nF();\n");
+        let mut program = Program::collect(&db, project, &MirSource).unwrap();
+        assert_eq!(program.functions().len(), 2);
+        let symbol = program.functions[0].symbol.clone();
+        program.functions[1].symbol.clone_from(&symbol);
+        let (first, second) = (
+            program.functions[0].body.name.clone(),
+            program.functions[1].body.name.clone(),
+        );
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            unique_symbols(&program.functions);
+        }))
+        .expect_err("two functions share a symbol");
+        let message = failed.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert_eq!(
+            message,
+            format!(
+                "internal error collecting the program: {symbol} names both {first} and {second}"
+            )
+        );
+    }
+
+    #[test]
+    fn the_symbols_of_a_collected_program_are_all_different() {
+        let db = TestDb::default();
+        let project = app_of(
+            &db,
+            "F(x: int): int => x;\nF(s: string): int => 1;\nF(1) + F(\"a\");\n",
+        );
+        let program = Program::collect(&db, project, &MirSource).unwrap();
+        let all = symbols(&program);
+        let different: HashSet<&String> = all.iter().collect();
+        assert_eq!(different.len(), all.len(), "{all:?}");
+        assert!(all.len() >= 3, "{all:?}");
     }
 
     #[test]

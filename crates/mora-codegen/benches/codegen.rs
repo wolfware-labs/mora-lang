@@ -8,6 +8,9 @@
 //!   the program holds the functions of `Console` it calls, and imports of
 //!   the runtime. `object-debug` and `object-release` differ in the
 //!   optimization level.
+//! - `program/collect` times `Program::collect` on the same project, once its
+//!   queries have run: the walk over the bodies and the check that no two
+//!   functions share a symbol.
 //! - `std-features/*` are the same on the project whose files use what the
 //!   standard library brings: each helper starts with a branch that ends in
 //!   `Todo()`, which never returns, each label is an interpolated string
@@ -181,11 +184,10 @@ fn project(db: &TestDb, features: bool) -> Project {
     project
 }
 
-/// The program of the generated project, with `features` as
-/// [`file_text`] takes it, whose functions are `own` of the project and
-/// `std` of the standard library, which are named under `Std` (§13.7).
-fn program<'db>(db: &'db TestDb, features: bool, own: usize, std: usize) -> Program<'db> {
-    let project = project(db, features);
+/// The program of the generated `project`, whose functions are `own` of the
+/// project and `std` of the standard library, which are named under `Std`
+/// (§13.7).
+fn program<'db>(db: &'db TestDb, project: Project, own: usize, std: usize) -> Program<'db> {
     // Collecting runs every query the build needs.
     let program = Program::collect(db, project, &mora_codegen::MirSource).unwrap();
     let (found, mine): (Vec<_>, Vec<_>) = program
@@ -194,6 +196,17 @@ fn program<'db>(db: &'db TestDb, features: bool, own: usize, std: usize) -> Prog
         .partition(|function| function.symbol.starts_with("_M3Std"));
     assert_eq!((mine.len(), found.len()), (own, std));
     program
+}
+
+/// `collect` in the group `name`: `Program::collect` of `project`, whose
+/// queries have run, so the time is the walk over the bodies and the check
+/// that no two functions share a symbol.
+fn collect(c: &mut Criterion, name: &str, db: &TestDb, project: Project) {
+    let mut group = c.benchmark_group(name);
+    group.bench_function("collect", |b| {
+        b.iter(|| black_box(Program::collect(db, project, &mora_codegen::MirSource).unwrap()));
+    });
+    group.finish();
 }
 
 /// `object-debug` and `object-release` of `program` in the group `name`.
@@ -246,7 +259,9 @@ fn cold(c: &mut Criterion) {
     // `Console.WriteLine` of `int` and of `string`, and the members of
     // `Formatter` they call: `Begin`, `Write` of `string` and `int`, and
     // `Print`.
-    let program = program(&db, false, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
+    let project = project(&db, false);
+    let program = program(&db, project, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
+    collect(c, "program", &db, project);
     objects(c, "cold", &program);
 }
 
@@ -258,7 +273,8 @@ fn std_features(c: &mut Criterion) {
     // `Formatter` they and the interpolated strings call: `Begin`, `Write`
     // of `string`, `int`, `long`, `double`, `char` and `bool`, `Finish` and
     // `Print`.
-    let program = program(&db, true, 1 + FILES * (FUNCTIONS * 2 + 4), 11);
+    let project = project(&db, true);
+    let program = program(&db, project, 1 + FILES * (FUNCTIONS * 2 + 4), 11);
     objects(c, "std-features", &program);
 }
 
