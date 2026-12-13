@@ -20,6 +20,7 @@ use mora_span::{Db, SourceFile};
 use super::Section;
 use crate::cranelift::cranelift_error;
 use crate::cranelift::observer::{Compiled, Location};
+use crate::cranelift::runtime::Files;
 use crate::error::CodegenError;
 
 /// The comp dir of every compile unit.
@@ -38,6 +39,7 @@ const VERSION: u16 = 4;
 /// [`CodegenError::Cranelift`] when `gimli` cannot write the DWARF.
 pub(super) fn sections(
     db: &dyn Db,
+    files: &Files,
     isa: &dyn TargetIsa,
     functions: &[Compiled],
     offsets: &[u64],
@@ -72,7 +74,7 @@ pub(super) fn sections(
         address_size: isa.pointer_bytes(),
     };
     let mut dwarf = DwarfUnit::new(encoding);
-    let path_of = |file: SourceFile| file.path(db).as_bytes().to_vec();
+    let path_of = |file: SourceFile| files.name(db, file).into_bytes();
     let first_file = first.file;
     let working = LineString::new(COMP_DIR, encoding, &mut dwarf.line_strings);
     let source = LineString::new(path_of(first_file), encoding, &mut dwarf.line_strings);
@@ -177,7 +179,7 @@ mod tests {
     use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind};
 
     use crate::Settings;
-    use crate::test_util::{CHECKED_SETTINGS, object_of};
+    use crate::test_util::{CHECKED_SETTINGS, object_of, object_of_clashing_files};
 
     /// The settings of a profile with line tables.
     const WITH_LINES: Settings = Settings {
@@ -212,6 +214,58 @@ mod tests {
             .collect()
     }
 
+    /// A file of the standard library is named `<std>/` and its path, which
+    /// no file of a project can be, so the library's `src/Console.mr` and the
+    /// project's are two files of the line program, and a function of the
+    /// library is declared in the first.
+    #[test]
+    fn a_library_file_has_a_name_no_project_file_can_have() {
+        let target = Target::builtin("x86_64-linux").unwrap();
+        let bytes = object_of_clashing_files(&target, WITH_LINES);
+        let file = object::File::parse(&*bytes).unwrap();
+        let dwarf = read(&file);
+        let files: std::collections::BTreeSet<&str> = dwarf
+            .sequences
+            .iter()
+            .flatten()
+            .map(|row| row.1.as_str())
+            .collect();
+        assert!(files.contains("src/Console.mr"), "{files:?}");
+        assert!(files.contains("<std>/src/Console.mr"), "{files:?}");
+        assert!(files.contains("src/Program.mr"), "{files:?}");
+        let declared: Vec<(&str, &str)> = dwarf
+            .declared
+            .iter()
+            .map(|(name, path)| (name.as_str(), path.as_str()))
+            .collect();
+        let of = |name: &str| {
+            declared
+                .iter()
+                .find(|(function, _)| function.contains(name))
+        };
+        assert_eq!(
+            of("One").map(|d| d.1),
+            Some("<std>/src/Console.mr"),
+            "{declared:?}"
+        );
+        assert_eq!(
+            of("Two").map(|d| d.1),
+            Some("src/Console.mr"),
+            "{declared:?}"
+        );
+    }
+
+    /// A panic's place names the same file: the check inside the library's
+    /// function carries `<std>/src/Console.mr`, the project's its own.
+    #[test]
+    fn a_panic_in_the_library_names_the_library_file() {
+        let target = Target::builtin("x86_64-linux").unwrap();
+        let bytes = object_of_clashing_files(&target, CHECKED_SETTINGS);
+        let holds = |needle: &[u8]| bytes.windows(needle.len()).any(|part| part == needle);
+        assert!(holds(b"<std>/src/Console.mr"));
+        assert!(holds(b"src/Console.mr"));
+    }
+
     #[test]
     fn an_object_has_no_debug_section_unless_the_profile_asks_for_line_tables() {
         for name in TARGETS {
@@ -233,6 +287,8 @@ mod tests {
     /// attributes as `(name, value)`.
     #[derive(Debug)]
     struct Dwarf {
+        /// Each subprogram's name and the path of the file it is declared in.
+        declared: Vec<(String, String)>,
         version: u16,
         unit: Vec<(String, String)>,
         subprograms: Vec<String>,
@@ -252,6 +308,7 @@ mod tests {
         assert!(headers.next().unwrap().is_none(), "one compile unit");
         let unit = dwarf.unit(header).unwrap();
         let mut found = Dwarf {
+            declared: Vec::new(),
             version: header.version(),
             unit: Vec::new(),
             subprograms: Vec::new(),
@@ -263,6 +320,7 @@ mod tests {
                 .map(|string| string.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
+        let mut declared: Vec<(String, u64)> = Vec::new();
         let mut entries = unit.entries();
         while let Some(entry) = entries.next_dfs().unwrap() {
             if entry.tag() == constants::DW_TAG_compile_unit {
@@ -273,9 +331,30 @@ mod tests {
             } else if entry.tag() == constants::DW_TAG_subprogram {
                 let name = entry.attr_value(constants::DW_AT_name).unwrap();
                 found.subprograms.push(text(name));
+                let file = match entry.attr_value(constants::DW_AT_decl_file) {
+                    Some(
+                        gimli::AttributeValue::FileIndex(index)
+                        | gimli::AttributeValue::Udata(index),
+                    ) => index,
+                    other => panic!("no decl_file: {other:?}"),
+                };
+                declared.push((found.subprograms.last().cloned().unwrap(), file));
             }
         }
         let program = unit.line_program.clone().expect("a line program");
+        for (name, index) in declared {
+            let header = program.header();
+            let file = header.file(index).expect("a declared file");
+            let path = text(file.path_name());
+            let directory = file.directory(header).map(text).unwrap_or_default();
+            let path = if directory.is_empty() || path.starts_with('/') {
+                path
+            } else {
+                format!("{directory}/{path}")
+            };
+            let path = path.strip_prefix("./").map_or(path.clone(), str::to_owned);
+            found.declared.push((name, path));
+        }
         let mut rows = program.rows();
         let mut current: Vec<(u64, String, u64, u64)> = Vec::new();
         let mut base = None;

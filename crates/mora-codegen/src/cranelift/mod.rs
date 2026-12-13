@@ -31,7 +31,7 @@ use target_lexicon::{
 };
 
 use self::observer::{Keeps, Lines, Location, NoObserver, ObjectObserver, Observer};
-use self::runtime::{Call, Runtime};
+use self::runtime::{Call, Files, Runtime};
 use crate::abi::FnAbi;
 use crate::error::CodegenError;
 use crate::jit::JitProgram;
@@ -116,7 +116,14 @@ fn object(
         .map(|function| product.function_symbol(function.id))
         .collect();
     let mut object = product.object;
-    dwarf::write(&mut object, &*isa, program.db(), &symbols, &functions)?;
+    dwarf::write(
+        &mut object,
+        &*isa,
+        program.db(),
+        &Files::for_program(program),
+        &symbols,
+        &functions,
+    )?;
     let bytes = object.write().map_err(cranelift_error)?;
     Ok((bytes, clif))
 }

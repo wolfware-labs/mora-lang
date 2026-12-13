@@ -2,7 +2,7 @@
 //! entry points, and the read-only data a panic names its location and
 //! message with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cranelift_codegen::ir::Endianness;
@@ -98,18 +98,48 @@ struct FileData {
 /// range is read in.
 pub(super) struct Files {
     by_id: HashMap<FileId, SourceFile>,
+    /// The files of the standard library, named apart in the output.
+    std: HashSet<SourceFile>,
 }
 
 impl Files {
     /// The files of `projects`.
     pub(super) fn of(db: &dyn Db, projects: impl IntoIterator<Item = Project>) -> Self {
         let mut by_id = HashMap::new();
+        let mut std = HashSet::new();
         for project in projects {
             for file in project.files(db) {
                 by_id.insert(file.id(db), *file);
+                if project.is_std(db) {
+                    std.insert(*file);
+                }
             }
         }
-        Self { by_id }
+        Self { by_id, std }
+    }
+
+    /// The files of the projects `program` has functions of.
+    pub(super) fn for_program(program: &Program<'_>) -> Self {
+        let mut projects: Vec<Project> = Vec::new();
+        for function in program.functions() {
+            if !projects.contains(&function.key.project) {
+                projects.push(function.key.project);
+            }
+        }
+        Self::of(program.db(), projects)
+    }
+
+    /// The name of `file` in the debug information and in a panic's place:
+    /// its path in its project, `src/Program.mr`, and for a file of the
+    /// standard library `<std>/` before it, a prefix no project's path can
+    /// have, so a library file and a project file of one path stay two files.
+    pub(super) fn name(&self, db: &dyn Db, file: SourceFile) -> String {
+        let path = file.path(db);
+        if self.std.contains(&file) {
+            format!("<std>/{path}")
+        } else {
+            path.to_owned()
+        }
     }
 
     /// The file `span` is in and the line and column, counting from 1, where
@@ -160,6 +190,7 @@ impl Runtime {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let zero_message = define_bytes(module, DIVISION_BY_ZERO.as_bytes())?;
+        let all_files = Files::for_program(program);
         let mut files = HashMap::new();
         // In the order of the functions, so that the object does not depend
         // on the order a hash table iterates in.
@@ -168,7 +199,7 @@ impl Runtime {
             if files.contains_key(&file) {
                 continue;
             }
-            let path = file.path(program.db());
+            let path = all_files.name(program.db(), file);
             let data = FileData {
                 path: define_bytes(module, path.as_bytes())?,
                 path_len: path.len(),
@@ -182,17 +213,11 @@ impl Runtime {
             let id = define_literal(module, &text, big_endian)?;
             strings.insert(text, id);
         }
-        let mut projects: Vec<Project> = Vec::new();
-        for function in program.functions() {
-            if !projects.contains(&function.key.project) {
-                projects.push(function.key.project);
-            }
-        }
         Ok(Runtime {
             functions,
             zero_message,
             files,
-            all_files: Files::of(program.db(), projects),
+            all_files,
             strings,
             big_endian,
         })

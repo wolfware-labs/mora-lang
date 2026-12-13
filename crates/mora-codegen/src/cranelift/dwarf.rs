@@ -23,6 +23,7 @@ use mora_span::Db;
 
 use super::cranelift_error;
 use super::observer::Compiled;
+use super::runtime::Files;
 use crate::error::CodegenError;
 
 /// The bytes of a section as `gimli` writes them, with the places that need
@@ -176,6 +177,7 @@ pub(super) fn write(
     object: &mut Object<'static>,
     isa: &dyn TargetIsa,
     db: &dyn Db,
+    files: &Files,
     symbols: &[SymbolId],
     functions: &[Compiled],
 ) -> Result<(), CodegenError> {
@@ -218,7 +220,7 @@ pub(super) fn write(
     }
     if lines {
         let mut added = Vec::new();
-        for (name, section) in lines::sections(db, isa, functions, &offsets)? {
+        for (name, section) in lines::sections(db, files, isa, functions, &offsets)? {
             let (segment, object_name) = match format {
                 // `.debug_info` is `__debug_info` in the segment `__DWARF`.
                 BinaryFormat::MachO => ("__DWARF", format!("__{}", &name[1..])),
