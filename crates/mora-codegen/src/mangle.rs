@@ -1,18 +1,21 @@
 //! Symbol names.
 
 use mora_hir::{BodyOwner, Ty, owner_name};
+use mora_rt_core::symbol::{END, PREFIX};
 use mora_span::Db;
 
 /// The symbol of the function whose qualified name has the given segments:
 /// `_M`, then each segment as its byte length in decimal followed by the
-/// segment, then `E`.
+/// segment, then `E` (§13.7). A segment must not start with a digit, or its
+/// length would not end where it does; the names of the declarations do not.
+/// The grammar is `mora_rt_core::symbol`'s, which reads it back.
 pub fn mangle<'a>(segments: impl IntoIterator<Item = &'a str>) -> String {
-    let mut symbol = String::from("_M");
+    let mut symbol = String::from(PREFIX);
     for segment in segments {
         symbol.push_str(&segment.len().to_string());
         symbol.push_str(segment);
     }
-    symbol.push('E');
+    symbol.push(char::from(END));
     symbol
 }
 
@@ -48,6 +51,8 @@ fn type_text(db: &dyn Db, ty: &Ty) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mora_rt_core::symbol::demangle;
+
     use super::mangle;
 
     #[test]
@@ -57,5 +62,34 @@ mod tests {
             "_M8UsersApi9UserStore3AddE"
         );
         assert_eq!(mangle(["Ünï"]), "_M5ÜnïE");
+    }
+
+    #[test]
+    fn what_mangle_writes_demangles_back_to_its_segments() {
+        let pool = [
+            "UsersApi",
+            "Add(int,string)",
+            "top-level",
+            "Ünï",
+            "a.b",
+            "a1",
+            "x\u{1}y",
+            "日本",
+            "file(src/Tools.mr)",
+        ];
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
+        };
+        for _ in 0..500 {
+            let segments: Vec<&str> = (0..=next(5)).map(|_| pool[next(pool.len())]).collect();
+            let symbol = mangle(segments.iter().copied());
+            let name =
+                demangle(symbol.as_bytes()).unwrap_or_else(|| panic!("{symbol} is not a symbol"));
+            assert_eq!(name.to_string(), segments.join("."), "{symbol}");
+        }
     }
 }
