@@ -144,12 +144,14 @@ impl Observer for ObjectObserver {
         self.lines
     }
 
-    fn before_compile(&mut self, _symbol: &str, function: &ir::Function) {
+    fn before_compile(&mut self, symbol: &str, function: &ir::Function) {
         if let Some(text) = &mut self.clif {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&function.display().to_string());
+            // A comment names the symbol, which the function's own name
+            // (`u0:3`) does not.
+            text.push_str(&format!("; {symbol}\n{}", function.display()));
         }
     }
 

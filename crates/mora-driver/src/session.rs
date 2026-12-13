@@ -247,10 +247,7 @@ impl Session {
                 Some("building library projects is not supported until M3.14"),
                 None,
             ),
-            (_, Some(Emit::Clif)) => (
-                Some("emitting Cranelift IR is not supported until M1.17"),
-                None,
-            ),
+            (_, Some(Emit::Clif)) => (None, Some(Artifact::Clif)),
             (_, Some(Emit::Object)) => (None, Some(Artifact::Object)),
             (_, Some(Emit::Mir)) => (None, Some(Artifact::Mir)),
             (_, None) => (None, None),
@@ -267,8 +264,15 @@ impl Session {
             mora_codegen::CodegenError::NoEntryPoint,
         ))?;
         let profile = profile.defaults().with_manifest(&loaded.manifest);
-        let bytes = match Cranelift.object(&program, target, &profile.settings) {
-            Ok(bytes) => bytes,
+        let made = if artifact == Some(Artifact::Clif) {
+            Cranelift.object_with_clif(&program, target, &profile.settings)
+        } else {
+            Cranelift
+                .object(&program, target, &profile.settings)
+                .map(|bytes| (bytes, String::new()))
+        };
+        let (bytes, clif) = match made {
+            Ok(made) => made,
             Err(error) => return Err(BuildError::from_codegen(diagnostics, error)),
         };
         let name = &loaded.manifest.name;
@@ -294,6 +298,10 @@ impl Session {
             }
             let path = work.path().join(Artifact::Mir.file_name(name));
             fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
+        }
+        if artifact == Some(Artifact::Clif) {
+            let path = work.path().join(Artifact::Clif.file_name(name));
+            fs::write(&path, clif).map_err(|source| BuildError::Write { path, source })?;
         }
         let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
         let sidecars = Sidecars::new(artifact.into_iter().chain(bundle));

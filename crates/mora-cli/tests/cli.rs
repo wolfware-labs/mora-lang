@@ -1044,16 +1044,16 @@ fn project_entry_is_required_only_for_an_app_without_a_main() {
 }
 
 #[test]
-fn project_build_defers_clif_to_its_milestone() {
+fn project_build_publishes_the_clif_it_is_asked_for() {
     let root = project("cli-emit-clif", MANIFEST, HELLO);
-    let result = project_command(&root)
-        .args(["--message-format", "json", "build", "--emit", "clif"])
+    let built = project_command_with_runtime(&root)
+        .args(["build", "--emit", "clif"])
         .output()
         .unwrap();
-    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
-    assert_eq!(diagnostic_codes(&result), ["MR0508"]);
-    assert!(stderr(&result).contains("M1.17"));
-    assert!(!root.join("target").exists());
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let clif = std::fs::read_to_string(root.join("target/dev/hello.clif")).unwrap();
+    assert!(clif.contains("function "), "{clif}");
+    assert!(clif.contains("; __mora_main"), "{clif}");
 }
 
 #[test]

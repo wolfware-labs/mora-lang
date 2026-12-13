@@ -141,6 +141,8 @@ pub enum Artifact {
     Executable(ObjectFormat),
     Object,
     Mir,
+    /// The Cranelift IR, `<name>.clif`.
+    Clif,
     /// The `<name>.dSYM` folder `dsymutil` makes on macOS (§14.14).
     Debug,
 }
@@ -153,6 +155,7 @@ impl Artifact {
             Self::Executable(_) => "",
             Self::Object => ".o",
             Self::Mir => ".mir",
+            Self::Clif => ".clif",
             Self::Debug => ".dSYM",
         };
         format!("{project}{extension}")

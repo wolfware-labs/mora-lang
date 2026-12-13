@@ -52,6 +52,38 @@ impl Backend for Cranelift {
         target: &Target,
         settings: &Settings,
     ) -> Result<Vec<u8>, CodegenError> {
+        object(program, target, settings, false).map(|(bytes, _)| bytes)
+    }
+}
+
+impl Cranelift {
+    /// The object file of `program` for `target`, as [`Backend::object`]
+    /// writes it, and the text of the Cranelift IR it was compiled from:
+    /// each function under a `; <symbol>` comment, in the order they were
+    /// defined and the entry `__mora_main` last (§14.13).
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::object`].
+    pub fn object_with_clif(
+        &self,
+        program: &Program<'_>,
+        target: &Target,
+        settings: &Settings,
+    ) -> Result<(Vec<u8>, String), CodegenError> {
+        let (bytes, clif) = object(program, target, settings, true)?;
+        Ok((bytes, clif.unwrap_or_default()))
+    }
+}
+
+/// The object file of `program`, and the text of its IR when `clif`.
+fn object(
+    program: &Program<'_>,
+    target: &Target,
+    settings: &Settings,
+    clif: bool,
+) -> Result<(Vec<u8>, Option<String>), CodegenError> {
+    {
         // Cranelift's object writer lacks the COFF relocations of its
         // position-independent sequences on aarch64 (see `data_symbol`), so
         // a COFF object holds absolute addresses, which the linker's base
@@ -71,17 +103,18 @@ impl Backend for Cranelift {
             target.object_format,
             ObjectFormat::Elf | ObjectFormat::Macho
         );
-        let mut observer = ObjectObserver::new(unwind, unwind && settings.line_tables, false);
+        let mut observer = ObjectObserver::new(unwind, unwind && settings.line_tables, clif);
         define_program(&mut module, program, &layouts, *settings, &mut observer)?;
         let product = module.finish();
-        let (functions, _clif) = observer.finish();
+        let (functions, clif) = observer.finish();
         let symbols: Vec<SymbolId> = functions
             .iter()
             .map(|function| product.function_symbol(function.id))
             .collect();
         let mut object = product.object;
         dwarf::write(&mut object, &*isa, program.db(), &symbols, &functions)?;
-        object.write().map_err(cranelift_error)
+        let bytes = object.write().map_err(cranelift_error)?;
+        Ok((bytes, clif))
     }
 }
 
@@ -915,6 +948,46 @@ mod tests {
             let error = jit_with_std(&std, "Main(): int => Std.Call();\n", CHECKED_SETTINGS).err();
             let expected = format!("the runtime has no function `{name}`");
             assert_eq!(error, Some(CodegenError::Cranelift(expected)));
+        }
+    }
+
+    #[test]
+    fn the_clif_of_an_object_is_what_each_function_was_compiled_from() {
+        let db = TestDb::default();
+        let project = app_of(&db, "G(): int => 2;\nMain(): int { return G(); }\n");
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let (bytes, clif) = Cranelift
+            .object_with_clif(&program, &x86_64(), &CHECKED_SETTINGS)
+            .unwrap();
+        // The object is the one `Backend::object` writes.
+        let plain = Cranelift
+            .object(&program, &x86_64(), &CHECKED_SETTINGS)
+            .unwrap();
+        assert_eq!(bytes, plain);
+        // One function per symbol, each under a comment with its symbol,
+        // in the order they were defined and the entry last.
+        let mut symbols: Vec<String> = program
+            .functions()
+            .iter()
+            .map(|f| f.symbol.clone())
+            .collect();
+        symbols.push(MAIN.to_owned());
+        let headers: Vec<&str> = clif
+            .lines()
+            .filter_map(|line| line.strip_prefix("; "))
+            .collect();
+        assert_eq!(headers, symbols, "{clif}");
+        assert_eq!(
+            clif.matches("\nfunction ").count() + usize::from(clif.starts_with("function ")),
+            symbols.len(),
+            "{clif}"
+        );
+        let object = object::File::parse(&*bytes).unwrap();
+        for symbol in &symbols {
+            let defined = object
+                .symbols()
+                .any(|s| s.name() == Ok(symbol.as_str()) && !s.is_undefined());
+            assert!(defined, "{symbol} is not defined in the object");
         }
     }
 

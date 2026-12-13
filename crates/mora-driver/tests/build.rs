@@ -179,6 +179,47 @@ fn a_session_build_publishes_the_mir_it_was_asked_for() {
     assert!(mir.contains("\n\n"), "two functions, one line apart: {mir}");
 }
 
+/// A build asked for the Cranelift IR writes it beside the executable: one
+/// function for each symbol of the object, the entry last.
+#[test]
+fn a_session_build_publishes_the_clif_it_was_asked_for() {
+    let root = scratch("session-clif");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("mora.toml"), "[project]\nname = 'app'\n").unwrap();
+    fs::write(
+        root.join("src/Program.mr"),
+        "Helper(): int { return 2; }\nreturn Helper();\n",
+    )
+    .unwrap();
+    let target = Target::host().unwrap();
+    let toolchain = dev_toolchain(&target);
+    let report = mora_driver::on_compiler_stack(|| {
+        mora_driver::Session::open(&root)
+            .unwrap()
+            .build(mora_driver::DiskBuild {
+                target: mora_driver::TargetChoice::Host(&target),
+                profile: mora_driver::ProfileName::Dev,
+                emit: Some(mora_driver::Emit::Clif),
+                toolchain: &toolchain,
+                keep_for_run: false,
+            })
+    })
+    .unwrap();
+    let (built, diagnostics) = report.result.unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let clif = fs::read_to_string(built.output().with_extension("clif")).unwrap();
+    let headers: Vec<&str> = clif
+        .lines()
+        .filter_map(|line| line.strip_prefix("; "))
+        .collect();
+    assert_eq!(headers.last(), Some(&"__mora_main"), "{clif}");
+    assert!(
+        headers.iter().any(|symbol| symbol.contains("Helper")),
+        "{clif}"
+    );
+    assert_eq!(clif.matches("function ").count(), headers.len(), "{clif}");
+}
+
 #[test]
 fn a_project_in_an_odd_folder_builds_and_runs() {
     let dir = scratch("odd");

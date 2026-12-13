@@ -128,6 +128,11 @@ fn build_and_run(c: &mut Criterion) {
             &["build", "--emit", "mir"][..],
             Some("sample.mir"),
         ),
+        (
+            "commands/build-hello-clif",
+            &["build", "--emit", "clif"][..],
+            Some("sample.clif"),
+        ),
         ("commands/run-hello", &["run"][..], None),
     ] {
         let output = command(args).output().unwrap();
