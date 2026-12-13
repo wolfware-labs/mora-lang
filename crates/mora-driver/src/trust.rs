@@ -1,7 +1,7 @@
 //! Whether a folder of the user's may be written by another user (Unix): the
 //! rule a group-writable folder is judged by (§17.1).
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -31,6 +31,16 @@ pub(crate) fn has_access_acl_at(folder: &Path) -> io::Result<bool> {
     ))
 }
 
+/// Whether `folder`, an open folder, has a POSIX access ACL, read through its
+/// handle: the folder cannot be swapped between the open and the read.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_access_acl(folder: &File) -> io::Result<bool> {
+    access_acl_in(rustix::fs::fgetxattr_query(
+        folder,
+        c"system.posix_acl_access",
+    ))
+}
+
 /// What the answer to the access ACL `query` says: only an absent attribute
 /// (`ENODATA`) means no ACL. A file system that cannot hold the attribute
 /// (`EOPNOTSUPP`, as NFSv4 with ACLs of its own) or fails to read it leaves
@@ -51,6 +61,12 @@ pub(crate) fn access_acl_in(query: rustix::io::Result<usize>) -> io::Result<bool
 /// they are not read here (§17.1).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn has_access_acl_at(_folder: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// See the Linux version: macOS extended ACLs are not read (§17.1).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn has_access_acl(_folder: &File) -> io::Result<bool> {
     Ok(false)
 }
 
@@ -77,7 +93,7 @@ pub(crate) fn is_named_for(group: Option<&Group>, user: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Only a file system that says the attribute is absent shows that a folder
@@ -104,7 +120,7 @@ mod tests {
     /// of `system.posix_acl_access`: version 2, then each entry's tag, rights
     /// and id, in tag order.
     #[cfg(target_os = "linux")]
-    fn acl_naming(uid: u32) -> Vec<u8> {
+    pub(crate) fn acl_naming(uid: u32) -> Vec<u8> {
         const ANY: u32 = u32::MAX;
         let mut bytes = 2u32.to_le_bytes().to_vec();
         for (tag, rights, id) in [

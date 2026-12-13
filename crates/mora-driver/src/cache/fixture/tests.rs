@@ -1,0 +1,42 @@
+//! The fixture's own steps, below the entry points the benchmarks call.
+
+use std::fs::{self, DirBuilder, Permissions};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+use mora_test_support::Scratch;
+
+use super::*;
+
+#[test]
+fn damaging_the_tag_flips_its_last_bit_and_nothing_else() {
+    let scratch = Scratch::in_temp("cache-fixture-tag");
+    fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+    let project = scratch.join("project");
+    fs::create_dir(&project).unwrap();
+    let keys = scratch.join("keys");
+    DirBuilder::new().mode(0o700).create(&keys).unwrap();
+    let cache = CacheFixture::new([63; 32], keys);
+    let mut entry = cache.stage_entry(&project, b"a payload").unwrap();
+    let undamaged = entry.bytes.clone();
+    entry.damage_tag();
+    assert_eq!(entry.bytes.len(), undamaged.len());
+    let (last, rest) = entry.bytes.split_last().unwrap();
+    assert_eq!(rest, &undamaged[..undamaged.len() - 1]);
+    assert_eq!(*last, undamaged[undamaged.len() - 1] ^ 1);
+}
+
+#[test]
+fn preparing_the_key_stores_it_for_the_user_alone() {
+    let scratch = Scratch::in_temp("cache-fixture-prepare");
+    fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
+    let project = scratch.join("project");
+    fs::create_dir(&project).unwrap();
+    let keys = scratch.join("keys");
+    DirBuilder::new().mode(0o700).create(&keys).unwrap();
+    let stored = keys.join("mora/cache-key");
+    let cache = CacheFixture::new([63; 32], keys);
+    assert!(!stored.exists());
+    cache.prepare_key(&project).unwrap();
+    let key = fs::metadata(&stored).unwrap();
+    assert_eq!((key.len(), key.mode() & 0o777), (32, 0o600));
+}

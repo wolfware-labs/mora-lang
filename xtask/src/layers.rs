@@ -181,6 +181,10 @@ pub fn check(metadata: &Metadata) -> Vec<Violation> {
             if dep.kind == DependencyKind::Development && to == TESTKIT {
                 continue;
             }
+            // A dev edge to itself only turns on features for its own tests and benchmarks.
+            if dep.kind == DependencyKind::Development && to == from {
+                continue;
+            }
             if to == TEST_SUPPORT {
                 if dep.kind != DependencyKind::Development && from != TESTKIT {
                     violations.push(violation(Problem::TestOnly));
@@ -364,6 +368,28 @@ mod tests {
         add_dep(&mut meta, "mora-mir", "mora-hir", None);
         add_dep(&mut meta, "mora-cli", "mora-driver", Some("build"));
         assert_eq!(run(meta), vec![]);
+    }
+
+    #[test]
+    fn a_crates_dev_edge_to_itself_turns_on_its_features_and_passes() {
+        let mut meta = workspace_json();
+        add_dep(&mut meta, "mora-driver", "mora-driver", Some("dev"));
+        assert_eq!(run(meta), vec![]);
+
+        let mut meta = workspace_json();
+        add_dep(&mut meta, "mora-driver", "mora-driver", None);
+        assert_eq!(
+            run(meta),
+            [edge(
+                "mora-driver",
+                "mora-driver",
+                "normal",
+                Problem::NotLower {
+                    from_layer: 7,
+                    to_layer: 7,
+                }
+            )]
+        );
     }
 
     #[test]

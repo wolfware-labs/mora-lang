@@ -6,11 +6,11 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use nix::dir::{Dir, OwningIter};
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, open, openat};
+use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat};
 use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
@@ -71,7 +71,8 @@ impl Directory {
         }
     }
 
-    /// Makes the folder `name`, which must not exist, and returns it open.
+    /// Makes the folder `name`, which must not exist, with the modes the
+    /// umask leaves, as the build's other folders get, and returns it open.
     pub(crate) fn create_dir(&self, name: &OsStr) -> io::Result<Self> {
         mkdirat(&self.0, name, Mode::from_bits_truncate(0o777)).map_err(io::Error::from)?;
         self.open_created_dir(name)
@@ -92,8 +93,17 @@ impl Directory {
         Ok(folder)
     }
 
+    /// Makes the folder `name`, which must not exist, for its owner alone
+    /// whatever the umask, and returns it open: the cache's folders and the
+    /// key's (§14.15).
+    pub(crate) fn create_private_dir(&self, name: &OsStr) -> io::Result<Self> {
+        mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)?;
+        self.open_created_dir(name)
+    }
+
     /// Opens the lock file `name` of this folder for reading and writing,
-    /// made when `create` says so, and never through a link.
+    /// made with the modes the umask leaves when `create` says so, and never
+    /// through a link.
     pub(crate) fn open_lock(&self, name: &OsStr, create: bool) -> io::Result<File> {
         let open = |flags| openat(&self.0, name, flags, Mode::from_bits_truncate(0o666));
         let fd = if create {
@@ -114,7 +124,7 @@ impl Directory {
 
     /// Removes the entry `name`, which is not a folder, itself: a link is
     /// removed, never what it points at.
-    pub(super) fn remove_entry(&self, name: &OsStr) -> io::Result<()> {
+    pub(crate) fn remove_entry(&self, name: &OsStr) -> io::Result<()> {
         unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir).map_err(io::Error::from)
     }
 
@@ -170,6 +180,17 @@ impl Directory {
 
     fn stat(&self, name: &OsStr) -> io::Result<nix::sys::stat::FileStat> {
         fstatat(&self.0, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(io::Error::from)
+    }
+
+    /// The owner and target of `name` when it is a symbolic link, read
+    /// without following it.
+    pub(crate) fn link(&self, name: &OsStr) -> io::Result<Option<(u32, PathBuf)>> {
+        let status = self.stat(name)?;
+        if SFlag::from_bits_truncate(status.st_mode) & SFlag::S_IFMT != SFlag::S_IFLNK {
+            return Ok(None);
+        }
+        let target = readlinkat(&self.0, name).map_err(io::Error::from)?;
+        Ok(Some((status.st_uid, PathBuf::from(target))))
     }
 
     pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
@@ -252,6 +273,59 @@ impl Iterator for Entries {
     }
 }
 
+impl Directory {
+    pub(crate) fn cache_root(path: &Path) -> Result<Self, OpenProblem> {
+        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+            return Err(OpenProblem::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an absolute directory path without parent components",
+            )));
+        }
+        Self::root(path)
+    }
+
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    pub(crate) fn handle(&self) -> &File {
+        &self.0
+    }
+
+    pub(crate) fn check_cache_parent(&self) -> io::Result<()> {
+        let metadata = self.0.metadata()?;
+        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "cache directory is shared",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {
+        let flags = FILE_FLAGS | OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
+        openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR)
+            .map(File::from)
+            .map_err(io::Error::from)
+    }
+
+    pub(crate) fn install_file(&self, source: &OsStr, destination: &OsStr) -> io::Result<()> {
+        nix::unistd::linkat(&self.0, source, &self.0, destination, AtFlags::empty())
+            .map_err(io::Error::from)
+    }
+
+    pub(crate) fn replace_file(
+        &self,
+        source: &OsStr,
+        destination_dir: &Directory,
+        destination: &OsStr,
+    ) -> io::Result<()> {
+        nix::fcntl::renameat(&self.0, source, &destination_dir.0, destination)
+            .map_err(io::Error::from)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -323,5 +397,47 @@ mod tests {
             Err(OpenProblem::NonRegular)
         ));
         assert_eq!(fs::read(&old).unwrap(), b"original");
+    }
+}
+
+#[cfg(test)]
+mod cache_folder_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::fs::{ReadProblem, Refusal};
+
+    #[test]
+    fn a_cache_root_is_an_absolute_path_without_parent_components() {
+        for path in ["relative", "/a/../b"] {
+            let refused = Directory::cache_root(Path::new(path));
+            assert!(
+                matches!(&refused, Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::InvalidInput),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cache_parent_that_others_or_the_group_can_write_is_shared() {
+        let root = mora_test_support::Scratch::in_temp("cache-parent-mode");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let directory = Directory::cache_root(root.path()).unwrap();
+        directory.check_cache_parent().unwrap();
+        for mode in [0o770, 0o707] {
+            fs::set_permissions(root.path(), fs::Permissions::from_mode(mode)).unwrap();
+            let error = directory.check_cache_parent().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_refused_read_becomes_an_error_that_says_why() {
+        let long = io::Error::from(ReadProblem::Refused(Refusal::TooLong(5)));
+        assert_eq!(long.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(long.to_string(), "cache entry is too large");
+        let irregular = io::Error::from(ReadProblem::Refused(Refusal::NonRegular));
+        assert_eq!(irregular.to_string(), "expected a regular cache path");
     }
 }

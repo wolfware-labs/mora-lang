@@ -65,12 +65,13 @@ fn a_manifest_name_that_is_not_a_plain_file_name_writes_nothing() {
         let (root, session) = session_named(name, "session-bad-name");
         let toolchain = Toolchain::at(root.join("no-toolchain"));
         let error = session
-            .build(
-                TargetChoice::Host(&target),
-                ProfileName::Dev,
-                Some(Emit::Mir),
-                &toolchain,
-            )
+            .build(DiskBuild {
+                target: TargetChoice::Host(&target),
+                profile: ProfileName::Dev,
+                emit: Some(Emit::Mir),
+                toolchain: &toolchain,
+                keep_for_run: false,
+            })
             .result
             .unwrap_err();
         assert!(
@@ -89,12 +90,13 @@ fn a_build_reports_the_folders_its_clean_up_kept_even_when_it_fails_later() {
     let (root, session) = session_named("demo", "session-kept-backup");
     let toolchain = Toolchain::at(root.join("no-toolchain"));
     let kept = keep_a_folder(&root);
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Link(_))),
         "{:?}",
@@ -110,12 +112,13 @@ fn a_build_refused_for_its_project_name_still_names_the_kept_folders() {
     let toolchain = Toolchain::at(root.join("no-toolchain"));
     let kept = keep_a_folder(&root);
     let before = tree(&root);
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::ProjectName(_))),
         "{:?}",
@@ -134,12 +137,13 @@ fn a_build_whose_output_folder_cannot_be_made_still_names_the_kept_folders() {
     // A file where the profile's output folder goes stops the layout before
     // its clean-up runs.
     fs::write(root.join("target/dev"), b"not a folder").unwrap();
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Write { .. })),
         "{:?}",
@@ -165,12 +169,13 @@ fn a_build_whose_clean_up_did_not_run_still_names_the_kept_folders() {
     )
     .unwrap();
     let before = tree(&root);
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Write { .. })),
         "{:?}",
@@ -256,12 +261,13 @@ fn a_build_that_stops_on_a_program_error_still_names_the_kept_folders() {
     let abandoned = root.join("target/mora/tmp/999999-2");
     fs::create_dir(&abandoned).unwrap();
     let before = tree(&root);
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Program(_))),
         "{:?}",
@@ -277,12 +283,13 @@ fn a_program_error_with_no_work_folder_creates_none_and_names_none() {
     let (root, session) = session_over(BAD_SOURCE, "session-kept-no-tmp");
     let toolchain = Toolchain::at(root.join("no-toolchain"));
     let before = tree(&root);
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Program(_))),
         "{:?}",
@@ -300,12 +307,13 @@ fn a_library_project_refused_for_its_kind_still_names_the_kept_folders() {
     let toolchain = Toolchain::at(root.join("no-toolchain"));
     session.loaded.as_mut().unwrap().manifest.kind = ProjectKind::Lib;
     let kept = keep_a_folder(&root);
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Program(_))),
         "{:?}",
@@ -326,12 +334,13 @@ fn a_program_error_follows_no_link_to_a_work_folder() {
     fs::write(elsewhere.join("999999-1/.previous"), b"previous").unwrap();
     fs::create_dir_all(root.join("target/mora")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, root.join("target/mora/tmp")).unwrap();
-    let report = session.build(
-        TargetChoice::Host(&target),
-        ProfileName::Dev,
-        None,
-        &toolchain,
-    );
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &toolchain,
+        keep_for_run: false,
+    });
     assert!(
         matches!(report.result, Err(BuildError::Program(_))),
         "{:?}",

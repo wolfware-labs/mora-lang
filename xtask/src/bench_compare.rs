@@ -79,6 +79,8 @@ pub struct BenchTarget {
     pub name: String,
     /// Its source file, relative to the repository root.
     pub source: PathBuf,
+    /// Cargo features required to build this benchmark.
+    pub required_features: Vec<String>,
 }
 
 /// The bench targets of the workspace, which are criterion benchmarks: a
@@ -99,6 +101,7 @@ pub fn targets(metadata: &Metadata) -> Vec<BenchTarget> {
                 package: package.name.to_string(),
                 name: target.name.clone(),
                 source: source.to_path_buf(),
+                required_features: target.required_features.clone(),
             });
         }
     }
@@ -339,6 +342,7 @@ mod tests {
             package: "mora-hir".to_owned(),
             name: "front_end".to_owned(),
             source: PathBuf::from("crates/mora-hir/benches/front_end.rs"),
+            required_features: Vec::new(),
         };
         assert!(found.contains(&front_end), "{found:?}");
         // Libraries, binaries and tests are not bench targets.
@@ -358,6 +362,7 @@ mod tests {
             package: package.to_owned(),
             name: name.to_owned(),
             source: PathBuf::from(format!("{package}/benches/{name}.rs")),
+            required_features: Vec::new(),
         };
         let base = vec![target("a", "old"), target("b", "same")];
         let all = vec![target("a", "old"), target("a", "same"), target("a", "new")];

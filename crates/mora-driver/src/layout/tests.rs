@@ -845,6 +845,69 @@ fn a_released_lock_is_free_while_a_copy_of_its_handle_is_open() {
     drop(copy);
 }
 
+#[cfg(unix)]
+mod work_folders {
+    use std::fs;
+    use std::io;
+
+    use mora_test_support::{ModeGuard, Scratch};
+
+    use super::super::cache::Work;
+    use crate::cache::entropy;
+    use crate::fs::{Directory, ReadProblem};
+
+    fn failure(result: Result<Work, ReadProblem>) -> io::Error {
+        match result {
+            Err(ReadProblem::Io(error)) => error,
+            Err(ReadProblem::Refused(_)) => panic!("refused, not an I/O error"),
+            Ok(_) => panic!("the reservation should fail"),
+        }
+    }
+
+    #[test]
+    fn a_work_folder_name_that_is_taken_is_not_reused_and_the_search_ends() {
+        let scratch = Scratch::in_temp("work-name-taken");
+        let project = Directory::cache_root(scratch.path()).unwrap();
+        let constant = |bytes: &mut [u8]| {
+            bytes.fill(7);
+            Ok(())
+        };
+        let taken = scratch
+            .join("target/mora/tmp")
+            .join(format!("work-{}", "07".repeat(16)));
+        fs::create_dir_all(&taken).unwrap();
+        fs::write(taken.join("note"), b"another publication").unwrap();
+        let error = failure(Work::reserve_with(&project, constant));
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(error.to_string(), "cannot reserve a cache workspace");
+        assert_eq!(
+            fs::read(taken.join("note")).unwrap(),
+            b"another publication"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_stops_the_reservation_with_its_error() {
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        let scratch = Scratch::in_temp("work-read-only");
+        let project = Directory::cache_root(scratch.path()).unwrap();
+        // `target` cannot be made in a read-only project.
+        let read_only = ModeGuard::set(scratch.path(), 0o500);
+        let error = failure(Work::reserve_with(&project, entropy));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        drop(read_only);
+
+        // Nor can a work folder in a read-only `tmp`.
+        let tmp = scratch.join("target/mora/tmp");
+        fs::create_dir_all(&tmp).unwrap();
+        let _read_only_tmp = ModeGuard::set(&tmp, 0o500);
+        let error = failure(Work::reserve_with(&project, entropy));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
 /// A build removes its own work folder only while the name still refers to
 /// it: a folder holding a file that someone renamed into that place before
 /// the drop is left.

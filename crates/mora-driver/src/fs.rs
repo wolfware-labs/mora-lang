@@ -30,6 +30,31 @@ pub(crate) fn real_directory(metadata: &Metadata) -> bool {
 }
 
 impl Directory {
+    /// Makes the folder `name` with `make`, or opens it when it is there
+    /// already, through this handle and never through a link, so a folder
+    /// above swapped for a link after this one was opened does not move where
+    /// `name` is made; a link or a file in its place is refused. A folder made
+    /// here is the handle `make` returned. `pass_through` opens an existing
+    /// folder as [`Directory::open_dir_to_pass_through`] does.
+    pub(crate) fn make_or_open_dir(
+        &self,
+        name: &OsStr,
+        make: fn(&Self, &OsStr) -> io::Result<Self>,
+        pass_through: bool,
+    ) -> Result<Self, OpenProblem> {
+        match make(self, name) {
+            Ok(folder) => Ok(folder),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if pass_through {
+                    self.open_dir_to_pass_through(name)
+                } else {
+                    self.open_dir(name)
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Removes the folder `name` and everything in it, each entry through the
     /// handle of its own folder and never through a link: a link or junction
     /// in the tree is removed itself, and what it points at is left alone. It
@@ -151,13 +176,13 @@ impl From<io::Error> for OpenProblem {
 }
 
 #[derive(Debug)]
-enum ReadProblem {
+pub(crate) enum ReadProblem {
     Io(io::Error),
     Refused(Refusal),
 }
 
 #[derive(Debug)]
-enum Refusal {
+pub(crate) enum Refusal {
     NonRegular,
     TooLong(u64),
 }
@@ -167,6 +192,21 @@ impl From<OpenProblem> for ReadProblem {
         match error {
             OpenProblem::Io(error) => Self::Io(error),
             OpenProblem::NonRegular => Self::Refused(Refusal::NonRegular),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl From<ReadProblem> for io::Error {
+    fn from(problem: ReadProblem) -> Self {
+        match problem {
+            ReadProblem::Io(error) => error,
+            ReadProblem::Refused(Refusal::NonRegular) => {
+                io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
+            }
+            ReadProblem::Refused(Refusal::TooLong(_)) => {
+                io::Error::new(io::ErrorKind::InvalidData, "cache entry is too large")
+            }
         }
     }
 }
@@ -366,7 +406,11 @@ impl Walk {
     }
 }
 
-fn read_regular(dir: &Directory, name: &OsStr, limit: u64) -> Result<Vec<u8>, ReadProblem> {
+pub(crate) fn read_regular(
+    dir: &Directory,
+    name: &OsStr,
+    limit: u64,
+) -> Result<Vec<u8>, ReadProblem> {
     let (file, metadata) = dir.open_file(name)?;
     read_bounded(file, metadata.len(), limit)
 }

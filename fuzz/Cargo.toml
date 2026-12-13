@@ -14,11 +14,19 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+mora-driver = { path = "../crates/mora-driver", features = ["std-cache-fixture"] }
 mora-syntax = { path = "../crates/mora-syntax" }
 
 [[bin]]
 name = "parse"
 path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "std_cache"
+path = "fuzz_targets/std_cache.rs"
 test = false
 doc = false
 bench = false

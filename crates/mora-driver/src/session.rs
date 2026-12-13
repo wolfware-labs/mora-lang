@@ -3,13 +3,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mora_codegen::{Backend, Cranelift, MirSource, Program};
+use mora_codegen::{Backend, BodySource, Cranelift, MirSource, Program};
 use mora_diag::{Diagnostic, Label, Sources, codes};
 use mora_link::Toolchain;
 use mora_pkg::Manifest;
 use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
+use crate::cache::{CacheBuild, CacheContext, CacheReport};
 use crate::compile::{analyze, check_project_name, link_object};
 use crate::layout::{Launch, kept_under};
 use crate::{
@@ -60,13 +61,31 @@ struct LoadedProject {
     project: Project,
 }
 
+/// What one disk build of a session generates, links and publishes.
+pub struct DiskBuild<'a> {
+    /// The target to generate code for, and where its outputs go.
+    pub target: TargetChoice<'a>,
+    /// The profile, completed by the manifest's settings.
+    pub profile: ProfileName,
+    /// An extra artifact to keep beside the executable.
+    pub emit: Option<Emit>,
+    /// The linker and runtimes for the target.
+    pub toolchain: &'a Toolchain,
+    /// Whether the build keeps a copy of the executable for `mora run`.
+    pub keep_for_run: bool,
+}
+
 impl Session {
     /// Opens a project and registers its manifest and sources for analysis.
     /// Rejected input is kept as diagnostics for the command to report.
     pub fn open(root: &Path) -> Result<Self, ProjectIoError> {
+        Self::open_with_database(root, Database::new())
+    }
+
+    fn open_with_database(root: &Path, db: Database) -> Result<Self, ProjectIoError> {
         let mut session = Self {
             root: root.to_owned(),
-            db: Database::new(),
+            db,
             loaded: None,
             diagnostics: Vec::new(),
         };
@@ -114,43 +133,56 @@ impl Session {
         self.analysis().0
     }
 
-    /// Generates and links the checked project and publishes complete outputs.
-    pub fn build(
-        &self,
-        target: TargetChoice<'_>,
-        profile: ProfileName,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-    ) -> BuildReport {
-        self.build_as(target, profile, emit, toolchain, Launch::Published)
+    /// Generates and links the checked project and publishes complete outputs,
+    /// compiling the standard library from source and touching no cache.
+    /// The request keeps a copy of the executable for the run that follows
+    /// when `keep_for_run` is set (§17.3).
+    pub fn build(&self, request: DiskBuild<'_>) -> BuildReport {
+        self.build_as(request, None).0
     }
 
-    /// Builds like [`Session::build`] and keeps a copy of the executable for
-    /// the run that follows (§17.3).
-    pub fn build_for_run(
+    /// Builds like [`Session::build`], reading and publishing the checked standard
+    /// library in the project's cache (§14.15), and returns what the cache
+    /// did. The entry is authenticated with a key in the user's cache folder
+    /// and is made by this executable only. When the cache cannot be used,
+    /// the build goes on from source and the report says why.
+    pub fn build_with_std_cache(&self, request: DiskBuild<'_>) -> (BuildReport, CacheReport) {
+        if self.loaded.is_none() {
+            return self.build_as(request, None);
+        }
+        match CacheContext::production() {
+            Ok(context) => self.build_as(request, Some(&context)),
+            Err(reason) => {
+                let (report, mut cache) = self.build_as(request, None);
+                cache.unavailable = Some(reason);
+                (report, cache)
+            }
+        }
+    }
+
+    /// Builds using an explicit development fixture and returns its cache counters.
+    #[cfg(all(unix, feature = "std-cache-fixture"))]
+    #[doc(hidden)]
+    pub fn build_with_fixture(
         &self,
-        target: TargetChoice<'_>,
-        profile: ProfileName,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-    ) -> BuildReport {
-        self.build_as(target, profile, emit, toolchain, Launch::Copy)
+        request: DiskBuild<'_>,
+        fixture: Option<&crate::cache::CacheFixture>,
+    ) -> (BuildReport, CacheReport) {
+        self.build_as(request, fixture.map(|fixture| &fixture.0))
     }
 
     fn build_as(
         &self,
-        target: TargetChoice<'_>,
-        profile: ProfileName,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-        launch: Launch,
-    ) -> BuildReport {
+        request: DiskBuild<'_>,
+        context: Option<&CacheContext>,
+    ) -> (BuildReport, CacheReport) {
         let mut cleaned_up = None;
-        let result = self.build_into(target, profile, emit, toolchain, launch, &mut cleaned_up);
-        BuildReport {
+        let (result, cache) = self.build_into(request, context, &mut cleaned_up);
+        let report = BuildReport {
             result,
             kept_backups: cleaned_up.unwrap_or_else(|| kept_under(&self.root)),
-        }
+        };
+        (report, cache)
     }
 
     /// The body of [`Session::build_as`], which sets `cleaned_up` to the
@@ -159,24 +191,54 @@ impl Session {
     /// when the clean-up did not run, and the caller then scans for them.
     fn build_into(
         &self,
-        target: TargetChoice<'_>,
-        profile: ProfileName,
-        emit: Option<Emit>,
-        toolchain: &Toolchain,
-        launch: Launch,
+        request: DiskBuild<'_>,
+        context: Option<&CacheContext>,
+        cleaned_up: &mut Option<Vec<PathBuf>>,
+    ) -> (
+        Result<(BuiltProject, Vec<Diagnostic>), BuildError>,
+        CacheReport,
+    ) {
+        let Some(loaded) = &self.loaded else {
+            return (
+                Err(BuildError::Program(self.diagnostics.clone())),
+                CacheReport::default(),
+            );
+        };
+        // The name becomes file names under the output folders, so it is
+        // checked before any of them is prepared.
+        if let Err(error) = check_project_name(&loaded.manifest.name) {
+            return (Err(error), CacheReport::default());
+        }
+        let cache = CacheBuild::begin(&self.db, &self.root, context);
+        let result = self.build_loaded(loaded, request, cache.source(), cleaned_up);
+        let report = cache.finish(&self.db, result.is_ok());
+        (result, report)
+    }
+
+    fn build_loaded(
+        &self,
+        loaded: &LoadedProject,
+        request: DiskBuild<'_>,
+        source: &dyn BodySource,
         cleaned_up: &mut Option<Vec<PathBuf>>,
     ) -> Result<(BuiltProject, Vec<Diagnostic>), BuildError> {
+        let DiskBuild {
+            target,
+            profile,
+            emit,
+            toolchain,
+            keep_for_run,
+        } = request;
         let (target, target_name) = match target {
             TargetChoice::Host(target) => (target, None),
             TargetChoice::Explicit(target) => (target, Some(target.name.as_str())),
         };
-        let Some(loaded) = &self.loaded else {
-            return Err(BuildError::Program(self.diagnostics.clone()));
+        let launch = if keep_for_run {
+            Launch::Copy
+        } else {
+            Launch::Published
         };
-        // The name becomes file names under the output folders, so it is
-        // checked before any of them is prepared.
-        check_project_name(&loaded.manifest.name)?;
-        let (mut diagnostics, program) = self.analyze(loaded);
+        let (mut diagnostics, program) = self.analyze(loaded, source);
         if diagnostics.iter().any(Diagnostic::is_error) {
             return Err(BuildError::Program(diagnostics));
         }
@@ -239,16 +301,21 @@ impl Session {
     fn analysis(&self) -> (Vec<Diagnostic>, Option<Program<'_>>) {
         self.loaded.as_ref().map_or_else(
             || (self.diagnostics.clone(), None),
-            |loaded| self.analyze(loaded),
+            |loaded| self.analyze(loaded, &MirSource),
         )
     }
 
-    fn analyze(&self, loaded: &LoadedProject) -> (Vec<Diagnostic>, Option<Program<'_>>) {
+    fn analyze<'a>(
+        &'a self,
+        loaded: &LoadedProject,
+        source: &'a dyn BodySource,
+    ) -> (Vec<Diagnostic>, Option<Program<'a>>) {
         analyze_loaded(
             &self.db,
             loaded.project,
             self.diagnostics.clone(),
             Some(&loaded.manifest),
+            source,
         )
     }
 }
@@ -260,7 +327,7 @@ pub fn check_loaded(
     loaded: crate::Loaded,
     manifest: Option<&Manifest>,
 ) -> Vec<Diagnostic> {
-    analyze_loaded(db, loaded.project, loaded.diagnostics, manifest).0
+    analyze_loaded(db, loaded.project, loaded.diagnostics, manifest, &MirSource).0
 }
 
 fn analyze_loaded<'db>(
@@ -268,8 +335,9 @@ fn analyze_loaded<'db>(
     project: Project,
     mut diagnostics: Vec<Diagnostic>,
     manifest: Option<&Manifest>,
+    source: &'db dyn BodySource,
 ) -> (Vec<Diagnostic>, Option<Program<'db>>) {
-    let (checked, program) = analyze(db, project, &MirSource);
+    let (checked, program) = analyze(db, project, source);
     diagnostics.extend(checked);
     if let Some(manifest) = manifest
         && program.is_none()
@@ -290,3 +358,7 @@ fn analyze_loaded<'db>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+mod cache_tests;
