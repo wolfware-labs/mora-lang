@@ -380,6 +380,42 @@ fn a_failing_dsymutil_is_a_link_error_with_its_stderr() {
     );
 }
 
+/// A `dsymutil` that cannot be started is an I/O error that names `xcrun`,
+/// the program that was to run it. The fake `xcrun` removes itself when the
+/// linker has run, so that the next start finds no program.
+#[cfg(unix)]
+#[test]
+fn a_dsymutil_that_cannot_start_is_an_io_error_naming_xcrun() {
+    let dir = fake::scratch("dsymutil-not-started");
+    let target = Target::builtin("aarch64-macos").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let xcrun = dir.join("bin/xcrun");
+    fake::script(
+        &xcrun,
+        "case \"$1\" in\n\
+         --show-sdk-path) echo /sdk/MacOSX.sdk ;;\n\
+         --show-sdk-version) echo 15.2 ;;\n\
+         *) rm -- \"$0\" ;;\n\
+         esac\n",
+    );
+    let toolchain = Toolchain::at(&lib).with_xcrun(&xcrun);
+    let dsym = dir.join("hello.dSYM");
+    let job = LinkJob {
+        dsym: Some(&dsym),
+        ..job(&target, &objects, &output)
+    };
+    let line = command(&toolchain, &job, &macos_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    let err = link(&toolchain, &job).unwrap_err();
+    let LinkError::Io { path, source } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(path, &xcrun);
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(err.to_string(), format!("{}: {source}", xcrun.display()));
+}
+
 /// The host facts of a macOS machine whose SDK is `/sdk/MacOSX.sdk`.
 #[cfg(unix)]
 fn macos_host() -> Host {
