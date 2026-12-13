@@ -11,7 +11,7 @@ use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
-use crate::compile::{analyze, check_project_name, link_object};
+use crate::compile::{analyze, check_project_name, debug_bundle, link_object};
 use crate::layout::{Launch, kept_under};
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, ProfileName, ProjectInput,
@@ -282,6 +282,7 @@ impl Session {
             toolchain,
             work.path(),
             &bytes,
+            profile.settings.line_tables,
         )?;
         if artifact == Some(Artifact::Mir) {
             let mut text = String::new();
@@ -294,7 +295,8 @@ impl Session {
             let path = work.path().join(Artifact::Mir.file_name(name));
             fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
         }
-        let sidecars = Sidecars::new(artifact);
+        let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
+        let sidecars = Sidecars::new(artifact.into_iter().chain(bundle));
         let built = layout.publish_as(work, name, target.object_format, sidecars, launch)?;
         Ok((built, diagnostics))
     }

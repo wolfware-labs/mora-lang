@@ -19,7 +19,7 @@ use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_mir::Waiting;
 use mora_pkg::is_project_name;
 use mora_span::{Db, Dependency, Project, SourceFile, Span};
-use mora_target::{RuntimeBuild, Target};
+use mora_target::{ObjectFormat, RuntimeBuild, Target};
 
 use crate::{Artifact, Profile};
 
@@ -235,7 +235,24 @@ pub fn build(
     let name = project.name(db);
     check_project_name(name)?;
     let bytes = object(db, project, target, profile)?;
-    link_object(name, target, profile.runtime, toolchain, out_dir, &bytes)
+    let line_tables = profile.settings.line_tables;
+    link_object(
+        name,
+        target,
+        profile.runtime,
+        toolchain,
+        out_dir,
+        &bytes,
+        line_tables,
+    )
+}
+
+/// The debug bundle a link writes: a macOS executable's debug information
+/// stays in its object file, so a build with line tables collects it into a
+/// `.dSYM` folder while the object exists (§14.14). Other formats keep it in
+/// the executable.
+pub(crate) fn debug_bundle(format: ObjectFormat, line_tables: bool) -> Option<Artifact> {
+    (format == ObjectFormat::Macho && line_tables).then_some(Artifact::Debug)
 }
 
 /// Refuses a `name` that is not a project name ([`is_project_name`], §17.2)
@@ -256,6 +273,7 @@ pub(crate) fn link_object(
     toolchain: &Toolchain,
     out_dir: &Path,
     bytes: &[u8],
+    line_tables: bool,
 ) -> Result<PathBuf, BuildError> {
     check_project_name(name)?;
     let object = out_dir.join(Artifact::Object.file_name(name));
@@ -264,11 +282,14 @@ pub(crate) fn link_object(
         source,
     })?;
     let executable = out_dir.join(Artifact::Executable(target.object_format).file_name(name));
+    let dsym = debug_bundle(target.object_format, line_tables)
+        .map(|bundle| out_dir.join(bundle.file_name(name)));
     let job = LinkJob {
         target,
         objects: &[object],
         output: &executable,
         build: runtime,
+        dsym: dsym.as_deref(),
     };
     mora_link::link(toolchain, &job).map_err(BuildError::Link)?;
     Ok(executable)
@@ -416,6 +437,7 @@ mod tests {
                 &toolchain,
                 &out_dir,
                 b"object",
+                true,
             )
             .unwrap_err();
             assert!(
@@ -426,6 +448,19 @@ mod tests {
         let written = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
         assert_eq!(written(&out_dir), 0);
         assert_eq!(written(&root), 1);
+    }
+
+    #[test]
+    fn only_a_macos_build_with_line_tables_has_a_debug_bundle() {
+        use mora_target::ObjectFormat;
+        for (format, line_tables, bundle) in [
+            (ObjectFormat::Macho, true, Some(Artifact::Debug)),
+            (ObjectFormat::Macho, false, None),
+            (ObjectFormat::Elf, true, None),
+            (ObjectFormat::Coff, true, None),
+        ] {
+            assert_eq!(debug_bundle(format, line_tables), bundle, "{format:?}");
+        }
     }
 
     #[test]

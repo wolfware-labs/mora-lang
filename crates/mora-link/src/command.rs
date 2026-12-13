@@ -28,6 +28,11 @@ pub struct LinkJob<'a> {
     pub output: &'a Path,
     /// Which build of the runtime library to link.
     pub build: RuntimeBuild,
+    /// The debug bundle (`<name>.dSYM`) to write once the executable is
+    /// linked, on a macOS target: its debug information stays in the
+    /// object files, which the bundle collects. `None` writes none, and
+    /// so does any other target.
+    pub dsym: Option<&'a Path>,
 }
 
 /// A program and its arguments, each passed as one argument.
@@ -59,6 +64,36 @@ pub fn command(
     host: &Host,
 ) -> Result<LinkCommand, LinkError> {
     plan(toolchain, job, host).map(|plan| plan.command)
+}
+
+/// The command that writes the debug bundle of `job` (§14.14): `xcrun`
+/// finds `dsymutil`, which reads the executable and the object files it names
+/// by the paths the linker was given, so it runs while they exist. `None`
+/// when the job asks for no bundle or its target is not a macOS one.
+///
+/// # Errors
+///
+/// [`LinkError::Unsupported`] for a target [`command()`] refuses;
+/// [`LinkError::Io`] for a path that cannot be made absolute.
+pub fn dsymutil(
+    toolchain: &Toolchain,
+    job: &LinkJob<'_>,
+) -> Result<Option<LinkCommand>, LinkError> {
+    let Some(dsym) = job.dsym else {
+        return Ok(None);
+    };
+    if !matches!(linker(job.target)?, SupportedLinker::Macho { .. }) {
+        return Ok(None);
+    }
+    Ok(Some(LinkCommand {
+        program: toolchain.xcrun.clone(),
+        args: vec![
+            "dsymutil".into(),
+            absolute(job.output)?.into_os_string(),
+            "-o".into(),
+            absolute(dsym)?.into_os_string(),
+        ],
+    }))
 }
 
 /// A command, the files it reads, and the error to report when its program

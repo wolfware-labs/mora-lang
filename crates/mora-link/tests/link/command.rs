@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mora_link::{
-    Host, LinkCommand, LinkError, LinkJob, MacosSdk, Toolchain, command, toolchain_files,
+    Host, LinkCommand, LinkError, LinkJob, MacosSdk, Toolchain, command, dsymutil, toolchain_files,
 };
 use mora_target::{LIBS_FILE, LinkerFlavor, ObjectFormat, Runtime, RuntimeBuild, Target};
 
@@ -49,6 +49,7 @@ fn line(
         objects,
         output,
         build,
+        dsym: None,
     };
     command(&Toolchain::at(lib), &job, host)
 }
@@ -654,6 +655,80 @@ fn an_arch_without_a_machine_name_is_refused() {
         assert!(matches!(err, LinkError::Unsupported(_)), "{name}: {err:?}");
         assert!(err.to_string().contains("riscv64"), "{err}");
     }
+}
+
+/// The command that writes the debug bundle of linking `objects` into
+/// `output` for `target`, when `dsym` is given.
+fn dsymutil_line(
+    lib: &Path,
+    target: &Target,
+    dsym: Option<&Path>,
+    output: &Path,
+) -> Result<Option<LinkCommand>, LinkError> {
+    let objects = [output.with_extension("o")];
+    let job = LinkJob {
+        target,
+        objects: &objects,
+        output,
+        build: RuntimeBuild::Release,
+        dsym,
+    };
+    dsymutil(&Toolchain::at(lib), &job)
+}
+
+#[test]
+fn a_macos_job_with_a_debug_bundle_gets_a_dsymutil_line() {
+    let dir = fake::scratch("dsymutil-line");
+    for name in ["aarch64-macos", "x86_64-macos"] {
+        let target = builtin(name);
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (project, _, output) = project(&dir, &target);
+        let dsym = project.join("hello.dSYM");
+        let line = dsymutil_line(&lib, &target, Some(&dsym), &output)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name}: no line"));
+        // `xcrun` finds `dsymutil`; every path is absolute and one argument.
+        assert_eq!(line.program, Path::new("/usr/bin/xcrun"), "{name}");
+        let args: Vec<OsString> = vec![
+            "dsymutil".into(),
+            output.clone().into_os_string(),
+            "-o".into(),
+            dsym.clone().into_os_string(),
+        ];
+        assert_eq!(line.args, args, "{name}");
+        assert!(output.is_absolute() && dsym.is_absolute(), "{name}");
+    }
+}
+
+#[test]
+fn a_job_without_a_debug_bundle_or_for_another_format_has_no_dsymutil_line() {
+    let dir = fake::scratch("no-dsymutil-line");
+    for name in HOSTED {
+        let target = builtin(name);
+        let lib = fake::toolchain(&dir, &[&target]);
+        let (project, _, output) = project(&dir, &target);
+        let none = dsymutil_line(&lib, &target, None, &output).unwrap();
+        assert!(none.is_none(), "{name}: {none:?}");
+        if target.object_format != ObjectFormat::Macho {
+            let dsym = project.join("hello.dSYM");
+            let line = dsymutil_line(&lib, &target, Some(&dsym), &output).unwrap();
+            assert!(line.is_none(), "{name}: {line:?}");
+        }
+    }
+}
+
+#[test]
+fn a_relative_debug_bundle_becomes_absolute() {
+    let dir = fake::scratch("relative-dsym");
+    let target = builtin("aarch64-macos");
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, _, output) = project(&dir, &target);
+    let line = dsymutil_line(&lib, &target, Some(Path::new("hello.dSYM")), &output)
+        .unwrap()
+        .unwrap();
+    let bundle = Path::new(&line.args[3]);
+    assert!(bundle.is_absolute(), "{bundle:?}");
+    assert!(bundle.ends_with("hello.dSYM"), "{bundle:?}");
 }
 
 #[test]
