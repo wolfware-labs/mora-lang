@@ -424,7 +424,7 @@ Done when:
 
 Spec: [§13.7](docs/design/mora.md#137-calling-convention-and-symbols), [§14.13](docs/design/mora.md#1413-cranelift-lowering). Crates: `mora-codegen`, `mora-cli`. Blocked by: M1.12.
 
-The mangling scheme of §13.7, `mora demangle`, demangled names in backtraces, and DWARF line tables from MIR spans on Linux and macOS. `mora build --emit clif` writes the Cranelift IR beside the executable. To settle in the spec: what in a mangled name tells two projects with one root namespace apart, the hash and its width, and which `@Export` names are refused (§13.7).
+The mangling scheme of §13.7, `mora demangle`, demangled names in backtraces, and DWARF line tables from MIR spans on Linux and macOS. `mora build --emit clif` writes the Cranelift IR beside the executable. §13.7 settles what in a mangled name tells two projects with one root namespace apart (the hash, its width and which symbols carry it) and which `@Export` names are refused. A valid `@Export` outside `Std` is `MR0508` naming M5.19 until exporting comes there.
 
 Done when:
 
@@ -1446,7 +1446,7 @@ Done when:
 
 Spec: [§13.9](docs/design/mora.md#139-foreign-functions). Crates: `mora-hir`, `mora-codegen`, `mora-link`. Blocked by: M5.1, M2.9.
 
-`extern` functions with `@Import` in any project, which lifts `MR0452`: `MR0450` for a parameter or return type that is not plain, `nint`, `ReadOnlySpan<byte>` or `Span<byte>`, `MR0451` for an `extern` function without `@Import`, `MR0453` for one with a body, `MR0454` for one declared in a type, an extension block or a body, calls through the C calling convention of the target, and linking the library each import names.
+`extern` functions with `@Import` in any project, which lifts `MR0452`, and `@Export` (§13.7), which lifts the `MR0508` that a valid `@Export` outside `Std` reports until then: `MR0450` for a parameter or return type that is not plain, `nint`, `ReadOnlySpan<byte>` or `Span<byte>`, `MR0451` for an `extern` function without `@Import`, `MR0453` for one with a body, `MR0454` for one declared in a type, an extension block or a body, calls through the C calling convention of the target, and linking the library each import names.
 
 Done when:
 
@@ -1454,6 +1454,7 @@ Done when:
 - UI tests: an `extern` function with a struct parameter reports `MR0450`, one without `@Import` reports `MR0451`, and an `extern` function with `@Import` in a user project reports nothing.
 - UI tests in a user project: an `extern` function with a body reports `MR0453`, whose fix replaces the body with `;`, and a local or member `extern` function reports `MR0454`.
 - An import of a symbol the named library does not have fails the build with an error that names the symbol and the library.
+- Run test in `dev` and in `release`: a program that exports a function under a valid `@Export` name and calls it through C prints its result, and the same attribute no longer reports `MR0508`.
 
 ## M6: Async and HTTP
 
