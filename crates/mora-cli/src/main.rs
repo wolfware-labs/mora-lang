@@ -136,7 +136,7 @@ enum Command {
     /// Turn a mangled symbol back into a Mora name.
     Demangle {
         /// The mangled symbol.
-        symbol: String,
+        symbol: OsString,
     },
     /// Print the toolchain version, commit and installed runtime targets.
     Version,
@@ -186,6 +186,10 @@ fn run() -> i32 {
     };
     let project = match cli.command {
         Command::Version => return version(cli.message_format, cli.color),
+        Command::Demangle { symbol } => {
+            let name = mora_cli::demangle(&symbol);
+            return finish(write_stdout_bytes(&name), 0, cli.color);
+        }
         Command::Check => ProjectCommand::Check,
         Command::Build {
             release,
@@ -286,8 +290,14 @@ fn clap_exit(error: &clap::Error, color: Color) -> i32 {
 /// Writes `text` and a newline to stdout. Every command prints through here:
 /// `println!` panics when the write fails, and a panic exits with 101.
 fn write_stdout(text: &str) -> io::Result<()> {
+    write_stdout_bytes(text.as_bytes())
+}
+
+/// Writes `bytes` and a newline to stdout, for text that need not be UTF-8.
+fn write_stdout_bytes(bytes: &[u8]) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{text}")?;
+    stdout.write_all(bytes)?;
+    stdout.write_all(b"\n")?;
     stdout.flush()
 }
 

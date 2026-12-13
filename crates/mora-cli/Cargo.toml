@@ -20,6 +20,7 @@ clap.workspace = true
 mora-diag.workspace = true
 mora-driver.workspace = true
 mora-link.workspace = true
+mora-rt-core.workspace = true
 mora-target.workspace = true
 serde.workspace = true
 serde_json.workspace = true

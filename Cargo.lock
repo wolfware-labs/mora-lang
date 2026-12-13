@@ -973,6 +973,7 @@ dependencies = [
  "mora-diag",
  "mora-driver",
  "mora-link",
+ "mora-rt-core",
  "mora-target",
  "mora-test-support",
  "serde",

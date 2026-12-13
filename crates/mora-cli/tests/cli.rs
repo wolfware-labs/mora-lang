@@ -126,7 +126,6 @@ fn commands_not_built_yet_say_so_and_exit_2() {
         &["repl"],
         &["explain", "MR0310"],
         &["lsp"],
-        &["demangle", "_M3Foo"],
     ];
     // The line is plain text in either message format (§17.1). The option
     // goes first, because everything after `run --` belongs to the program.
@@ -226,14 +225,61 @@ fn version_lists_the_runtimes_installed_beside_the_executable() {
     );
 }
 
-/// Command lines that write to stdout: `mora version` in both formats, and
-/// the `--version` and `--help` options clap answers itself.
+/// Command lines that write to stdout: `mora version` in both formats,
+/// `mora demangle` of a symbol and of a text that is not one, and the
+/// `--version` and `--help` options clap answers itself.
 const WRITERS: &[&[&str]] = &[
     &["--message-format", "human", "version"],
     &["--message-format", "json", "version"],
+    &["demangle", "_M8UsersApi4MainE"],
+    &["demangle", "_M3Foo"],
     &["--version"],
     &["--help"],
 ];
+
+/// What `mora demangle <symbol>` prints, with its exit code and stderr
+/// checked: it exits 0 and writes nothing to stderr, a symbol or not.
+fn demangled(symbol: &str) -> String {
+    let output = mora(&["demangle", symbol]);
+    assert_eq!(output.status.code(), Some(0), "{symbol}");
+    assert_eq!(stderr(&output), "", "{symbol}");
+    stdout(&output)
+}
+
+#[test]
+fn demangle_prints_the_name_of_a_symbol() {
+    assert_eq!(demangled("_M8UsersApi4MainE"), "UsersApi.Main\n");
+    assert_eq!(
+        demangled("_M8UsersApi9UserStore18Add(UsersApi.User)E"),
+        "UsersApi.UserStore.Add(UsersApi.User)\n"
+    );
+    assert_eq!(demangled("__M8UsersApi4MainE"), "UsersApi.Main\n");
+}
+
+#[test]
+fn demangle_prints_what_is_not_a_symbol_unchanged() {
+    for text in [
+        "_M3Foo", "hello", "", "_M0E", "_M9abcE", "___M1xE", "_M1xEE",
+    ] {
+        assert_eq!(demangled(text), format!("{text}\n"), "{text:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn demangle_returns_an_argument_that_is_not_utf_8_byte_for_byte() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = b"_M2\xff\xfeE";
+    let output = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .arg("demangle")
+        .arg(std::ffi::OsStr::from_bytes(bytes))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stderr, b"");
+    assert_eq!(output.stdout, [&bytes[..], b"\n"].concat());
+}
 
 #[test]
 fn output_into_a_closed_pipe_exits_0_quietly() {

@@ -1,7 +1,7 @@
 //! Project commands and their process I/O (§17.1).
 
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -32,6 +32,16 @@ pub enum ProjectCommand {
         profile: ProfileName,
         args: Vec<OsString>,
     },
+}
+
+/// The text `mora demangle` prints for `symbol` (§13.7, §17.1): the name its
+/// segments make, or the argument's own bytes when it is not a symbol.
+pub fn demangle(symbol: &OsStr) -> Vec<u8> {
+    let bytes = symbol.as_encoded_bytes();
+    match mora_rt_core::symbol::demangle(bytes) {
+        Some(name) => name.to_string().into_bytes(),
+        None => bytes.to_vec(),
+    }
 }
 
 /// How diagnostics are written.
