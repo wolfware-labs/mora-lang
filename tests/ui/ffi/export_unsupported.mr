@@ -1,0 +1,40 @@
+// A name C can see passes the name check, and exporting itself comes with
+// M5.19 (§13.9): until then each is `MR0508` at the attribute, whether or not
+// the build reaches the function, and `mora check` reports it too.
+
+@Export(Name = "Greet") //~ ERROR MR0508
+Exported0(): int => 0;
+
+@Export(Name = "_a") //~ ERROR MR0508
+Exported1(): int => 1;
+
+@Export(Name = "_") //~ ERROR MR0508
+Exported2(): int => 2;
+
+@Export(Name = "_1") //~ ERROR MR0508
+Exported3(): int => 3;
+
+@Export(Name = "Main") //~ ERROR MR0508
+Exported4(): int => 4;
+
+@Export(Name = "MAIN") //~ ERROR MR0508
+Exported5(): int => 5;
+
+@Export(Name = "a1_B") //~ ERROR MR0508
+Exported6(): int => 6;
+
+@Export(Name = "mora") //~ ERROR MR0508
+Exported7(): int => 7;
+
+// A member and a local function are found too.
+struct Holder {
+    @Export(Name = "Method") //~ ERROR MR0508
+    public M() {}
+}
+
+Outer() {
+    @Export(Name = "Local") //~ ERROR MR0508
+    Inner() {}
+}
+
+return 0;

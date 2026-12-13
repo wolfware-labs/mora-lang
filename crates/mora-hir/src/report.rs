@@ -1,3 +1,4 @@
+mod exports;
 mod externs;
 mod modifiers;
 
@@ -26,6 +27,7 @@ use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_
 use crate::suggest::closest;
 use crate::ty::{FnSignature, Signature};
 use crate::type_ref::type_keywords;
+use exports::export_diagnostics;
 use externs::extern_diagnostics;
 use modifiers::{modifier_diagnostics, std_only};
 
@@ -39,6 +41,8 @@ pub(crate) use modifiers::remove_keyword;
 /// `MR0113`), its constants without a value (`MR0114`), the members its
 /// declarations cannot have (`MR0115`), outside the standard library its
 /// `extern` functions (`MR0452`) and `@NoReturn` attributes (`MR0255`),
+/// everywhere its `@Export` attributes (`MR0455`, and `MR0508` for a name
+/// that passes, outside the standard library),
 /// in the standard library the shape of its `extern` functions (`MR0451`,
 /// `MR0453`, `MR0454`),
 /// the locals of its bodies
@@ -62,6 +66,14 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         } else {
             out.extend(std_only(db, file).iter().cloned());
         }
+        // The standard library is spared the `MR0508` of a valid name.
+        let is_std = project.is_std(db);
+        out.extend(
+            export_diagnostics(db, file)
+                .iter()
+                .filter(|export| !(is_std && export.named))
+                .map(|export| export.diagnostic.clone()),
+        );
         out.extend(body_diagnostics(db, project, file).iter().cloned());
     }
     for file in map.files() {

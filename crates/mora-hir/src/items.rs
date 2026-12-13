@@ -827,23 +827,31 @@ pub(crate) fn attribute_name(attribute: ast::Attribute) -> Option<String> {
     segments.next().is_none().then(|| token_name(name))
 }
 
+/// The name of the attribute that exports a function under a name C sees
+/// (§13.7).
+pub(crate) const EXPORT: &str = "Export";
+
+/// The text of `expr` when it is a plain string literal, as `@Import` and
+/// `@Export` take theirs (§13.9): not raw, not interpolated and not `u8`.
+pub(crate) fn plain_string(expr: ast::Expr) -> Option<String> {
+    let ast::Expr::LiteralExpr(literal) = expr else {
+        return None;
+    };
+    let token = literal.value()?;
+    if token.kind() != SyntaxKind::String {
+        return None;
+    }
+    let (value, utf8) = mora_syntax::lexer::literal::string_value(token.text())?;
+    (!utf8).then_some(value)
+}
+
 /// The library and the name an `@Import` attribute gives, when both are
 /// named arguments that are plain string literals, neither empty.
 fn import(attribute: ast::Attribute) -> Option<Import> {
     let (mut lib, mut name) = (None, None);
     for arg in attribute.attribute_arg_list()?.attribute_args() {
         let key = arg.name_ref()?.ident_token()?;
-        let ast::Expr::LiteralExpr(literal) = arg.expr()? else {
-            return None;
-        };
-        let token = literal.value()?;
-        if token.kind() != SyntaxKind::String {
-            return None;
-        }
-        let (value, utf8) = mora_syntax::lexer::literal::string_value(token.text())?;
-        if utf8 {
-            return None;
-        }
+        let value = plain_string(arg.expr()?)?;
         match key.text() {
             "Lib" => lib = Some(value),
             "Name" => name = Some(value),

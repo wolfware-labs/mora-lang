@@ -1,0 +1,191 @@
+error[MR0455]: this `@Export` takes one argument, `Name`, and no other
+ --> tests/ui/ffi/export_names.mr:6:1
+  |
+6 | @Export //~ ERROR MR0455
+  | ^^^^^^^ written here
+  |
+  = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` takes one argument, `Name`, and no other
+  --> tests/ui/ffi/export_names.mr:10:1
+   |
+10 | @Export() //~ ERROR MR0455
+   | ^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` takes its one argument by the name `Name`
+  --> tests/ui/ffi/export_names.mr:14:1
+   |
+14 | @Export("Greet") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` takes one argument, `Name`, and no other
+  --> tests/ui/ffi/export_names.mr:18:1
+   |
+18 | @Export(Name = "A", Name = "B") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` takes one argument, `Name`, and no other
+  --> tests/ui/ffi/export_names.mr:22:1
+   |
+22 | @Export(Name = "A", Other = 1) //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` takes its one argument by the name `Name`
+  --> tests/ui/ffi/export_names.mr:26:1
+   |
+26 | @Export(Other = "A") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` needs `Name` to be a plain string, not raw, interpolated or `u8`
+  --> tests/ui/ffi/export_names.mr:30:1
+   |
+30 | @Export(Name = A) //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` needs `Name` to be a plain string, not raw, interpolated or `u8`
+  --> tests/ui/ffi/export_names.mr:34:1
+   |
+34 | @Export(Name = `A`) //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` needs `Name` to be a plain string, not raw, interpolated or `u8`
+  --> tests/ui/ffi/export_names.mr:38:1
+   |
+38 | @Export(Name = "A"u8) //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` needs `Name` to be a plain string, not raw, interpolated or `u8`
+  --> tests/ui/ffi/export_names.mr:42:1
+   |
+42 | @Export(Name = $"A") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives an empty `Name`
+  --> tests/ui/ffi/export_names.mr:46:1
+   |
+46 | @Export(Name = "") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `1A`, which is not a C identifier
+  --> tests/ui/ffi/export_names.mr:50:1
+   |
+50 | @Export(Name = "1A") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `a-b`, which is not a C identifier
+  --> tests/ui/ffi/export_names.mr:54:1
+   |
+54 | @Export(Name = "a-b") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `a b`, which is not a C identifier
+  --> tests/ui/ffi/export_names.mr:58:1
+   |
+58 | @Export(Name = "a b") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `é`, which is not a C identifier
+  --> tests/ui/ffi/export_names.mr:62:1
+   |
+62 | @Export(Name = "é") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `_A`, a name that is reserved: C reserves names that start with `_` and a capital letter, or with two `_`
+  --> tests/ui/ffi/export_names.mr:66:1
+   |
+66 | @Export(Name = "_A") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `__a`, a name that is reserved: C reserves names that start with `_` and a capital letter, or with two `_`
+  --> tests/ui/ffi/export_names.mr:70:1
+   |
+70 | @Export(Name = "__a") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `_Z9`, a name that is reserved: C reserves names that start with `_` and a capital letter, or with two `_`
+  --> tests/ui/ffi/export_names.mr:74:1
+   |
+74 | @Export(Name = "_Z9") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `mora_x`, a name that is reserved: the runtime's names start with `mora_`
+  --> tests/ui/ffi/export_names.mr:78:1
+   |
+78 | @Export(Name = "mora_x") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `mora_`, a name that is reserved: the runtime's names start with `mora_`
+  --> tests/ui/ffi/export_names.mr:82:1
+   |
+82 | @Export(Name = "mora_") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `main`, a name that is reserved: `main` is the program's entry point
+  --> tests/ui/ffi/export_names.mr:86:1
+   |
+86 | @Export(Name = "main") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `__mora_main`, a name that is reserved: C reserves names that start with `_` and a capital letter, or with two `_`
+  --> tests/ui/ffi/export_names.mr:90:1
+   |
+90 | @Export(Name = "__mora_main") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0455]: this `@Export` gives `main`, a name that is reserved: `main` is the program's entry point
+  --> tests/ui/ffi/export_names.mr:94:1
+   |
+94 | @Export(Name = "main") //~ ERROR MR0455
+   | ^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: `@Export(Name = "...")` takes a plain string that is a C identifier: ASCII letters, digits and `_`, not starting with a digit, and not a name C reserves, one that starts with `mora_` or `main` (§13.7)
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_names.mr:95:1
+   |
+95 | @Export(Name = "Greet") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
