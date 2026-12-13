@@ -26,8 +26,11 @@ impl Xorshift {
     ///
     /// When `bound` is 0.
     pub fn below(&mut self, bound: usize) -> usize {
-        let bound = u64::try_from(bound).expect("a bound fits in 64 bits");
-        usize::try_from(self.next_u64() % bound).expect("a value below a usize bound fits")
+        // A `usize` fits in 64 bits on every target, and a value below a
+        // `usize` bound fits a `usize`; the fallbacks only keep the
+        // conversions total.
+        let bound = u64::try_from(bound).unwrap_or(u64::MAX);
+        usize::try_from(self.next_u64() % bound).unwrap_or(usize::MAX)
     }
 }
 
