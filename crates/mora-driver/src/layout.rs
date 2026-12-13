@@ -237,6 +237,8 @@ enum Removal<'a> {
     /// The folder `name` of `parent`, at `path`, with all it holds, only
     /// while it is still the folder `id` ([`Directory::remove_tree`]).
     Folder {
+        /// Where the folder is, which a test records.
+        #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
         path: &'a Path,
         parent: &'a Directory,
         name: &'a OsStr,
@@ -244,6 +246,7 @@ enum Removal<'a> {
     },
 }
 
+#[cfg(test)]
 impl Removal<'_> {
     /// The path removed.
     fn path(&self) -> &Path {
