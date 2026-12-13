@@ -279,6 +279,7 @@ impl Session {
         let layout = Layout::prepare(&self.root, profile.name, target_name)?;
         *cleaned_up = layout.kept_backups().map(<[PathBuf]>::to_vec);
         let work = layout.work_dir()?;
+        let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
         link_object(
             name,
             target,
@@ -286,7 +287,7 @@ impl Session {
             toolchain,
             work.path(),
             &bytes,
-            profile.settings.line_tables,
+            bundle,
         )?;
         if artifact == Some(Artifact::Mir) {
             let mut text = String::new();
@@ -303,7 +304,6 @@ impl Session {
             let path = work.path().join(Artifact::Clif.file_name(name));
             fs::write(&path, clif).map_err(|source| BuildError::Write { path, source })?;
         }
-        let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
         let sidecars = Sidecars::new(artifact.into_iter().chain(bundle));
         let built = layout.publish_as(work, name, target.object_format, sidecars, launch)?;
         Ok((built, diagnostics))

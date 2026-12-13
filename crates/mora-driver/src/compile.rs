@@ -235,7 +235,7 @@ pub fn build(
     let name = project.name(db);
     check_project_name(name)?;
     let bytes = object(db, project, target, profile)?;
-    let line_tables = profile.settings.line_tables;
+    let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
     link_object(
         name,
         target,
@@ -243,7 +243,7 @@ pub fn build(
         toolchain,
         out_dir,
         &bytes,
-        line_tables,
+        bundle,
     )
 }
 
@@ -273,7 +273,7 @@ pub(crate) fn link_object(
     toolchain: &Toolchain,
     out_dir: &Path,
     bytes: &[u8],
-    line_tables: bool,
+    bundle: Option<Artifact>,
 ) -> Result<PathBuf, BuildError> {
     check_project_name(name)?;
     let object = out_dir.join(Artifact::Object.file_name(name));
@@ -282,8 +282,7 @@ pub(crate) fn link_object(
         source,
     })?;
     let executable = out_dir.join(Artifact::Executable(target.object_format).file_name(name));
-    let dsym = debug_bundle(target.object_format, line_tables)
-        .map(|bundle| out_dir.join(bundle.file_name(name)));
+    let dsym = bundle.map(|bundle| out_dir.join(bundle.file_name(name)));
     let job = LinkJob {
         target,
         objects: &[object],
@@ -437,7 +436,7 @@ mod tests {
                 &toolchain,
                 &out_dir,
                 b"object",
-                true,
+                Some(Artifact::Debug),
             )
             .unwrap_err();
             assert!(
