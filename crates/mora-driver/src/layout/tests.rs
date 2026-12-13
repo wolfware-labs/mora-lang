@@ -1541,6 +1541,83 @@ fn a_run_gets_a_copy_of_the_debug_folder_beside_its_copy_of_the_executable() {
     );
 }
 
+/// Makes `levels` folders, one in the other, in the debug folder of `work`.
+fn nest_debug_folders(work: &BuildDir, levels: usize) {
+    let mut nested = work.path().join("app.dSYM");
+    for _ in 0..levels {
+        nested.push("n");
+    }
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("deepest"), "deep debug").unwrap();
+}
+
+/// A run's copy of the debug folder sits two levels below the work folder
+/// (`.run/app.dSYM`), and the drop removes the work folder to 16 levels, so
+/// a debug folder nested 14 folders deep is copied and the work folder goes.
+#[test]
+fn a_debug_folder_nested_to_the_bound_is_copied_and_the_work_folder_removed() {
+    let (_root, layout, work) = replacing("layout-run-debug-deepest");
+    nest_debug_folders(&work, 14);
+    let work_path = work.path().to_owned();
+    let build = layout
+        .publish_for_run(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Debug]),
+        )
+        .unwrap();
+    let beside = build.executable().parent().unwrap().join("app.dSYM");
+    assert!(beside.join("n/n/n/n/n/n/n/n/n/n/n/n/n/n/deepest").is_file());
+    drop(build);
+    assert!(!work_path.exists(), "{}", work_path.display());
+}
+
+/// One level deeper and the drop could not remove the copy, so the copy is
+/// refused, and nothing is published or left in the work folder.
+#[test]
+fn a_debug_folder_nested_one_past_the_bound_refuses_the_copy_for_a_run() {
+    let (_root, layout, work) = replacing("layout-run-debug-too-deep");
+    nest_debug_folders(&work, 15);
+    let work_path = work.path().to_owned();
+    let before = listing(&layout.output);
+    let error = layout
+        .publish_for_run(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Debug]),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("nests too deep"), "{error}");
+    assert_eq!(listing(&layout.output), before);
+    assert!(!work_path.exists(), "{}", work_path.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_special_file_inside_the_debug_folder_refuses_the_copy_for_a_run() {
+    let (_root, layout, work) = replacing("layout-run-debug-fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(work.path().join("app.dSYM/pipe"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let work_path = work.path().to_owned();
+    let before = listing(&layout.output);
+    let error = layout
+        .publish_for_run(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Debug]),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("special file"), "{error}");
+    assert_eq!(listing(&layout.output), before);
+    assert!(!work_path.exists(), "{}", work_path.display());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_inside_the_debug_folder_refuses_the_copy_for_a_run() {
