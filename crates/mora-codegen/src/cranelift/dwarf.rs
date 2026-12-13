@@ -34,7 +34,7 @@ pub(super) struct Section {
 
 /// What a relocation refers to.
 #[derive(Clone, Copy)]
-enum Target {
+enum Against {
     /// An index into the symbols the section is added with.
     Symbol(usize),
     /// Another DWARF section of the object, whose own bytes are what the
@@ -48,7 +48,7 @@ struct Reloc {
     offset: usize,
     /// The width of the field in bytes.
     size: u8,
-    target: Target,
+    target: Against,
     addend: i64,
     /// Relative to the place, as `DW_EH_PE_pcrel` says.
     pcrel: bool,
@@ -88,7 +88,7 @@ impl Writer for Section {
                 self.relocs.push(Reloc {
                     offset: self.data.len(),
                     size,
-                    target: Target::Symbol(symbol),
+                    target: Against::Symbol(symbol),
                     addend,
                     pcrel: false,
                 });
@@ -104,7 +104,7 @@ impl Writer for Section {
         self.relocs.push(Reloc {
             offset: self.data.len(),
             size,
-            target: Target::Section(section),
+            target: Against::Section(section),
             addend: i64::try_from(val).map_err(|_| WriteError::ValueTooLarge)?,
             pcrel: false,
         });
@@ -121,7 +121,7 @@ impl Writer for Section {
         self.relocs.push(Reloc {
             offset,
             size,
-            target: Target::Section(section),
+            target: Against::Section(section),
             addend: i64::try_from(val).map_err(|_| WriteError::ValueTooLarge)?,
             pcrel: false,
         });
@@ -143,7 +143,7 @@ impl Writer for Section {
                 self.relocs.push(Reloc {
                     offset: self.data.len(),
                     size: width,
-                    target: Target::Symbol(symbol),
+                    target: Against::Symbol(symbol),
                     addend,
                     pcrel: true,
                 });
@@ -331,8 +331,8 @@ fn add_relocations(
     let mut anchor = None;
     for reloc in &section.relocs {
         let symbol = match reloc.target {
-            Target::Symbol(index) => symbols[index],
-            Target::Section(other) => {
+            Against::Symbol(index) => symbols[index],
+            Against::Section(other) => {
                 let Some((_, other)) = sections.iter().find(|(name, _)| *name == other.name())
                 else {
                     continue;
