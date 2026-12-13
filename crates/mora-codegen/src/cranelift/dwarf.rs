@@ -15,8 +15,9 @@ use cranelift_object::object::write::{
     Object, Relocation, SectionId, Symbol, SymbolId, SymbolSection,
 };
 use cranelift_object::object::{
-    BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionFlags, SectionKind,
-    SymbolFlags, SymbolKind, SymbolScope, macho,
+    BinaryFormat, File as ReadFile, Object as _, ObjectSection as _, RelocationEncoding,
+    RelocationFlags, RelocationKind, SectionFlags, SectionKind, SymbolFlags, SymbolKind,
+    SymbolScope, macho,
 };
 use mora_span::Db;
 
@@ -241,54 +242,23 @@ pub(super) fn write(
     Ok(())
 }
 
-/// The address `__text` has in `object`, a Mach-O object that has no
-/// sections after it that matter: the writer lays the sections out one after
-/// the other from address 0, in the order they were added, and the data the
-/// functions use is added before them. It is read from the object as the
-/// writer writes it, since the writer does not say.
+/// The address `__text` has in `object`, a Mach-O object: the writer lays the
+/// sections out one after the other from address 0, in the order they were
+/// added, and does not say where it put one, so it is read from the object as
+/// the writer writes it. That writes the object once more than the caller
+/// does at the end; the sections added after this call come after `__text`
+/// and do not move it.
 ///
 /// # Errors
 ///
-/// [`CodegenError::Cranelift`] when the object cannot be written or has no
-/// `__text`.
+/// [`CodegenError::Cranelift`] when the object cannot be written or read, or
+/// has no `__text`.
 fn macho_text_address(object: &Object<'static>) -> Result<u64, CodegenError> {
-    /// `LC_SEGMENT_64`.
-    const SEGMENT: u32 = 0x19;
     let bytes = object.write().map_err(cranelift_error)?;
-    let number = |at: usize, size: usize| -> Option<u64> {
-        let field = bytes.get(at..at.checked_add(size)?)?;
-        Some(
-            field
-                .iter()
-                .rev()
-                .fold(0, |value, byte| value << 8 | u64::from(*byte)),
-        )
-    };
-    let missing = || cranelift_error("the object has no `__text` section");
-    // The header is 32 bytes, then each load command: `cmd` and `cmdsize`.
-    let mut at = 32;
-    for _ in 0..number(16, 4).ok_or_else(missing)? {
-        let (command, size) = (
-            number(at, 4).ok_or_else(missing)?,
-            number(at + 4, 4).ok_or_else(missing)?,
-        );
-        if command == u64::from(SEGMENT) {
-            // 72 bytes of segment command, then 80 of each section: its
-            // name, its segment's name, its address.
-            let count = number(at + 64, 4).ok_or_else(missing)? as usize;
-            for index in 0..count {
-                let section = at + 72 + index * 80;
-                if bytes
-                    .get(section..section + 16)
-                    .is_some_and(|name| name.starts_with(b"__text\0"))
-                {
-                    return number(section + 32, 8).ok_or_else(missing);
-                }
-            }
-        }
-        at += usize::try_from(size).map_err(|_| missing())?;
-    }
-    Err(missing())
+    let file = ReadFile::parse(&*bytes).map_err(cranelift_error)?;
+    file.section_by_name("__text")
+        .map(|section| section.address())
+        .ok_or_else(|| cranelift_error("the object has no `__text` section"))
 }
 
 /// `S_COALESCED`, `S_ATTR_NO_TOC`, `S_ATTR_STRIP_STATIC_SYMS` and
@@ -412,4 +382,47 @@ fn add_relocation(
     object
         .add_relocation_with_subtractor(id, relocation, Some(anchor))
         .map_err(cranelift_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use cranelift_object::object::write::Object;
+    use cranelift_object::object::{
+        Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _, SectionKind,
+    };
+
+    use super::macho_text_address;
+
+    /// An object whose `__text` follows two sections that take room, so its
+    /// address is not 0.
+    fn macho_object(architecture: Architecture) -> Object<'static> {
+        let mut object = Object::new(BinaryFormat::MachO, architecture, Endianness::Little);
+        let data = object.add_section(b"__DATA".to_vec(), b"__data".to_vec(), SectionKind::Data);
+        object.set_section_data(data, vec![1; 24], 8);
+        let constants = object.add_section(
+            b"__TEXT".to_vec(),
+            b"__const".to_vec(),
+            SectionKind::ReadOnlyData,
+        );
+        object.set_section_data(constants, vec![2; 5], 1);
+        let text = object.add_section(b"__TEXT".to_vec(), b"__text".to_vec(), SectionKind::Text);
+        object.set_section_data(text, vec![0xc3; 16], 16);
+        object
+    }
+
+    #[test]
+    fn the_text_address_is_what_the_object_reader_gives() {
+        for architecture in [Architecture::Aarch64, Architecture::X86_64] {
+            let object = macho_object(architecture);
+            let bytes = object.write().unwrap();
+            let file = cranelift_object::object::File::parse(&*bytes).unwrap();
+            let read = file.section_by_name("__text").unwrap().address();
+            assert_ne!(read, 0, "{architecture:?}");
+            assert_eq!(
+                macho_text_address(&object).unwrap(),
+                read,
+                "{architecture:?}"
+            );
+        }
+    }
 }
