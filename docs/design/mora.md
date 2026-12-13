@@ -2133,7 +2133,7 @@ The optimizer runs in that order because each stage needs the one before (D-74):
 
 **Layers.** A crate may depend only on crates in lower layers: (1) `mora-span`, `mora-target`; (2) `mora-diag`, since every diagnostic points at a span, and `mora-std`, which builds a project input; (3) `mora-syntax`, `mora-pkg`; (4) `mora-hir`; (5) `mora-check`, `mora-mir`; (6) `mora-codegen`, `mora-fmt`, `mora-link`; (7) `mora-macro`, `mora-driver`, so that the driver links what it builds; (8) `mora-lsp`, `mora-repl`; (9) `mora-cli`, `mora-testkit`. The runtime crates sit below all of them: `mora-rt-core` depends on no other workspace crate, and `mora-rt` only on `mora-rt-core`. Any crate may take `mora-testkit` or `mora-test-support` as a dev-dependency. `mora-test-support` depends on no workspace crate, so the runtime crates can use it too, and only `mora-testkit` takes it as a dependency, so no crate that ships holds test code. `xtask` is outside the layers, and nothing may depend on it.
 
-Crate versions are pinned in the workspace `Cargo.toml`. At the time of writing they are `salsa` 0.28, `rowan` 0.18 (an alpha release, so the parser keeps its use behind `mora-syntax`'s own API), `logos` 0.16, Cranelift 0.137, `lsp-server` 0.10, `mio` 1.2 and `annotate-snippets` 0.12 [verify each API before use].
+Crate versions are pinned in the workspace `Cargo.toml`. At the time of writing they are `salsa` 0.28, `rowan` 0.18 (an alpha release, so the parser keeps its use behind `mora-syntax`'s own API), `logos` 0.16, Cranelift 0.138, `lsp-server` 0.10, `mio` 1.2 and `annotate-snippets` 0.12 [verify each API before use].
 
 ### 14.3 The analysis database
 
