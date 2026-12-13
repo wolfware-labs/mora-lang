@@ -29,9 +29,13 @@ pub(crate) fn cache_directory(
 /// Build outputs for one project, profile and optional explicit target.
 #[derive(Debug)]
 pub struct Layout {
+    /// The folder the build publishes to.
     output: PathBuf,
+    /// `target/mora/tmp`, where the work folders are made.
     temp: PathBuf,
+    /// This build's publishing lock file, in `target/mora/locks`.
     lock: PathBuf,
+    /// The lock file taken while a work folder is made or removed.
     setup: PathBuf,
     /// The work folders' folder and the lock files' folder, held open from
     /// `prepare` on. Everything the build does in them goes through these
@@ -40,6 +44,7 @@ pub struct Layout {
     locks: Directory,
     /// The name of this build's publishing lock in `locks`.
     lock_name: String,
+    /// The backups an earlier killed build left, when `prepare` found any.
     kept: Option<Vec<PathBuf>>,
 }
 
@@ -67,6 +72,7 @@ pub(crate) const SETUP_LOCK: &str = "work.lock";
 /// A directory reserved for one build, removed when that build ends.
 #[derive(Debug)]
 pub struct BuildDir {
+    /// The folder's path.
     path: PathBuf,
     /// The folder that holds this one, and this one's name in it. The handle
     /// is the reserving [`Layout`]'s own, which `publish` checks.
@@ -77,7 +83,9 @@ pub struct BuildDir {
     /// one swapped in at the final step could go instead
     /// ([`Directory::remove_tree`]).
     id: FolderId,
+    /// Whether the drop removes the folder.
     cleanup: bool,
+    /// The folder's lock, held until the drop.
     lock: Option<HeldLock>,
 }
 
@@ -138,8 +146,11 @@ pub(crate) enum Launch {
 /// The files that can be published from a completed build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Artifact {
+    /// The linked program, named for the object format of its target.
     Executable(ObjectFormat),
+    /// The object file the executable was linked from, `<name>.o`.
     Object,
+    /// The MIR text, `<name>.mir`.
     Mir,
     /// The Cranelift IR, `<name>.clif`.
     Clif,
@@ -245,7 +256,9 @@ struct Step {
 
 /// What a publish did for one [`Step`], which an undo reverses.
 struct Placed {
+    /// The path the build put its file or folder at.
     destination: PathBuf,
+    /// Whether `destination` is a folder, removed whole.
     folder: bool,
     /// Where what held the name went, in `.previous`.
     backup: Option<PathBuf>,

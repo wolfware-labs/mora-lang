@@ -28,7 +28,9 @@ use crate::error::CodegenError;
 /// a relocation.
 #[derive(Clone, Default)]
 pub(super) struct Section {
+    /// The bytes written, with a zero or the offset in each relocated field.
     data: Vec<u8>,
+    /// The fields of `data` the linker fills in.
     relocs: Vec<Reloc>,
 }
 
@@ -45,10 +47,13 @@ enum Against {
 /// An address in a section that the linker fills in.
 #[derive(Clone)]
 struct Reloc {
+    /// Where the field starts in the section's bytes.
     offset: usize,
     /// The width of the field in bytes.
     size: u8,
+    /// What the field's value is relative to.
     target: Against,
+    /// The offset added to the target's address.
     addend: i64,
     /// Relative to the place, as `DW_EH_PE_pcrel` says.
     pcrel: bool,
