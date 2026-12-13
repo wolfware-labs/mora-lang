@@ -9,23 +9,23 @@ error[MR0508]: `@Export` is not supported until M5.19
 error[MR0508]: `@Export` is not supported until M5.19
  --> tests/ui/ffi/export_unsupported.mr:8:1
   |
-8 | @Export(Name = "_a") //~ ERROR MR0508
-  | ^^^^^^^^^^^^^^^^^^^^ written here
+8 | @Export(Name = "a") //~ ERROR MR0508
+  | ^^^^^^^^^^^^^^^^^^^ written here
   |
   = note: exporting a function under a name C sees (§13.9) comes with that milestone
 
 error[MR0508]: `@Export` is not supported until M5.19
   --> tests/ui/ffi/export_unsupported.mr:11:1
    |
-11 | @Export(Name = "_") //~ ERROR MR0508
-   | ^^^^^^^^^^^^^^^^^^^ written here
+11 | @Export(Name = "Z9") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^ written here
    |
    = note: exporting a function under a name C sees (§13.9) comes with that milestone
 
 error[MR0508]: `@Export` is not supported until M5.19
   --> tests/ui/ffi/export_unsupported.mr:14:1
    |
-14 | @Export(Name = "_1") //~ ERROR MR0508
+14 | @Export(Name = "a_") //~ ERROR MR0508
    | ^^^^^^^^^^^^^^^^^^^^ written here
    |
    = note: exporting a function under a name C sees (§13.9) comes with that milestone

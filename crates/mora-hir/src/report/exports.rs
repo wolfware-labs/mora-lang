@@ -24,8 +24,7 @@ pub(super) struct Export {
 /// `MR0455` for each `@Export` of `file` that does not give a name C can
 /// see, and `MR0508` for each that does (§13.7): the attribute takes one
 /// named argument, `Name`, a plain string that is a C identifier other than
-/// a name C reserves (`_` and a capital letter, or a second `_`), one that
-/// starts with `mora_` or `main`. An attribute is checked wherever it is
+/// a name C reserves, one that starts with `_`, `mora_` or `main`. An attribute is checked wherever it is
 /// written, and each of a function's is checked on its own; the name check
 /// comes first, so one attribute reports one of the two.
 ///
@@ -72,7 +71,8 @@ pub(super) fn export_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Export> {
                 .with_note(
                     "`@Export(Name = \"...\")` takes a plain string that is a C identifier: \
                      ASCII letters, digits and `_`, not starting with a digit, and not a \
-                     name C reserves, one that starts with `mora_` or `main` (§13.7)",
+                     name that is reserved, one that starts with `_` or `mora_`, or `main` \
+                     (§13.7)",
                 ),
                 named: false,
             },
@@ -115,8 +115,9 @@ fn refusal(name: &str) -> Option<String> {
     if !identifier {
         return Some(format!("gives `{name}`, which is not a C identifier"));
     }
-    let reserved = if matches!(bytes, [b'_', b'_', ..] | [b'_', b'A'..=b'Z', ..]) {
-        "C reserves names that start with `_` and a capital letter, or with two `_`"
+    let reserved = if first == b'_' {
+        "names that start with `_` are reserved: C reserves them for the implementation, \
+         and the toolchain and the platform's libraries use them (`_start`, `__mora_main`)"
     } else if name.starts_with("mora_") {
         "the runtime's names start with `mora_`"
     } else if name == "main" {
@@ -168,11 +169,8 @@ mod tests {
     }
 
     /// Names a C program can see.
-    const NAMES: [&str; 8] = [
+    const NAMES: [&str; 5] = [
         "@Export(Name = \"Greet\")",
-        "@Export(Name = \"_a\")",
-        "@Export(Name = \"_\")",
-        "@Export(Name = \"_1\")",
         "@Export(Name = \"Main\")",
         "@Export(Name = \"MAIN\")",
         "@Export(Name = \"a1_B\")",
@@ -180,7 +178,7 @@ mod tests {
     ];
 
     /// What `@Export` refuses, each with a name that would pass.
-    const REFUSED: [&str; 22] = [
+    const REFUSED: [&str; 26] = [
         "@Export",
         "@Export()",
         "@Export(\"Greet\")",
@@ -203,6 +201,10 @@ mod tests {
         "@Export(Name = \"mora_\")",
         "@Export(Name = \"main\")",
         "@Export(Name = \"__mora_main\")",
+        "@Export(Name = \"_a\")",
+        "@Export(Name = \"_\")",
+        "@Export(Name = \"_1\")",
+        "@Export(Name = \"_start\")",
     ];
 
     #[test]

@@ -5,13 +5,13 @@
 @Export(Name = "Greet") //~ ERROR MR0508
 Exported0(): int => 0;
 
-@Export(Name = "_a") //~ ERROR MR0508
+@Export(Name = "a") //~ ERROR MR0508
 Exported1(): int => 1;
 
-@Export(Name = "_") //~ ERROR MR0508
+@Export(Name = "Z9") //~ ERROR MR0508
 Exported2(): int => 2;
 
-@Export(Name = "_1") //~ ERROR MR0508
+@Export(Name = "a_") //~ ERROR MR0508
 Exported3(): int => 3;
 
 @Export(Name = "Main") //~ ERROR MR0508

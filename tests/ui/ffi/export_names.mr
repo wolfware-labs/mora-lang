@@ -62,15 +62,15 @@ Refused13() {}
 @Export(Name = "é") //~ ERROR MR0455
 Refused14() {}
 
-// C reserves `_` and a capital
+// reserved: starts with `_`
 @Export(Name = "_A") //~ ERROR MR0455
 Refused15() {}
 
-// C reserves a second `_`
+// reserved: starts with `_`
 @Export(Name = "__a") //~ ERROR MR0455
 Refused16() {}
 
-// C reserves `_` and a capital
+// reserved: starts with `_`
 @Export(Name = "_Z9") //~ ERROR MR0455
 Refused17() {}
 
@@ -89,6 +89,22 @@ Refused20() {}
 // the entry point of a program
 @Export(Name = "__mora_main") //~ ERROR MR0455
 Refused21() {}
+
+// every name that starts with `_` is reserved, whatever follows
+@Export(Name = "_a") //~ ERROR MR0455
+Refused22() {}
+
+// the same, alone
+@Export(Name = "_") //~ ERROR MR0455
+Refused23() {}
+
+// the same, then a digit
+@Export(Name = "_1") //~ ERROR MR0455
+Refused24() {}
+
+// the platform's entry symbol
+@Export(Name = "_start") //~ ERROR MR0455
+Refused25() {}
 
 // Two on one function.
 @Export(Name = "main") //~ ERROR MR0455
