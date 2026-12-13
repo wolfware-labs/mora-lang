@@ -1821,7 +1821,7 @@ mod tests {
 
     #[test]
     fn riscv64_probes_a_large_frame_from_the_bottom_up() {
-        // This pins the order Cranelift 0.137 uses on riscv64, which §13.10
+        // This pins the order Cranelift 0.138 uses on riscv64, which §13.10
         // states as an exception: its loop stores first to the bottom of the
         // probed area, `sp - STEP`, and moves up a page at a time, stopping
         // before the page just below `sp`. A frame that runs past the free
