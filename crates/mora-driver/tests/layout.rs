@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use mora_driver::{Artifact, Layout, ProfileName};
+use mora_driver::{Artifact, Layout, ProfileName, Sidecars};
 use mora_target::ObjectFormat;
 use mora_test_support::Scratch;
 
@@ -27,7 +27,9 @@ fn artifact_paths_are_scoped_to_target_and_the_requested_profile() {
         assert!(work.path().starts_with(root.join("target/mora/tmp")));
         let artifact = Artifact::Executable(format);
         fs::write(work.path().join(artifact.file_name("app")), b"program").unwrap();
-        let build = layout.publish(work, "app", format, None).unwrap();
+        let build = layout
+            .publish(work, "app", format, Sidecars::default())
+            .unwrap();
         let executable = build.output();
         assert_eq!(executable, root.join(expected));
         assert_eq!(fs::read(executable).unwrap(), b"program");
@@ -50,7 +52,7 @@ fn a_failed_build_leaves_the_previous_executable_and_cleans_its_work() {
     fs::write(owned.join("partial.o"), b"partial").unwrap();
     assert!(
         layout
-            .publish(work, "app", ObjectFormat::Elf, None)
+            .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
             .is_err()
     );
     assert_eq!(fs::read(original).unwrap(), b"previous");
@@ -70,7 +72,7 @@ fn parallel_builds_keep_distinct_work_and_replace_completed_executables() {
             barrier.wait();
             assert_eq!(fs::read(path.join("app")).unwrap(), content);
             layout
-                .publish(work, "app", ObjectFormat::Elf, None)
+                .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
                 .unwrap();
             path
         };
@@ -97,7 +99,7 @@ fn invalid_joined_names_are_refused() {
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     let work = layout.work_dir().unwrap();
     let error = layout
-        .publish(work, "../outside", ObjectFormat::Elf, None)
+        .publish(work, "../outside", ObjectFormat::Elf, Sidecars::default())
         .unwrap_err();
     assert!(
         error
@@ -144,7 +146,7 @@ fn publishing_replaces_a_final_symlink_without_following_it() {
     let work = layout.work_dir().unwrap();
     fs::write(work.path().join("app"), b"complete").unwrap();
     let build = layout
-        .publish(work, "app", ObjectFormat::Elf, None)
+        .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
         .unwrap();
     let output = build.output();
     assert!(!output.symlink_metadata().unwrap().is_symlink());
@@ -192,7 +194,12 @@ fn overlapping_emitting_builds_publish_a_pair_from_the_same_build() {
                 fs::write(work.path().join("app.o"), content).unwrap();
                 staged.wait();
                 layout
-                    .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+                    .publish(
+                        work,
+                        "app",
+                        ObjectFormat::Elf,
+                        Sidecars::new([Artifact::Object]),
+                    )
                     .unwrap();
             });
         }

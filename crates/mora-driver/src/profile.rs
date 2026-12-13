@@ -1,7 +1,7 @@
 //! The project command build profiles (§17.4).
 
 use mora_codegen::{Optimize, Settings};
-use mora_pkg::{Manifest, ProfileKeys};
+use mora_pkg::{DebugInfo, Manifest, ProfileKeys};
 use mora_target::RuntimeBuild;
 
 /// The profile selected by a project command.
@@ -44,6 +44,8 @@ impl Profile {
             settings: Settings {
                 optimize: Optimize::None,
                 overflow_checks: true,
+                // `full` debug information, which writes what `lines` does (§17.4).
+                line_tables: true,
             },
             runtime: RuntimeBuild::Debug,
         }
@@ -55,6 +57,8 @@ impl Profile {
             settings: Settings {
                 optimize: Optimize::Speed,
                 overflow_checks: false,
+                // Line tables only (§17.4).
+                line_tables: true,
             },
             runtime: RuntimeBuild::Release,
         }
@@ -75,6 +79,14 @@ impl Profile {
         }
         if let Some(runtime) = written.runtime {
             self.runtime = runtime;
+        }
+        if let Some(debug_info) = written.debug_info {
+            // `full` writes the same as `lines` until variable information
+            // exists (§17.4).
+            self.settings.line_tables = match debug_info {
+                DebugInfo::None => false,
+                DebugInfo::Lines | DebugInfo::Full => true,
+            };
         }
         self
     }

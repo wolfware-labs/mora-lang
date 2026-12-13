@@ -8,8 +8,8 @@ use std::path::Path;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_driver::{
-    Artifact, BuildError, Database, DiskBuild, Layout, ProfileName, Session, TargetChoice,
-    discover, find_project, on_compiler_stack,
+    Artifact, BuildError, Database, DiskBuild, Layout, ProfileName, Session, Sidecars,
+    TargetChoice, discover, find_project, on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_pkg::Manifest;
@@ -56,34 +56,39 @@ type Publish = fn(
     mora_driver::BuildDir,
     &str,
     ObjectFormat,
-    Option<Artifact>,
+    Sidecars,
 ) -> Result<mora_driver::BuiltProject, mora_driver::BuildError>;
 
 fn output(c: &mut Criterion) {
     let root = Scratch::in_temp("mora-bench-layout");
     let prepare = || Layout::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
     let layout = prepare();
-    let setup = |emitted: Option<Artifact>| {
+    let setup = |emitted: &[Artifact]| {
         let work = layout.work_dir().unwrap();
-        for artifact in [Some(Artifact::Executable(ObjectFormat::Elf)), emitted]
-            .into_iter()
-            .flatten()
-        {
-            fs::write(
-                work.path().join(artifact.file_name("sample")),
-                b"completed output",
-            )
-            .unwrap();
+        let executable = Artifact::Executable(ObjectFormat::Elf);
+        fs::write(
+            work.path().join(executable.file_name("sample")),
+            b"completed output",
+        )
+        .unwrap();
+        for artifact in emitted {
+            let path = work.path().join(artifact.file_name("sample"));
+            if *artifact == Artifact::Debug {
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("Info"), b"completed output").unwrap();
+            } else {
+                fs::write(path, b"completed output").unwrap();
+            }
         }
         work
     };
-    let publish = |publish: Publish, work, emitted| {
+    let publish = |publish: Publish, work, emitted: &[Artifact]| {
         publish(
             &layout,
             work,
             black_box("sample"),
             ObjectFormat::Elf,
-            emitted,
+            Sidecars::new(emitted.iter().copied()),
         )
         .unwrap()
     };
@@ -123,14 +128,22 @@ fn output(c: &mut Criterion) {
         b.iter(|| black_box(prepare_kept()));
     });
     for (name, emitted, how) in [
-        ("layout/publish", None, Layout::publish as Publish),
+        ("layout/publish", &[][..], Layout::publish as Publish),
+        ("layout/publish-obj", &[Artifact::Object], Layout::publish),
+        ("layout/publish-mir", &[Artifact::Mir], Layout::publish),
+        ("layout/publish-for-run", &[], Layout::publish_for_run),
+        // Two sidecars, one a folder, each replacing the last build's.
         (
-            "layout/publish-obj",
-            Some(Artifact::Object),
+            "layout/publish-two-sidecars",
+            &[Artifact::Object, Artifact::Debug],
             Layout::publish,
         ),
-        ("layout/publish-mir", Some(Artifact::Mir), Layout::publish),
-        ("layout/publish-for-run", None, Layout::publish_for_run),
+        // The debug folder is copied beside the run's copy of the executable.
+        (
+            "layout/publish-for-run-debug",
+            &[Artifact::Debug],
+            Layout::publish_for_run,
+        ),
     ] {
         let published = publish(how, setup(emitted), emitted);
         assert_eq!(published.output(), root.join("target/dev/sample"));
@@ -138,8 +151,13 @@ fn output(c: &mut Criterion) {
             fs::read(published.executable()).unwrap(),
             b"completed output"
         );
-        if let Some(artifact) = emitted {
+        for artifact in emitted {
             let sidecar = root.join("target/dev").join(artifact.file_name("sample"));
+            let sidecar = if *artifact == Artifact::Debug {
+                sidecar.join("Info")
+            } else {
+                sidecar
+            };
             assert_eq!(fs::read(sidecar).unwrap(), b"completed output");
         }
         c.bench_function(name, |b| {
@@ -235,8 +253,9 @@ fn session(c: &mut Criterion) {
         b.iter(|| black_box(build_failing()))
     });
 
-    let settings =
-        format!("{MANIFEST}\n[profile.dev]\noverflow-checks = false\nruntime = 'release'\n");
+    let settings = format!(
+        "{MANIFEST}\n[profile.dev]\noverflow-checks = false\nruntime = 'release'\ndebug-info = 'none'\n"
+    );
     let manifest = Manifest::parse(&SourceText::new(settings).unwrap(), FileId::new(0)).unwrap();
     let apply = || {
         ProfileName::Dev
@@ -246,6 +265,7 @@ fn session(c: &mut Criterion) {
     let profile = apply();
     assert_eq!(profile.runtime, RuntimeBuild::Release);
     assert!(!profile.settings.overflow_checks);
+    assert!(!profile.settings.line_tables);
     c.bench_function("profile/runtime-and-overflow", |b| {
         b.iter(|| black_box(apply()))
     });

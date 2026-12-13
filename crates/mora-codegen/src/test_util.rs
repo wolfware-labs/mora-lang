@@ -14,11 +14,13 @@ use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Program, S
 pub(crate) const CHECKED_SETTINGS: Settings = Settings {
     optimize: crate::Optimize::None,
     overflow_checks: true,
+    line_tables: false,
 };
 
 pub(crate) const WRAPPING_SETTINGS: Settings = Settings {
     optimize: crate::Optimize::Speed,
     overflow_checks: false,
+    line_tables: false,
 };
 
 /// `text` as `src/Program.mr`, alone in an app. The front end and MIR lowering

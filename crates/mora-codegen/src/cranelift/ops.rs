@@ -539,6 +539,7 @@ mod tests {
             crate::Settings {
                 optimize: crate::Optimize::None,
                 overflow_checks: false,
+                line_tables: false,
             },
         );
         let add = func::<extern "C" fn(i32, i32) -> i32>(&program, "Add");
@@ -561,6 +562,7 @@ mod tests {
                 crate::Settings {
                     optimize: crate::Optimize::Speed,
                     overflow_checks: true,
+                    line_tables: false,
                 },
             );
             let add = func::<extern "C" fn(i32, i32) -> i32>(&program, "Add");

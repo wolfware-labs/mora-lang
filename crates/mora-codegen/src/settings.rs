@@ -12,4 +12,8 @@ pub enum Optimize {
 pub struct Settings {
     pub optimize: Optimize,
     pub overflow_checks: bool,
+    /// Whether to write the DWARF line tables and compile unit of §13.7:
+    /// `debug-info` `lines` or `full` (§17.4). Unwind tables do not depend
+    /// on it.
+    pub line_tables: bool,
 }

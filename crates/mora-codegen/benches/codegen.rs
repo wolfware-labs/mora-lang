@@ -219,6 +219,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::None,
                 overflow_checks: true,
+                line_tables: false,
             },
         ),
         (
@@ -226,6 +227,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::Speed,
                 overflow_checks: false,
+                line_tables: false,
             },
         ),
         (
@@ -233,6 +235,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::None,
                 overflow_checks: false,
+                line_tables: false,
             },
         ),
         (
@@ -240,6 +243,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::Speed,
                 overflow_checks: true,
+                line_tables: false,
             },
         ),
     ] {

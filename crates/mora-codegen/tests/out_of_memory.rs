@@ -156,6 +156,7 @@ fn jit_program() -> i32 {
             &Settings {
                 optimize: Optimize::None,
                 overflow_checks: true,
+                line_tables: false,
             },
         )
         .unwrap();

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_target::{ObjectFormat, Target};
 
-use crate::compile::check_project_name;
+use crate::compile::{Unrestored, check_project_name};
 use crate::fs::{Directory, FolderId, Kind};
 use crate::{BuildError, ProfileName};
 
@@ -48,11 +48,16 @@ pub struct Layout {
 /// killed from one that is still in use.
 const WORK_LOCK: &str = ".lock";
 
-/// The file in a work directory that holds the artifact a build replaced,
-/// which a failed restore, or a build killed while it publishes, leaves for
-/// the user (§17.3). A work directory that holds it is never removed as
+/// The folder in a work directory that holds each artifact a build replaced,
+/// one entry for each, which a failed restore, or a build killed while it
+/// publishes, leaves for the user (§17.3). It is made when the first entry
+/// moves into it. A work directory that holds it is never removed as
 /// abandoned.
 const BACKUP: &str = ".previous";
+
+/// How deep a debug folder may nest for the copy a run gets. `dsymutil` makes
+/// one a few levels deep.
+const MAX_COPY_DEPTH: usize = 16;
 
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a
 /// work directory and takes its lock, and while it removes abandoned ones.
@@ -136,6 +141,8 @@ pub enum Artifact {
     Executable(ObjectFormat),
     Object,
     Mir,
+    /// The `<name>.dSYM` folder `dsymutil` makes on macOS (§14.14).
+    Debug,
 }
 
 impl Artifact {
@@ -146,8 +153,114 @@ impl Artifact {
             Self::Executable(_) => "",
             Self::Object => ".o",
             Self::Mir => ".mir",
+            Self::Debug => ".dSYM",
         };
         format!("{project}{extension}")
+    }
+
+    /// Whether the artifact is a folder, which a publish moves whole.
+    fn is_folder(self) -> bool {
+        matches!(self, Self::Debug)
+    }
+}
+
+/// The sidecars one publish installs beside the executable, in the order
+/// they are installed (§17.3): the file `--emit` asks for, and on macOS with
+/// debug information the `.dSYM` folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sidecars(Vec<Artifact>);
+
+impl Sidecars {
+    /// The sidecars `artifacts`, in order. [`Layout::publish`] refuses the
+    /// executable and one named twice.
+    pub fn new(artifacts: impl IntoIterator<Item = Artifact>) -> Self {
+        Self(artifacts.into_iter().collect())
+    }
+
+    fn contains(&self, artifact: Artifact) -> bool {
+        self.0.contains(&artifact)
+    }
+
+    /// The reason these cannot be installed as sidecars, if any.
+    fn problem(&self) -> Option<&'static str> {
+        if self
+            .0
+            .iter()
+            .any(|artifact| matches!(artifact, Artifact::Executable(_)))
+        {
+            return Some("expected a sidecar, not the executable");
+        }
+        let twice = self
+            .0
+            .iter()
+            .enumerate()
+            .any(|(at, artifact)| self.0[..at].contains(artifact));
+        twice.then_some("expected each sidecar once, not the same sidecar twice")
+    }
+}
+
+/// What a publish does to the disk, so a test can make one step fail.
+trait Disk {
+    /// Moves `from` to `to`, replacing a file there.
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Removes the file, or the folder with all it holds when `folder`, at
+    /// `path`; a link there is removed and not followed.
+    fn remove(&mut self, path: &Path, folder: bool) -> io::Result<()>;
+}
+
+/// The disk.
+struct Real;
+
+impl Disk for Real {
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn remove(&mut self, path: &Path, folder: bool) -> io::Result<()> {
+        if folder {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    }
+}
+
+/// One sidecar's place in a publish, judged before anything moves.
+struct Step {
+    /// Where it goes in the output folder.
+    destination: PathBuf,
+    /// Where this build staged it; `None` for a stale sidecar this build
+    /// only moves aside.
+    staged: Option<PathBuf>,
+    /// Whether it is a folder.
+    folder: bool,
+    /// Whether something holds its name in the output folder: a file or a
+    /// link, or for a folder a real folder or a link.
+    held: bool,
+}
+
+/// What a publish did for one [`Step`], which an undo reverses.
+struct Placed {
+    destination: PathBuf,
+    folder: bool,
+    /// Where what held the name went, in `.previous`.
+    backup: Option<PathBuf>,
+    /// Whether this build's own sidecar is in `destination`.
+    installed: bool,
+}
+
+impl Placed {
+    /// Removes what this build installed and puts back what it moved aside.
+    /// A removal that fails leaves the backup where it is.
+    fn undo(&self, disk: &mut dyn Disk) -> io::Result<()> {
+        if self.installed {
+            disk.remove(&self.destination, self.folder)?;
+        }
+        match &self.backup {
+            Some(backup) => disk.rename(backup, &self.destination),
+            None => Ok(()),
+        }
     }
 }
 
@@ -253,15 +366,15 @@ impl Layout {
         ))
     }
 
-    /// Publishes the executable and any requested sidecar as one writer.
+    /// Publishes the executable and its sidecars as one writer.
     pub fn publish(
         &self,
         work: BuildDir,
         project: &str,
         format: ObjectFormat,
-        emitted: Option<Artifact>,
+        sidecars: Sidecars,
     ) -> Result<BuiltProject, BuildError> {
-        self.publish_as(work, project, format, emitted, Launch::Published)
+        self.publish_as(work, project, format, sidecars, Launch::Published)
     }
 
     /// Publishes like [`Layout::publish`] and keeps a copy of the executable in
@@ -273,9 +386,9 @@ impl Layout {
         work: BuildDir,
         project: &str,
         format: ObjectFormat,
-        emitted: Option<Artifact>,
+        sidecars: Sidecars,
     ) -> Result<BuiltProject, BuildError> {
-        self.publish_as(work, project, format, emitted, Launch::Copy)
+        self.publish_as(work, project, format, sidecars, Launch::Copy)
     }
 
     /// Publishes as [`Layout::publish`] or [`Layout::publish_for_run`] do,
@@ -285,7 +398,7 @@ impl Layout {
         mut work: BuildDir,
         project: &str,
         format: ObjectFormat,
-        emitted: Option<Artifact>,
+        sidecars: Sidecars,
         launch: Launch,
     ) -> Result<BuiltProject, BuildError> {
         check_project_name(project)?;
@@ -301,13 +414,10 @@ impl Layout {
                 ),
             ));
         }
-        if matches!(emitted, Some(Artifact::Executable(_))) {
+        if let Some(problem) = sidecars.problem() {
             return Err(write_error(
                 work.path(),
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected an object file or MIR",
-                ),
+                io::Error::new(io::ErrorKind::InvalidInput, problem),
             ));
         }
 
@@ -316,15 +426,22 @@ impl Layout {
         let output = self.output.join(&name);
         let executable = match launch {
             Launch::Copy => {
-                let run = make_directory(work.path(), ".run")?.join(&name);
+                let folder = make_directory(work.path(), ".run")?;
+                let run = folder.join(&name);
                 fs::copy(&source, &run).map_err(|error| write_error(&run, error))?;
+                // The debugger and the backtrace printer look for the debug
+                // folder beside the executable they are given.
+                if sidecars.contains(Artifact::Debug) {
+                    let debug = Artifact::Debug.file_name(project);
+                    copy_folder(&work.path().join(&debug), &folder.join(&debug), 0)?;
+                }
                 run
             }
             Launch::Published => output.clone(),
         };
 
         let _lock = self.lock()?;
-        self.install(&mut work, project, emitted, &source, &output)?;
+        self.install(&mut work, project, &sidecars, &source, &output)?;
         Ok(BuiltProject {
             output,
             executable,
@@ -374,88 +491,243 @@ impl Layout {
         Some(kept)
     }
 
-    /// Moves `source` to `output` and, when `emitted` names a sidecar, first
-    /// the staged sidecar into the output folder, putting back the sidecar it
-    /// replaced if a move fails. Once both moves have succeeded the replaced
-    /// sidecar is removed from the work folder, so a build that is killed
-    /// while its [`BuiltProject`] is alive leaves no backup behind. When that
-    /// removal fails the publication still succeeded: the call returns `Ok`
-    /// and the folder keeps the `.previous` file until the build's
-    /// [`BuildDir`] drops and removes the folder; only a build killed before
-    /// that leaves it for later builds to name as a kept backup. Every move
-    /// goes by path and relies on the checks [`Layout::prepare`] made; a
-    /// folder changed since then is outside what it defends against (§17.3).
+    /// Moves the staged sidecars into the output folder, in order, and then
+    /// `source` to `output`, so the executable appears only once its sidecars
+    /// are in place. What holds a sidecar's name there, and a `.dSYM` that
+    /// no sidecar of this build replaces, goes first into `.previous` in the
+    /// work folder, a folder made when the first entry moves into it.
+    /// Before any move, each name is checked to hold nothing, or the kind of
+    /// thing the sidecar is (a file or link, or for a folder a real folder
+    /// or a link); anything else refuses the publish. A link is moved and
+    /// never followed.
+    ///
+    /// When a move fails, the moves made are undone in reverse order: a
+    /// sidecar this build installed is removed and what it replaced is put
+    /// back. An undo that fails does not stop the others; the first to fail,
+    /// in that order, is the [`BuildError::Restore`], and the others are
+    /// named in it. The work folder is kept while `.previous` holds an entry.
+    /// Once every move has succeeded the entries are removed, so a build
+    /// that is killed while its [`BuiltProject`] is alive leaves no backup
+    /// behind. When that removal fails the publication still succeeded: the
+    /// folder keeps `.previous` until the build's [`BuildDir`] drops and
+    /// removes it; only a build killed before that leaves it for later
+    /// builds to name as a kept backup. Every move goes by path and relies on
+    /// the checks [`Layout::prepare`] made; a folder changed since then is
+    /// outside what it defends against (§17.3).
     fn install(
         &self,
         work: &mut BuildDir,
         project: &str,
-        emitted: Option<Artifact>,
+        sidecars: &Sidecars,
         source: &Path,
         output: &Path,
     ) -> Result<(), BuildError> {
-        let Some(artifact) = emitted else {
-            return replace(source, output);
-        };
+        self.install_through(&mut Real, work, project, sidecars, source, output)
+    }
 
+    /// [`Layout::install`] on `disk`, the tests' seam.
+    fn install_through(
+        &self,
+        disk: &mut dyn Disk,
+        work: &mut BuildDir,
+        project: &str,
+        sidecars: &Sidecars,
+        source: &Path,
+        output: &Path,
+    ) -> Result<(), BuildError> {
+        let mut steps = Vec::new();
+        for artifact in &sidecars.0 {
+            steps.push(self.step(work, project, *artifact, true)?);
+        }
+        if !sidecars.contains(Artifact::Debug) {
+            let stale = self.step(work, project, Artifact::Debug, false)?;
+            if stale.held {
+                steps.push(stale);
+            }
+        }
+        let mut placed = Vec::new();
+        match self.move_in(disk, work, &steps, (source, output), &mut placed) {
+            Ok(()) => {
+                for step in &placed {
+                    if let Some(backup) = &step.backup {
+                        let _ = disk.remove(backup, step.folder);
+                    }
+                }
+                // Empty now, unless a removal failed, which the drop of the
+                // work folder makes good.
+                let _ = fs::remove_dir(work.path().join(BACKUP));
+                Ok(())
+            }
+            Err(failed) => Err(roll_back(disk, work, placed, failed)),
+        }
+    }
+
+    /// Where `artifact` goes, and whether the name is held there; an error
+    /// when what holds it is not the kind of thing it is. `staged` says
+    /// whether this build has one to install.
+    fn step(
+        &self,
+        work: &BuildDir,
+        project: &str,
+        artifact: Artifact,
+        staged: bool,
+    ) -> Result<Step, BuildError> {
         let name = artifact.file_name(project);
         let destination = self.output.join(&name);
-        let staged = work.path().join(name);
-        let previous = work.path().join(BACKUP);
-        let saved = match fs::symlink_metadata(&destination) {
-            Ok(metadata) if metadata.is_file() || metadata.is_symlink() => {
-                replace(&destination, &previous)?;
-                Some(previous)
+        let folder = artifact.is_folder();
+        let held = match fs::symlink_metadata(&destination) {
+            Ok(metadata) => {
+                let fits = metadata.is_symlink()
+                    || if folder {
+                        crate::fs::real_directory(&metadata)
+                    } else {
+                        metadata.is_file()
+                    };
+                if !fits {
+                    let expected = if folder {
+                        "expected an artifact folder"
+                    } else {
+                        "expected an artifact file"
+                    };
+                    return Err(write_error(
+                        &destination,
+                        io::Error::new(io::ErrorKind::InvalidInput, expected),
+                    ));
+                }
+                true
             }
-            Ok(_) => {
-                return Err(write_error(
-                    &destination,
-                    io::Error::new(io::ErrorKind::InvalidInput, "expected an artifact file"),
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(write_error(&destination, error)),
         };
+        Ok(Step {
+            staged: staged.then(|| work.path().join(name)),
+            destination,
+            folder,
+            held,
+        })
+    }
 
-        let (failed, installed) = match replace(&staged, &destination) {
-            Ok(()) => match replace(source, output) {
-                Ok(()) => {
-                    if let Some(previous) = saved {
-                        let _ = fs::remove_file(previous);
-                    }
-                    return Ok(());
+    /// Makes each of `steps`, then moves `source` to `output`, and records in
+    /// `placed` what was done, for an undo.
+    fn move_in(
+        &self,
+        disk: &mut dyn Disk,
+        work: &BuildDir,
+        steps: &[Step],
+        (source, output): (&Path, &Path),
+        placed: &mut Vec<Placed>,
+    ) -> Result<(), BuildError> {
+        let previous = work.path().join(BACKUP);
+        for step in steps {
+            let backup = if step.held {
+                match fs::create_dir(&previous) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(write_error(&previous, error)),
                 }
-                Err(error) => (error, true),
-            },
-            Err(error) => (error, false),
-        };
-        Err(restore_sidecar(work, destination, saved, installed, failed))
+                let aside = previous.join(step.destination.file_name().unwrap_or_default());
+                disk.rename(&step.destination, &aside)
+                    .map_err(|error| write_error(&aside, error))?;
+                Some(aside)
+            } else {
+                None
+            };
+            placed.push(Placed {
+                destination: step.destination.clone(),
+                folder: step.folder,
+                backup,
+                installed: false,
+            });
+            if let Some(staged) = &step.staged {
+                disk.rename(staged, &step.destination)
+                    .map_err(|error| write_error(&step.destination, error))?;
+                if let Some(last) = placed.last_mut() {
+                    last.installed = true;
+                }
+            }
+        }
+        disk.rename(source, output)
+            .map_err(|error| write_error(output, error))
     }
 }
 
-fn restore_sidecar(
+/// Undoes `placed` in reverse order after `failed`, going on past an undo that
+/// fails, and returns `failed`, or the [`BuildError::Restore`] that names the
+/// first undo that failed and the others. `.previous` goes when it is empty,
+/// and the work folder is kept while it holds an entry.
+fn roll_back(
+    disk: &mut dyn Disk,
     work: &mut BuildDir,
-    artifact: PathBuf,
-    backup: Option<PathBuf>,
-    installed: bool,
+    placed: Vec<Placed>,
     failed: BuildError,
 ) -> BuildError {
-    let restored = match (&backup, installed) {
-        (Some(previous), _) => fs::rename(previous, &artifact),
-        (None, true) => fs::remove_file(&artifact),
-        (None, false) => return failed,
-    };
-    match restored {
-        Ok(()) => failed,
-        Err(source) => {
-            work.cleanup = backup.is_none();
-            BuildError::Restore {
-                failed: Box::new(failed),
-                artifact,
+    let mut unrestored = Vec::new();
+    for step in placed.iter().rev() {
+        if let Err(source) = step.undo(disk) {
+            unrestored.push(Unrestored {
+                artifact: step.destination.clone(),
                 source,
-                backup,
-            }
+                backup: step.backup.clone(),
+            });
         }
     }
+    let _ = fs::remove_dir(work.path().join(BACKUP));
+    if unrestored.is_empty() {
+        return failed;
+    }
+    work.cleanup = unrestored.iter().all(|entry| entry.backup.is_none());
+    let first = unrestored.remove(0);
+    BuildError::Restore {
+        failed: Box::new(failed),
+        artifact: first.artifact,
+        source: first.source,
+        backup: first.backup,
+        also: unrestored,
+    }
+}
+
+/// Copies the debug folder `from` to `to`, which a run starts beside its
+/// copy of the executable, refusing a link, a special file and a folder that
+/// nests deeper than [`MAX_COPY_DEPTH`].
+fn copy_folder(from: &Path, to: &Path, depth: usize) -> Result<(), BuildError> {
+    if depth > MAX_COPY_DEPTH {
+        return Err(write_error(
+            from,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the debug folder nests too deep",
+            ),
+        ));
+    }
+    fs::create_dir(to).map_err(|error| write_error(to, error))?;
+    for entry in fs::read_dir(from).map_err(|error| write_error(from, error))? {
+        let entry = entry.map_err(|error| write_error(from, error))?;
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        let metadata = fs::symlink_metadata(&path).map_err(|error| write_error(&path, error))?;
+        if metadata.is_symlink() {
+            return Err(write_error(
+                &path,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a link in the debug folder is not copied",
+                ),
+            ));
+        } else if crate::fs::real_directory(&metadata) {
+            copy_folder(&path, &target, depth + 1)?;
+        } else if metadata.is_file() {
+            fs::copy(&path, &target).map_err(|error| write_error(&target, error))?;
+        } else {
+            return Err(write_error(
+                &path,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a special file in the debug folder is not copied",
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl BuildDir {
@@ -623,10 +895,6 @@ fn backup_state(work: &Directory) -> Found {
         }
         Err(_) => Found::Left,
     }
-}
-
-fn replace(source: &Path, destination: &Path) -> Result<(), BuildError> {
-    fs::rename(source, destination).map_err(|error| write_error(destination, error))
 }
 
 fn make_directory(base: &Path, name: &str) -> Result<PathBuf, BuildError> {

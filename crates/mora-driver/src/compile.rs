@@ -285,6 +285,18 @@ fn collect(db: &dyn Db, project: Project) -> Result<(Vec<Diagnostic>, Program<'_
     Ok((diagnostics, program))
 }
 
+/// An artifact a failed publication could not put back, beyond the first
+/// that [`BuildError::Restore`] names.
+#[derive(Debug)]
+pub struct Unrestored {
+    /// The artifact's place in the output folder.
+    pub artifact: PathBuf,
+    /// Why it could not be put back.
+    pub source: io::Error,
+    /// Where the artifact it replaced is kept, when there was one.
+    pub backup: Option<PathBuf>,
+}
+
 /// Why [`jit`], [`object`] or [`build`] could not build a project.
 #[derive(Debug)]
 pub enum BuildError {
@@ -303,11 +315,14 @@ pub enum BuildError {
         source: io::Error,
     },
     /// An earlier artifact could not be restored after publication failed.
+    /// `artifact` is the first that could not be, in the order the restores
+    /// run, and `also` are the others (§17.3).
     Restore {
         failed: Box<Self>,
         artifact: PathBuf,
         source: io::Error,
         backup: Option<PathBuf>,
+        also: Vec<Unrestored>,
     },
     /// The executable could not be linked.
     Link(LinkError),
@@ -329,20 +344,33 @@ impl std::fmt::Display for BuildError {
                 artifact,
                 source,
                 backup,
+                also,
             } => {
-                let artifact = artifact.display();
-                match backup {
-                    Some(backup) => write!(
-                        f,
-                        "{failed}; cannot restore {artifact}: {source}; previous artifact is at {}",
-                        backup.display()
-                    ),
-                    None => write!(f, "{failed}; cannot restore {artifact}: {source}"),
+                write!(f, "{failed}; ")?;
+                restore_failure(f, artifact, source, backup.as_deref())?;
+                for other in also {
+                    f.write_str("\nnote: ")?;
+                    restore_failure(f, &other.artifact, &other.source, other.backup.as_deref())?;
                 }
+                Ok(())
             }
             Self::Link(error) => error.fmt(f),
             Self::ProjectName(name) => write!(f, "invalid project name {name:?}"),
         }
+    }
+}
+
+/// `cannot restore <artifact>: <why>`, and where its backup is, if it has one.
+fn restore_failure(
+    f: &mut std::fmt::Formatter<'_>,
+    artifact: &Path,
+    source: &io::Error,
+    backup: Option<&Path>,
+) -> std::fmt::Result {
+    write!(f, "cannot restore {}: {source}", artifact.display())?;
+    match backup {
+        Some(backup) => write!(f, "; previous artifact is at {}", backup.display()),
+        None => Ok(()),
     }
 }
 

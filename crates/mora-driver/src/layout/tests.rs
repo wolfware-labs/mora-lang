@@ -30,7 +30,7 @@ fn an_overlapping_publication_waits_for_the_first_writer() {
                     second_work,
                     "app",
                     ObjectFormat::Elf,
-                    Some(Artifact::Object),
+                    Sidecars::new([Artifact::Object]),
                 )
                 .unwrap();
             published.send(()).unwrap();
@@ -41,7 +41,7 @@ fn an_overlapping_publication_waits_for_the_first_writer() {
             .install(
                 &mut first_work,
                 "app",
-                Some(Artifact::Object),
+                &Sidecars::new([Artifact::Object]),
                 &source,
                 &output,
             )
@@ -70,7 +70,7 @@ fn publishing_refuses_a_linked_lock_file() {
 
     assert!(
         layout
-            .publish(work, "app", ObjectFormat::Elf, None)
+            .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
             .is_err()
     );
     assert!(!layout.output.join("app").exists());
@@ -133,7 +133,7 @@ fn publishing_for_a_run_keeps_its_own_copy_of_the_executable() {
     let name = Artifact::Executable(ObjectFormat::Elf).file_name("app");
     fs::write(work.path().join(&name), b"program").unwrap();
     let build = layout
-        .publish_for_run(work, "app", ObjectFormat::Elf, None)
+        .publish_for_run(work, "app", ObjectFormat::Elf, Sidecars::default())
         .unwrap();
     assert_eq!(build.output(), layout.output.join(&name));
     assert_ne!(build.executable(), build.output());
@@ -154,23 +154,28 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
     for (work, sidecar, expected) in [
         (
             other.work_dir().unwrap(),
-            None,
+            Sidecars::default(),
             "work directory was reserved by another layout",
         ),
         (
             release.work_dir().unwrap(),
-            None,
+            Sidecars::default(),
             "work directory was reserved by another layout",
         ),
         (
             targeted.work_dir().unwrap(),
-            None,
+            Sidecars::default(),
             "work directory was reserved by another layout",
         ),
         (
             layout.work_dir().unwrap(),
-            Some(Artifact::Executable(ObjectFormat::Elf)),
-            "expected an object file or MIR",
+            Sidecars::new([Artifact::Executable(ObjectFormat::Elf)]),
+            "expected a sidecar, not the executable",
+        ),
+        (
+            layout.work_dir().unwrap(),
+            Sidecars::new([Artifact::Object, Artifact::Mir, Artifact::Object]),
+            "the same sidecar twice",
         ),
     ] {
         let error = layout
@@ -190,7 +195,12 @@ fn publication_refuses_a_directory_in_place_of_an_object() {
     fs::write(work.path().join("app.o"), b"new object").unwrap();
     fs::write(work.path().join("app"), b"new executable").unwrap();
     let error = layout
-        .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+        .publish(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Object]),
+        )
         .unwrap_err();
     assert!(
         error.to_string().contains("expected an artifact file"),
@@ -215,7 +225,12 @@ fn a_missing_staged_object_leaves_the_previous_artifacts_in_place() {
         fs::write(work.path().join("app"), b"new executable").unwrap();
         assert!(
             layout
-                .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+                .publish(
+                    work,
+                    "app",
+                    ObjectFormat::Elf,
+                    Sidecars::new([Artifact::Object])
+                )
                 .is_err()
         );
         assert_eq!(fs::read(&original).unwrap(), b"old executable");
@@ -233,7 +248,12 @@ fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
     fs::write(work.path().join("app"), b"new executable").unwrap();
     assert!(
         layout
-            .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+            .publish(
+                work,
+                "app",
+                ObjectFormat::Elf,
+                Sidecars::new([Artifact::Object])
+            )
             .is_err()
     );
     assert!(layout.output.join("app").is_dir());
@@ -253,7 +273,12 @@ fn a_published_sidecar_leaves_no_backup_while_its_build_is_alive() {
     // The build stays alive, as `mora run` holds it while the program runs:
     // a kill now would leave this folder behind.
     let build = layout
-        .publish_for_run(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+        .publish_for_run(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Object]),
+        )
         .unwrap();
     assert_eq!(fs::read(&destination).unwrap(), b"new object");
     assert!(
@@ -271,7 +296,12 @@ fn publication_reports_an_unreadable_destination() {
     fs::write(&layout.output, "no longer a directory").unwrap();
     let work = layout.work_dir().unwrap();
     let error = layout
-        .publish(work, "app", ObjectFormat::Elf, Some(Artifact::Object))
+        .publish(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Object]),
+        )
         .unwrap_err();
     let BuildError::Write { path, .. } = error else {
         panic!("{error}");
@@ -292,42 +322,6 @@ fn preparing_a_child_reports_its_missing_parent() {
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
 }
 
-#[test]
-fn a_failed_restore_keeps_the_saved_sidecar_and_names_its_path() {
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-restore-blocked");
-    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    let destination = layout.output.join("app.o");
-    fs::create_dir(&destination).unwrap();
-    for saved in [false, true] {
-        let mut work = layout.work_dir().unwrap();
-        let previous = work.path().join(".previous");
-        if saved {
-            fs::write(&previous, b"previous object").unwrap();
-        }
-        let failed = write_error(&layout.output.join("app"), io::ErrorKind::NotFound.into());
-        let error = restore_sidecar(
-            &mut work,
-            destination.clone(),
-            saved.then(|| previous.clone()),
-            true,
-            failed,
-        );
-        let message = error.to_string();
-        assert!(message.contains("cannot restore"), "{message}");
-        assert_eq!(
-            message.contains("previous artifact is at"),
-            saved,
-            "{message}"
-        );
-        drop(work);
-        if saved {
-            assert_eq!(fs::read(&previous).unwrap(), b"previous object");
-        } else {
-            assert!(!previous.parent().unwrap().exists());
-        }
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn publishing_does_not_lock_a_fifo() {
@@ -341,7 +335,7 @@ fn publishing_does_not_lock_a_fifo() {
     let work = layout.work_dir().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
     let error = layout
-        .publish(work, "app", ObjectFormat::Elf, None)
+        .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
         .unwrap_err();
     assert!(
         error.to_string().contains("expected a regular lock file"),
@@ -425,23 +419,6 @@ fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
         preparing.recv().unwrap();
         assert!(starting.exists());
     });
-}
-
-#[test]
-fn a_folder_kept_for_its_backup_survives_the_next_prepare() {
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-backup-work");
-    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    let mut work = layout.work_dir().unwrap();
-    let previous = work.path().join(".previous");
-    fs::write(&previous, b"previous object").unwrap();
-    let destination = layout.output.join("app.o");
-    fs::create_dir(&destination).unwrap();
-    let failed = write_error(&destination, io::ErrorKind::NotFound.into());
-    let _ = restore_sidecar(&mut work, destination, Some(previous.clone()), true, failed);
-    drop(work);
-
-    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    assert_eq!(fs::read(&previous).unwrap(), b"previous object");
 }
 
 /// A work directory whose build let go of its lock, with a `.previous`
@@ -756,7 +733,7 @@ fn a_lock_folder_swapped_for_a_link_is_not_followed() {
     let work = layout.work_dir().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
     layout
-        .publish(work, "app", ObjectFormat::Elf, None)
+        .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
         .unwrap();
     assert_eq!(fs::read_dir(&*outside).unwrap().count(), 0);
     assert!(Layout::prepare(&root, ProfileName::Dev, None).is_err());
@@ -1036,4 +1013,548 @@ fn a_held_folder_that_cannot_be_made_reports_why() {
     };
     assert_eq!(path, root.join("target"));
     assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+}
+
+/// The sidecars of a build with debug information on macOS (§17.3).
+const BOTH: [Artifact; 2] = [Artifact::Object, Artifact::Debug];
+
+/// Writes the artifacts of a build tagged `tag` into `folder`: the
+/// executable `app`, the object `app.o` and the debug folder `app.dSYM`.
+fn write_artifacts(folder: &Path, tag: &str) {
+    fs::write(folder.join("app"), format!("{tag} executable")).unwrap();
+    fs::write(folder.join("app.o"), format!("{tag} object")).unwrap();
+    fs::create_dir(folder.join("app.dSYM")).unwrap();
+    fs::write(folder.join("app.dSYM/info"), format!("{tag} debug")).unwrap();
+}
+
+/// A layout whose output folder holds the artifacts of an earlier build, and
+/// a work folder that holds those of this one.
+fn replacing(name: &str) -> (mora_test_support::Scratch, Layout, BuildDir) {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), name);
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    write_artifacts(&layout.output, "old");
+    let work = layout.work_dir().unwrap();
+    write_artifacts(work.path(), "new");
+    (root, layout, work)
+}
+
+/// The listing of the artifacts [`write_artifacts`] writes with `tag`.
+fn written(tag: &str) -> Vec<String> {
+    let mut lines = vec![
+        format!("app: {tag} executable"),
+        "app.dSYM: <folder>".to_owned(),
+        format!("app.dSYM/info: {tag} debug"),
+        format!("app.o: {tag} object"),
+    ];
+    lines.sort();
+    lines
+}
+
+/// Every entry under `folder`, as `relative path: what it holds`, sorted:
+/// a file's text, `<folder>`, or `-> target` for a link.
+fn listing(folder: &Path) -> Vec<String> {
+    fn walk(base: &Path, folder: &Path, lines: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(base).unwrap().display().to_string();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            if metadata.is_symlink() {
+                lines.push(format!(
+                    "{relative}: -> {}",
+                    fs::read_link(&path).unwrap().display()
+                ));
+            } else if metadata.is_dir() {
+                lines.push(format!("{relative}: <folder>"));
+                walk(base, &path, lines);
+            } else {
+                lines.push(format!(
+                    "{relative}: {}",
+                    fs::read_to_string(&path).unwrap()
+                ));
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    walk(folder, folder, &mut lines);
+    lines.sort();
+    lines
+}
+
+/// What a [`Scripted`] disk was asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Call {
+    Rename(PathBuf, PathBuf),
+    Remove(PathBuf),
+}
+
+/// What decides which calls a [`Scripted`] disk refuses.
+type Refuse<'a> = Box<dyn FnMut(usize, &Call) -> bool + 'a>;
+
+/// A disk that does what is asked on the real one, records each call, and
+/// refuses those `refuse` names, with the call's number from 0 and the call.
+struct Scripted<'a> {
+    calls: Vec<Call>,
+    refuse: Refuse<'a>,
+}
+
+impl<'a> Scripted<'a> {
+    fn new(refuse: impl FnMut(usize, &Call) -> bool + 'a) -> Self {
+        Self {
+            calls: Vec::new(),
+            refuse: Box::new(refuse),
+        }
+    }
+
+    fn record(&mut self, call: Call) -> io::Result<()> {
+        let refused = (self.refuse)(self.calls.len(), &call);
+        self.calls.push(call);
+        if refused {
+            Err(io::Error::other("refused by the test"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Disk for Scripted<'_> {
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        self.record(Call::Rename(from.to_owned(), to.to_owned()))?;
+        Real.rename(from, to)
+    }
+
+    fn remove(&mut self, path: &Path, folder: bool) -> io::Result<()> {
+        self.record(Call::Remove(path.to_owned()))?;
+        Real.remove(path, folder)
+    }
+}
+
+/// `install_through` of the build in `work` with `sidecars`, on `disk`.
+fn install_on(
+    disk: &mut dyn Disk,
+    layout: &Layout,
+    work: &mut BuildDir,
+    sidecars: &[Artifact],
+) -> Result<(), BuildError> {
+    let source = work.path().join("app");
+    let output = layout.output.join("app");
+    layout.install_through(
+        disk,
+        work,
+        "app",
+        &Sidecars::new(sidecars.iter().copied()),
+        &source,
+        &output,
+    )
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+#[test]
+fn sidecars_are_installed_in_order_and_the_executable_last() {
+    let (_root, layout, mut work) = replacing("layout-sidecar-order");
+    let mut disk = Scripted::new(|_, _| false);
+    install_on(&mut disk, &layout, &mut work, &BOTH).unwrap();
+    let previous = work.path().join(BACKUP);
+    let moves: Vec<(String, String)> = disk
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Rename(from, to) => Some((
+                if from.starts_with(work.path()) {
+                    "work"
+                } else {
+                    "output"
+                }
+                .to_owned(),
+                format!(
+                    "{}{}",
+                    if to.starts_with(&previous) {
+                        "previous/"
+                    } else {
+                        ""
+                    },
+                    file_name(to)
+                ),
+            )),
+            Call::Remove(_) => None,
+        })
+        .collect();
+    let expected = [
+        ("output", "previous/app.o"),
+        ("work", "app.o"),
+        ("output", "previous/app.dSYM"),
+        ("work", "app.dSYM"),
+        ("work", "app"),
+    ];
+    assert_eq!(
+        moves,
+        expected.map(|(from, to)| (from.to_owned(), to.to_owned()))
+    );
+    assert_eq!(listing(&layout.output), written("new"));
+}
+
+#[test]
+fn a_replaced_sidecar_leaves_no_backup_and_a_publish_that_replaces_nothing_makes_none() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-no-backup");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    for replaced in [false, true] {
+        if replaced {
+            write_artifacts(&layout.output, "old");
+        }
+        let work = layout.work_dir().unwrap();
+        let folder = work.path().to_owned();
+        write_artifacts(&folder, "new");
+        // The build stays alive, as `mora run` holds it while the program runs.
+        let build = layout
+            .publish_for_run(work, "app", ObjectFormat::Elf, Sidecars::new(BOTH))
+            .unwrap();
+        assert!(!folder.join(BACKUP).exists(), "replaced: {replaced}");
+        assert_eq!(
+            fs::read_to_string(layout.output.join("app.dSYM/info")).unwrap(),
+            "new debug"
+        );
+        drop(build);
+        fs::remove_dir_all(layout.output.join("app.dSYM")).unwrap();
+    }
+}
+
+#[test]
+fn a_failure_at_any_move_puts_the_old_artifacts_back_in_reverse_order() {
+    // Five renames: each sidecar is moved aside and then installed, and the
+    // executable goes last.
+    for failing in 0..5 {
+        let (_root, layout, mut work) = replacing("layout-failure-at-each-move");
+        let before = listing(&layout.output);
+        let mut disk =
+            Scripted::new(|number, call| number == failing && matches!(call, Call::Rename(..)));
+        let error = install_on(&mut disk, &layout, &mut work, &BOTH).unwrap_err();
+        assert!(
+            error.to_string().contains("refused by the test"),
+            "{failing}: {error}"
+        );
+        assert_eq!(listing(&layout.output), before, "failing call {failing}");
+        assert!(!work.path().join(BACKUP).exists(), "failing call {failing}");
+        assert!(work.cleanup, "failing call {failing}");
+    }
+}
+
+#[test]
+fn the_undo_runs_the_installs_backwards() {
+    let (_root, layout, mut work) = replacing("layout-undo-order");
+    let mut disk =
+        Scripted::new(|_, call| matches!(call, Call::Rename(_, to) if file_name(to) == "app"));
+    install_on(&mut disk, &layout, &mut work, &BOTH).unwrap_err();
+    let after_the_failure: Vec<String> = disk.calls[5..]
+        .iter()
+        .map(|call| match call {
+            Call::Rename(_, to) => format!("restore {}", file_name(to)),
+            Call::Remove(path) => format!("remove {}", file_name(path)),
+        })
+        .collect();
+    assert_eq!(
+        after_the_failure,
+        [
+            "remove app.dSYM",
+            "restore app.dSYM",
+            "remove app.o",
+            "restore app.o"
+        ]
+    );
+}
+
+#[test]
+fn a_wrong_kind_in_a_sidecars_place_is_refused_before_any_move() {
+    for (name, make, sidecars, message) in [
+        (
+            "object-folder",
+            "app.o folder",
+            [Artifact::Object, Artifact::Debug],
+            "expected an artifact file",
+        ),
+        (
+            "debug-file",
+            "app.dSYM file",
+            [Artifact::Object, Artifact::Debug],
+            "expected an artifact folder",
+        ),
+        (
+            "debug-first",
+            "app.o folder",
+            [Artifact::Debug, Artifact::Object],
+            "expected an artifact file",
+        ),
+    ] {
+        let (_root, layout, mut work) = replacing(&format!("layout-wrong-kind-{name}"));
+        let (wrong, kind) = make.split_once(' ').unwrap();
+        let wrong = layout.output.join(wrong);
+        if wrong.is_dir() {
+            fs::remove_dir_all(&wrong).unwrap();
+        } else {
+            fs::remove_file(&wrong).unwrap();
+        }
+        if kind == "folder" {
+            fs::create_dir(&wrong).unwrap();
+        } else {
+            fs::write(&wrong, "not a folder").unwrap();
+        }
+        let before = listing(&layout.output);
+        let mut disk = Scripted::new(|_, _| false);
+        let error = install_on(&mut disk, &layout, &mut work, &sidecars).unwrap_err();
+        assert!(error.to_string().contains(message), "{name}: {error}");
+        assert!(disk.calls.is_empty(), "{name}: {:?}", disk.calls);
+        assert_eq!(listing(&layout.output), before, "{name}");
+        assert!(!work.path().join(BACKUP).exists(), "{name}");
+    }
+}
+
+#[test]
+fn two_failed_undos_go_on_past_the_first_and_keep_both_backups() {
+    let (root, layout, mut work) = replacing("layout-two-failed-undos");
+    // The executable cannot be installed, and no backup can go back.
+    let mut disk = Scripted::new(|_, call| match call {
+        Call::Rename(from, to) => {
+            file_name(to) == "app" || from.components().any(|part| part.as_os_str() == BACKUP)
+        }
+        Call::Remove(_) => false,
+    });
+    let error = install_on(&mut disk, &layout, &mut work, &BOTH).unwrap_err();
+    let previous = work.path().join(BACKUP);
+    let BuildError::Restore {
+        artifact,
+        backup,
+        also,
+        ..
+    } = &error
+    else {
+        panic!("{error}");
+    };
+    // The first in the order of the undo is the last one installed.
+    assert_eq!(artifact, &layout.output.join("app.dSYM"));
+    assert_eq!(backup.as_deref(), Some(previous.join("app.dSYM").as_path()));
+    assert_eq!(also.len(), 1);
+    assert_eq!(also[0].artifact, layout.output.join("app.o"));
+    assert_eq!(
+        also[0].backup.as_deref(),
+        Some(previous.join("app.o").as_path())
+    );
+    let message = error.to_string();
+    assert!(message.contains("previous artifact is at"), "{message}");
+    assert!(message.contains("\nnote: cannot restore"), "{message}");
+    assert!(message.contains("app.o"), "{message}");
+
+    // Both backups stay, and the folder with them.
+    assert!(!work.cleanup);
+    let kept = work.path().to_owned();
+    drop(work);
+    assert_eq!(
+        fs::read_to_string(previous.join("app.o")).unwrap(),
+        "old object"
+    );
+    assert_eq!(
+        fs::read_to_string(previous.join("app.dSYM/info")).unwrap(),
+        "old debug"
+    );
+    let next = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(next.kept_backups(), Some([kept].as_slice()));
+}
+
+#[test]
+fn when_only_the_removal_of_a_new_sidecar_fails_the_folder_is_cleaned_as_usual() {
+    let (_root, layout, mut work) = replacing("layout-failed-removal");
+    // `app.dSYM` is new, so it has no backup to put back.
+    fs::remove_dir_all(layout.output.join("app.dSYM")).unwrap();
+    let mut disk = Scripted::new(|_, call| match call {
+        Call::Rename(_, to) => file_name(to) == "app",
+        Call::Remove(path) => file_name(path) == "app.dSYM",
+    });
+    let error = install_on(&mut disk, &layout, &mut work, &BOTH).unwrap_err();
+    let BuildError::Restore {
+        artifact,
+        backup,
+        also,
+        ..
+    } = &error
+    else {
+        panic!("{error}");
+    };
+    assert_eq!(artifact, &layout.output.join("app.dSYM"));
+    assert_eq!(*backup, None);
+    assert!(also.is_empty());
+    assert_eq!(
+        fs::read_to_string(layout.output.join("app.o")).unwrap(),
+        "old object"
+    );
+    assert!(!work.path().join(BACKUP).exists());
+    assert!(work.cleanup);
+    let folder = work.path().to_owned();
+    drop(work);
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_failed_removal_of_the_backups_leaves_them_to_the_drop() {
+    let (_root, layout, mut work) = replacing("layout-failed-backup-removal");
+    let mut disk = Scripted::new(|_, call| matches!(call, Call::Remove(_)));
+    install_on(&mut disk, &layout, &mut work, &BOTH).unwrap();
+    let previous = work.path().join(BACKUP);
+    assert!(previous.join("app.o").exists());
+    assert!(previous.join("app.dSYM").is_dir());
+    assert!(work.cleanup);
+    let folder = work.path().to_owned();
+    drop(work);
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_stale_debug_folder_goes_with_a_publish_that_writes_none_and_comes_back_on_failure() {
+    for fails in [false, true] {
+        let (_root, layout, mut work) = replacing("layout-stale-debug");
+        let stale = layout.output.join("app.dSYM");
+        let mut disk = Scripted::new(|_, call| {
+            fails && matches!(call, Call::Rename(_, to) if file_name(to) == "app")
+        });
+        let result = install_on(&mut disk, &layout, &mut work, &[Artifact::Object]);
+        assert_eq!(result.is_err(), fails);
+        assert_eq!(stale.join("info").exists(), fails, "fails: {fails}");
+        if fails {
+            assert_eq!(fs::read_to_string(stale.join("info")).unwrap(), "old debug");
+            assert_eq!(
+                fs::read_to_string(layout.output.join("app.o")).unwrap(),
+                "old object"
+            );
+        }
+        assert!(!work.path().join(BACKUP).exists(), "fails: {fails}");
+    }
+}
+
+#[test]
+fn a_file_in_place_of_a_stale_debug_folder_is_refused_before_any_move() {
+    let (_root, layout, mut work) = replacing("layout-stale-debug-file");
+    fs::remove_dir_all(layout.output.join("app.dSYM")).unwrap();
+    fs::write(layout.output.join("app.dSYM"), "not a folder").unwrap();
+    let before = listing(&layout.output);
+    let mut disk = Scripted::new(|_, _| false);
+    let error = install_on(&mut disk, &layout, &mut work, &[Artifact::Object]).unwrap_err();
+    assert!(
+        error.to_string().contains("expected an artifact folder"),
+        "{error}"
+    );
+    assert!(disk.calls.is_empty());
+    assert_eq!(listing(&layout.output), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_sidecars_place_is_moved_and_never_followed() {
+    let (root, layout, work) = replacing("layout-sidecar-links");
+    let outside = root.join("outside");
+    fs::create_dir_all(outside.join("debug")).unwrap();
+    fs::write(outside.join("object"), "outside object").unwrap();
+    fs::write(outside.join("debug/info"), "outside debug").unwrap();
+    fs::remove_file(layout.output.join("app.o")).unwrap();
+    fs::remove_dir_all(layout.output.join("app.dSYM")).unwrap();
+    std::os::unix::fs::symlink(outside.join("object"), layout.output.join("app.o")).unwrap();
+    std::os::unix::fs::symlink(outside.join("debug"), layout.output.join("app.dSYM")).unwrap();
+    let outside_before = listing(&outside);
+    layout
+        .publish(work, "app", ObjectFormat::Elf, Sidecars::new(BOTH))
+        .unwrap();
+    assert_eq!(listing(&outside), outside_before);
+    assert_eq!(listing(&layout.output), written("new"));
+}
+
+/// Set in the child process of the test below.
+const KILLED_MARKER: &str = "MORA_LAYOUT_TEST_KILLED_CHILD";
+
+/// The project folder the child publishes in.
+const KILLED_ROOT: &str = "MORA_LAYOUT_TEST_KILLED_ROOT";
+
+#[cfg(unix)]
+#[test]
+fn a_build_killed_after_it_published_leaves_no_kept_backup() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-killed-build");
+    let mut command = mora_test_support::child_test(
+        "layout::tests::child_publishes_and_waits_to_be_killed",
+        KILLED_MARKER,
+    );
+    let mut child = command
+        .env(KILLED_ROOT, &*root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        // The test binary starts the line with the test's name.
+        lines.any(|line| line.unwrap().ends_with("published")),
+        "the child did not report the publish"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert_eq!(kept_under(&root), Vec::<PathBuf>::new());
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(layout.kept_backups(), Some([].as_slice()));
+    assert_eq!(fs::read_dir(&layout.temp).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn child_publishes_and_waits_to_be_killed() {
+    mora_test_support::only_in_child(KILLED_MARKER, || {
+        let root = PathBuf::from(std::env::var_os(KILLED_ROOT).unwrap());
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        write_artifacts(&layout.output, "old");
+        let work = layout.work_dir().unwrap();
+        write_artifacts(work.path(), "new");
+        let _build = layout
+            .publish_for_run(work, "app", ObjectFormat::Elf, Sidecars::new(BOTH))
+            .unwrap();
+        println!("published");
+        std::thread::sleep(Duration::from_secs(60));
+    });
+}
+
+#[test]
+fn a_run_gets_a_copy_of_the_debug_folder_beside_its_copy_of_the_executable() {
+    let (_root, layout, work) = replacing("layout-run-debug-copy");
+    fs::create_dir(work.path().join("app.dSYM/nested")).unwrap();
+    fs::write(work.path().join("app.dSYM/nested/more"), "more debug").unwrap();
+    let build = layout
+        .publish_for_run(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Debug]),
+        )
+        .unwrap();
+    let beside = build.executable().parent().unwrap().join("app.dSYM");
+    assert_ne!(beside, layout.output.join("app.dSYM"));
+    assert_eq!(listing(&beside), listing(&layout.output.join("app.dSYM")));
+    assert_eq!(
+        fs::read_to_string(beside.join("nested/more")).unwrap(),
+        "more debug"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_debug_folder_refuses_the_copy_for_a_run() {
+    let (root, layout, work) = replacing("layout-run-debug-link");
+    std::os::unix::fs::symlink(root.join("outside"), work.path().join("app.dSYM/link")).unwrap();
+    let before = listing(&layout.output);
+    let error = layout
+        .publish_for_run(
+            work,
+            "app",
+            ObjectFormat::Elf,
+            Sidecars::new([Artifact::Debug]),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("a link"), "{error}");
+    assert_eq!(listing(&layout.output), before);
 }
