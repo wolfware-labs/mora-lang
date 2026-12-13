@@ -5,6 +5,8 @@
 //! unwind tables and, on request, its line tables and its Cranelift IR text
 //! need.
 
+use std::fmt::Write as _;
+
 use cranelift_codegen::CompiledCode;
 use cranelift_codegen::ir;
 use cranelift_codegen::isa::TargetIsa;
@@ -164,7 +166,8 @@ impl Observer for ObjectObserver {
             }
             // A comment names the symbol, which the function's own name
             // (`u0:3`) does not.
-            text.push_str(&format!("; {symbol}\n{}", function.display()));
+            // Writing to a `String` cannot fail.
+            let _ = write!(text, "; {symbol}\n{}", function.display());
         }
     }
 
