@@ -3,7 +3,9 @@
 
 mod aggregates;
 mod checks;
+mod dwarf;
 mod function;
+mod observer;
 mod ops;
 mod runtime;
 mod strings;
@@ -17,6 +19,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError, default_libcall_names};
+use cranelift_object::object::write::SymbolId;
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use mora_hir::{Primitive, Ty, item_tree};
 use mora_mir::{Body, LocalId, TerminatorKind};
@@ -27,6 +30,7 @@ use target_lexicon::{
     Riscv64Architecture, Triple,
 };
 
+use self::observer::{NoObserver, ObjectObserver, Observer};
 use self::runtime::{Call, Runtime};
 use crate::abi::FnAbi;
 use crate::error::CodegenError;
@@ -57,12 +61,27 @@ impl Backend for Cranelift {
             *settings,
             target.object_format != ObjectFormat::Coff,
         )?;
-        let builder =
-            ObjectBuilder::new(isa, "mora", default_libcall_names()).map_err(cranelift_error)?;
+        let builder = ObjectBuilder::new(isa.clone(), "mora", default_libcall_names())
+            .map_err(cranelift_error)?;
         let mut module = ObjectModule::new(builder);
         let layouts = Layouts::new(program.db(), target);
-        define_program(&mut module, program, &layouts, *settings)?;
-        module.finish().emit().map_err(cranelift_error)
+        // Linux and macOS objects carry unwind tables whatever the profile
+        // says (§13.7): a COFF object has none yet.
+        let unwind = matches!(
+            target.object_format,
+            ObjectFormat::Elf | ObjectFormat::Macho
+        );
+        let mut observer = ObjectObserver::new(unwind, false);
+        define_program(&mut module, program, &layouts, *settings, &mut observer)?;
+        let product = module.finish();
+        let (functions, _clif) = observer.finish();
+        let symbols: Vec<SymbolId> = functions
+            .iter()
+            .map(|function| product.function_symbol(function.id))
+            .collect();
+        let mut object = product.object;
+        dwarf::write(&mut object, &*isa, &symbols, &functions)?;
+        object.write().map_err(cranelift_error)
     }
 }
 
@@ -73,7 +92,13 @@ impl JitBackend for Cranelift {
         let isa = isa(&target, *settings, false)?;
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(program.db(), &target);
-        define_program(jit.module_mut(), program, &layouts, *settings)?;
+        define_program(
+            jit.module_mut(),
+            program,
+            &layouts,
+            *settings,
+            &mut NoObserver,
+        )?;
         jit.module_mut()
             .finalize_definitions()
             .map_err(cranelift_error)?;
@@ -363,13 +388,14 @@ fn define_program<M: Module>(
     program: &Program<'_>,
     layouts: &Layouts<'_>,
     settings: Settings,
+    observer: &mut dyn Observer,
 ) -> Result<(), CodegenError> {
     let entry = program.function(program.entry());
     // Before the sizes, which need a layout of the result.
     let exit = Exit::of(entry.body, layouts);
     crate::size::check_structs(layouts, entry.key.project)?;
     crate::size::check_locals(layouts, program)?;
-    let ids = define_functions(module, program, layouts, settings)?;
+    let ids = define_functions(module, program, layouts, settings, observer)?;
     let call_conv = module.isa().default_call_conv();
     let mut signature = Signature::new(call_conv);
     signature.returns.push(AbiParam::new(types::I32));
@@ -392,9 +418,31 @@ fn define_program<M: Module>(
     };
     builder.ins().return_(&[code]);
     builder.finalize(module.isa().frontend_config());
+    observer.before_compile(MAIN, &context.func);
     module
         .define_function(main, &mut context)
-        .map_err(cranelift_error)
+        .map_err(cranelift_error)?;
+    compiled(module, &context, main, MAIN, observer)
+}
+
+/// Tells `observer` that `context` holds the compiled function `id`, whose
+/// symbol is `symbol`.
+///
+/// # Errors
+///
+/// [`CodegenError::Cranelift`] when the observer cannot get what it needs
+/// from the code.
+fn compiled<M: Module>(
+    module: &M,
+    context: &cranelift_codegen::Context,
+    id: FuncId,
+    symbol: &str,
+    observer: &mut dyn Observer,
+) -> Result<(), CodegenError> {
+    let code = context
+        .compiled_code()
+        .ok_or_else(|| cranelift_error(format!("`{symbol}` has no compiled code")))?;
+    observer.after_compile(id, symbol, code, module.isa())
 }
 
 /// Declares every function of `program` in `module`, then defines them.
@@ -404,6 +452,7 @@ fn define_functions<M: Module>(
     program: &Program<'_>,
     layouts: &Layouts<'_>,
     settings: Settings,
+    observer: &mut dyn Observer,
 ) -> Result<Vec<FuncId>, CodegenError> {
     let runtime = Runtime::define(module, program)?;
     let call_conv = module.isa().default_call_conv();
@@ -454,6 +503,7 @@ fn define_functions<M: Module>(
             &env,
         );
         crate::size::check_frame(program.db(), function, &context.func)?;
+        observer.before_compile(&function.symbol, &context.func);
         module
             .define_function(*id, &mut context)
             .map_err(|error| match error {
@@ -465,6 +515,7 @@ fn define_functions<M: Module>(
                 }
                 error => cranelift_error(error),
             })?;
+        compiled(module, &context, *id, &function.symbol, observer)?;
         module.clear_context(&mut context);
     }
     Ok(ids)
@@ -764,7 +815,14 @@ mod tests {
         let project = app_of(&db, "Main(): int { return 7; }\n");
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let layouts = Layouts::new(&db, &target);
-        define_program(jit.module_mut(), &program, &layouts, CHECKED_SETTINGS).unwrap();
+        define_program(
+            jit.module_mut(),
+            &program,
+            &layouts,
+            CHECKED_SETTINGS,
+            &mut NoObserver,
+        )
+        .unwrap();
         jit.module_mut().finalize_definitions().unwrap();
         assert_eq!(jit.run_main(), 7);
         assert!(!freed.load(Ordering::SeqCst));

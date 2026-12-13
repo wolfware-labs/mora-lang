@@ -828,6 +828,7 @@ pub(in crate::cranelift) mod tests {
     use super::*;
     use crate::Settings;
     use crate::abi::FnAbi;
+    use crate::cranelift::observer::NoObserver;
     use crate::cranelift::runtime::RuntimeFn;
     use crate::cranelift::{define_functions, isa, jit_builder};
     use crate::jit::JitProgram;
@@ -888,7 +889,14 @@ pub(in crate::cranelift) mod tests {
         let isa = isa(&target, profile, false).unwrap();
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(&db, &target);
-        define_functions(jit.module_mut(), &program, &layouts, profile).unwrap();
+        define_functions(
+            jit.module_mut(),
+            &program,
+            &layouts,
+            profile,
+            &mut NoObserver,
+        )
+        .unwrap();
         jit.module_mut().finalize_definitions().unwrap();
         jit
     }

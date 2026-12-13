@@ -125,6 +125,26 @@ fn hello_builds_and_runs_in_both_profiles() {
     }
 }
 
+/// A panic below `Main` prints a backtrace that steps through the frames of
+/// compiled code and names them by their symbols, demangled (§11.4, §13.7):
+/// the unwind tables of the object are what let the unwinder pass them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_backtrace_names_the_mora_functions_it_passes_through() {
+    let text = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
+    let dir = scratch("backtrace-names");
+    let executable = build(text, Profile::dev(), &dir).unwrap();
+    let output = run(&executable);
+    assert_eq!(output.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (first, second) = (stderr.find("UsersApi.F()"), stderr.find("UsersApi.Main"));
+    assert!(
+        matches!((first, second), (Some(first), Some(second)) if first < second),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("_M8UsersApi"), "{stderr}");
+}
+
 /// A build asked for the MIR writes it beside the executable: each function
 /// once, one line between two, and none before the first.
 #[test]
