@@ -197,8 +197,8 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
-/// Functions per file, added to [`file_text`], that carry `@Export`: two with
-/// names C can see, which report `MR0508`, and four that report `MR0455`, one
+/// Functions per file, added to [`file_text`], that carry `@Export`: one with
+/// a valid name, which reports `MR0508`, and five that report `MR0455`, one
 /// for each way the check refuses a name. [`check_exports`] lists the codes.
 fn exports_text(folder: usize, file: usize) -> String {
     let n = format!("{folder}_{file}");
@@ -691,8 +691,8 @@ fn check_recovery(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
-/// The project with [`exports_text`] added reports the `MR0508` of each valid
-/// name twice and the `MR0455` of each refused one, four, in every file, and
+/// The project with [`exports_text`] added reports one `MR0508` for the valid
+/// name and five `MR0455` diagnostics for the refused exports in every file, and
 /// nothing else, so `export-names` measures the check of `@Export` and not a
 /// cascade of errors.
 fn check_exports(_: &mut Criterion) {
@@ -702,7 +702,7 @@ fn check_exports(_: &mut Criterion) {
     for diagnostic in diagnostics(&g.db, g.project) {
         *found.entry(diagnostic.code.to_string()).or_default() += 1;
     }
-    let expected: BTreeMap<String, usize> = [("MR0455", 4), ("MR0508", 2)]
+    let expected: BTreeMap<String, usize> = [("MR0455", 5), ("MR0508", 1)]
         .iter()
         .map(|(code, count)| ((*code).to_owned(), count * generated))
         .collect();
