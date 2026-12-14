@@ -281,25 +281,36 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
     Ok(copied)
 }
 
+/// The host's pinned object-copy tool under the Cargo target directory.
+pub fn installed_objcopy(target_dir: &Path) -> PathBuf {
+    target_dir
+        .join("sysroot")
+        .join("ld")
+        .join("bin")
+        .join(format!("llvm-objcopy{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// Installs `lld`, `llvm-objcopy` (which strips the debug information of the
 /// runtime libraries, `cargo xtask runtime`) and the MinGW-w64 pieces from an
 /// unpacked llvm-mingw.
-fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
+fn install_llvm_mingw(root: &Path, target_dir: &Path) -> Result<(), String> {
+    let out = target_dir.join("sysroot");
+    let objcopy = installed_objcopy(target_dir);
+    let tool_bin = objcopy.parent().unwrap();
+    fs::create_dir_all(tool_bin).map_err(crate::paths::error_at(tool_bin))?;
+    let source = root.join("bin").join(objcopy.file_name().unwrap());
+    fs::copy(&source, &objcopy).map_err(crate::paths::error_at(&source))?;
     let bin = out.join("ld").join("bin");
     if cfg!(windows) {
         // lld and the DLLs it loads, which Windows finds beside it.
         let dlls = ["libLLVM-", "libc++.dll", "libunwind.dll"];
         copy_files(&root.join("bin"), &bin, |name| {
-            name == "ld.lld.exe"
-                || name == "llvm-objcopy.exe"
-                || dlls.iter().any(|dll| name.starts_with(dll))
+            name == "ld.lld.exe" || dlls.iter().any(|dll| name.starts_with(dll))
         })?;
         fs::copy(bin.join("ld.lld.exe"), bin.join("lld-link.exe"))
             .map_err(|err| format!("cannot copy ld.lld.exe: {err}"))?;
     } else {
-        copy_files(&root.join("bin"), &bin, |name| {
-            name == "lld" || name == "llvm-objcopy"
-        })?;
+        copy_files(&root.join("bin"), &bin, |name| name == "lld")?;
         // lld finds it through `$ORIGIN/../lib` or `@loader_path/../lib`.
         copy_files(&root.join("lib"), &out.join("ld").join("lib"), |name| {
             name.starts_with("libLLVM")
@@ -445,12 +456,17 @@ pub enum Installed {
     Fresh(String),
 }
 
-/// Installs every archive into `out` (normally `target/sysroot`), keeping
-/// downloads in `out/downloads`. `licenses` is the repository's
+/// Installs every archive under `target_dir/sysroot`, keeping downloads
+/// there in `downloads/`. `licenses` is the repository's
 /// `LICENSES/`; Mora's `LICENSE-*` files beside it are copied too. Only
 /// the licenses are copied again when the stamp names the same archives
 /// and layout, every file it lists is there and `ld.lld` runs.
-pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Installed, String> {
+pub fn install(
+    archives: &[Archive],
+    licenses: &Path,
+    target_dir: &Path,
+) -> Result<Installed, String> {
+    let out = &target_dir.join("sysroot");
     let stamp_file = out.join("stamp");
     let header: String = std::iter::once(format!("layout {LAYOUT}\n"))
         .chain(
@@ -481,7 +497,7 @@ pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Inst
     for (archive, path) in archives.iter().zip(&paths) {
         let root = unpack(path, &work)?;
         if archive.file.starts_with("llvm-mingw-") {
-            install_llvm_mingw(&root, out)?;
+            install_llvm_mingw(&root, target_dir)?;
         } else if let Some(musl) = RUST_STD_MUSL
             .iter()
             .find(|musl| archive.file.contains(musl.target))
@@ -781,8 +797,10 @@ mod tests {
             root.join("x86_64-w64-mingw32/lib/libmingw32.a"),
         )
         .unwrap();
-        let out = dir.join("out");
-        install_llvm_mingw(&root, &out).unwrap();
+        let out = dir.join("sysroot");
+        install_llvm_mingw(&root, &dir).unwrap();
+        let tool = installed_objcopy(&dir);
+        assert_eq!(fs::read_to_string(tool).unwrap(), "bin/llvm-objcopy");
         assert_eq!(
             manifest(&out),
             [
@@ -856,11 +874,11 @@ mod tests {
     fn a_stamped_install_whose_lld_fails_is_redone() {
         let dir = scratch("broken-lld");
         let licenses = licenses(&dir);
-        let out = dir.join("out");
+        let out = dir.join("sysroot");
         fs::create_dir_all(&out).unwrap();
         let lld = stamp_lld(&out);
         write_files(&out, &[&lld]);
-        let error = install(&[], &licenses, &out).unwrap_err();
+        let error = install(&[], &licenses, &dir).unwrap_err();
         assert!(error.contains("cannot run"), "{error}");
         assert!(!out.join("stamp").exists());
     }
@@ -869,7 +887,7 @@ mod tests {
     fn a_musl_archive_installs_its_self_contained_files() {
         let dir = scratch("musl");
         let licenses = licenses(&dir);
-        let out = dir.join("out");
+        let out = dir.join("sysroot");
         let tarball = pack_rust_std(&dir, "x86_64-unknown-linux-musl", &out.join("downloads"));
         let archive = Archive {
             file: tarball.file_name().unwrap().to_string_lossy().into_owned(),
@@ -877,7 +895,7 @@ mod tests {
             sha256: sha256(&tarball).unwrap(),
         };
         // A rust-std archive brings no `ld.lld`, so the check after it fails.
-        let error = install(&[archive], &licenses, &out).unwrap_err();
+        let error = install(&[archive], &licenses, &dir).unwrap_err();
         assert!(error.contains("cannot run"), "{error}");
         assert_eq!(
             fs::read_to_string(out.join("sysroot/x86_64-linux/crt1.o")).unwrap(),
@@ -918,9 +936,9 @@ mod tests {
     fn a_stamped_install_whose_lld_runs_is_up_to_date() {
         let dir = scratch("up-to-date");
         let licenses = licenses(&dir);
-        let out = dir.join("out");
+        let out = dir.join("sysroot");
         fake_lld(&out, "echo LLD");
-        assert_eq!(install(&[], &licenses, &out), Ok(Installed::UpToDate));
+        assert_eq!(install(&[], &licenses, &dir), Ok(Installed::UpToDate));
         assert!(out.join("LICENSES/MIT.txt").is_file());
     }
 

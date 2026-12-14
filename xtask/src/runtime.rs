@@ -171,8 +171,7 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
 /// llvm-mingw `cargo xtask sysroot` installs: found by its path there, as the
 /// linker is, never on `PATH`.
 pub fn strip_tool(target_dir: &Path) -> PathBuf {
-    let name = format!("llvm-objcopy{}", env::consts::EXE_SUFFIX);
-    target_dir.join("sysroot").join("ld").join("bin").join(name)
+    crate::sysroot::installed_objcopy(target_dir)
 }
 
 /// Removes the debug information of every member of the archive `lib` with
