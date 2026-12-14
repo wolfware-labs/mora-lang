@@ -143,12 +143,67 @@ mod tests {
         }
     }
 
+    // backtrace 0.3.77, src/print.rs:239-272 and 289-301. A null IP skips
+    // its index. Later symbols and source locations have their own indentation.
+    fn unnamed_frames(frames: &str) -> bool {
+        let mut saw_index = false;
+        for line in frames.lines() {
+            if line == "      <unknown>" {
+                continue;
+            }
+            if let Some(location) = line.strip_prefix("             at ") {
+                let valid = location.rsplit_once(':').is_some_and(|(path, number)| {
+                    !path.is_empty() && number.parse::<u32>().is_ok_and(|n| n.to_string() == number)
+                });
+                if !valid {
+                    return false;
+                }
+                continue;
+            }
+            let index = line
+                .strip_suffix(": <unknown>")
+                .and_then(|field| field.trim_start().parse::<usize>().ok());
+            if !index.is_some_and(|n| line == format!("{n:4}: <unknown>")) {
+                return false;
+            }
+            saw_index = true;
+        }
+        saw_index
+    }
+
+    #[test]
+    fn unnamed_frames_match_the_short_backtrace_format() {
+        let indexed = "   2: <unknown>\n";
+        for line in [
+            "      <unknown>",
+            "             at src/main.rs:42",
+            r"             at C:\src\main.rs:42:7",
+            "10000: <unknown>",
+        ] {
+            assert!(unnamed_frames(&format!("{indexed}{line}\n")), "{line:?}");
+        }
+        for line in [
+            "2: <unknown>",
+            "   2: named",
+            "     <unknown>",
+            " at main.rs:7",
+            "             at main.rs:x",
+        ] {
+            assert!(!unnamed_frames(&format!("{indexed}{line}\n")), "{line:?}");
+        }
+        assert!(!unnamed_frames(""));
+        assert!(!unnamed_frames(
+            "      <unknown>\n             at main.rs:1\n"
+        ));
+    }
+
     #[test]
     fn a_frame_that_is_not_a_symbol_prints_as_before() {
         let trace = Backtrace::new();
         let text = format!("backtrace:\n{}", Frames(&trace));
-        let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("backtrace:"), "{text}");
+        let frames = text
+            .strip_prefix("backtrace:\n")
+            .unwrap_or_else(|| panic!("{text}"));
         // DbgHelp can return no names for a whole capture in CI. Linux and
         // macOS check Mora frame names in tests/backtrace_names.rs.
         if cfg!(all(windows, target_env = "msvc"))
@@ -158,12 +213,7 @@ mod tests {
                 .flat_map(|frame| frame.symbols())
                 .all(|symbol| symbol.name().is_none())
         {
-            assert!(!trace.frames().is_empty(), "{text}");
-            for index in 0..trace.frames().len() {
-                let expected = format!("{index:4}: <unknown>");
-                assert_eq!(lines.next(), Some(expected.as_str()), "{text}");
-            }
-            assert_eq!(lines.next(), None, "{text}");
+            assert!(unnamed_frames(frames), "{text}");
             return;
         }
         assert!(
