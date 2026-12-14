@@ -832,6 +832,13 @@ fn copy_folder(from: &Path, to: &Path, depth: usize) -> Result<(), BuildError> {
             ),
         ));
     }
+    let metadata = fs::symlink_metadata(from).map_err(|error| write_error(from, error))?;
+    if !crate::fs::real_directory(&metadata) {
+        return Err(write_error(
+            from,
+            io::Error::new(io::ErrorKind::InvalidInput, "expected a real debug folder"),
+        ));
+    }
     fs::create_dir(to).map_err(|error| write_error(to, error))?;
     for entry in fs::read_dir(from).map_err(|error| write_error(from, error))? {
         let entry = entry.map_err(|error| write_error(from, error))?;

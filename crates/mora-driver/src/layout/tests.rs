@@ -1693,6 +1693,50 @@ fn a_run_gets_a_copy_of_the_debug_folder_beside_its_copy_of_the_executable() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_run_refuses_a_link_file_or_fifo_in_place_of_the_debug_folder() {
+    for kind in ["link", "file", "fifo"] {
+        let root = mora_test_support::Scratch::in_temp(&format!("layout-debug-root-{kind}"));
+        let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+        let mut work = layout.work_dir().unwrap();
+        work.cleanup = false;
+        let staged = work.path().join("app.dSYM");
+        let run = work.path().join(".run");
+        fs::write(work.path().join("app"), b"new executable").unwrap();
+        match kind {
+            "link" => std::os::unix::fs::symlink(root.join("absent"), &staged).unwrap(),
+            "file" => fs::write(&staged, b"regular file").unwrap(),
+            _ => assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&staged)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+        }
+        let error = layout
+            .publish_for_run(
+                work,
+                "app",
+                ObjectFormat::Elf,
+                Sidecars::new([Artifact::Debug]),
+            )
+            .unwrap_err();
+        let BuildError::Write { path, source } = error else {
+            panic!("{kind}: {error}");
+        };
+        assert_eq!(path, staged, "{kind}");
+        assert_eq!(
+            source.kind(),
+            io::ErrorKind::InvalidInput,
+            "{kind}: {source}"
+        );
+        assert_eq!(listing(&run), ["app: new executable"], "{kind}");
+        assert!(listing(&layout.output).is_empty(), "{kind}");
+    }
+}
+
 /// Makes `levels` folders, one in the other, in the debug folder of `work`.
 fn nest_debug_folders(work: &BuildDir, levels: usize) {
     let mut nested = work.path().join("app.dSYM");
