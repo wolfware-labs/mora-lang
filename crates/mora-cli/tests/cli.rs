@@ -693,6 +693,49 @@ fn a_backtrace_names_the_source_place_of_each_mora_frame() {
     }
 }
 
+/// The debug map of a macOS executable names each object file relative to
+/// the build's folder (`-oso_prefix`), so the executable holds no path of the
+/// machine that built it (§14.14, D-119). The map's entries are the `OSO`
+/// stabs `nm -ap` lists.
+///
+/// Expected to hold for the executable's own object, `hello.o`. It fails if
+/// the toolchain's runtime archive carries DWARF too: `ld64` then records
+/// `<toolchain>/lib/rt/<target>/libmora_rt.a(<member>.o)`, which lies outside
+/// the prefix and stays absolute; the runtime is built without debug
+/// information, so no entry is expected, and the failure would name the entry.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macos_debug_map_names_no_object_by_an_absolute_path() {
+    let root = project("cli-debug-map", MANIFEST, HELLO);
+    let built = project_command_with_runtime(&root)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let executable = root.join("target/dev/hello");
+    let listing = Command::new("nm")
+        .arg("-ap")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(listing.status.success(), "{}", stderr(&listing));
+    let listing = stdout(&listing);
+    let objects: Vec<&str> = listing
+        .lines()
+        .filter(|line| line.contains(" OSO "))
+        .filter_map(|line| line.split(" OSO ").nth(1))
+        .collect();
+    assert!(
+        !objects.is_empty(),
+        "no OSO entry in the debug map:\n{listing}"
+    );
+    let absolute: Vec<&&str> = objects
+        .iter()
+        .filter(|path| path.starts_with('/'))
+        .collect();
+    assert!(absolute.is_empty(), "absolute OSO entries: {absolute:?}");
+}
+
 #[test]
 fn project_selects_targets_and_publishes_object_and_mir() {
     let root = project("cli-emit-formats", MANIFEST, "Main(): int { return 7; }\n");
