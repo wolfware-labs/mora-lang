@@ -155,17 +155,18 @@ impl Files {
 
 /// What a module holds for the runtime: the imports, and the data of every
 /// file of the program.
-pub(super) struct Runtime {
+pub(super) struct Runtime<'f> {
     functions: Vec<FuncId>,
     zero_message: DataId,
     files: HashMap<SourceFile, FileData>,
-    all_files: Files,
+    /// The files of the program, built once by the caller.
+    all_files: &'f Files,
     // The object of each string literal longer than an inline string holds.
     strings: HashMap<Arc<str>, DataId>,
     big_endian: bool,
 }
 
-impl Runtime {
+impl<'f> Runtime<'f> {
     /// Declares the imports and defines the data `program` needs in `module`.
     ///
     /// # Errors
@@ -174,7 +175,8 @@ impl Runtime {
     pub(super) fn define<M: Module>(
         module: &mut M,
         program: &Program<'_>,
-    ) -> Result<Runtime, CodegenError> {
+        all_files: &'f Files,
+    ) -> Result<Runtime<'f>, CodegenError> {
         let pointer = module.isa().pointer_type();
         let call_conv = module.isa().default_call_conv();
         let functions = RuntimeFn::ALL
@@ -190,7 +192,6 @@ impl Runtime {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let zero_message = define_bytes(module, DIVISION_BY_ZERO.as_bytes())?;
-        let all_files = Files::for_program(program);
         let mut files = HashMap::new();
         // In the order of the functions, so that the object does not depend
         // on the order a hash table iterates in.
@@ -261,7 +262,7 @@ impl Runtime {
             colocated: pic,
             big_endian: self.big_endian,
             file: function.key.file,
-            files: &self.all_files,
+            files: self.all_files,
             db: program.db(),
         }
     }
@@ -400,7 +401,8 @@ mod tests {
             let target = Target::host().unwrap();
             let mut module =
                 JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
-            let runtime = Runtime::define(&mut module, &program).unwrap();
+            let files = Files::for_program(&program);
+            let runtime = Runtime::define(&mut module, &program, &files).unwrap();
             let mut seen: Vec<SourceFile> = Vec::new();
             for function in program.functions() {
                 if !seen.contains(&function.key.file) {
@@ -445,7 +447,8 @@ mod tests {
         let target = Target::host().unwrap();
         let mut module =
             JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
-        let runtime = Runtime::define(&mut module, &program).unwrap();
+        let files = Files::for_program(&program);
+        let runtime = Runtime::define(&mut module, &program, &files).unwrap();
         let (main, lib) = (
             file_named(&db, project, "src/Program.mr"),
             file_named(&db, project, "src/Lib.mr"),

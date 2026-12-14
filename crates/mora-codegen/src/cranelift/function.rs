@@ -933,9 +933,11 @@ pub(in crate::cranelift) mod tests {
         let isa = isa(&target, profile, false).unwrap();
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(&db, &target);
+        let files = crate::cranelift::runtime::Files::for_program(&program);
         define_functions(
             jit.module_mut(),
             &program,
+            &files,
             &layouts,
             profile,
             &mut NoObserver,

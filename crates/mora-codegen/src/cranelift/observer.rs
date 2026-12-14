@@ -309,7 +309,8 @@ mod tests {
             line_tables: true,
             ..CHECKED_SETTINGS
         };
-        define_program(&mut module, &program, &layouts, settings, observer).unwrap();
+        let files = crate::cranelift::runtime::Files::for_program(&program);
+        define_program(&mut module, &program, &files, &layouts, settings, observer).unwrap();
         program
             .functions()
             .iter()

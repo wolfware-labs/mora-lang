@@ -108,7 +108,15 @@ fn object(
         clif,
     };
     let mut observer = ObjectObserver::new(keeps);
-    define_program(&mut module, program, &layouts, *settings, &mut observer)?;
+    let files = Files::for_program(program);
+    define_program(
+        &mut module,
+        program,
+        &files,
+        &layouts,
+        *settings,
+        &mut observer,
+    )?;
     let product = module.finish();
     let (functions, clif) = observer.finish();
     let symbols: Vec<SymbolId> = functions
@@ -120,7 +128,7 @@ fn object(
         &mut object,
         &*isa,
         program.db(),
-        &Files::for_program(program),
+        &files,
         &symbols,
         &functions,
     )?;
@@ -135,9 +143,11 @@ impl JitBackend for Cranelift {
         let isa = isa(&target, *settings, false)?;
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(program.db(), &target);
+        let files = Files::for_program(program);
         define_program(
             jit.module_mut(),
             program,
+            &files,
             &layouts,
             *settings,
             &mut NoObserver,
@@ -429,6 +439,7 @@ fn isa(target: &Target, settings: Settings, pic: bool) -> Result<OwnedTargetIsa,
 fn define_program<M: Module>(
     module: &mut M,
     program: &Program<'_>,
+    files: &Files,
     layouts: &Layouts<'_>,
     settings: Settings,
     observer: &mut dyn Observer,
@@ -438,7 +449,7 @@ fn define_program<M: Module>(
     let exit = Exit::of(entry.body, layouts);
     crate::size::check_structs(layouts, entry.key.project)?;
     crate::size::check_locals(layouts, program)?;
-    let ids = define_functions(module, program, layouts, settings, observer)?;
+    let ids = define_functions(module, program, files, layouts, settings, observer)?;
     let call_conv = module.isa().default_call_conv();
     let mut signature = Signature::new(call_conv);
     signature.returns.push(AbiParam::new(types::I32));
@@ -498,11 +509,12 @@ fn compiled<M: Module>(
 fn define_functions<M: Module>(
     module: &mut M,
     program: &Program<'_>,
+    files: &Files,
     layouts: &Layouts<'_>,
     settings: Settings,
     observer: &mut dyn Observer,
 ) -> Result<Vec<FuncId>, CodegenError> {
-    let runtime = Runtime::define(module, program)?;
+    let runtime = Runtime::define(module, program, files)?;
     let call_conv = module.isa().default_call_conv();
     let pointer = module.isa().pointer_type();
     let mut declared = Vec::with_capacity(program.functions().len());
@@ -878,9 +890,11 @@ mod tests {
         let project = app_of(&db, "Main(): int { return 7; }\n");
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let layouts = Layouts::new(&db, &target);
+        let files = Files::for_program(&program);
         define_program(
             jit.module_mut(),
             &program,
+            &files,
             &layouts,
             CHECKED_SETTINGS,
             &mut NoObserver,
