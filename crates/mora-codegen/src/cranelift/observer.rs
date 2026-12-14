@@ -207,12 +207,15 @@ fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
         .buffer
         .get_srclocs_sorted()
         .iter()
-        .filter(|srcloc| srcloc.loc.is_abs() && !srcloc.loc.as_abs().is_default())
-        .map(|srcloc| {
-            let index = srcloc.loc.as_abs().bits() as usize;
-            (srcloc.start, lines.spans.get(index).copied().flatten())
+        .filter_map(|srcloc| {
+            let index = span_index(srcloc.loc)?;
+            Some((srcloc.start, lines.spans.get(index).copied().flatten()))
         });
     rows_from_places(places, lines.own)
+}
+
+fn span_index(loc: ir::MaybeRelSourceLoc) -> Option<usize> {
+    (loc.is_abs() && !loc.as_abs().is_default()).then(|| loc.as_abs().bits() as usize)
 }
 
 fn rows_from_places(
@@ -446,8 +449,35 @@ mod tests {
     }
 
     #[test]
+    fn only_an_absolute_nondefault_location_indexes_the_spans() {
+        let absolute = |bits| ir::MaybeRelSourceLoc::abs(ir::SourceLoc::new(bits));
+        let relative = ir::MaybeRelSourceLoc::rel(ir::RelSourceLoc::new(7));
+        assert_eq!(span_index(absolute(7)), Some(7));
+        assert_eq!(
+            span_index(ir::MaybeRelSourceLoc::abs(ir::SourceLoc::default())),
+            None
+        );
+        assert_eq!(span_index(relative), None);
+    }
+
+    #[test]
+    fn clif_separates_its_function_comments_with_one_blank_line() {
+        let mut observer = ObjectObserver::new(Keeps {
+            unwind: false,
+            lines: false,
+            clif: true,
+        });
+        let symbols = define("Main(): int { return 3; }\n", &mut observer);
+        let (_, clif) = observer.finish();
+        let clif = clif.unwrap();
+        assert!(clif.starts_with(&format!("; {}\n", symbols[0])), "{clif}");
+        assert!(clif.contains(&format!("}}\n\n; {MAIN}\n")), "{clif}");
+    }
+
+    #[test]
     fn the_jit_observer_does_nothing() {
         let mut none = NoObserver;
+        assert!(!none.wants_lines());
         let symbols = define("Main(): int { return 3; }\n", &mut none);
         assert_eq!(symbols.len(), 1);
     }
