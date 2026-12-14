@@ -94,16 +94,15 @@ impl fmt::Display for Frames<'_> {
                     .name()
                     .and_then(|name| demangle(name.as_bytes()))
                     .map(|name| name.to_string());
+                let file = symbol
+                    .filename()
+                    .and_then(|path| Some(BytesOrWideString::Bytes(path.to_str()?.as_bytes())));
+                let (line, column) = (symbol.lineno(), symbol.colno());
                 match name {
-                    Some(name) => entry.print_raw_with_column(
-                        frame.ip(),
-                        Some(SymbolName::new(name.as_bytes())),
-                        symbol.filename().and_then(|path| {
-                            Some(BytesOrWideString::Bytes(path.to_str()?.as_bytes()))
-                        }),
-                        symbol.lineno(),
-                        symbol.colno(),
-                    )?,
+                    Some(name) => {
+                        let name = Some(SymbolName::new(name.as_bytes()));
+                        entry.print_raw_with_column(frame.ip(), name, file, line, column)?;
+                    }
                     None => entry.backtrace_symbol(frame, symbol)?,
                 }
             }
