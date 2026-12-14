@@ -651,6 +651,7 @@ impl Layout {
                         (_, None) => disk.remove(Removal::File(backup)),
                     };
                 }
+                // Without FILE_SHARE_DELETE, this handle blocks removal on Windows.
                 drop(previous);
                 // Empty now, unless a removal failed, which the drop of the
                 // work folder makes good.
