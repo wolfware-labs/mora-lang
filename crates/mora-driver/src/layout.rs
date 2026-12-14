@@ -41,10 +41,12 @@ pub struct Layout {
     lock: PathBuf,
     /// The lock file taken while a work folder is made or removed.
     setup: PathBuf,
-    /// The work folders' folder and the lock files' folder, held open from
-    /// `prepare` on. Everything the build does in them goes through these
-    /// handles, so a folder swapped for a link later is never followed.
+    /// The work folders' folder, held open from `prepare` on. Everything the
+    /// build does in it goes through this handle, as with `locks`, so a
+    /// folder swapped for a link later is never followed.
     tmp: Arc<Directory>,
+    /// The lock files' folder, held open from `prepare` on and used as
+    /// `tmp` is.
     locks: Directory,
     /// The name of this build's publishing lock in `locks`.
     lock_name: String,
@@ -81,9 +83,10 @@ pub(crate) const SETUP_LOCK: &str = "work.lock";
 pub struct BuildDir {
     /// The folder's path.
     path: PathBuf,
-    /// The folder that holds this one, and this one's name in it. The handle
-    /// is the reserving [`Layout`]'s own, which `publish` checks.
+    /// The folder that holds this one. The handle is the reserving
+    /// [`Layout`]'s own, which `publish` checks.
     parent: Arc<Directory>,
+    /// This folder's name in `parent`.
     name: OsString,
     /// The folder's identity when it was made, so the drop removes this
     /// folder and not another renamed into its name; on Unix only an empty
@@ -240,8 +243,11 @@ enum Removal<'a> {
         /// Where the folder is, which a test records.
         #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))]
         path: &'a Path,
+        /// The handle of the folder that holds it.
         parent: &'a Directory,
+        /// Its name in `parent`.
         name: &'a OsStr,
+        /// The identity it must still have.
         id: FolderId,
     },
 }

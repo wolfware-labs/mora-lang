@@ -24,9 +24,10 @@ pub(super) struct Export {
 /// `MR0455` for each `@Export` of `file` that does not give a name C can
 /// see, and `MR0508` for each that does (§13.7): the attribute takes one
 /// named argument, `Name`, a plain string that is a C identifier other than
-/// a name C reserves, one that starts with `_`, `mora_` or `main`. An attribute is checked wherever it is
-/// written, and each of a function's is checked on its own; the name check
-/// comes first, so one attribute reports one of the two.
+/// a name C reserves, one that starts with `_`, `mora_` or `main`. An
+/// attribute is checked wherever it is written, and each of a function's is
+/// checked on its own; the name check comes first, so one attribute reports
+/// one of the two.
 ///
 /// A file whose text lacks `Export` is not walked: no other spelling of the
 /// name is the same once normalized (§3.1), since the one letter that a
