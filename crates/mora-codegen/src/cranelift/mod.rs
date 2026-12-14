@@ -982,6 +982,28 @@ mod tests {
     }
 
     #[test]
+    fn coff_clif_prints_source_locations_only_with_line_tables() {
+        let db = TestDb::default();
+        let project = app_of(&db, "Main(): int => 3;\n");
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let target = Target::builtin("x86_64-windows").unwrap();
+        for line_tables in [true, false] {
+            let settings = Settings {
+                line_tables,
+                ..CHECKED_SETTINGS
+            };
+            let (_, clif) = Cranelift
+                .object_with_clif(&program, &target, &settings)
+                .unwrap();
+            assert_eq!(
+                clif.lines().any(|line| line.starts_with('@')),
+                line_tables,
+                "{clif}"
+            );
+        }
+    }
+
+    #[test]
     fn the_clif_of_an_object_is_what_each_function_was_compiled_from() {
         let db = TestDb::default();
         let project = app_of(&db, "G(): int => 2;\nMain(): int { return G(); }\n");
