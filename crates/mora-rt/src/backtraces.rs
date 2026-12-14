@@ -197,27 +197,56 @@ mod tests {
         ));
     }
 
+    fn capture_is_as_expected(text: &str, msvc: bool, all_unnamed: bool, test_name: &str) -> bool {
+        let Some(frames) = text.strip_prefix("backtrace:\n") else {
+            return false;
+        };
+        // DbgHelp can return no names for a whole capture in CI. Linux and
+        // macOS check Mora frame names in tests/backtrace_names.rs.
+        if msvc && all_unnamed {
+            unnamed_frames(frames)
+        } else {
+            frames.contains(test_name)
+        }
+    }
+
+    #[test]
+    fn only_an_unnamed_msvc_capture_can_omit_the_test_name() {
+        let unnamed = "backtrace:\n   0: <unknown>\n";
+        let named = "backtrace:\n   0: test_frame\n";
+        for (msvc, all_unnamed, text, expected) in [
+            (true, true, unnamed, true),
+            (true, true, named, false),
+            (false, false, named, true),
+            (false, true, unnamed, false),
+            (true, false, named, true),
+            (true, false, unnamed, false),
+            (true, true, "   0: <unknown>\n", false),
+        ] {
+            assert_eq!(
+                capture_is_as_expected(text, msvc, all_unnamed, "test_frame"),
+                expected,
+                "msvc={msvc}, all_unnamed={all_unnamed}, text={text:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_frame_that_is_not_a_symbol_prints_as_before() {
         let trace = Backtrace::new();
         let text = format!("backtrace:\n{}", Frames(&trace));
-        let frames = text
-            .strip_prefix("backtrace:\n")
-            .unwrap_or_else(|| panic!("{text}"));
-        // DbgHelp can return no names for a whole capture in CI. Linux and
-        // macOS check Mora frame names in tests/backtrace_names.rs.
-        if cfg!(all(windows, target_env = "msvc"))
-            && trace
-                .frames()
-                .iter()
-                .flat_map(|frame| frame.symbols())
-                .all(|symbol| symbol.name().is_none())
-        {
-            assert!(unnamed_frames(frames), "{text}");
-            return;
-        }
+        let all_unnamed = trace
+            .frames()
+            .iter()
+            .flat_map(|frame| frame.symbols())
+            .all(|symbol| symbol.name().is_none());
         assert!(
-            text.contains("a_frame_that_is_not_a_symbol_prints_as_before"),
+            capture_is_as_expected(
+                &text,
+                cfg!(all(windows, target_env = "msvc")),
+                all_unnamed,
+                "a_frame_that_is_not_a_symbol_prints_as_before",
+            ),
             "{text}"
         );
     }
