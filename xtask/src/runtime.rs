@@ -703,18 +703,16 @@ mod tests {
     fn stripping_a_mixed_archive_cleans_up_after_a_tool_failure() {
         let dir = paths::scratch("strip-failure");
         let archive = dir.join("libx.a");
-        let original = archive_of(&[
-            ("x.o", &object_with_debug(object::BinaryFormat::Coff, true)),
-            ("extra", b"opaque"),
-        ]);
+        let mut object = object_with_debug(object::BinaryFormat::Coff, true);
+        // The COFF header and section table parse, but the first section's
+        // PointerToRawData points past the member, so llvm-objcopy fails.
+        object[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(object::File::parse(&*object).is_ok());
+        let original = archive_of(&[("x.o", &object), ("extra", b"opaque")]);
         fs::write(&archive, &original).unwrap();
         let work = dir.join("libx.a.strip");
         fs::create_dir(&work).unwrap();
-        let tool = strip_tool(&dir);
-        fs::create_dir_all(tool.parent().unwrap()).unwrap();
-        // The test binary rejects the objcopy command-line option.
-        fs::copy(std::env::current_exe().unwrap(), &tool).unwrap();
-        let err = strip_debug(&dir, &archive).unwrap_err();
+        let err = strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap_err();
         assert!(err.contains("--strip-debug"), "{err}");
         assert_eq!(fs::read(&archive).unwrap(), original);
         assert!(!work.exists());
