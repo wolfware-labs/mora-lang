@@ -107,6 +107,9 @@ fn object(
         lines: unwind && settings.line_tables,
         clif,
     };
+    let mut lowering = *settings;
+    // CLIF prints source locations even when the object has no line tables.
+    lowering.line_tables = keeps.lines || (keeps.clif && settings.line_tables);
     let mut observer = ObjectObserver::new(keeps);
     let files = Files::for_program(program);
     define_program(
@@ -114,11 +117,7 @@ fn object(
         program,
         &files,
         &layouts,
-        // CLIF prints source locations even when the object has no line tables.
-        Settings {
-            line_tables: keeps.lines || (keeps.clif && settings.line_tables),
-            ..*settings
-        },
+        lowering,
         &mut observer,
     )?;
     let product = module.finish();
@@ -146,16 +145,15 @@ impl JitBackend for Cranelift {
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(program.db(), &target);
         let files = Files::for_program(program);
+        let mut lowering = *settings;
+        // The JIT discards source locations when it finalizes the code.
+        lowering.line_tables = false;
         define_program(
             jit.module_mut(),
             program,
             &files,
             &layouts,
-            // The JIT discards source locations when it finalizes the code.
-            Settings {
-                line_tables: false,
-                ..*settings
-            },
+            lowering,
             &mut NoObserver,
         )?;
         jit.module_mut()
