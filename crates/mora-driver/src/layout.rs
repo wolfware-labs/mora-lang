@@ -651,6 +651,7 @@ impl Layout {
                         (_, None) => disk.remove(Removal::File(backup)),
                     };
                 }
+                drop(previous);
                 // Empty now, unless a removal failed, which the drop of the
                 // work folder makes good.
                 let _ = fs::remove_dir(work.path().join(BACKUP));
