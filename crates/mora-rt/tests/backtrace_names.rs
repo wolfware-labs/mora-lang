@@ -6,6 +6,7 @@
 //! export a symbol under a name of their own: the export scan of
 //! `src/symbols.rs` reads every `export_name` there as one it cannot see.
 
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 // Test code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // A function exported under a mangled name, as `export_name` writes it.
@@ -33,6 +34,7 @@ fn mora_main(then: fn() -> String) -> String {
     black_box(then())
 }
 
+/// Windows CodeView names this Rust test frame by its Rust function name.
 #[test]
 fn a_frame_of_mora_code_prints_its_demangled_name() {
     let text = black_box(mora_main(backtrace_text));
@@ -41,6 +43,7 @@ fn a_frame_of_mora_code_prints_its_demangled_name() {
     assert!(!text.contains(SYMBOL), "{text}");
 }
 
+/// Windows CodeView resolves the Rust test symbol even across the panic.
 #[test]
 fn a_panic_names_the_mora_functions_it_came_through() {
     let output = child_test("child_panics_below_main", CHILD_ENV)

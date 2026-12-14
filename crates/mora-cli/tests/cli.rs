@@ -693,6 +693,31 @@ fn a_backtrace_names_the_source_place_of_each_mora_frame() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_windows_backtrace_reports_the_panic_place() {
+    let source = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
+    let root = project("cli-windows-backtrace", MANIFEST, source);
+    let built = project_command_with_runtime(&root)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let output = Command::new(root.join("target/dev/hello.exe"))
+        .env("MORA_BACKTRACE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(101), "{}", stderr(&output));
+    let trace = stderr(&output);
+    let mut lines = trace.lines();
+    assert_eq!(
+        lines.next(),
+        Some("panic at src/Program.mr:1:13: boom"),
+        "{trace}"
+    );
+    assert_eq!(lines.next(), Some("backtrace:"), "{trace}");
+}
+
 /// The debug map of a macOS executable names each object file relative to
 /// the build's folder (`-oso_prefix`), so the executable holds no path of the
 /// machine that built it (§14.14, D-119). The map's entries are the `OSO`
