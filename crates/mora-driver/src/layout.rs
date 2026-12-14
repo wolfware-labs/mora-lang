@@ -754,11 +754,8 @@ impl Layout {
                 _ => None,
             };
             let backup = if step.held {
-                match fs::create_dir(&previous) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(write_error(&previous, error)),
-                }
+                // An earlier sidecar of this publish made it, or this one does.
+                fs::create_dir_all(&previous).map_err(|error| write_error(&previous, error))?;
                 let aside = previous.join(step.destination.file_name().unwrap_or_default());
                 disk.rename(&step.destination, &aside)
                     .map_err(|error| write_error(&aside, error))?;

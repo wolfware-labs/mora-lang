@@ -1171,6 +1171,42 @@ fn an_undo_leaves_a_folder_swapped_into_an_installed_sidecars_place() {
     );
 }
 
+/// A disk that, once the executable is installed, swaps the work folder for
+/// a new one in its name: what someone else could do while the backups wait.
+struct SwapsWork(PathBuf);
+
+impl Disk for SwapsWork {
+    fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        Real.rename(from, to)?;
+        if file_name(to) == "app" {
+            fs::rename(&self.0, self.0.with_extension("moved"))?;
+            fs::create_dir(&self.0)?;
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, removal: Removal<'_>) -> io::Result<()> {
+        Real.remove(removal)
+    }
+}
+
+/// The publish still succeeds when the work folder is not the one this build
+/// made by the time the backups are removed: the backup folder is left, in
+/// the folder that was moved away, and nothing in the new one is touched.
+#[test]
+fn a_work_folder_swapped_before_the_backups_go_leaves_the_backup_folder() {
+    let (_root, layout, mut work) = replacing("layout-swapped-work");
+    let swapped = work.path().to_owned();
+    let mut disk = SwapsWork(swapped.clone());
+    install_on(&mut disk, &layout, &mut work, &BOTH).unwrap();
+    let moved = swapped.with_extension("moved");
+    assert_eq!(
+        fs::read_to_string(moved.join(BACKUP).join("app.dSYM/info")).unwrap(),
+        "old debug"
+    );
+    assert_eq!(fs::read_dir(&swapped).unwrap().count(), 0);
+}
+
 /// A folder renamed into the place of a backup, between the move and the
 /// removal of the backups, is left where it is.
 #[test]

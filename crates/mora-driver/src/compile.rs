@@ -450,6 +450,26 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_failure_names_the_backup_only_when_there_is_one() {
+        let failure = |backup: Option<&str>| BuildError::Restore {
+            failed: Box::new(BuildError::ProjectName("x".to_owned())),
+            artifact: PathBuf::from("out/app.o"),
+            source: io::Error::other("no space"),
+            backup: backup.map(PathBuf::from),
+            also: Vec::new(),
+        };
+        assert_eq!(
+            failure(None).to_string(),
+            "invalid project name \"x\"; cannot restore out/app.o: no space"
+        );
+        assert_eq!(
+            failure(Some("tmp/.previous/app.o")).to_string(),
+            "invalid project name \"x\"; cannot restore out/app.o: no space; \
+             previous artifact is at tmp/.previous/app.o"
+        );
+    }
+
+    #[test]
     fn only_a_macos_build_with_line_tables_has_a_debug_bundle() {
         use mora_target::ObjectFormat;
         for (format, line_tables, bundle) in [
