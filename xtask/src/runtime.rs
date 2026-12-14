@@ -225,10 +225,7 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
             continue;
         }
         let name = std::str::from_utf8(name).map_err(paths::error_at(lib))?;
-        if !is_library_name(name)
-            || name.ends_with('.')
-            || mora_target::is_reserved_device_name(name)
-        {
+        if !is_archive_member_name(name) {
             return Err(format!("invalid runtime object member name {name:?}"));
         }
         let dir = work.0.join(index.to_string());
@@ -257,6 +254,16 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         ));
     }
     fs::rename(&copy, lib).map_err(paths::error_at(lib))
+}
+
+/// Whether the archive member name is one plain path component on every host.
+fn is_archive_member_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !mora_target::is_reserved_device_name(name)
 }
 
 struct StripDir(PathBuf);
@@ -485,18 +492,22 @@ mod tests {
     fn archive_of(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut bytes = b"!<arch>\n".to_vec();
         for (name, data) in members {
+            // BSD extended names carry a literal slash in the name payload.
+            let extended = name.contains('/');
+            let (label, prefix) = if extended {
+                (format!("#1/{}", name.len()), name.as_bytes())
+            } else {
+                (format!("{name}/"), &[][..])
+            };
+            let size = prefix.len() + data.len();
             let header = format!(
                 "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
-                format!("{name}/"),
-                0,
-                0,
-                0,
-                644,
-                data.len()
+                label, 0, 0, 0, 644, size
             );
             bytes.extend_from_slice(header.as_bytes());
+            bytes.extend_from_slice(prefix);
             bytes.extend_from_slice(data);
-            if data.len() % 2 == 1 {
+            if size % 2 == 1 {
                 bytes.push(b'\n');
             }
         }
@@ -586,6 +597,106 @@ mod tests {
         assert_eq!(result[0], (b"x.o".as_slice(), members[0].1));
         assert_eq!(result[1].0, b"x.o");
         assert_eq!(result[2], (b"extra".as_slice(), members[2].1));
+    }
+
+    fn close_handle_import(target_dir: &Path) -> Vec<u8> {
+        let lib = target_dir.join("sysroot/sysroot/x86_64-windows/libkernel32.a");
+        let data = fs::read(lib).unwrap();
+        let archive = ArchiveFile::parse(&*data).unwrap();
+        archive
+            .members()
+            .map(|m| m.unwrap().data(&*data).unwrap())
+            .find(|bytes| {
+                object::read::coff::ImportFile::parse(*bytes)
+                    .is_ok_and(|import| import.symbol() == b"CloseHandle")
+            })
+            .unwrap()
+            .to_vec()
+    }
+
+    #[test]
+    fn an_import_only_archive_stays_byte_for_byte_identical() {
+        let dir = paths::scratch("strip-import-only");
+        let target = paths::target_dir(&paths::root());
+        let archive = dir.join("imports.a");
+        let import = close_handle_import(&target);
+        let bytes = archive_of(&[("kernel32.dll", &import)]);
+        fs::write(&archive, &bytes).unwrap();
+        strip_debug(&target, &archive).unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), bytes);
+    }
+
+    #[test]
+    fn stripping_preserves_a_short_import_and_indexes_its_symbol() {
+        let dir = paths::scratch("strip-short-import");
+        let target = paths::target_dir(&paths::root());
+        let archive = dir.join("mixed.a");
+        let import = close_handle_import(&target);
+        let object = object_with_debug(object::BinaryFormat::Coff, true);
+        let bytes = archive_of(&[("x.o", &object), ("kernel32.dll", &import)]);
+        fs::write(&archive, bytes).unwrap();
+        strip_debug(&target, &archive).unwrap();
+        check_stripped(&archive).unwrap();
+        let bytes = fs::read(&archive).unwrap();
+        let result = ArchiveFile::parse(&*bytes).unwrap();
+        let mut symbols = result.symbols().unwrap().unwrap();
+        let symbol = symbols
+            .find(|s| s.as_ref().unwrap().name() == b"CloseHandle")
+            .unwrap()
+            .unwrap();
+        let member = result.member(symbol.offset()).unwrap();
+        assert_eq!(member.name(), b"kernel32.dll");
+        assert_eq!(member.data(&*bytes).unwrap(), import);
+    }
+
+    #[test]
+    fn an_unsafe_member_name_leaves_the_archive_untouched() {
+        let dir = paths::scratch("strip-member-name");
+        let target = paths::target_dir(&paths::root());
+        let archive = dir.join("mixed.a");
+        let object = object_with_debug(object::BinaryFormat::Coff, true);
+        for name in ["..", "a/b", "con.o", "x."] {
+            let bytes = archive_of(&[(name, &object), ("extra", b"opaque")]);
+            fs::write(&archive, &bytes).unwrap();
+            let message = strip_debug(&target, &archive).unwrap_err();
+            assert!(message.contains(&format!("{name:?}")), "{message}");
+            assert_eq!(fs::read(&archive).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn member_names_refuse_single_and_double_dots() {
+        assert!(!is_archive_member_name(".") && !is_archive_member_name(".."));
+    }
+
+    #[test]
+    fn member_names_refuse_path_separators() {
+        assert!(!is_archive_member_name("a/b") && !is_archive_member_name(r"a\b"));
+    }
+
+    #[test]
+    fn member_names_refuse_a_trailing_dot() {
+        assert!(!is_archive_member_name("x."));
+    }
+
+    #[test]
+    fn member_names_refuse_a_reserved_device() {
+        assert!(!is_archive_member_name("CON.o"));
+    }
+
+    #[test]
+    fn member_names_refuse_empty_names() {
+        assert!(!is_archive_member_name(""));
+    }
+
+    #[test]
+    fn member_names_refuse_characters_outside_the_portable_set() {
+        assert!(!is_archive_member_name("a b") && !is_archive_member_name("é"));
+    }
+
+    #[test]
+    fn member_names_accept_a_plain_component() {
+        assert!(is_archive_member_name("unit-A_2.o"));
     }
 
     #[test]
