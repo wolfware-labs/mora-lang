@@ -15,8 +15,8 @@
 //! - `LICENSES/`: the repository's `LICENSES/`, which covers every piece,
 //!   and Mora's own `LICENSE-MIT` and `LICENSE-APACHE`.
 //!
-//! `sysroot-tools/` beside the mirror holds `llvm-objcopy` and the libraries
-//! it loads when building the runtime archives.
+//! `sysroot-tools/` beside the mirror holds `llvm-ar`, `llvm-objcopy` and
+//! their libraries for building the runtime archives.
 //!
 //! Every archive is checked against its SHA-256 before anything is unpacked.
 
@@ -286,25 +286,39 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
 
 const BUILD_TOOLS: &str = "sysroot-tools";
 
-/// The host's pinned object-copy tool under the Cargo target directory.
-pub fn installed_objcopy(target_dir: &Path) -> PathBuf {
-    target_dir.join(BUILD_TOOLS).join(objcopy_path())
+/// A host tool from the pinned llvm-mingw archive.
+#[derive(Clone, Copy)]
+pub enum BuildTool {
+    Ar,
+    Objcopy,
 }
 
-fn objcopy_path() -> PathBuf {
-    Path::new("bin").join(format!("llvm-objcopy{}", std::env::consts::EXE_SUFFIX))
+impl BuildTool {
+    fn path(self) -> PathBuf {
+        let name = match self {
+            Self::Ar => "llvm-ar",
+            Self::Objcopy => "llvm-objcopy",
+        };
+        Path::new("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// The installed executable under the Cargo target directory.
+    pub fn installed(self, target_dir: &Path) -> PathBuf {
+        target_dir.join(BUILD_TOOLS).join(self.path())
+    }
 }
 
-/// Installs `lld`, `llvm-objcopy` (which strips the debug information of the
-/// runtime libraries, `cargo xtask runtime`) and the MinGW-w64 pieces from an
-/// unpacked llvm-mingw.
+/// Installs the linker, runtime build tools and MinGW-w64 target files
+/// from the unpacked llvm-mingw archive.
 fn install_llvm_mingw(root: &Path, target_dir: &Path) -> Result<(), String> {
     let out = target_dir.join("sysroot");
     let tools = target_dir.join(BUILD_TOOLS);
     let tool_bin = tools.join("bin");
     fs::create_dir_all(&tool_bin).map_err(crate::paths::error_at(&tool_bin))?;
-    let source = root.join(objcopy_path());
-    fs::copy(&source, installed_objcopy(target_dir)).map_err(crate::paths::error_at(&source))?;
+    for tool in [BuildTool::Ar, BuildTool::Objcopy] {
+        let source = root.join(tool.path());
+        fs::copy(&source, tool.installed(target_dir)).map_err(crate::paths::error_at(&source))?;
+    }
     let bin = out.join("ld").join("bin");
     if cfg!(windows) {
         // lld and the DLLs it loads, which Windows finds beside it.
@@ -319,7 +333,7 @@ fn install_llvm_mingw(root: &Path, target_dir: &Path) -> Result<(), String> {
             .map_err(|err| format!("cannot copy ld.lld.exe: {err}"))?;
     } else {
         copy_files(&root.join("bin"), &bin, |name| name == "lld")?;
-        // Both tools load libLLVM from ../lib relative to the executable.
+        // The linker and build tools load libLLVM from ../lib.
         for dest in [out.join("ld"), tools] {
             copy_files(&root.join("lib"), &dest.join("lib"), |name| {
                 name.starts_with("libLLVM")
@@ -387,7 +401,7 @@ fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<
 
 /// Changes whenever the installed layout does, so that the stamp of an
 /// older layout is not trusted.
-const LAYOUT: u32 = 3;
+const LAYOUT: u32 = 4;
 
 const INSTALLED_DIRS: [&str; 3] = ["sysroot/ld", "sysroot/sysroot", BUILD_TOOLS];
 
@@ -798,6 +812,7 @@ mod tests {
             &root,
             &[
                 "bin/lld",
+                "bin/llvm-ar",
                 "bin/llvm-objcopy",
                 "bin/clang",
                 "lib/libLLVM-21.so",
@@ -819,7 +834,7 @@ mod tests {
         .unwrap();
         let out = dir.join("sysroot");
         install_llvm_mingw(&root, &dir).unwrap();
-        let tool = installed_objcopy(&dir);
+        let tool = BuildTool::Objcopy.installed(&dir);
         assert_eq!(fs::read_to_string(tool).unwrap(), "bin/llvm-objcopy");
         assert_eq!(
             fs::read_to_string(dir.join("sysroot-tools/lib/libLLVM-21.so")).unwrap(),
@@ -828,6 +843,7 @@ mod tests {
         assert_eq!(
             manifest(&dir),
             [
+                "sysroot-tools/bin/llvm-ar",
                 "sysroot-tools/bin/llvm-objcopy",
                 "sysroot-tools/lib/libLLVM-21.so",
                 "sysroot/ld/bin/ld.lld",

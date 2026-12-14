@@ -4,6 +4,7 @@
 //! `lib/rt/`, and with `--test` links C programs against each one and checks
 //! how they end.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use mora_target::{
 use object::read::archive::ArchiveFile;
 use object::{Object as _, ObjectSection as _};
 
+use crate::sysroot::BuildTool;
 use crate::{paths, tools};
 
 /// A C program `--test` links against each runtime, and how it must end.
@@ -163,31 +165,101 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
     // The copy carries the DWARF of the runtime and of the prebuilt standard
     // library, which a macOS link would record in the executable's debug map
     // by the archive's absolute path (§13.2).
-    strip_debug(&strip_tool(&target_dir), &lib)?;
+    strip_debug(&target_dir, &lib)?;
     Ok(Built { lib, native_libs })
 }
 
 /// The pinned `llvm-objcopy` installed under `target_dir` by
 /// `cargo xtask sysroot`.
 pub fn strip_tool(target_dir: &Path) -> PathBuf {
-    crate::sysroot::installed_objcopy(target_dir)
+    BuildTool::Objcopy.installed(target_dir)
 }
 
-/// Removes the debug information of every member of the archive `lib` with
-/// `tool --strip-debug`, which leaves the symbol table, so a backtrace still
-/// names the frames of the runtime and of Rust's standard library.
+/// Strips debug information from the objects in `lib`, preserving symbol
+/// tables and COFF short imports used to link the Windows runtime.
 ///
 /// # Errors
 ///
-/// A message naming `tool` when it is not a file (run `cargo xtask
-/// sysroot`), or what it wrote when it fails.
-pub fn strip_debug(tool: &Path, lib: &Path) -> Result<(), String> {
+/// Returns the failing archive or tool path if stripping fails.
+pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
+    let tool = strip_tool(target_dir);
     if !tool.is_file() {
         return Err(format!(
             "the strip tool {} is missing; run `cargo xtask sysroot` first",
             tool.display()
         ));
     }
+    let data = fs::read(lib).map_err(paths::error_at(lib))?;
+    let archive = ArchiveFile::parse(&*data).map_err(paths::error_at(lib))?;
+    let mut members = Vec::new();
+    let mut objects = HashSet::new();
+    let mut mixed = false;
+    for member in archive.members() {
+        let member = member.map_err(paths::error_at(lib))?;
+        let bytes = member.data(&*data).map_err(paths::error_at(lib))?;
+        let is_object = object::File::parse(bytes).is_ok();
+        if is_object {
+            objects.insert(member.name());
+        } else {
+            mixed = true;
+        }
+        members.push((member.name(), bytes, is_object));
+    }
+    if !mixed {
+        return strip_file(&tool, lib);
+    }
+    if objects.is_empty() {
+        return Ok(());
+    }
+
+    // Replace objects in a copy so llvm-ar retains the archive format and
+    // rebuilds its symbol index, including the symbols of short imports.
+    let work = tempfile::tempdir_in(lib.with_file_name("")).map_err(paths::error_at(lib))?;
+    let copy = work.path().join("runtime.a");
+    fs::copy(lib, &copy).map_err(paths::error_at(lib))?;
+    let mut inputs = String::new();
+    for (index, (name, bytes, is_object)) in members.into_iter().enumerate() {
+        // Replace all occurrences of a selected name, in their original
+        // order. Different directories keep duplicate names distinct.
+        if !objects.contains(name) {
+            continue;
+        }
+        let name = std::str::from_utf8(name).map_err(paths::error_at(lib))?;
+        if !is_library_name(name)
+            || name.ends_with('.')
+            || mora_target::is_reserved_device_name(name)
+        {
+            return Err(format!("invalid runtime object member name {name:?}"));
+        }
+        let dir = work.path().join(index.to_string());
+        fs::create_dir(&dir).map_err(paths::error_at(&dir))?;
+        let file = dir.join(name);
+        fs::write(&file, bytes).map_err(paths::error_at(&file))?;
+        if is_object {
+            strip_file(&tool, &file)?;
+        }
+        inputs.push_str(&format!("{index}/{name}\n"));
+    }
+    // A response file also fits Windows command-line limits.
+    let list = work.path().join("members.rsp");
+    fs::write(&list, inputs).map_err(paths::error_at(&list))?;
+    let archiver = BuildTool::Ar.installed(target_dir);
+    let output = Command::new(&archiver)
+        .current_dir(work.path())
+        .args(["r", "runtime.a", "@members.rsp"])
+        .output()
+        .map_err(paths::error_at(&archiver))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{}: {}",
+            archiver.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    fs::rename(&copy, lib).map_err(paths::error_at(lib))
+}
+
+fn strip_file(tool: &Path, lib: &Path) -> Result<(), String> {
     let output = Command::new(tool)
         .arg("--strip-debug")
         .arg(lib)
@@ -205,7 +277,7 @@ pub fn strip_debug(tool: &Path, lib: &Path) -> Result<(), String> {
 }
 
 /// The members of the archive `lib` that have a DWARF section: `.debug_*` in
-/// an ELF object, `__DWARF,__debug_*` in a Mach-O one.
+/// an ELF or COFF object, `__DWARF,__debug_*` in a Mach-O one.
 pub fn members_with_debug_info(lib: &Path) -> Result<Vec<String>, String> {
     let fail = |err: &dyn std::fmt::Display| format!("cannot read {}: {err}", lib.display());
     let data = fs::read(lib).map_err(|err| fail(&err))?;
@@ -442,8 +514,7 @@ mod tests {
         let object = object_with_debug(object::BinaryFormat::Elf, true);
         fs::write(&archive, archive_of(&[("x.o", &object)])).unwrap();
         assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
-        let tool = strip_tool(&paths::target_dir(&paths::root()));
-        strip_debug(&tool, &archive).unwrap();
+        strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap();
         check_stripped(&archive).unwrap();
         // The symbol table stays: a backtrace names Rust frames from it.
         let data = fs::read(&archive).unwrap();
@@ -462,6 +533,37 @@ mod tests {
     }
 
     #[test]
+    fn stripping_a_mixed_archive_preserves_opaque_members_and_their_order() {
+        let dir = paths::scratch("strip-mixed");
+        let archive = dir.join("libmixed.a");
+        let object = object_with_debug(object::BinaryFormat::Coff, true);
+        let members: &[(&str, &[u8])] = &[
+            ("x.o", b"first opaque member"),
+            ("x.o", &object),
+            ("extra", b"second opaque member"),
+        ];
+        fs::write(&archive, archive_of(members)).unwrap();
+        assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
+        strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap();
+        check_stripped(&archive).unwrap();
+        let data = fs::read(&archive).unwrap();
+        let result = ArchiveFile::parse(&*data).unwrap();
+        let mut symbols = result.symbols().unwrap().unwrap();
+        assert!(symbols.any(|s| s.unwrap().name() == b"answer"));
+        let result: Vec<_> = result
+            .members()
+            .map(|member| {
+                let member = member.unwrap();
+                (member.name(), member.data(&*data).unwrap())
+            })
+            .collect();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], (b"x.o".as_slice(), members[0].1));
+        assert_eq!(result[1].0, b"x.o");
+        assert_eq!(result[2], (b"extra".as_slice(), members[2].1));
+    }
+
+    #[test]
     fn a_missing_strip_tool_is_an_error_that_names_its_path() {
         let dir = paths::scratch("no-strip");
         let tool = strip_tool(&dir);
@@ -470,7 +572,7 @@ mod tests {
             "{}",
             tool.display()
         );
-        let message = strip_debug(&tool, &dir.join("libx.a")).unwrap_err();
+        let message = strip_debug(&dir, &dir.join("libx.a")).unwrap_err();
         assert!(message.contains(&tool.display().to_string()), "{message}");
     }
 
