@@ -58,6 +58,8 @@ mod tests {
     use mora_target::Target;
     use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind};
 
+    use crate::cranelift::observer::Compiled;
+
     use crate::test_util::{CHECKED_SETTINGS, object_of};
 
     /// A program of two functions and the entry point, which `__mora_main`
@@ -117,23 +119,22 @@ mod tests {
             let bytes = object_of(PROGRAM, &target, CHECKED_SETTINGS);
             let file = object::File::parse(&*bytes).unwrap();
             let section = eh_section(&file).unwrap();
-            let mut targets: Vec<String> = section
-                .relocations()
-                .map(|(_, relocation)| match relocation.target() {
-                    RelocationTarget::Symbol(index) => file
-                        .symbol_by_index(index)
-                        .unwrap()
-                        .name()
-                        .unwrap()
-                        .to_owned(),
-                    other => panic!("{name}: a relocation against {other:?}"),
-                })
+            // One relocation for each function, each against a different
+            // one of the functions the object defines.
+            let defined: Vec<RelocationTarget> = file
+                .symbols()
+                .filter(|symbol| symbol.is_definition() && symbol.kind() == SymbolKind::Text)
+                .map(|symbol| RelocationTarget::Symbol(symbol.index()))
                 .collect();
-            targets.sort();
-            let mut expected: Vec<String> =
-                functions(&file).iter().map(|f| (*f).to_owned()).collect();
-            expected.sort();
-            assert_eq!(targets, expected, "{name}");
+            let targets: Vec<RelocationTarget> = section
+                .relocations()
+                .map(|(_, relocation)| relocation.target())
+                .collect();
+            assert_eq!(targets.len(), defined.len(), "{name}: {targets:?}");
+            assert!(
+                defined.iter().all(|symbol| targets.contains(symbol)),
+                "{name}: {targets:?} lacks one of {defined:?}"
+            );
         }
     }
 
@@ -165,6 +166,25 @@ mod tests {
             assert_eq!(seen, 1, "{name}");
             let _ = EndianSlice::new(&[], LittleEndian);
         }
+    }
+
+    #[test]
+    fn a_function_without_unwind_information_is_an_error() {
+        let target = Target::builtin("x86_64-linux").unwrap();
+        let isa = crate::cranelift::isa(&target, CHECKED_SETTINGS, true).unwrap();
+        let function = Compiled {
+            id: cranelift_module::FuncId::from_u32(0),
+            symbol: "f".to_owned(),
+            size: 0,
+            unwind: None,
+            own: None,
+            rows: Vec::new(),
+        };
+        let error = super::eh_frame(&*isa, &[function]).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "code generation failed: a function has no System V unwind information"
+        );
     }
 
     #[test]

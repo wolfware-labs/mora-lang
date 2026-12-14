@@ -12,7 +12,7 @@ use cranelift_codegen::gimli::write::{
 use cranelift_codegen::gimli::{DwEhPe, LittleEndian, SectionId as DwarfSection, constants};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_object::object::write::{
-    Object, Relocation, SectionId, Symbol, SymbolId, SymbolSection,
+    Object, Relocation, SectionId, StandardSection, Symbol, SymbolId, SymbolSection,
 };
 use cranelift_object::object::{
     BinaryFormat, File as ReadFile, Object as _, ObjectSection as _, RelocationEncoding,
@@ -161,6 +161,18 @@ impl Writer for Section {
     }
 }
 
+/// What the tables are written from besides the functions: the target, the
+/// database that names their files and the files of the program.
+#[derive(Clone, Copy)]
+pub(super) struct Debug<'a> {
+    /// The target the object is for.
+    pub(super) isa: &'a dyn TargetIsa,
+    /// The database the files' paths are read from.
+    pub(super) db: &'a dyn Db,
+    /// The files of the program.
+    pub(super) files: &'a Files,
+}
+
 /// Adds the unwind tables and the line tables of `functions` to `object`,
 /// which Cranelift's module finished. For an ELF or Mach-O object whose
 /// functions carry unwind information it adds one `.eh_frame` (ELF) or
@@ -175,24 +187,23 @@ impl Writer for Section {
 /// the tables.
 pub(super) fn write(
     object: &mut Object<'static>,
-    isa: &dyn TargetIsa,
-    db: &dyn Db,
-    files: &Files,
+    debug: &Debug<'_>,
     symbols: &[SymbolId],
     functions: &[Compiled],
 ) -> Result<(), CodegenError> {
+    let Debug { isa, db, files } = *debug;
     let format = object.format();
+    // Line tables come with unwind tables: a function has places only when
+    // the object has both.
     let unwind = functions.iter().any(|function| function.unwind.is_some());
     let lines = functions.iter().any(|function| function.own.is_some());
-    if !matches!(format, BinaryFormat::Elf | BinaryFormat::MachO) || !(unwind || lines) {
+    if !matches!(format, BinaryFormat::Elf | BinaryFormat::MachO) || !unwind {
         return Ok(());
     }
     // The code section's symbol follows the functions': an address in the
-    // DWARF is against it, with the function's offset in it.
-    let text = match symbols.first().map(|symbol| object.symbol(*symbol).section) {
-        Some(SymbolSection::Section(text)) => text,
-        _ => return Err(cranelift_error("the functions are not in a section")),
-    };
+    // DWARF is against it, with the function's offset in it. The module puts
+    // every function in the standard text section.
+    let text = object.section_id(StandardSection::Text);
     // An address in a Mach-O object file is the section's address in it and
     // the offset (what a relocation against the section, which adds the
     // section's final address less its address here, expects the field to
@@ -208,16 +219,14 @@ pub(super) fn write(
         .collect();
     let mut symbols = symbols.to_vec();
     symbols.push(object.section_symbol(text));
-    if unwind {
-        let eh = unwind::eh_frame(isa, functions)?;
-        let (segment, name, flags) = match format {
-            BinaryFormat::MachO => ("__TEXT", "__eh_frame", Some(macho_eh_flags())),
-            _ => ("", ".eh_frame", None),
-        };
-        let kind = SectionKind::ReadOnlyData;
-        let id = add_section(object, segment, name, kind, flags, &eh, 3);
-        add_relocations(object, id, &eh, &symbols, &[])?;
-    }
+    let eh = unwind::eh_frame(isa, functions)?;
+    let (segment, name, flags) = match format {
+        BinaryFormat::MachO => ("__TEXT", "__eh_frame", Some(macho_eh_flags())),
+        _ => ("", ".eh_frame", None),
+    };
+    let kind = SectionKind::ReadOnlyData;
+    let id = add_section(object, segment, name, kind, flags, &eh, 3);
+    add_relocations(object, id, &eh, &symbols, &[])?;
     if lines {
         let mut added = Vec::new();
         for (name, section) in lines::sections(db, files, isa, functions, &offsets)? {
@@ -393,7 +402,10 @@ mod tests {
         Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _, SectionKind,
     };
 
-    use super::macho_text_address;
+    use cranelift_codegen::gimli::write::{Address, Error as WriteError, Writer as _};
+    use cranelift_codegen::gimli::{DwEhPe, SectionId as DwarfSection, constants};
+
+    use super::{Against, Section, macho_text_address};
 
     /// An object whose `__text` follows two sections that take room, so its
     /// address is not 0.
@@ -424,6 +436,76 @@ mod tests {
                 macho_text_address(&object).unwrap(),
                 read,
                 "{architecture:?}"
+            );
+        }
+    }
+
+    /// A symbol address that `write_eh_pointer` is asked to write.
+    const SYMBOL: Address = Address::Symbol {
+        symbol: 3,
+        addend: 40,
+    };
+
+    #[test]
+    fn a_constant_address_is_written_as_its_value() {
+        let mut section = Section::default();
+        section.write_address(Address::Constant(0x1234), 4).unwrap();
+        assert_eq!(section.data, [0x34, 0x12, 0, 0]);
+        assert!(section.relocs.is_empty());
+    }
+
+    #[test]
+    fn an_offset_written_in_place_is_a_relocation_with_its_value_as_addend() {
+        let mut section = Section::default();
+        section.write(&[0xff; 8]).unwrap();
+        section
+            .write_offset_at(4, 0x10, DwarfSection::DebugAbbrev, 4)
+            .unwrap();
+        assert_eq!(section.data, [0xff, 0xff, 0xff, 0xff, 0x10, 0, 0, 0]);
+        let [reloc] = section.relocs.as_slice() else {
+            unreachable!("one relocation")
+        };
+        assert_eq!((reloc.offset, reloc.size, reloc.addend), (4, 4, 0x10));
+        assert!(matches!(
+            reloc.target,
+            Against::Section(DwarfSection::DebugAbbrev)
+        ));
+        assert!(!reloc.pcrel);
+    }
+
+    #[test]
+    fn an_offset_too_large_for_an_addend_is_refused() {
+        let mut section = Section::default();
+        let refused = section.write_offset(usize::MAX, DwarfSection::DebugLine, 8);
+        assert_eq!(refused, Err(WriteError::ValueTooLarge));
+        let mut section = Section::default();
+        section.write(&[0; 4]).unwrap();
+        let refused = section.write_offset_at(0, usize::MAX, DwarfSection::DebugLine, 4);
+        assert_eq!(refused, Err(WriteError::ValueTooLarge));
+    }
+
+    #[test]
+    fn an_eh_pointer_is_a_symbol_address_of_a_supported_encoding() {
+        let pcrel = |format: DwEhPe| DwEhPe(constants::DW_EH_PE_pcrel.0 | format.0);
+        let mut section = Section::default();
+        section
+            .write_eh_pointer(SYMBOL, constants::DW_EH_PE_absptr, 8)
+            .unwrap();
+        section
+            .write_eh_pointer(SYMBOL, pcrel(constants::DW_EH_PE_sdata8), 8)
+            .unwrap();
+        let pcrels: Vec<(u8, bool)> = section.relocs.iter().map(|r| (r.size, r.pcrel)).collect();
+        assert_eq!(pcrels, [(8, false), (8, true)]);
+        // A constant, another format and another application are refused.
+        let refused = [
+            section.write_eh_pointer(Address::Constant(1), constants::DW_EH_PE_absptr, 8),
+            section.write_eh_pointer(SYMBOL, pcrel(constants::DW_EH_PE_udata2), 8),
+            section.write_eh_pointer(SYMBOL, constants::DW_EH_PE_datarel, 8),
+        ];
+        for result in refused {
+            assert!(
+                matches!(result, Err(WriteError::UnsupportedPointerEncoding(_))),
+                "{result:?}"
             );
         }
     }

@@ -196,33 +196,26 @@ impl Observer for ObjectObserver {
     }
 }
 
-/// The line table of a function: a row at its start, on the line it is
-/// declared on, since its prologue has no place of its own, and a row at
-/// each change of place in its code. Two places at one offset leave the
-/// later one, and a place the row before already has is not repeated.
+/// The line table of a function: a row at each change of place in its code,
+/// the first at its start, where its prologue has the place of the function
+/// itself (lowering sets it before the first instruction). Two places at one
+/// offset leave the later one, and a place the row before already has is not
+/// repeated.
 fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
-    let srclocs = code.buffer.get_srclocs_sorted();
-    if let Some(own) = lines.own
-        && srclocs.first().is_none_or(|first| first.start > 0)
-    {
-        rows.push(Row {
-            offset: 0,
-            location: own,
+    let places = code
+        .buffer
+        .get_srclocs_sorted()
+        .iter()
+        .filter(|srcloc| srcloc.loc.is_abs() && !srcloc.loc.as_abs().is_default())
+        .filter_map(|srcloc| {
+            let location = lines.spans.get(srcloc.loc.as_abs().bits() as usize)?;
+            Some(Row {
+                offset: srcloc.start,
+                location: (*location)?,
+            })
         });
-    }
-    for srcloc in srclocs {
-        if !srcloc.loc.is_abs() || srcloc.loc.as_abs().is_default() {
-            continue;
-        }
-        let index = srcloc.loc.as_abs().bits() as usize;
-        let Some(Some(location)) = lines.spans.get(index) else {
-            continue;
-        };
-        let row = Row {
-            offset: srcloc.start,
-            location: *location,
-        };
+    for row in places {
         match rows.last_mut() {
             Some(last) if last.offset == row.offset => *last = row,
             Some(last) if last.location == row.location => {}

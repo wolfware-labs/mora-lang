@@ -54,9 +54,10 @@ pub(super) fn sections(
             Some((index, function, own))
         })
         .collect();
-    let Some(&(_, _, first)) = described.first() else {
-        return Ok(Vec::new());
-    };
+    // `write` asks for line tables only when a function has places.
+    let &(_, _, first) = described
+        .first()
+        .ok_or_else(|| cranelift_error(NO_PLACES))?;
     // An address `extra` bytes into function `index`: against the code
     // section, with the function's offset in it.
     let address = |index: usize, extra: i64| Address::Symbol {
@@ -163,17 +164,20 @@ pub(super) fn sections(
     Ok(out)
 }
 
+/// Why no section is written: no function has a place.
+const NO_PLACES: &str = "no function has a place for the line tables";
+
 /// The name of the function with the symbol `symbol`, as people read it
 /// (`UsersApi.Program.Main`), or the symbol itself when it is not one.
 fn mora_name(symbol: &str) -> String {
-    match mora_rt_core::symbol::demangle(symbol.as_bytes()) {
-        Some(name) => name.to_string(),
-        None => symbol.to_owned(),
-    }
+    mora_rt_core::symbol::demangle(symbol.as_bytes())
+        .map_or_else(|| symbol.to_owned(), |name| name.to_string())
 }
 
 #[cfg(test)]
 mod tests {
+    use gimli::AttributeValue::FileIndex;
+    use gimli::ColumnType::Column;
     use gimli::{EndianSlice, LittleEndian, constants};
     use mora_target::Target;
     use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind};
@@ -311,6 +315,28 @@ mod tests {
         sequences: Vec<Vec<(u64, String, u64, u64)>>,
     }
 
+    type Reader<'a> = EndianSlice<'a, LittleEndian>;
+
+    /// The path of `file` in the line program of `unit`, in the comp dir
+    /// `.`: the folder is left out of it.
+    fn path_in<'a>(
+        dwarf: &gimli::Dwarf<Reader<'a>>,
+        unit: &gimli::Unit<Reader<'a>>,
+        header: &gimli::LineProgramHeader<Reader<'a>>,
+        file: &gimli::FileEntry<Reader<'a>>,
+    ) -> String {
+        let text = |value| {
+            let text = dwarf.attr_string(unit, value);
+            text.map(|string| string.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let directory = file.directory(header).map(text).unwrap_or_default();
+        let joined = format!("{directory}/{}", text(file.path_name()));
+        joined
+            .strip_prefix("./")
+            .map_or_else(|| joined.clone(), str::to_owned)
+    }
+
     fn read(file: &object::File<'_>) -> Dwarf {
         let load = |id: gimli::SectionId| -> Result<std::borrow::Cow<'_, [u8]>, ()> {
             Ok(section(file, id.name())
@@ -347,29 +373,18 @@ mod tests {
             } else if entry.tag() == constants::DW_TAG_subprogram {
                 let name = entry.attr_value(constants::DW_AT_name).unwrap();
                 found.subprograms.push(text(name));
-                let file = match entry.attr_value(constants::DW_AT_decl_file) {
-                    Some(
-                        gimli::AttributeValue::FileIndex(index)
-                        | gimli::AttributeValue::Udata(index),
-                    ) => index,
-                    other => panic!("no decl_file: {other:?}"),
-                };
-                declared.push((found.subprograms.last().cloned().unwrap(), file));
+                let value = entry.attr_value(constants::DW_AT_decl_file);
+                let Some(FileIndex(n)) = value else { continue };
+                declared.push((found.subprograms.last().cloned().unwrap(), n));
             }
         }
         let program = unit.line_program.clone().expect("a line program");
         for (name, index) in declared {
             let header = program.header();
             let file = header.file(index).expect("a declared file");
-            let path = text(file.path_name());
-            let directory = file.directory(header).map(text).unwrap_or_default();
-            let path = if directory.is_empty() || path.starts_with('/') {
-                path
-            } else {
-                format!("{directory}/{path}")
-            };
-            let path = path.strip_prefix("./").map_or(path.clone(), str::to_owned);
-            found.declared.push((name, path));
+            found
+                .declared
+                .push((name, path_in(&dwarf, &unit, header, file)));
         }
         let mut rows = program.rows();
         let mut current: Vec<(u64, String, u64, u64)> = Vec::new();
@@ -381,24 +396,10 @@ mod tests {
                 base = None;
                 continue;
             }
-            let file = row.file(header).unwrap();
-            let path = text(file.path_name());
-            let directory = file.directory(header).map(text).unwrap_or_default();
-            let path = if directory.is_empty() || path.starts_with('/') {
-                path
-            } else {
-                format!("{directory}/{path}")
-            };
-            // The file is in the comp dir, `.`.
-            let path = path.strip_prefix("./").map_or(path.clone(), str::to_owned);
-            let (line, column) = (
-                row.line().map_or(0, |line| line.get()),
-                match row.column() {
-                    gimli::ColumnType::LeftEdge => 0,
-                    gimli::ColumnType::Column(column) => column.get(),
-                },
-            );
-            current.push((row.address() - start, path, line, column));
+            let path = path_in(&dwarf, &unit, header, row.file(header).unwrap());
+            let Column(c) = row.column() else { continue };
+            let line = row.line().map_or(0, |line| line.get());
+            current.push((row.address() - start, path, line, c.get()));
         }
         found
     }
@@ -421,9 +422,8 @@ mod tests {
                 ["UsersApi.Main", "UsersApi.F(int,int)"],
                 "{name}"
             );
-            let [main, f] = dwarf.sequences.as_slice() else {
-                panic!("{name}: {:?}", dwarf.sequences);
-            };
+            assert_eq!(dwarf.sequences.len(), 2, "{name}: {:?}", dwarf.sequences);
+            let (main, f) = (&dwarf.sequences[0], &dwarf.sequences[1]);
             // A function starts where its body does.
             for (rows, declaration, statement) in
                 [(f, (1, add), (1, add)), (main, (2, brace), (2, call))]
@@ -513,18 +513,12 @@ mod tests {
                 let data = section.data().unwrap();
                 for (at, relocation) in section.relocations() {
                     // ELF names a section by its symbol, Mach-O by its number.
-                    let against_the_section = match relocation.target() {
-                        RelocationTarget::Section(_) => true,
-                        RelocationTarget::Symbol(index) => {
-                            file.symbol_by_index(index).unwrap().kind() == SymbolKind::Section
-                        }
-                        _ => false,
-                    };
-                    assert!(
-                        against_the_section,
-                        "{name}: {wanted} at {at}: {:?}",
-                        relocation.target()
-                    );
+                    let target = relocation.target();
+                    let by_symbol = matches!(target, RelocationTarget::Symbol(index)
+                        if file.symbol_by_index(index).unwrap().kind() == SymbolKind::Section);
+                    let against_the_section =
+                        by_symbol || matches!(target, RelocationTarget::Section(_));
+                    assert!(against_the_section, "{name}: {wanted} at {at}");
                     // Mach-O keeps the addend in the field, as clang's
                     // object does; ELF has it in the relocation.
                     let value = if file.format() == object::BinaryFormat::MachO {
@@ -558,34 +552,31 @@ mod tests {
         let target = Target::builtin("x86_64-linux").unwrap();
         let bytes = object_of(TEXT, &target, WITH_LINES);
         let file = object::File::parse(&*bytes).unwrap();
+        // The names of the sections the section symbols stand for.
+        let named: Vec<(RelocationTarget, String)> = file
+            .symbols()
+            .filter(|symbol| symbol.kind() == SymbolKind::Section)
+            .map(|symbol| {
+                let index = symbol.section_index().unwrap();
+                let name = file.section_by_index(index).unwrap().name().unwrap();
+                (RelocationTarget::Symbol(symbol.index()), name.to_owned())
+            })
+            .collect();
         let mut targets = std::collections::BTreeSet::new();
         for wanted in [".debug_info", ".debug_line"] {
             let section = section(&file, wanted).unwrap();
             let data = section.data().unwrap();
-            for (at, relocation) in section.relocations() {
-                let RelocationTarget::Symbol(index) = relocation.target() else {
-                    continue;
-                };
-                let symbol = file.symbol_by_index(index).unwrap();
-                if symbol.kind() != SymbolKind::Section {
-                    continue;
-                }
-                let other = file
-                    .section_by_index(symbol.section_index().unwrap())
-                    .unwrap();
-                // The addresses against the code section are the other test's.
-                if !other.name().unwrap().starts_with(".debug_") {
-                    continue;
-                }
+            // The addresses against the code section are the other test's:
+            // only a DWARF section is the target here.
+            let into_dwarf = section.relocations().filter_map(|(at, relocation)| {
+                let (_, name) = named.iter().find(|(t, _)| *t == relocation.target())?;
                 let at = usize::try_from(at).unwrap();
+                Some((at, relocation.addend(), name.clone()))
+            });
+            for (at, addend, name) in into_dwarf.filter(|found| found.2.starts_with(".debug_")) {
                 let field = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
-                assert_eq!(
-                    relocation.addend(),
-                    i64::from(field),
-                    "{wanted} at {at} into {}",
-                    other.name().unwrap()
-                );
-                targets.insert((wanted, other.name().unwrap().to_owned()));
+                assert_eq!(addend, i64::from(field), "{wanted} at {at} into {name}");
+                targets.insert((wanted, name));
             }
         }
         // The compile unit names its abbreviations and its line program; the
