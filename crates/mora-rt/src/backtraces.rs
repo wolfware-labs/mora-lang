@@ -145,12 +145,27 @@ mod tests {
 
     #[test]
     fn a_frame_that_is_not_a_symbol_prints_as_before() {
-        let text = backtrace_text();
-        assert!(text.starts_with("backtrace:\n"), "{text}");
-        // Rust's own frames keep their names, and the test's own function
-        // is among them. The frames of Mora code are in `tests/backtrace_names.rs`,
-        // since a function exported under a mangled name cannot be in these
-        // sources (`symbols.rs`, the export scan).
+        let trace = Backtrace::new();
+        let text = format!("backtrace:\n{}", Frames(&trace));
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("backtrace:"), "{text}");
+        // DbgHelp can return no names for a whole capture in CI. Linux and
+        // macOS check Mora frame names in tests/backtrace_names.rs.
+        if cfg!(all(windows, target_env = "msvc"))
+            && trace
+                .frames()
+                .iter()
+                .flat_map(|frame| frame.symbols())
+                .all(|symbol| symbol.name().is_none())
+        {
+            assert!(!trace.frames().is_empty(), "{text}");
+            for index in 0..trace.frames().len() {
+                let expected = format!("{index:4}: <unknown>");
+                assert_eq!(lines.next(), Some(expected.as_str()), "{text}");
+            }
+            assert_eq!(lines.next(), None, "{text}");
+            return;
+        }
         assert!(
             text.contains("a_frame_that_is_not_a_symbol_prints_as_before"),
             "{text}"
