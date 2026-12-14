@@ -261,9 +261,25 @@ mod tests {
     fn a_panic_in_the_library_names_the_library_file() {
         let target = Target::builtin("x86_64-linux").unwrap();
         let bytes = object_of_clashing_files(&target, CHECKED_SETTINGS);
-        let holds = |needle: &[u8]| bytes.windows(needle.len()).any(|part| part == needle);
-        assert!(holds(b"<std>/src/Console.mr"));
-        assert!(holds(b"src/Console.mr"));
+        // The occurrences of the project's path, `src/Console.mr`, that are
+        // not the tail of the library's `<std>/src/Console.mr`, which holds
+        // it as a substring, and those that are.
+        let (own, std_prefixed) = {
+            let (path, prefix) = (&b"src/Console.mr"[..], &b"<std>/"[..]);
+            let mut counts = (0, 0);
+            for at in 0..bytes.len().saturating_sub(path.len() - 1) {
+                if &bytes[at..at + path.len()] != path {
+                    continue;
+                }
+                if bytes[..at].ends_with(prefix) {
+                    counts.1 += 1;
+                } else {
+                    counts.0 += 1;
+                }
+            }
+            counts
+        };
+        assert_eq!((own, std_prefixed), (1, 1), "own, prefixed");
     }
 
     #[test]
