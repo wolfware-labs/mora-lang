@@ -301,8 +301,6 @@ struct Step {
 struct Placed {
     /// The path the build put its file or folder at.
     destination: PathBuf,
-    /// Whether `destination` is a folder, removed whole.
-    folder: bool,
     /// Where what held the name went, in `.previous`.
     backup: Option<PathBuf>,
     /// The identity the folder that held the name had just before it was
@@ -325,13 +323,13 @@ impl Placed {
         if self.installed {
             let name = self.destination.file_name().unwrap_or_default();
             match self.installed_id {
-                Some(id) if self.folder => disk.remove(Removal::Folder {
+                Some(id) => disk.remove(Removal::Folder {
                     path: &self.destination,
                     parent: out,
                     name,
                     id,
                 })?,
-                _ => disk.remove(Removal::File(&self.destination))?,
+                None => disk.remove(Removal::File(&self.destination))?,
             }
         }
         match &self.backup {
@@ -765,7 +763,6 @@ impl Layout {
             };
             placed.push(Placed {
                 destination: step.destination.clone(),
-                folder: step.folder,
                 backup,
                 backup_id,
                 installed: false,

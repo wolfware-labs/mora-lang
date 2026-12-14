@@ -1357,6 +1357,40 @@ fn the_undo_runs_the_installs_backwards() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unsearchable_output_folder_refuses_the_publish_before_any_move() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let (_root, layout, mut work) = replacing("layout-unsearchable-output");
+    let mut disk = Scripted::new(|_, _| false);
+    let mode = mora_test_support::ModeGuard::set(&layout.output, 0);
+    let error = install_on(&mut disk, &layout, &mut work, &[Artifact::Object]).unwrap_err();
+    drop(mode);
+    assert!(error.to_string().contains("app.o"), "{error}");
+    assert!(disk.calls.is_empty(), "{:?}", disk.calls);
+    assert_eq!(listing(&layout.output), written("old"));
+}
+
+#[cfg(unix)]
+#[test]
+fn publishing_only_files_needs_no_read_handle_to_the_work_folder() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    let (_root, layout, mut work) = replacing("layout-pass-through-work");
+    let mode = mora_test_support::ModeGuard::set(work.path(), 0o300);
+    let result = install_on(&mut Real, &layout, &mut work, &[Artifact::Object]);
+    drop(mode);
+    result.unwrap();
+    assert_eq!(
+        fs::read(layout.output.join("app.o")).unwrap(),
+        b"new object"
+    );
+    assert!(!layout.output.join("app.dSYM").exists());
+}
+
 #[test]
 fn a_wrong_kind_in_a_sidecars_place_is_refused_before_any_move() {
     for (name, make, sidecars, message) in [
