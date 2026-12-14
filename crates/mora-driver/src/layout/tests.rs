@@ -291,23 +291,18 @@ fn a_published_sidecar_leaves_no_backup_while_its_build_is_alive() {
 #[test]
 fn publication_reports_an_unreadable_destination() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-output-replaced");
-    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    fs::remove_dir(&layout.output).unwrap();
-    fs::write(&layout.output, "no longer a directory").unwrap();
+    let mut layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    layout.output.push("invalid\0component");
     let work = layout.work_dir().unwrap();
+    fs::write(work.path().join("app"), b"new executable").unwrap();
     let error = layout
-        .publish(
-            work,
-            "app",
-            ObjectFormat::Elf,
-            Sidecars::new([Artifact::Object]),
-        )
+        .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
         .unwrap_err();
-    let BuildError::Write { path, .. } = error else {
+    let BuildError::Write { path, source } = error else {
         panic!("{error}");
     };
-    assert_eq!(path, layout.output.join("app.o"));
-    assert_eq!(fs::read(&layout.output).unwrap(), b"no longer a directory");
+    assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(path, layout.output.join("app.dSYM"));
 }
 
 #[test]
@@ -1043,7 +1038,10 @@ fn written(tag: &str) -> Vec<String> {
     let mut lines = vec![
         format!("app: {tag} executable"),
         "app.dSYM: <folder>".to_owned(),
-        format!("app.dSYM/info: {tag} debug"),
+        format!(
+            "{}: {tag} debug",
+            Path::new("app.dSYM").join("info").display()
+        ),
         format!("app.o: {tag} object"),
     ];
     lines.sort();
@@ -1179,8 +1177,17 @@ impl Disk for SwapsWork {
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         Real.rename(from, to)?;
         if file_name(to) == "app" {
-            fs::rename(&self.0, self.0.with_extension("moved"))?;
-            fs::create_dir(&self.0)?;
+            let moved = fs::rename(&self.0, self.0.with_extension("moved"));
+            #[cfg(windows)]
+            assert_eq!(
+                moved.unwrap_err().raw_os_error(),
+                Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+            );
+            #[cfg(unix)]
+            {
+                moved?;
+                fs::create_dir(&self.0)?;
+            }
         }
         Ok(())
     }
@@ -1190,21 +1197,29 @@ impl Disk for SwapsWork {
     }
 }
 
-/// The publish still succeeds when the work folder is not the one this build
-/// made by the time the backups are removed: the backup folder is left, in
-/// the folder that was moved away, and nothing in the new one is touched.
+/// Windows pins the work folder during the move. On Unix the swap succeeds
+/// and the backup stays with the moved folder.
 #[test]
-fn a_work_folder_swapped_before_the_backups_go_leaves_the_backup_folder() {
+fn publication_handles_an_attempt_to_move_the_work_folder_after_installation() {
     let (_root, layout, mut work) = replacing("layout-swapped-work");
     let swapped = work.path().to_owned();
     let mut disk = SwapsWork(swapped.clone());
     install_on(&mut disk, &layout, &mut work, &BOTH).unwrap();
     let moved = swapped.with_extension("moved");
     assert_eq!(
-        fs::read_to_string(moved.join(BACKUP).join("app.dSYM/info")).unwrap(),
-        "old debug"
+        fs::read(layout.output.join("app")).unwrap(),
+        b"new executable"
     );
-    assert_eq!(fs::read_dir(&swapped).unwrap().count(), 0);
+    #[cfg(windows)]
+    assert!(!moved.exists());
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::read_to_string(moved.join(BACKUP).join("app.dSYM/info")).unwrap(),
+            "old debug"
+        );
+        assert_eq!(fs::read_dir(&swapped).unwrap().count(), 0);
+    }
 }
 
 /// A folder renamed into the place of a backup, between the move and the
