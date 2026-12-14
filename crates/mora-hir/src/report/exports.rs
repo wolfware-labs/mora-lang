@@ -43,10 +43,12 @@ pub(super) fn export_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Export> {
         let Some(attribute) = ast::Attribute::cast(node) else {
             continue;
         };
-        if attribute_name(attribute).as_deref() != Some(EXPORT) {
-            continue;
-        }
-        let Some(range) = written_range(attribute.syntax()) else {
+        // Any other attribute, in a file that says `Export` elsewhere, is
+        // left alone; an attribute always has a written range.
+        let (Some(EXPORT), Some(range)) = (
+            attribute_name(attribute).as_deref(),
+            written_range(attribute.syntax()),
+        ) else {
             continue;
         };
         let at = Span::new(id, range);
@@ -245,6 +247,12 @@ mod tests {
                 .map(|attribute| ("MR0455".to_owned(), (*attribute).to_owned()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn another_attribute_in_a_file_that_says_export_is_left_alone() {
+        let text = "// Export\n@Obsolete\nF() {}\n";
+        assert_eq!(exports(text), Vec::<(String, String)>::new());
     }
 
     #[test]
