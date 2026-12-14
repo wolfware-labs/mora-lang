@@ -207,8 +207,13 @@ mod tests {
     /// The data of the section `name` (as ELF spells it) of `file`, or
     /// of `__<name>` in Mach-O.
     fn section<'a>(file: &'a object::File<'a>, name: &str) -> Option<object::Section<'a, 'a>> {
-        file.section_by_name(name)
-            .or_else(|| file.section_by_name(&format!("__{}", &name[1..])))
+        if file.format() == object::BinaryFormat::MachO {
+            let name = format!("__{}", &name[1..]);
+            file.sections()
+                .find(|s| s.name() == Ok(&name) && s.segment_name() == Ok(Some("__DWARF")))
+        } else {
+            file.sections().find(|s| s.name() == Ok(name))
+        }
     }
 
     fn debug_sections(file: &object::File<'_>) -> Vec<String> {
@@ -612,6 +617,16 @@ mod tests {
                 (RelocationTarget::Symbol(symbol.index()), name.to_owned())
             })
             .collect();
+        // In a DWARF32 version 4 unit the abbreviation offset follows the
+        // four-byte length and two-byte version.
+        let info = section(&file, ".debug_info").unwrap();
+        let abbrev = info
+            .relocations()
+            .find(|(at, _)| *at == 6)
+            .unwrap()
+            .1
+            .target();
+        assert!(named.contains(&(abbrev, ".debug_abbrev".to_owned())));
         let mut targets = std::collections::BTreeSet::new();
         for wanted in [".debug_info", ".debug_line"] {
             let section = section(&file, wanted).unwrap();

@@ -76,8 +76,12 @@ mod tests {
     ];
 
     fn eh_section<'a>(file: &'a object::File<'a>) -> Option<object::Section<'a, 'a>> {
-        file.section_by_name(".eh_frame")
-            .or_else(|| file.section_by_name("__eh_frame"))
+        if file.format() == object::BinaryFormat::MachO {
+            file.sections()
+                .find(|s| s.name() == Ok("__eh_frame") && s.segment_name() == Ok(Some("__TEXT")))
+        } else {
+            file.sections().find(|s| s.name() == Ok(".eh_frame"))
+        }
     }
 
     /// The functions the object defines in its code section.
@@ -135,6 +139,45 @@ mod tests {
                 defined.iter().all(|symbol| targets.contains(symbol)),
                 "{name}: {targets:?} lacks one of {defined:?}"
             );
+        }
+    }
+
+    #[test]
+    fn macho_fde_pointers_resolve_to_their_function_addresses() {
+        for name in ["aarch64-macos", "x86_64-macos"] {
+            let target = Target::builtin(name).unwrap();
+            let bytes = object_of(PROGRAM, &target, CHECKED_SETTINGS);
+            let file = object::File::parse(&*bytes).unwrap();
+            let section = eh_section(&file).unwrap();
+            let object::SectionFlags::MachO { flags, .. } = section.flags() else {
+                panic!("{name}: expected Mach-O section flags");
+            };
+            assert_eq!(flags.0, 0x6800_000b, "{name}");
+            let data = section.data().unwrap();
+            let mut count = 0;
+            for (offset, relocation) in section.relocations() {
+                let anchor = file
+                    .symbol_by_index(relocation.subtractor().unwrap())
+                    .unwrap();
+                assert_eq!(anchor.section_index(), Some(section.index()));
+                let RelocationTarget::Symbol(index) = relocation.target() else {
+                    panic!("{name}: expected a function symbol");
+                };
+                let function = file.symbol_by_index(index).unwrap();
+                assert_eq!(function.kind(), SymbolKind::Text);
+                let at = usize::try_from(offset).unwrap();
+                let field = i32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                let displacement = i128::from(function.address()) - i128::from(anchor.address())
+                    + i128::from(field);
+                let place = i128::from(section.address() + offset);
+                assert_eq!(
+                    place + displacement,
+                    i128::from(function.address()),
+                    "{name}"
+                );
+                count += 1;
+            }
+            assert_eq!(count, 3, "{name}");
         }
     }
 

@@ -425,6 +425,28 @@ mod tests {
     }
 
     #[test]
+    fn an_elf_object_without_unwind_information_omits_the_frame_table() {
+        let db = mora_hir::test_support::TestDb::default();
+        let files = super::Files::of(&db, []);
+        let isa = crate::cranelift::isa(
+            &crate::test_util::x86_64(),
+            crate::test_util::CHECKED_SETTINGS,
+            true,
+        )
+        .unwrap();
+        let inputs = super::Inputs {
+            isa: &*isa,
+            db: &db,
+            files: &files,
+        };
+        let mut object = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        super::write(&mut object, &inputs, &[], &[]).unwrap();
+        let bytes = object.write().unwrap();
+        let file = cranelift_object::object::File::parse(&*bytes).unwrap();
+        assert!(file.section_by_name(".eh_frame").is_none());
+    }
+
+    #[test]
     fn the_text_address_is_what_the_object_reader_gives() {
         for architecture in [Architecture::Aarch64, Architecture::X86_64] {
             let object = macho_object(architecture);
