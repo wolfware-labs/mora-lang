@@ -912,6 +912,20 @@ mod tests {
     }
 
     #[test]
+    fn install_reports_a_folder_it_cannot_remove() {
+        let dir = scratch("cannot-clear-sysroot");
+        let licenses = licenses(&dir);
+        let blocked = dir.join("sysroot-tools");
+        fs::write(&blocked, b"keep").unwrap();
+        let error = install(&[], &licenses, &dir).unwrap_err();
+        assert!(
+            error.starts_with(&format!("{}:", blocked.display())),
+            "{error}"
+        );
+        assert_eq!(fs::read(blocked).unwrap(), b"keep");
+    }
+
+    #[test]
     fn a_stamped_install_whose_lld_fails_is_redone() {
         let dir = scratch("broken-lld");
         let licenses = licenses(&dir);
