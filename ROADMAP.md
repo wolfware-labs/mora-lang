@@ -424,7 +424,7 @@ Done when:
 
 Spec: [§13.7](docs/design/mora.md#137-calling-convention-and-symbols), [§14.13](docs/design/mora.md#1413-cranelift-lowering). Crates: `mora-codegen`, `mora-cli`. Blocked by: M1.12.
 
-The mangling scheme of §13.7, `mora demangle`, demangled names in backtraces, and DWARF line tables from MIR spans on Linux and macOS. `mora build --emit clif` writes the Cranelift IR beside the executable. §13.7 settles what in a mangled name tells two projects with one root namespace apart (the hash, its width and which symbols carry it) and which `@Export` names are refused. A valid `@Export` outside `Std` is `MR0508` naming M5.19 until exporting comes there.
+The mangling scheme of §13.7, `mora demangle`, demangled names and DWARF line tables from MIR spans in Linux and macOS backtraces. `mora build --emit clif` writes the Cranelift IR beside the executable. §13.7 settles what in a mangled name tells two projects with one root namespace apart (the hash, its width and which symbols carry it) and which `@Export` names are refused. A valid `@Export` outside `Std` is `MR0508` naming M5.19 until exporting comes there.
 
 Done when:
 
