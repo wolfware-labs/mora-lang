@@ -164,7 +164,7 @@ impl Writer for Section {
 /// What the tables are written from besides the functions: the target, the
 /// database that names their files and the files of the program.
 #[derive(Clone, Copy)]
-pub(super) struct Debug<'a> {
+pub(super) struct Inputs<'a> {
     /// The target the object is for.
     pub(super) isa: &'a dyn TargetIsa,
     /// The database the files' paths are read from.
@@ -187,11 +187,11 @@ pub(super) struct Debug<'a> {
 /// the tables.
 pub(super) fn write(
     object: &mut Object<'static>,
-    debug: &Debug<'_>,
+    inputs: &Inputs<'_>,
     symbols: &[SymbolId],
     functions: &[Compiled],
 ) -> Result<(), CodegenError> {
-    let Debug { isa, db, files } = *debug;
+    let Inputs { isa, db, files } = *inputs;
     let format = object.format();
     // Line tables come with unwind tables: a function has places only when
     // the object has both.

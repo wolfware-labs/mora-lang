@@ -124,12 +124,12 @@ fn object(
         .map(|function| product.function_symbol(function.id))
         .collect();
     let mut object = product.object;
-    let debug = dwarf::Debug {
+    let inputs = dwarf::Inputs {
         isa: &*isa,
         db: program.db(),
         files: &files,
     };
-    dwarf::write(&mut object, &debug, &symbols, &functions)?;
+    dwarf::write(&mut object, &inputs, &symbols, &functions)?;
     let bytes = object.write().map_err(cranelift_error)?;
     Ok((bytes, clif))
 }
