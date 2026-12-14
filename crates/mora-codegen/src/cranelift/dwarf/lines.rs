@@ -482,6 +482,28 @@ mod tests {
     }
 
     #[test]
+    fn the_line_table_keeps_the_second_statement_of_a_function() {
+        let text = "F(move a: int, move b: int): int => a + b;\n\
+                    Main(): int {\n    let x = F(1, 2);\n    return F(x, 3);\n}\n";
+        for name in TARGETS {
+            let bytes = object_of(text, &Target::builtin(name).unwrap(), WITH_LINES);
+            let file = object::File::parse(&*bytes).unwrap();
+            let dwarf = read(&file);
+            let main = dwarf
+                .subprograms
+                .iter()
+                .position(|s| s == "UsersApi.Main")
+                .unwrap();
+            let rows = &dwarf.sequences[main];
+            assert!(
+                rows.iter()
+                    .any(|(_, file, line, _)| file == "src/Program.mr" && *line == 4),
+                "{name}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_compile_unit_is_version_4_with_a_placeholder_folder_and_the_project_relative_name() {
         for name in TARGETS {
             let target = Target::builtin(name).unwrap();

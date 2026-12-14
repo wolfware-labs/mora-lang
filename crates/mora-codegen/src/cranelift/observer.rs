@@ -284,6 +284,32 @@ mod tests {
     }
 
     #[test]
+    fn rows_keep_different_places_at_different_offsets() {
+        let db = TestDb::default();
+        let own = declaration(&db);
+        let first = Location { line: 2, ..own };
+        let second = Location { line: 3, ..own };
+        let places = [(0, None), (4, Some(first)), (8, Some(second))];
+        assert_eq!(
+            rows_from_places(places, Some(own)),
+            [
+                Row {
+                    offset: 0,
+                    location: own
+                },
+                Row {
+                    offset: 4,
+                    location: first
+                },
+                Row {
+                    offset: 8,
+                    location: second
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn rows_keep_the_last_place_at_zero_without_a_declaration_row() {
         let db = TestDb::default();
         let own = declaration(&db);
