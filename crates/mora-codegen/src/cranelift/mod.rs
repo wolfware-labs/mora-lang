@@ -114,7 +114,11 @@ fn object(
         program,
         &files,
         &layouts,
-        *settings,
+        // CLIF prints source locations even when the object has no line tables.
+        Settings {
+            line_tables: keeps.lines || (keeps.clif && settings.line_tables),
+            ..*settings
+        },
         &mut observer,
     )?;
     let product = module.finish();
