@@ -1696,7 +1696,7 @@ fn a_run_gets_a_copy_of_the_debug_folder_beside_its_copy_of_the_executable() {
 #[cfg(unix)]
 #[test]
 fn a_run_refuses_a_link_file_or_fifo_in_place_of_the_debug_folder() {
-    for kind in ["link", "file", "fifo"] {
+    for kind in ["dir-link", "link", "file", "fifo"] {
         let root = mora_test_support::Scratch::in_temp(&format!("layout-debug-root-{kind}"));
         let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
         let mut work = layout.work_dir().unwrap();
@@ -1705,6 +1705,12 @@ fn a_run_refuses_a_link_file_or_fifo_in_place_of_the_debug_folder() {
         let run = work.path().join(".run");
         fs::write(work.path().join("app"), b"new executable").unwrap();
         match kind {
+            "dir-link" => {
+                let target = work.path().join("debug-fixture");
+                fs::create_dir(&target).unwrap();
+                fs::write(target.join("info"), b"fixture").unwrap();
+                std::os::unix::fs::symlink(target, &staged).unwrap();
+            }
             "link" => std::os::unix::fs::symlink(root.join("absent"), &staged).unwrap(),
             "file" => fs::write(&staged, b"regular file").unwrap(),
             _ => assert!(
