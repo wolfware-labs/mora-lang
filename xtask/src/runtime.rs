@@ -214,8 +214,8 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
 
     // Replace objects in a copy so llvm-ar retains the archive format and
     // rebuilds its symbol index, including the symbols of short imports.
-    let work = tempfile::tempdir_in(lib.with_file_name("")).map_err(paths::error_at(lib))?;
-    let copy = work.path().join("runtime.a");
+    let work = StripDir::create(lib)?;
+    let copy = work.0.join("runtime.a");
     fs::copy(lib, &copy).map_err(paths::error_at(lib))?;
     let mut inputs = String::new();
     for (index, (name, bytes, is_object)) in members.into_iter().enumerate() {
@@ -231,7 +231,7 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         {
             return Err(format!("invalid runtime object member name {name:?}"));
         }
-        let dir = work.path().join(index.to_string());
+        let dir = work.0.join(index.to_string());
         fs::create_dir(&dir).map_err(paths::error_at(&dir))?;
         let file = dir.join(name);
         fs::write(&file, bytes).map_err(paths::error_at(&file))?;
@@ -241,11 +241,11 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         inputs.push_str(&format!("{index}/{name}\n"));
     }
     // A response file also fits Windows command-line limits.
-    let list = work.path().join("members.rsp");
+    let list = work.0.join("members.rsp");
     fs::write(&list, inputs).map_err(paths::error_at(&list))?;
     let archiver = BuildTool::Ar.installed(target_dir);
     let output = Command::new(&archiver)
-        .current_dir(work.path())
+        .current_dir(&work.0)
         .args(["r", "runtime.a", "@members.rsp"])
         .output()
         .map_err(paths::error_at(&archiver))?;
@@ -257,6 +257,27 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         ));
     }
     fs::rename(&copy, lib).map_err(paths::error_at(lib))
+}
+
+struct StripDir(PathBuf);
+
+impl StripDir {
+    fn create(lib: &Path) -> Result<Self, String> {
+        let dir = lib.with_added_extension("strip");
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(paths::error_at(&dir)(err)),
+        }
+        fs::create_dir(&dir).map_err(paths::error_at(&dir))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for StripDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn strip_file(tool: &Path, lib: &Path) -> Result<(), String> {
@@ -542,11 +563,15 @@ mod tests {
             ("x.o", &object),
             ("extra", b"second opaque member"),
         ];
+        let work = dir.join("libmixed.a.strip");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("stale"), b"previous run").unwrap();
         fs::write(&archive, archive_of(members)).unwrap();
         assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
         strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap();
         check_stripped(&archive).unwrap();
         let data = fs::read(&archive).unwrap();
+        assert!(!work.exists());
         let result = ArchiveFile::parse(&*data).unwrap();
         let mut symbols = result.symbols().unwrap().unwrap();
         assert!(symbols.any(|s| s.unwrap().name() == b"answer"));
@@ -561,6 +586,27 @@ mod tests {
         assert_eq!(result[0], (b"x.o".as_slice(), members[0].1));
         assert_eq!(result[1].0, b"x.o");
         assert_eq!(result[2], (b"extra".as_slice(), members[2].1));
+    }
+
+    #[test]
+    fn stripping_a_mixed_archive_cleans_up_after_a_tool_failure() {
+        let dir = paths::scratch("strip-failure");
+        let archive = dir.join("libx.a");
+        let original = archive_of(&[
+            ("x.o", &object_with_debug(object::BinaryFormat::Coff, true)),
+            ("extra", b"opaque"),
+        ]);
+        fs::write(&archive, &original).unwrap();
+        let work = dir.join("libx.a.strip");
+        fs::create_dir(&work).unwrap();
+        let tool = strip_tool(&dir);
+        fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        // The test binary rejects the objcopy command-line option.
+        fs::copy(std::env::current_exe().unwrap(), &tool).unwrap();
+        let err = strip_debug(&dir, &archive).unwrap_err();
+        assert!(err.contains("--strip-debug"), "{err}");
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert!(!work.exists());
     }
 
     #[test]
