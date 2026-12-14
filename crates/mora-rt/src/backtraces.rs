@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::Write;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use backtrace::{Backtrace, BacktraceFmt, BytesOrWideString, PrintFmt, SymbolName};
@@ -59,6 +60,14 @@ pub fn backtrace_text() -> String {
     format!("backtrace:\n{}", Frames(&Backtrace::new()))
 }
 
+/// Drops the compilation folder prefix from a source path, keeping a lone dot.
+fn frame_path(path: &Path) -> &Path {
+    match path.strip_prefix(".") {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest,
+        _ => path,
+    }
+}
+
 /// A backtrace written in the `backtrace` crate's short format, with Mora
 /// names demangled.
 struct Frames<'a>(&'a Backtrace);
@@ -70,12 +79,7 @@ impl fmt::Display for Frames<'_> {
         let cwd = std::env::current_dir();
         let mut print_path = move |f: &mut fmt::Formatter<'_>, path: BytesOrWideString<'_>| {
             let path = path.into_path_buf();
-            // The compilation folder of Mora's debug information is `.`
-            // (§13.7), which the crate puts in front of a relative name.
-            let path = match path.strip_prefix(".") {
-                Ok(rest) if !rest.as_os_str().is_empty() => rest.to_owned(),
-                _ => path,
-            };
+            let path = frame_path(&path);
             match cwd
                 .as_ref()
                 .ok()
@@ -123,6 +127,21 @@ mod tests {
     use crate::entry::run_entry;
     use crate::panic::PANIC_EXIT_CODE;
     use crate::test_util::{child, child_with_backtraces, only_in_child, panic_text};
+
+    #[test]
+    fn the_frame_path_drops_only_a_leading_dot_before_another_component() {
+        let absolute = std::env::current_dir().unwrap().join("file");
+        for (input, want) in [
+            (std::path::Path::new("."), std::path::Path::new(".")),
+            (
+                std::path::Path::new("./src/x"),
+                std::path::Path::new("src/x"),
+            ),
+            (absolute.as_path(), absolute.as_path()),
+        ] {
+            assert_eq!(frame_path(input).as_os_str(), want.as_os_str());
+        }
+    }
 
     #[test]
     fn a_frame_that_is_not_a_symbol_prints_as_before() {
