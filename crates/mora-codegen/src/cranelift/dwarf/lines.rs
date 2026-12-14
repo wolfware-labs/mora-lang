@@ -176,7 +176,7 @@ fn mora_name(symbol: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gimli::AttributeValue::FileIndex;
+    use gimli::AttributeValue::{self, FileIndex};
     use gimli::ColumnType::Column;
     use gimli::{EndianSlice, LittleEndian, constants};
     use mora_target::Target;
@@ -378,6 +378,10 @@ mod tests {
                 .map(|string| string.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
+        // Each subprogram's `DW_AT_low_pc` as the unlinked object holds it,
+        // with no relocation applied: the line sequence of the same function
+        // starts at that field, so a row's offset is measured from it.
+        let mut low_pcs: Vec<u64> = Vec::new();
         let mut declared: Vec<(String, u64)> = Vec::new();
         let mut entries = unit.entries();
         while let Some(entry) = entries.next_dfs().unwrap() {
@@ -389,6 +393,15 @@ mod tests {
             } else if entry.tag() == constants::DW_TAG_subprogram {
                 let name = entry.attr_value(constants::DW_AT_name).unwrap();
                 found.subprograms.push(text(name));
+                let low_pc = entry.attr_value(constants::DW_AT_low_pc);
+                assert!(
+                    matches!(low_pc, Some(AttributeValue::Addr(_))),
+                    "{low_pc:?}"
+                );
+                let Some(AttributeValue::Addr(pc)) = low_pc else {
+                    continue;
+                };
+                low_pcs.push(pc);
                 let value = entry.attr_value(constants::DW_AT_decl_file);
                 assert!(matches!(value, Some(FileIndex(_))), "{value:?}");
                 let Some(FileIndex(n)) = value else { continue };
@@ -405,12 +418,11 @@ mod tests {
         }
         let mut rows = program.rows();
         let mut current: Vec<(u64, String, u64, u64)> = Vec::new();
-        let mut base = None;
         while let Some((header, row)) = rows.next_row().unwrap() {
-            let start = *base.get_or_insert(row.address());
+            // The sequences come in the subprograms' order.
+            let start = low_pcs[found.sequences.len()];
             if row.end_sequence() {
                 found.sequences.push(std::mem::take(&mut current));
-                base = None;
                 continue;
             }
             let path = path_in(&dwarf, &unit, header, row.file(header).unwrap());

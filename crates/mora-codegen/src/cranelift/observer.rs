@@ -196,11 +196,12 @@ impl Observer for ObjectObserver {
     }
 }
 
-/// The line table of a function: a row at each change of place in its code,
-/// the first at its start, where its prologue has the place of the function
-/// itself (lowering sets it before the first instruction). Two places at one
-/// offset leave the later one, and a place the row before already has is not
-/// repeated.
+/// The line table of a function: a row at each change of place in its code.
+/// Cranelift gives each prologue no place, so the places it reports start
+/// after it: the function's own place, where it is declared, covers the
+/// code before the first of them, as a row at offset 0 when there is none
+/// there. Two places at one offset leave the later one, and a place the row
+/// before already has is not repeated.
 fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let places = code
@@ -222,7 +223,12 @@ fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
             _ => rows.push(row),
         }
     }
-    rows
+    let covered = rows.first().is_some_and(|first| first.offset == 0);
+    let own = lines.own.filter(|_| !covered).map(|location| Row {
+        offset: 0,
+        location,
+    });
+    own.into_iter().chain(rows).collect()
 }
 
 #[cfg(test)]
