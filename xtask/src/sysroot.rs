@@ -925,6 +925,26 @@ mod tests {
         assert_eq!(fs::read(blocked).unwrap(), b"keep");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn install_refuses_an_unremovable_sysroot_directory() {
+        let dir = scratch("unremovable-sysroot");
+        let licenses = licenses(&dir);
+        write_files(&dir, &["sysroot-tools/old"]);
+        let blocked = dir.join("sysroot-tools");
+        let mode = mora_test_support::ModeGuard::set(&blocked, 0);
+        if fs::read_dir(&blocked).is_ok() {
+            return;
+        }
+        let error = install(&[], &licenses, &dir).unwrap_err();
+        drop(mode);
+        assert!(
+            error.starts_with(&format!("{}:", blocked.display())),
+            "{error}"
+        );
+        assert!(blocked.join("old").is_file());
+    }
+
     #[test]
     fn a_stamped_install_whose_lld_fails_is_redone() {
         let dir = scratch("broken-lld");
