@@ -203,20 +203,26 @@ impl Observer for ObjectObserver {
 /// there. Two places at one offset leave the later one, and a place the row
 /// before already has is not repeated.
 fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
     let places = code
         .buffer
         .get_srclocs_sorted()
         .iter()
         .filter(|srcloc| srcloc.loc.is_abs() && !srcloc.loc.as_abs().is_default())
-        .filter_map(|srcloc| {
-            let location = lines.spans.get(srcloc.loc.as_abs().bits() as usize)?;
-            Some(Row {
-                offset: srcloc.start,
-                location: (*location)?,
-            })
+        .map(|srcloc| {
+            let index = srcloc.loc.as_abs().bits() as usize;
+            (srcloc.start, lines.spans.get(index).copied().flatten())
         });
-    for row in places {
+    rows_from_places(places, lines.own)
+}
+
+fn rows_from_places(
+    places: impl IntoIterator<Item = (u32, Option<Location>)>,
+    own: Option<Location>,
+) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    for (offset, location) in places {
+        let Some(location) = location else { continue };
+        let row = Row { offset, location };
         match rows.last_mut() {
             Some(last) if last.offset == row.offset => *last = row,
             Some(last) if last.location == row.location => {}
@@ -224,7 +230,7 @@ fn rows(code: &CompiledCode, lines: &Lines<'_>) -> Vec<Row> {
         }
     }
     let covered = rows.first().is_some_and(|first| first.offset == 0);
-    let own = lines.own.filter(|_| !covered).map(|location| Row {
+    let own = own.filter(|_| !covered).map(|location| Row {
         offset: 0,
         location,
     });
@@ -247,6 +253,64 @@ mod tests {
     use crate::layout::Layouts;
     use crate::program::Program;
     use crate::test_util::{CHECKED_SETTINGS, app_of, x86_64};
+
+    fn declaration(db: &TestDb) -> Location {
+        Location {
+            file: db.file("main.mr", "Main(): int {\n    return 3;\n}"),
+            line: 1,
+            column: 1,
+        }
+    }
+
+    #[test]
+    fn rows_cover_the_prologue_before_the_first_kept_place() {
+        let db = TestDb::default();
+        let own = declaration(&db);
+        let body = Location { line: 2, ..own };
+        let places = [(0, None), (4, Some(body)), (8, Some(body))];
+        assert_eq!(
+            rows_from_places(places, Some(own)),
+            [
+                Row {
+                    offset: 0,
+                    location: own
+                },
+                Row {
+                    offset: 4,
+                    location: body
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_keep_the_last_place_at_zero_without_a_declaration_row() {
+        let db = TestDb::default();
+        let own = declaration(&db);
+        let first = Location { line: 2, ..own };
+        let later = Location { column: 5, ..first };
+        let places = [(0, Some(first)), (0, Some(later))];
+        assert_eq!(
+            rows_from_places(places, Some(own)),
+            [Row {
+                offset: 0,
+                location: later
+            }]
+        );
+    }
+
+    #[test]
+    fn rows_keep_only_the_declaration_when_no_place_is_known() {
+        let db = TestDb::default();
+        let own = declaration(&db);
+        assert_eq!(
+            rows_from_places([(3, None)], Some(own)),
+            [Row {
+                offset: 0,
+                location: own
+            }]
+        );
+    }
 
     /// A function's symbol, its own place and its statements', as (line, column).
     type Place = (String, Option<(u32, u32)>, Vec<(u32, u32)>);
