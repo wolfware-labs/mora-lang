@@ -315,6 +315,22 @@ mod tests {
         sequences: Vec<Vec<(u64, String, u64, u64)>>,
     }
 
+    /// The column of a row, 0 for the left edge: a row at column 0 is
+    /// reported, not skipped.
+    fn column_of(kind: gimli::ColumnType) -> u64 {
+        match kind {
+            Column(column) => column.get(),
+            gimli::ColumnType::LeftEdge => 0,
+        }
+    }
+
+    #[test]
+    fn a_row_at_the_left_edge_is_column_0() {
+        assert_eq!(column_of(gimli::ColumnType::LeftEdge), 0);
+        let one = std::num::NonZeroU64::new(1).unwrap();
+        assert_eq!(column_of(Column(one)), 1);
+    }
+
     type Reader<'a> = EndianSlice<'a, LittleEndian>;
 
     /// The path of `file` in the line program of `unit`, in the comp dir
@@ -374,6 +390,7 @@ mod tests {
                 let name = entry.attr_value(constants::DW_AT_name).unwrap();
                 found.subprograms.push(text(name));
                 let value = entry.attr_value(constants::DW_AT_decl_file);
+                assert!(matches!(value, Some(FileIndex(_))), "{value:?}");
                 let Some(FileIndex(n)) = value else { continue };
                 declared.push((found.subprograms.last().cloned().unwrap(), n));
             }
@@ -397,9 +414,8 @@ mod tests {
                 continue;
             }
             let path = path_in(&dwarf, &unit, header, row.file(header).unwrap());
-            let Column(c) = row.column() else { continue };
             let line = row.line().map_or(0, |line| line.get());
-            current.push((row.address() - start, path, line, c.get()));
+            current.push((row.address() - start, path, line, column_of(row.column())));
         }
         found
     }
