@@ -676,7 +676,7 @@ mod tests {
             fs::create_dir_all(target_dir.join(file).parent().unwrap()).unwrap();
             fs::write(target_dir.join(file), "").unwrap();
         }
-        let header = "layout 1\nfiles\n";
+        let header = format!("layout {LAYOUT}\nfiles\n");
         let files = manifest(&target_dir);
         assert_eq!(
             files,
@@ -689,11 +689,12 @@ mod tests {
         );
         let stamp: String = files.iter().map(|file| format!("{file}\n")).collect();
         fs::write(out.join("stamp"), format!("{header}{stamp}")).unwrap();
-        assert!(stamped(&target_dir, header));
-        assert!(!stamped(&target_dir, "layout 2\nfiles\n"));
+        assert!(stamped(&target_dir, &header));
+        let other = format!("layout {}\nfiles\n", LAYOUT + 1);
+        assert!(!stamped(&target_dir, &other));
 
         fs::remove_file(target_dir.join("sysroot-tools/bin/llvm-objcopy")).unwrap();
-        assert!(!stamped(&target_dir, header));
+        assert!(!stamped(&target_dir, &header));
     }
 
     #[test]
