@@ -1290,7 +1290,7 @@ fn sidecars_are_installed_in_order_and_the_executable_last() {
 
 #[test]
 fn a_replaced_sidecar_leaves_no_backup_and_a_publish_that_replaces_nothing_makes_none() {
-    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "layout-no-backup");
+    let root = mora_test_support::Scratch::in_temp("layout-sidecar-backup");
     let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
     for replaced in [false, true] {
         if replaced {
@@ -1359,36 +1359,46 @@ fn the_undo_runs_the_installs_backwards() {
 
 #[cfg(unix)]
 #[test]
-fn an_unsearchable_output_folder_refuses_the_publish_before_any_move() {
-    if nix::unistd::Uid::effective().is_root() {
-        return;
-    }
-    let (_root, layout, mut work) = replacing("layout-unsearchable-output");
+fn a_file_in_place_of_the_output_folder_refuses_the_publish_before_any_move() {
+    let (root, layout, mut work) = replacing("layout-file-at-output");
+    let previous = root.join("previous-output");
+    fs::rename(&layout.output, &previous).unwrap();
+    fs::write(&layout.output, b"keep").unwrap();
     let mut disk = Scripted::new(|_, _| false);
-    let mode = mora_test_support::ModeGuard::set(&layout.output, 0);
     let error = install_on(&mut disk, &layout, &mut work, &[Artifact::Object]).unwrap_err();
-    drop(mode);
-    assert!(error.to_string().contains("app.o"), "{error}");
+    let BuildError::Write { path, source } = error else {
+        panic!("{error}");
+    };
+    assert_eq!(path, layout.output.join("app.o"));
+    assert_eq!(source.kind(), io::ErrorKind::NotADirectory);
     assert!(disk.calls.is_empty(), "{:?}", disk.calls);
-    assert_eq!(listing(&layout.output), written("old"));
+    assert_eq!(fs::read(&layout.output).unwrap(), b"keep");
+    assert_eq!(listing(&previous), written("old"));
 }
 
 #[cfg(unix)]
 #[test]
-fn publishing_only_files_needs_no_read_handle_to_the_work_folder() {
-    if nix::unistd::Uid::effective().is_root() {
-        return;
-    }
-    let (_root, layout, mut work) = replacing("layout-pass-through-work");
-    let mode = mora_test_support::ModeGuard::set(work.path(), 0o300);
-    let result = install_on(&mut Real, &layout, &mut work, &[Artifact::Object]);
-    drop(mode);
-    result.unwrap();
+fn a_missing_work_folder_reports_the_file_that_could_not_be_published() {
+    let root = mora_test_support::Scratch::in_temp("layout-missing-work");
+    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    let mut work = layout.work_dir().unwrap();
+    write_artifacts(work.path(), "new");
+    let moved = root.join("moved-work");
+    fs::rename(work.path(), &moved).unwrap();
+    let mut disk = Scripted::new(|_, _| false);
+    let error = install_on(&mut disk, &layout, &mut work, &[Artifact::Object]).unwrap_err();
+    let BuildError::Write { path, source } = error else {
+        panic!("{error}");
+    };
+    let output = layout.output.join("app.o");
+    assert_eq!(path, output);
+    assert_eq!(source.kind(), io::ErrorKind::NotFound);
     assert_eq!(
-        fs::read(layout.output.join("app.o")).unwrap(),
-        b"new object"
+        disk.calls,
+        [Call::Rename(work.path().join("app.o"), output)]
     );
-    assert!(!layout.output.join("app.dSYM").exists());
+    assert_eq!(fs::read(moved.join("app.o")).unwrap(), b"new object");
+    assert!(!layout.output.join("app").exists());
 }
 
 #[test]
