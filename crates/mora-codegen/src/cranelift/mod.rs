@@ -147,7 +147,11 @@ impl JitBackend for Cranelift {
             program,
             &files,
             &layouts,
-            *settings,
+            // The JIT discards source locations when it finalizes the code.
+            Settings {
+                line_tables: false,
+                ..*settings
+            },
             &mut NoObserver,
         )?;
         jit.module_mut()
