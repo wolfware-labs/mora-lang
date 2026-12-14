@@ -539,6 +539,8 @@ mod tests {
         }
     }
 
+    /// CI runs `cargo xtask sysroot` first. A missing llvm-objcopy fails this
+    /// test with the required tool's path and the command to install it.
     #[test]
     fn stripping_keeps_the_symbols_and_drops_every_debug_section() {
         let dir = paths::scratch("strip");
