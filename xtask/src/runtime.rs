@@ -167,9 +167,8 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
     Ok(Built { lib, native_libs })
 }
 
-/// The `llvm-objcopy` of the sysroot under `target_dir`, from the pinned
-/// llvm-mingw `cargo xtask sysroot` installs: found by its path there, as the
-/// linker is, never on `PATH`.
+/// The pinned `llvm-objcopy` installed under `target_dir` by
+/// `cargo xtask sysroot`.
 pub fn strip_tool(target_dir: &Path) -> PathBuf {
     crate::sysroot::installed_objcopy(target_dir)
 }
@@ -467,7 +466,7 @@ mod tests {
         let dir = paths::scratch("no-strip");
         let tool = strip_tool(&dir);
         assert!(
-            tool.starts_with(dir.join("sysroot/ld/bin")),
+            tool.starts_with(dir.join("sysroot-tools/bin")),
             "{}",
             tool.display()
         );
