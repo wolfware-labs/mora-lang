@@ -13,6 +13,8 @@ use mora_target::{
     LIBS_FILE, MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, builtin_names,
     is_library_name,
 };
+use object::read::archive::ArchiveFile;
+use object::{Object as _, ObjectSection as _};
 
 use crate::{paths, tools};
 
@@ -158,7 +160,87 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
     fs::create_dir_all(&dir)
         .and_then(|()| fs::copy(&built, &lib))
         .map_err(|err| format!("cannot copy {}: {err}", built.display()))?;
+    // The copy carries the DWARF of the runtime and of the prebuilt standard
+    // library, which a macOS link would record in the executable's debug map
+    // by the archive's absolute path (§13.2).
+    strip_debug(&strip_tool(&target_dir), &lib)?;
     Ok(Built { lib, native_libs })
+}
+
+/// The `llvm-objcopy` of the sysroot under `target_dir`, from the pinned
+/// llvm-mingw `cargo xtask sysroot` installs: found by its path there, as the
+/// linker is, never on `PATH`.
+pub fn strip_tool(target_dir: &Path) -> PathBuf {
+    let name = format!("llvm-objcopy{}", env::consts::EXE_SUFFIX);
+    target_dir.join("sysroot").join("ld").join("bin").join(name)
+}
+
+/// Removes the debug information of every member of the archive `lib` with
+/// `tool --strip-debug`, which leaves the symbol table, so a backtrace still
+/// names the frames of the runtime and of Rust's standard library.
+///
+/// # Errors
+///
+/// A message naming `tool` when it is not a file (run `cargo xtask
+/// sysroot`), or what it wrote when it fails.
+pub fn strip_debug(tool: &Path, lib: &Path) -> Result<(), String> {
+    if !tool.is_file() {
+        return Err(format!(
+            "the strip tool {} is missing; run `cargo xtask sysroot` first",
+            tool.display()
+        ));
+    }
+    let output = Command::new(tool)
+        .arg("--strip-debug")
+        .arg(lib)
+        .output()
+        .map_err(|err| format!("cannot run {}: {err}", tool.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} --strip-debug {} failed:\n{}",
+        tool.display(),
+        lib.display(),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
+/// The members of the archive `lib` that have a DWARF section: `.debug_*` in
+/// an ELF object, `__DWARF,__debug_*` in a Mach-O one.
+pub fn members_with_debug_info(lib: &Path) -> Result<Vec<String>, String> {
+    let fail = |err: &dyn std::fmt::Display| format!("cannot read {}: {err}", lib.display());
+    let data = fs::read(lib).map_err(|err| fail(&err))?;
+    let archive = ArchiveFile::parse(&*data).map_err(|err| fail(&err))?;
+    let mut found = Vec::new();
+    for member in archive.members() {
+        let member = member.map_err(|err| fail(&err))?;
+        let bytes = member.data(&*data).map_err(|err| fail(&err))?;
+        // A member that is no object file holds no section.
+        let has_debug = object::File::parse(bytes).is_ok_and(|file| {
+            file.sections().any(|section| {
+                let name = section.name().unwrap_or_default();
+                name.starts_with(".debug_") || name.starts_with("__debug_")
+            })
+        });
+        if has_debug {
+            found.push(String::from_utf8_lossy(member.name()).into_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// Checks that no member of the archive `lib` has debug information.
+pub fn check_stripped(lib: &Path) -> Result<(), String> {
+    let members = members_with_debug_info(lib)?;
+    if members.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} still has debug information in {}",
+        lib.display(),
+        members.join(", ")
+    ))
 }
 
 /// Copies `built` into `<target_dir>/sysroot/rt/<name>/` as `file` and
@@ -179,9 +261,11 @@ pub fn install(
     Ok(dir)
 }
 
-/// Links each of [`TEST_PROGRAMS`] against `built` and checks how it ends;
+/// Checks that `built` has no debug information, then links each of
+/// [`TEST_PROGRAMS`] against it and checks how it ends;
 /// see [`test_program`]. The host must be able to run programs for `target`.
 pub fn test(root: &Path, target: &str, built: &Built) -> Result<(), String> {
+    check_stripped(&built.lib)?;
     TEST_PROGRAMS
         .iter()
         .try_for_each(|program| test_program(root, target, built, program))
@@ -269,6 +353,128 @@ fn self_contained(target: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An object with the function `answer` and a debug section, in the
+    /// format `format` (ELF, or Mach-O whose DWARF is `__DWARF,__debug_info`).
+    fn object_with_debug(format: object::BinaryFormat, debug: bool) -> Vec<u8> {
+        use object::write::{Object, Symbol, SymbolSection};
+        use object::{Architecture, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
+
+        let mut file = Object::new(format, Architecture::X86_64, Endianness::Little);
+        let (segment, text, info) = if format == object::BinaryFormat::MachO {
+            (&b"__TEXT"[..], &b"__text"[..], &b"__debug_info"[..])
+        } else {
+            (&b""[..], &b".text"[..], &b".debug_info"[..])
+        };
+        let section = file.add_section(segment.to_vec(), text.to_vec(), SectionKind::Text);
+        file.set_section_data(section, vec![0xc3], 1);
+        file.add_symbol(Symbol {
+            name: b"answer".to_vec(),
+            value: 0,
+            size: 1,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: SymbolFlags::None,
+        });
+        if debug {
+            let segment = if format == object::BinaryFormat::MachO {
+                b"__DWARF".to_vec()
+            } else {
+                Vec::new()
+            };
+            let dwarf = file.add_section(segment, info.to_vec(), SectionKind::Debug);
+            file.set_section_data(dwarf, vec![0; 8], 1);
+        }
+        file.write().unwrap()
+    }
+
+    /// The bytes of an `ar` archive of `members`, by name.
+    fn archive_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut bytes = b"!<arch>\n".to_vec();
+        for (name, data) in members {
+            let header = format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                format!("{name}/"),
+                0,
+                0,
+                0,
+                644,
+                data.len()
+            );
+            bytes.extend_from_slice(header.as_bytes());
+            bytes.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                bytes.push(b'\n');
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_member_with_a_debug_section_is_found_in_either_format() {
+        let dir = paths::scratch("debug-members");
+        for format in [object::BinaryFormat::Elf, object::BinaryFormat::MachO] {
+            let (with, without) = (
+                object_with_debug(format, true),
+                object_with_debug(format, false),
+            );
+            let archive = dir.join(format!("{format:?}.a"));
+            fs::write(&archive, archive_of(&[("a.o", &without), ("b.o", &with)])).unwrap();
+            assert_eq!(
+                members_with_debug_info(&archive).unwrap(),
+                ["b.o"],
+                "{format:?}"
+            );
+            let message = check_stripped(&archive).unwrap_err();
+            assert!(
+                message.contains("b.o") && !message.contains("a.o"),
+                "{message}"
+            );
+            fs::write(&archive, archive_of(&[("a.o", &without)])).unwrap();
+            check_stripped(&archive).unwrap();
+        }
+    }
+
+    #[test]
+    fn stripping_keeps_the_symbols_and_drops_every_debug_section() {
+        let dir = paths::scratch("strip");
+        let archive = dir.join("libx.a");
+        let object = object_with_debug(object::BinaryFormat::Elf, true);
+        fs::write(&archive, archive_of(&[("x.o", &object)])).unwrap();
+        assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
+        let tool = strip_tool(&paths::target_dir(&paths::root()));
+        strip_debug(&tool, &archive).unwrap();
+        check_stripped(&archive).unwrap();
+        // The symbol table stays: a backtrace names Rust frames from it.
+        let data = fs::read(&archive).unwrap();
+        let members = object::read::archive::ArchiveFile::parse(&*data).unwrap();
+        let mut names = Vec::new();
+        for member in members.members() {
+            let member = member.unwrap();
+            let file = object::File::parse(member.data(&*data).unwrap()).unwrap();
+            names.extend(
+                object::Object::symbols(&file).filter_map(|symbol| {
+                    object::ObjectSymbol::name(&symbol).ok().map(str::to_owned)
+                }),
+            );
+        }
+        assert!(names.contains(&"answer".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn a_missing_strip_tool_is_an_error_that_names_its_path() {
+        let dir = paths::scratch("no-strip");
+        let tool = strip_tool(&dir);
+        assert!(
+            tool.starts_with(dir.join("sysroot/ld/bin")),
+            "{}",
+            tool.display()
+        );
+        let message = strip_debug(&tool, &dir.join("libx.a")).unwrap_err();
+        assert!(message.contains(&tool.display().to_string()), "{message}");
+    }
 
     #[test]
     fn reads_the_native_libraries_from_rustc() {

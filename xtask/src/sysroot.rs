@@ -281,19 +281,25 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
     Ok(copied)
 }
 
-/// Installs `lld` and the MinGW-w64 pieces from an unpacked llvm-mingw.
+/// Installs `lld`, `llvm-objcopy` (which strips the debug information of the
+/// runtime libraries, `cargo xtask runtime`) and the MinGW-w64 pieces from an
+/// unpacked llvm-mingw.
 fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
     let bin = out.join("ld").join("bin");
     if cfg!(windows) {
         // lld and the DLLs it loads, which Windows finds beside it.
         let dlls = ["libLLVM-", "libc++.dll", "libunwind.dll"];
         copy_files(&root.join("bin"), &bin, |name| {
-            name == "ld.lld.exe" || dlls.iter().any(|dll| name.starts_with(dll))
+            name == "ld.lld.exe"
+                || name == "llvm-objcopy.exe"
+                || dlls.iter().any(|dll| name.starts_with(dll))
         })?;
         fs::copy(bin.join("ld.lld.exe"), bin.join("lld-link.exe"))
             .map_err(|err| format!("cannot copy ld.lld.exe: {err}"))?;
     } else {
-        copy_files(&root.join("bin"), &bin, |name| name == "lld")?;
+        copy_files(&root.join("bin"), &bin, |name| {
+            name == "lld" || name == "llvm-objcopy"
+        })?;
         // lld finds it through `$ORIGIN/../lib` or `@loader_path/../lib`.
         copy_files(&root.join("lib"), &out.join("ld").join("lib"), |name| {
             name.starts_with("libLLVM")
@@ -360,7 +366,7 @@ fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<
 
 /// Changes whenever the installed layout does, so that the stamp of an
 /// older layout is not trusted.
-const LAYOUT: u32 = 1;
+const LAYOUT: u32 = 2;
 
 /// Every file and symlink an install put under `ld/` and `sysroot/`,
 /// relative to `out` with `/` separators, sorted.
@@ -749,13 +755,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn llvm_mingw_supplies_lld_and_the_mingw_sysroot() {
+    fn llvm_mingw_supplies_lld_objcopy_and_the_mingw_sysroot() {
         let dir = scratch("llvm-mingw");
         let root = dir.join("llvm-mingw");
         write_files(
             &root,
             &[
                 "bin/lld",
+                "bin/llvm-objcopy",
                 "bin/clang",
                 "lib/libLLVM-21.so",
                 "lib/libc++.so",
@@ -782,6 +789,7 @@ mod tests {
                 "ld/bin/ld.lld",
                 "ld/bin/lld",
                 "ld/bin/lld-link",
+                "ld/bin/llvm-objcopy",
                 "ld/lib/libLLVM-21.so",
                 "sysroot/aarch64-windows/crt2.o",
                 "sysroot/aarch64-windows/libclang_rt.builtins-aarch64.a",

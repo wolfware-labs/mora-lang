@@ -2018,6 +2018,7 @@ dependencies = [
  "mora-span",
  "mora-target",
  "mora-test-support",
+ "object 0.41.0",
  "serde_json",
  "sha2",
  "toml",
