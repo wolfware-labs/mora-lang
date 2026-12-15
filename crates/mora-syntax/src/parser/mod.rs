@@ -934,6 +934,33 @@ mod tests {
     }
 
     #[test]
+    fn designations_and_union_bodies_stop_before_building_the_tree() {
+        fn assert_skipped(text: &str, parse: impl FnOnce(&mut Parser<'_>)) {
+            let lexed = lex(text);
+            let input = Input::new(text, &lexed, Pass::Clean);
+            let mut parser = Parser::new(&input);
+            parser.depth = super::MAX_DEPTH;
+            parse(&mut parser);
+            assert!(parser.at_end(), "{text}");
+            assert_eq!(
+                parser
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, super::Event::TooDeep))
+                    .count(),
+                1,
+                "{text}"
+            );
+        }
+        for text in ["(a, b)", "(a,"] {
+            assert_skipped(text, |p| super::patterns::tuple_designation(p, false));
+        }
+        for text in ["union U { A }", "union U { A;"] {
+            assert_skipped(text, items::source_file);
+        }
+    }
+
+    #[test]
     fn text_with_nothing_rejected_skips_the_pass_that_leaves_it_out() {
         let clean = "let a = (1 + 2) >> 3;\n";
         let lexed = lex(clean);

@@ -157,6 +157,35 @@ fn on_small_stack(test: impl FnOnce() + Send + 'static) {
 }
 
 #[test]
+fn union_bodies_share_the_enclosing_member_list_budget() {
+    for body in ["{ A }", "{ A; enum E { V } }"] {
+        for classes in [254, 255] {
+            let prefix = format!(
+                "{}union Outer {{ ; union Inner ",
+                "class C { ".repeat(classes)
+            );
+            let source = format!("{prefix}{body} }}{} class After {{}}", "}".repeat(classes));
+            let parsed = parse(&source);
+            assert_eq!(too_deep(&source), classes - 254, "{body}");
+            assert_eq!(check_depths(parsed.syntax()).unwrap().levels, 256, "{body}");
+            assert_eq!(count(&source, K::ClassDecl), classes + 1);
+            if classes == 254 {
+                assert_eq!(count(&source, K::UnionBody), 2);
+            } else {
+                let error = &parsed.errors()[0];
+                assert_eq!(usize::from(error.range.start()), prefix.len());
+                let skipped = parsed
+                    .syntax()
+                    .descendants()
+                    .find(|node| node.kind() == K::Error)
+                    .unwrap();
+                assert_eq!(skipped.text().trim(), body);
+            }
+        }
+    }
+}
+
+#[test]
 fn tuple_designations_share_the_enclosing_level_budget() {
     for (statement, levels) in [
         ("let ((x, y), z) = e;", 3),
