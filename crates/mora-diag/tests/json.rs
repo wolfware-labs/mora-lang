@@ -137,6 +137,35 @@ fn rejects_malformed_codes() {
 }
 
 #[test]
+fn either_output_omits_a_whole_fix_when_one_edit_is_invalid() {
+    let mut files = Files::new();
+    let file = files.add("src/C.mr", "é\n");
+    let label = Span::new(file, TextRange::new(1.into(), 50.into()));
+    let insert = |at: u32, text: &str| TextEdit::insert(file, at.into(), text);
+    for invalid in [
+        insert(4, "past the end"),
+        insert(1, "inside a character"),
+        TextEdit::replace(Span::new(file, TextRange::new(0.into(), 1.into())), "x"),
+        insert(0, "\u{202e}"),
+        insert(0, "g\u{200e}o\u{2028}od"),
+        insert(0, "\u{FEFF}good"),
+    ] {
+        let diagnostic = Diagnostic::error(Code::new(9000), "bad", Label::unlabeled(label))
+            .with_fix(Fix::review("omit this", vec![insert(0, "a"), invalid]))
+            .with_fix(Fix::review("keep this", vec![insert(3, "b")]));
+        let json = JsonDiagnostic::new(&diagnostic, &files);
+        assert_eq!(json.primary.span.byte_start, 0);
+        assert_eq!(json.primary.span.byte_end, 3);
+        assert_eq!(json.fixes.len(), 1);
+        assert_eq!(json.fixes[0].message, "keep this");
+        let shown = render(&diagnostic, &files, false);
+        assert!(shown.contains("error[MR9000]: bad"), "{shown}");
+        assert!(shown.contains("help: keep this"), "{shown}");
+        assert!(!shown.contains("omit this"), "{shown}");
+    }
+}
+
+#[test]
 fn bad_spans_are_clamped_onto_the_text() {
     let mut files = Files::new();
     let file = files.add("src/C.mr", "é\n");

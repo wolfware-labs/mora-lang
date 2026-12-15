@@ -1,6 +1,7 @@
 use std::fmt::Write;
+use std::ops::Range;
 
-use mora_span::{FileId, LineIndex, Span, TextSize, is_hidden, to_text_size, without_bom};
+use mora_span::{FileId, LineIndex, TextSize, is_hidden, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
 use crate::sources::clamp;
@@ -57,7 +58,11 @@ impl JsonDiagnostic {
 
     pub fn new(diagnostic: &Diagnostic, sources: &dyn Sources) -> Self {
         let label = |label: &Label| JsonLabel {
-            span: JsonSpan::new(label.span, sources),
+            span: JsonSpan::new(
+                label.span.file,
+                clamp(sources.text(label.span.file), label.span),
+                sources,
+            ),
             label: label.message.clone(),
         };
         Self {
@@ -71,6 +76,7 @@ impl JsonDiagnostic {
             fixes: diagnostic
                 .fixes
                 .iter()
+                .filter(|fix| fix.is_displayable(sources))
                 .map(|fix| JsonFix {
                     message: fix.message.clone(),
                     applicability: fix.applicability,
@@ -78,7 +84,7 @@ impl JsonDiagnostic {
                         .edits
                         .iter()
                         .map(|edit| JsonEdit {
-                            span: JsonSpan::new(edit.span, sources),
+                            span: JsonSpan::new(edit.span.file, edit.span.range.into(), sources),
                             replacement: edit.replacement.clone(),
                         })
                         .collect(),
@@ -89,12 +95,11 @@ impl JsonDiagnostic {
 }
 
 impl JsonSpan {
-    fn new(span: Span, sources: &dyn Sources) -> Self {
-        let range = clamp(sources.text(span.file), span);
-        let (line_start, column_start) = position(sources, span.file, range.start);
-        let (line_end, column_end) = position(sources, span.file, range.end);
+    fn new(file: FileId, range: Range<usize>, sources: &dyn Sources) -> Self {
+        let (line_start, column_start) = position(sources, file, range.start);
+        let (line_end, column_end) = position(sources, file, range.end);
         Self {
-            file: sources.path(span.file).to_owned(),
+            file: sources.path(file).to_owned(),
             byte_start: to_text_size(range.start).into(),
             byte_end: to_text_size(range.end).into(),
             line_start,
