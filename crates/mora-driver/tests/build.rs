@@ -115,6 +115,7 @@ fn hello_builds_and_runs_in_both_profiles() {
         let dir = scratch(&format!("hello-{}", profile.name.as_str()));
         let executable = build(HELLO, profile, &dir).unwrap();
         assert_eq!(executable.parent(), Some(&*dir));
+        assert!(executable.with_extension("o").is_file());
         let output = run(&executable);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
