@@ -3083,18 +3083,20 @@ The severity is `error` or `warning`. Secondary labels in other files follow the
 With `--message-format json` each diagnostic is one JSON object on one line. For the example above, in a file whose first eleven lines are not shown:
 
 ```json
-{"code":"MR0310","severity":"error","message":"cannot store `conn` because `Connection` is unique","primary":{"span":{"file":"src/Pool.mr","byte_start":211,"byte_end":215,"line_start":14,"column_start":19,"line_end":14,"column_end":23},"label":"storing it would leave the caller with a connection it no longer owns"},"secondary":[{"span":{"file":"src/Pool.mr","byte_start":169,"byte_end":185,"line_start":12,"column_start":19,"line_end":12,"column_end":35},"label":"`conn` is only borrowed for this call"}],"note":null,"fixes":[{"message":"take ownership of the parameter","edits":[{"span":{"file":"src/Pool.mr","byte_start":169,"byte_end":169,"line_start":12,"column_start":19,"line_end":12,"column_end":19},"replacement":"move "}]}]}
+{"schema":"mora.diagnostic/1","code":"MR0310","severity":"error","message":"cannot store `conn` because `Connection` is unique","primary":{"span":{"file":"src/Pool.mr","byte_start":211,"byte_end":215,"line_start":14,"column_start":19,"line_end":14,"column_end":23},"label":"storing it would leave the caller with a connection it no longer owns"},"secondary":[{"span":{"file":"src/Pool.mr","byte_start":169,"byte_end":185,"line_start":12,"column_start":19,"line_end":12,"column_end":35},"label":"`conn` is only borrowed for this call"}],"note":null,"fixes":[{"message":"take ownership of the parameter","applicability":"review","edits":[{"span":{"file":"src/Pool.mr","byte_start":169,"byte_end":169,"line_start":12,"column_start":19,"line_end":12,"column_end":19},"replacement":"move "}]}]}
 ```
 
-Every span carries byte offsets, for tools that edit text, and the same lines and columns the terminal shows. A label without text is `null`. Each object also starts with `"schema":"mora.diagnostic/1"` (§17.10), and each fix has `"applicability"` after its `message`; the example leaves both out until roadmap deliverable M1.20 adds them, because a test compares it byte for byte with what the compiler prints. Its fix would be `"applicability":"review"`, because it changes the signature of `Return`: callers give up their connection.
+Every span carries byte offsets, for tools that edit text, and the same lines and columns the terminal shows. A label without text is `null`. Each object starts with `"schema":"mora.diagnostic/1"` (§17.10). Each fix carries `applicability` after `message`. The example requires `review` because changing the signature of `Return` makes callers give up their connection.
 
 **Applicability** (D-113). Each fix says how far a tool may trust it:
 
 | Applicability | Meaning | Applied by `mora fix` |
 |---|---|---|
 | `safe` | The edit fixes the problem and changes nothing else the program does | By default |
-| `review` | The edit is probably what was meant, but it changes behaviour or a signature other code sees, so a person or an agent should read it | With `--applicability review` |
+| `review` | The edit is probably what was meant, but it changes behavior or a signature other code sees, so a person or an agent should read it | With `--applicability review` |
 | `placeholder` | The edit leaves text the author must replace, such as a missing argument, so the result does not compile as written | Never |
+
+Three fixes qualify as `safe`. `MR0110` replaces `->` with `=>`, `MR0111` removes a repeated modifier, and `MR0182` changes `let` to `var` for a reassignment outside a closure. A fix for an assignment to a captured local in a closure requires `review`, as do all other fixes the compiler currently produces.
 
 `mora fix` runs the checks of `mora check`, applies each diagnostic's fix at the requested level, and checks again, repeating while new fixes appear, for at most four rounds. A diagnostic with two fixes at that level is left alone, since choosing between them is the author's call, and of two fixes whose edits overlap only the first in the file is applied. `--code MRnnnn`, which may be repeated, limits it to diagnostics with those codes. It writes only the project's own source files, then prints the diagnostics that remain and exits 1 if an error remains.
 
