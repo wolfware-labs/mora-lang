@@ -184,6 +184,10 @@ pub(crate) fn designation(p: &mut Parser<'_>, typed: bool) {
 }
 
 pub(crate) fn tuple_designation(p: &mut Parser<'_>, typed: bool) {
+    let _ = p.nested(|p| tuple_designation_inner(p, typed));
+}
+
+fn tuple_designation_inner(p: &mut Parser<'_>, typed: bool) {
     let m = p.start();
     p.bump(K::LParen);
     while !p.at(K::RParen) && !p.at_end() {

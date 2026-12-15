@@ -157,6 +157,47 @@ fn on_small_stack(test: impl FnOnce() + Send + 'static) {
 }
 
 #[test]
+fn tuple_designations_share_the_enclosing_level_budget() {
+    for (statement, levels) in [
+        ("let ((x, y), z) = e;", 3),
+        ("var ((x, y), z) = e;", 3),
+        ("foreach (let ((x, y), z) in e) {}", 3),
+        ("foreach (var ((x, y), z) in e) {}", 3),
+        ("let b = e is let ((x, y), z);", 5),
+        ("let b = e is var ((x, y), z);", 5),
+        ("let b = e is {} ((x, y), z);", 5),
+        ("let b = e is User {} ((x, y), z);", 5),
+    ] {
+        for extra in [0, 1] {
+            let blocks = 256 - levels + extra;
+            let source = format!("{}{statement}{}", "{ ".repeat(blocks), "}".repeat(blocks));
+            let parsed = parse(&source);
+            assert_eq!(too_deep(&source), extra, "{statement}");
+            assert_eq!(
+                check_depths(parsed.syntax()).unwrap().levels,
+                256,
+                "{statement}"
+            );
+            if extra == 0 {
+                assert_eq!(count(&source, K::TupleDesignation), 2, "{statement}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_after_a_type_declares_and_parentheses_after_a_path_match_a_case() {
+    for (source, declared, cases) in [
+        ("let b = e is User u;", 1, 0),
+        ("let b = e is User(let u);", 0, 1),
+    ] {
+        assert_eq!(too_deep(source), 0);
+        assert_eq!(count(source, K::DeclarationPattern), declared);
+        assert_eq!(count(source, K::CasePattern), cases);
+    }
+}
+
+#[test]
 fn finished_trees_respect_the_level_limit() {
     for shape in SHAPES {
         for n in [shape.limit, shape.limit + 1] {

@@ -557,7 +557,7 @@ pub(crate) fn is_level(kind: SyntaxKind, parent: Option<SyntaxKind>) -> bool {
         || ast::Stmt::can_cast(kind)
         || ast::Type::can_cast(kind)
         || ast::Pattern::can_cast(kind)
-        || kind == K::MemberList
+        || matches!(kind, K::MemberList | K::TupleDesignation)
 }
 
 /// Whether a node of this kind holds statements, members, union cases or
