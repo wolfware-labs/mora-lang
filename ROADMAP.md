@@ -471,7 +471,7 @@ Done when:
 - A watch-mode test edits a file and receives a new round that ends with the summary object.
 - CLI tests: a `safe` fix whose edit lies in the standard library, or in a file reached through a symbolic link that leaves the project is not applied and the file is unchanged; `mora fix` writes no file other than `.mr` files under the project's `src/` and `tests/`.
 - A file is written only when its content is still what the check read, and it is replaced in one step (write beside it, then rename), so an interrupted run leaves no half-written source file. A test with a writer that edits the file between the check and the replacement finds that edit kept and the fix reported as not applied (the test replaces the file and overwrites it in place), through a held lock or an atomic compare-and-replace on each platform.
-- An edit whose span is outside its file or splits a character is refused, never clamped (the renderer clamps, §17.6; a writer must not); `placeholder` fixes are never applied, whatever the flags; the run stops after four rounds.
+- Both output formats omit a fix if any edit lies outside its file, splits a character or uses a replacement that §17.6 forbids. Only label spans may be clamped. `placeholder` fixes are never applied, whatever the flags. The run stops after four rounds.
 - The JSON objects escape control characters in messages, labels and file names, and the human format does not pass terminal control sequences from source text or file names through to the terminal.
 
 ### M1.21 Error recovery that keeps types
