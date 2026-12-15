@@ -1006,6 +1006,51 @@ fn disk_projects_match_run_fixtures_with_manifest_profiles() {
     }
 }
 
+fn project_with_three_errors(name: &str) -> mora_test_support::Scratch {
+    let root = project(name, MANIFEST, "let z = missing;\n");
+    std::fs::write(root.join("src/B.mr"), "B(): int { return \"bad\"; }\n").unwrap();
+    std::fs::write(root.join("src/A.mr"), "A() { let x = 1; x = 2; }\n").unwrap();
+    root
+}
+
+#[test]
+fn project_check_orders_json_diagnostics_identically_across_runs() {
+    let root = project_with_three_errors("cli-order-json");
+    let check = || {
+        let result = project_command(&root)
+            .args(["check", "--message-format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+        result
+    };
+    let first = check();
+    assert_eq!(first.stderr, check().stderr);
+    let paths: Vec<_> = stderr(&first)
+        .lines()
+        .map(|line| {
+            let diagnostic: serde_json::Value = serde_json::from_str(line).unwrap();
+            diagnostic["primary"]["span"]["file"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(paths, ["src/A.mr", "src/B.mr", "src/Program.mr"]);
+}
+
+#[test]
+fn project_check_orders_human_diagnostics_by_path() {
+    let root = project_with_three_errors("cli-order-human");
+    let result = project_command(&root).arg("check").output().unwrap();
+    let shown = stderr(&result);
+    assert_eq!(result.status.code(), Some(1), "{shown}");
+    let a = shown.find("src/A.mr:").unwrap();
+    let b = shown.find("src/B.mr:").unwrap();
+    let program = shown.find("src/Program.mr:").unwrap();
+    assert!(a < b && b < program, "{shown}");
+}
+
 #[test]
 fn project_check_reports_namespace_and_source_diagnostics_together() {
     let root = project(

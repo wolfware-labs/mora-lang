@@ -9,7 +9,7 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use clap::ValueEnum;
-use mora_diag::{Diagnostic, Sources, render, terminal_text, to_json_line};
+use mora_diag::{Diagnostic, Sources, render, sort_for_output, terminal_text, to_json_line};
 #[cfg(all(unix, test))]
 use mora_driver::test_support::CacheFixture;
 use mora_driver::{
@@ -305,15 +305,20 @@ impl CommandOutput<'_> {
     }
 
     fn diagnostics(&mut self, sources: &dyn Sources, diagnostics: &[Diagnostic]) -> io::Result<()> {
-        for diagnostic in diagnostics {
-            if self.stderr.is_none() {
-                break;
-            }
+        if self.stderr.is_none() {
+            return Ok(());
+        }
+        let mut ordered: Vec<_> = diagnostics.iter().collect();
+        sort_for_output(&mut ordered, sources);
+        for diagnostic in ordered {
             let line = match self.options.format {
                 MessageFormat::Human => render(diagnostic, sources, self.options.color),
                 MessageFormat::Json => to_json_line(diagnostic, sources),
             };
             self.line(format_args!("{line}"))?;
+            if self.stderr.is_none() {
+                break;
+            }
         }
         Ok(())
     }

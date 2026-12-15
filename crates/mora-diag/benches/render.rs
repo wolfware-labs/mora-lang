@@ -2,6 +2,7 @@
 //!
 //! - `files/add` times `Files::add`, which checks a file's text and builds
 //!   its line index, as a tool does once per file it shows.
+//! - `order/1000` sorts 1,000 diagnostics across ten files, two per site.
 //! - `render/human` times `render` of one diagnostic with a secondary
 //!   label, a note and a fix, the terminal layout of §17.6, without color.
 //! - `render/refused-fix` times the same report with an invalid replacement.
@@ -29,7 +30,9 @@ use std::fmt::Write;
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mora_diag::{Diagnostic, Files, Fix, Label, TextEdit, codes, render, to_json_line};
+use mora_diag::{
+    Diagnostic, Files, Fix, Label, TextEdit, codes, render, sort_for_output, to_json_line,
+};
 use mora_span::{FileId, Span, TextRange, TextSize};
 
 /// About 1,000 lines of declarations, ending with the method the
@@ -86,6 +89,31 @@ fn files(c: &mut Criterion) {
         b.iter_batched(
             || (Files::new(), text.clone()),
             |(mut files, text)| black_box(files.add("src/Pool.mr", black_box(text))),
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+fn ordering(c: &mut Criterion) {
+    let mut files = Files::new();
+    let ids: Vec<_> = (0..10)
+        .map(|n| files.add(format!("src/File{n}.mr"), "x".repeat(100)))
+        .collect();
+    let diagnostics: Vec<_> = (0..1000u32)
+        .rev()
+        .map(|i| {
+            let file = ids[i as usize % ids.len()];
+            let span = Span::new(file, TextRange::empty((i / 20).into()));
+            Diagnostic::error(codes::MR0310, format!("error {i}"), Label::unlabeled(span))
+        })
+        .collect();
+    c.bench_function("order/1000", |b| {
+        b.iter_batched(
+            || diagnostics.iter().collect::<Vec<_>>(),
+            |mut ordered| {
+                sort_for_output(&mut ordered, &files);
+                black_box(ordered)
+            },
             BatchSize::SmallInput,
         );
     });
@@ -183,6 +211,7 @@ criterion_group!(
     benches,
     check_generated,
     files,
+    ordering,
     rendering,
     rendering_hidden_source
 );
