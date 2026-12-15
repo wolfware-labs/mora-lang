@@ -1,4 +1,5 @@
-//! The programs the commands run, as the environment names them.
+//! The environment names the programs the commands run. In tests, this module
+//! also runs a program and returns its output or the reason it failed.
 
 use std::env;
 use std::ffi::OsString;
@@ -15,7 +16,7 @@ pub fn cargo() -> OsString {
 pub fn stdout_of(command: &mut Command) -> Result<String, String> {
     let output = command
         .output()
-        .map_err(|err| format!("{command:?}: {err}"))?;
+        .map_err(|err| format!("cannot run {command:?}: {err}"))?;
     if !output.status.success() {
         let status = match output.status.code() {
             Some(code) => format!("exit code {code}"),
@@ -56,8 +57,31 @@ mod tests {
                 .env("CARGO_TERM_COLOR", "never"),
         )
         .unwrap_err();
-        assert!(message.contains("exit code 1"), "{message}");
+        assert!(message.contains("failed with exit code 1:\n"), "{message}");
         assert!(message.contains("unexpected argument"), "{message}");
+    }
+
+    #[test]
+    fn a_missing_command_reports_its_name_and_io_error() {
+        let dir = crate::paths::scratch("missing-command");
+        let mut command = Command::new(dir.join("missing-tool"));
+        let error = command.output().unwrap_err();
+        let message = stdout_of(&mut command).unwrap_err();
+        assert_eq!(message, format!("cannot run {command:?}: {error}"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_command_reports_its_signal() {
+        let message = stdout_of(Command::new("sh").args(["-c", "kill -9 $$"])).unwrap_err();
+        assert!(message.contains("signal: 9"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_with_non_utf8_stdout_reports_the_encoding_error() {
+        let message = stdout_of(Command::new("sh").args(["-c", r"printf '\377'"])).unwrap_err();
+        assert!(message.contains("non-UTF-8 stdout"), "{message}");
     }
 
     #[test]
