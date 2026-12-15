@@ -147,7 +147,7 @@ pub(super) fn std_only(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
 }
 
 /// Where `node` is written, from its first token to its last, trivia aside.
-fn written_range(node: &SyntaxNode) -> Option<TextRange> {
+pub(super) fn written_range(node: &SyntaxNode) -> Option<TextRange> {
     let mut tokens = node.tokens().filter(|token| !token.kind().is_trivia());
     let start = tokens.next()?.text_range();
     let end = tokens.last().map_or(start, |token| token.text_range());

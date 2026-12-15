@@ -7,7 +7,13 @@
 //!   project depends on the standard library embedded in the toolchain, so
 //!   the program holds the functions of `Console` it calls, and imports of
 //!   the runtime. `object-debug` and `object-release` differ in the
-//!   optimization level.
+//!   optimization level and have the line tables and unwind tables the
+//!   profiles ask for; `object-no-debug-info` is `object-debug` with line
+//!   tables off. `object-debug-macos` is `object-debug` for `aarch64-macos`,
+//!   the Mach-O unwind and DWARF sections.
+//! - `program/collect` times `Program::collect` on the same project, once its
+//!   queries have run: the walk over the bodies and the check that no two
+//!   functions share a symbol.
 //! - `std-features/*` are the same on the project whose files use what the
 //!   standard library brings: each helper starts with a branch that ends in
 //!   `Todo()`, which never returns, each label is an interpolated string
@@ -31,6 +37,7 @@ use mora_codegen::{Backend, Cranelift, Optimize, Program, Settings};
 use mora_hir::test_support::{TestDb, app};
 use mora_span::Project;
 use mora_target::Target;
+use object::Object as _;
 
 /// Files of free functions and structs in the generated project.
 const FILES: usize = 10;
@@ -181,11 +188,10 @@ fn project(db: &TestDb, features: bool) -> Project {
     project
 }
 
-/// The program of the generated project, with `features` as
-/// [`file_text`] takes it, whose functions are `own` of the project and
-/// `std` of the standard library, which are named under `Std` (§13.7).
-fn program<'db>(db: &'db TestDb, features: bool, own: usize, std: usize) -> Program<'db> {
-    let project = project(db, features);
+/// The program of the generated `project`, whose functions are `own` of the
+/// project and `std` of the standard library, which are named under `Std`
+/// (§13.7).
+fn program<'db>(db: &'db TestDb, project: Project, own: usize, std: usize) -> Program<'db> {
     // Collecting runs every query the build needs.
     let program = Program::collect(db, project, &mora_codegen::MirSource).unwrap();
     let (found, mine): (Vec<_>, Vec<_>) = program
@@ -196,7 +202,18 @@ fn program<'db>(db: &'db TestDb, features: bool, own: usize, std: usize) -> Prog
     program
 }
 
-/// `object-debug` and `object-release` of `program` in the group `name`.
+/// `collect` in the group `name`: `Program::collect` of `project`, whose
+/// queries have run, so the time is the walk over the bodies and the check
+/// that no two functions share a symbol.
+fn collect(c: &mut Criterion, name: &str, db: &TestDb, project: Project) {
+    let mut group = c.benchmark_group(name);
+    group.bench_function("collect", |b| {
+        b.iter(|| black_box(Program::collect(db, project, &mora_codegen::MirSource).unwrap()));
+    });
+    group.finish();
+}
+
+/// The object variants of `program` in the group `name`.
 fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
     let host = Target::host().unwrap();
     let mut group = c.benchmark_group(name);
@@ -206,6 +223,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::None,
                 overflow_checks: true,
+                line_tables: true,
             },
         ),
         (
@@ -213,6 +231,15 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::Speed,
                 overflow_checks: false,
+                line_tables: true,
+            },
+        ),
+        (
+            "object-no-debug-info",
+            Settings {
+                optimize: Optimize::None,
+                overflow_checks: true,
+                line_tables: false,
             },
         ),
         (
@@ -220,6 +247,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::None,
                 overflow_checks: false,
+                line_tables: false,
             },
         ),
         (
@@ -227,6 +255,7 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             Settings {
                 optimize: Optimize::Speed,
                 overflow_checks: true,
+                line_tables: false,
             },
         ),
     ] {
@@ -234,6 +263,31 @@ fn objects(c: &mut Criterion, name: &str, program: &Program<'_>) {
             b.iter(|| black_box(Cranelift.object(program, &host, &profile).unwrap().len()));
         });
     }
+    group.finish();
+}
+
+/// `object-debug-macos`: the debug object for `aarch64-macos`, which has
+/// the unwind and DWARF sections in the Mach-O layout and the extra object
+/// write that reads the code section's address.
+fn macos_object(c: &mut Criterion, name: &str, program: &Program<'_>) {
+    let target = Target::builtin("aarch64-macos").unwrap();
+    let profile = Settings {
+        optimize: Optimize::None,
+        overflow_checks: true,
+        line_tables: true,
+    };
+    let bytes = Cranelift.object(program, &target, &profile).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    for section in ["__eh_frame", "__debug_line"] {
+        assert!(
+            file.section_by_name(section).is_some(),
+            "the Mach-O object has no {section}"
+        );
+    }
+    let mut group = c.benchmark_group(name);
+    group.bench_function("object-debug-macos", |b| {
+        b.iter(|| black_box(Cranelift.object(program, &target, &profile).unwrap().len()));
+    });
     group.finish();
 }
 
@@ -246,8 +300,11 @@ fn cold(c: &mut Criterion) {
     // `Console.WriteLine` of `int` and of `string`, and the members of
     // `Formatter` they call: `Begin`, `Write` of `string` and `int`, and
     // `Print`.
-    let program = program(&db, false, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
+    let project = project(&db, false);
+    let program = program(&db, project, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
+    collect(c, "program", &db, project);
     objects(c, "cold", &program);
+    macos_object(c, "cold", &program);
 }
 
 fn std_features(c: &mut Criterion) {
@@ -258,7 +315,8 @@ fn std_features(c: &mut Criterion) {
     // `Formatter` they and the interpolated strings call: `Begin`, `Write`
     // of `string`, `int`, `long`, `double`, `char` and `bool`, `Finish` and
     // `Print`.
-    let program = program(&db, true, 1 + FILES * (FUNCTIONS * 2 + 4), 11);
+    let project = project(&db, true);
+    let program = program(&db, project, 1 + FILES * (FUNCTIONS * 2 + 4), 11);
     objects(c, "std-features", &program);
 }
 

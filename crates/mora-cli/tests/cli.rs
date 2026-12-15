@@ -126,7 +126,6 @@ fn commands_not_built_yet_say_so_and_exit_2() {
         &["repl"],
         &["explain", "MR0310"],
         &["lsp"],
-        &["demangle", "_M3Foo"],
     ];
     // The line is plain text in either message format (§17.1). The option
     // goes first, because everything after `run --` belongs to the program.
@@ -226,14 +225,61 @@ fn version_lists_the_runtimes_installed_beside_the_executable() {
     );
 }
 
-/// Command lines that write to stdout: `mora version` in both formats, and
-/// the `--version` and `--help` options clap answers itself.
+/// Command lines that write to stdout: `mora version` in both formats,
+/// `mora demangle` of a symbol and of a text that is not one, and the
+/// `--version` and `--help` options clap answers itself.
 const WRITERS: &[&[&str]] = &[
     &["--message-format", "human", "version"],
     &["--message-format", "json", "version"],
+    &["demangle", "_M8UsersApi4MainE"],
+    &["demangle", "_M3Foo"],
     &["--version"],
     &["--help"],
 ];
+
+/// What `mora demangle <symbol>` prints, with its exit code and stderr
+/// checked: it exits 0 and writes nothing to stderr, a symbol or not.
+fn demangled(symbol: &str) -> String {
+    let output = mora(&["demangle", symbol]);
+    assert_eq!(output.status.code(), Some(0), "{symbol}");
+    assert_eq!(stderr(&output), "", "{symbol}");
+    stdout(&output)
+}
+
+#[test]
+fn demangle_prints_the_name_of_a_symbol() {
+    assert_eq!(demangled("_M8UsersApi4MainE"), "UsersApi.Main\n");
+    assert_eq!(
+        demangled("_M8UsersApi9UserStore18Add(UsersApi.User)E"),
+        "UsersApi.UserStore.Add(UsersApi.User)\n"
+    );
+    assert_eq!(demangled("__M8UsersApi4MainE"), "UsersApi.Main\n");
+}
+
+#[test]
+fn demangle_prints_what_is_not_a_symbol_unchanged() {
+    for text in [
+        "_M3Foo", "hello", "", "_M0E", "_M9abcE", "___M1xE", "_M1xEE",
+    ] {
+        assert_eq!(demangled(text), format!("{text}\n"), "{text:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn demangle_returns_an_argument_that_is_not_utf_8_byte_for_byte() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = b"_M2\xff\xfeE";
+    let output = Command::new(env!("CARGO_BIN_EXE_mora"))
+        .arg("demangle")
+        .arg(std::ffi::OsStr::from_bytes(bytes))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stderr, b"");
+    assert_eq!(output.stdout, [&bytes[..], b"\n"].concat());
+}
 
 #[test]
 fn output_into_a_closed_pipe_exits_0_quietly() {
@@ -583,6 +629,136 @@ fn project_hello_builds_and_runs_in_both_profiles() {
         assert_eq!(ran.stdout, direct.stdout);
         assert!(ran.stderr.is_empty(), "{}", stderr(&ran));
     }
+}
+
+/// The lines of a backtrace under the frame of `function`, up to the next
+/// frame: the place the frame is at.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn place_of_frame(backtrace: &str, function: &str) -> String {
+    let lines: Vec<&str> = backtrace.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.trim_end().ends_with(function))
+        .unwrap_or_else(|| panic!("no frame {function} in:\n{backtrace}"));
+    lines
+        .get(at + 1)
+        .copied()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// A panic below `Main` names the line and column of each frame of Mora code
+/// in the debug build, as the panic's own message names its place, whether
+/// the program is started directly or by `mora run` (§11.4, §13.7).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_backtrace_names_the_source_place_of_each_mora_frame() {
+    let source = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
+    let root = project("cli-backtrace-places", MANIFEST, source);
+    let built = project_command_with_runtime(&root)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let executable = root
+        .join("target/dev")
+        .join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    let direct = Command::new(&executable).output().unwrap();
+    let ran = project_command_with_runtime(&root)
+        .arg("run")
+        .output()
+        .unwrap();
+    for (how, output) in [("directly", direct), ("by mora run", ran)] {
+        assert_eq!(output.status.code(), Some(101), "{how}");
+        let text = stderr(&output);
+        // The panic's own place, and the frames of the two functions: `F` at
+        // the panic call, `Main` at the call of `F`.
+        assert!(
+            text.starts_with("panic at src/Program.mr:1:13: boom\n"),
+            "{how}: {text}"
+        );
+        // The whole place line: the path is the panic line's, with no
+        // compilation folder in front of it.
+        assert_eq!(
+            place_of_frame(&text, "Hello.F()"),
+            "at src/Program.mr:1:13",
+            "{how}: {text}"
+        );
+        assert_eq!(
+            place_of_frame(&text, "Hello.Main"),
+            "at src/Program.mr:2:22",
+            "{how}: {text}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_backtrace_reports_the_panic_place() {
+    let source = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
+    let root = project("cli-windows-backtrace", MANIFEST, source);
+    let built = project_command_with_runtime(&root)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let output = Command::new(root.join("target/dev/hello.exe"))
+        .env("MORA_BACKTRACE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(101), "{}", stderr(&output));
+    let trace = stderr(&output);
+    let mut lines = trace.lines();
+    assert_eq!(
+        lines.next(),
+        Some("panic at src/Program.mr:1:13: boom"),
+        "{trace}"
+    );
+    assert_eq!(lines.next(), Some("backtrace:"), "{trace}");
+}
+
+/// The debug map of a macOS executable names each object file relative to
+/// the build's folder (`-oso_prefix`), so the executable holds no path of the
+/// machine that built it (§14.14, D-119). The map's entries are the `OSO`
+/// stabs `nm -ap` lists.
+///
+/// Expected to hold for the executable's own object, `hello.o`. It fails if
+/// the toolchain's runtime archive carries DWARF too: `ld64` then records
+/// `<toolchain>/lib/rt/<target>/libmora_rt.a(<member>.o)`, which lies outside
+/// the prefix and stays absolute; the runtime is built without debug
+/// information, so no entry is expected, and the failure would name the entry.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macos_debug_map_names_no_object_by_an_absolute_path() {
+    let root = project("cli-debug-map", MANIFEST, HELLO);
+    let built = project_command_with_runtime(&root)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let executable = root.join("target/dev/hello");
+    let listing = Command::new("nm")
+        .arg("-ap")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(listing.status.success(), "{}", stderr(&listing));
+    let listing = stdout(&listing);
+    let objects: Vec<&str> = listing
+        .lines()
+        .filter(|line| line.contains(" OSO "))
+        .filter_map(|line| line.split(" OSO ").nth(1))
+        .collect();
+    assert!(
+        !objects.is_empty(),
+        "no OSO entry in the debug map:\n{listing}"
+    );
+    let absolute: Vec<&&str> = objects
+        .iter()
+        .filter(|path| path.starts_with('/'))
+        .collect();
+    assert!(absolute.is_empty(), "absolute OSO entries: {absolute:?}");
 }
 
 #[test]
@@ -940,16 +1116,16 @@ fn project_entry_is_required_only_for_an_app_without_a_main() {
 }
 
 #[test]
-fn project_build_defers_clif_to_its_milestone() {
+fn project_build_publishes_the_clif_it_is_asked_for() {
     let root = project("cli-emit-clif", MANIFEST, HELLO);
-    let result = project_command(&root)
-        .args(["--message-format", "json", "build", "--emit", "clif"])
+    let built = project_command_with_runtime(&root)
+        .args(["build", "--emit", "clif"])
         .output()
         .unwrap();
-    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
-    assert_eq!(diagnostic_codes(&result), ["MR0508"]);
-    assert!(stderr(&result).contains("M1.17"));
-    assert!(!root.join("target").exists());
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    let clif = std::fs::read_to_string(root.join("target/dev/hello.clif")).unwrap();
+    assert!(clif.contains("function "), "{clif}");
+    assert!(clif.contains("; __mora_main"), "{clif}");
 }
 
 #[test]

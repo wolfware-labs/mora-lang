@@ -1,0 +1,79 @@
+error[MR0508]: `@Export` is not supported until M5.19
+ --> tests/ui/ffi/export_unsupported.mr:5:1
+  |
+5 | @Export(Name = "Greet") //~ ERROR MR0508
+  | ^^^^^^^^^^^^^^^^^^^^^^^ written here
+  |
+  = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+ --> tests/ui/ffi/export_unsupported.mr:8:1
+  |
+8 | @Export(Name = "a") //~ ERROR MR0508
+  | ^^^^^^^^^^^^^^^^^^^ written here
+  |
+  = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:11:1
+   |
+11 | @Export(Name = "Z9") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:14:1
+   |
+14 | @Export(Name = "a_") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:17:1
+   |
+17 | @Export(Name = "Main") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:20:1
+   |
+20 | @Export(Name = "MAIN") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:23:1
+   |
+23 | @Export(Name = "a1_B") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:26:1
+   |
+26 | @Export(Name = "mora") //~ ERROR MR0508
+   | ^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:31:5
+   |
+31 |     @Export(Name = "Method") //~ ERROR MR0508
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone
+
+error[MR0508]: `@Export` is not supported until M5.19
+  --> tests/ui/ffi/export_unsupported.mr:36:5
+   |
+36 |     @Export(Name = "Local") //~ ERROR MR0508
+   |     ^^^^^^^^^^^^^^^^^^^^^^^ written here
+   |
+   = note: exporting a function under a name C sees (§13.9) comes with that milestone

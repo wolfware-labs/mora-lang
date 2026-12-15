@@ -7,6 +7,7 @@
 //! so that every crate, the runtime's included, can use it.
 
 mod child;
+mod random;
 mod repo;
 mod roadmap;
 mod scratch;
@@ -15,6 +16,7 @@ mod script;
 mod toolchain;
 
 pub use child::{assert_child_passes, child_test, only_in_child};
+pub use random::Xorshift;
 pub use repo::repo_root;
 pub use roadmap::{roadmap_ids, workspace_roadmap_ids};
 #[cfg(unix)]

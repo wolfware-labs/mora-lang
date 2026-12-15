@@ -122,9 +122,12 @@ const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 65_536;
 /// How many levels of folders below the one it removes
 /// [`Directory::remove_tree`] goes down. A work folder the build makes holds
-/// one level, `.run`; a deeper tree was made by hand, and the walk refuses it
-/// rather than recurse as deep as the tree goes.
-const MAX_TREE_DEPTH: usize = 16;
+/// `.run`, whose copy of the debug folder is one level deeper and holds the
+/// folders `dsymutil` made (the copy's own bound is derived from this one),
+/// and `.previous`, one level above the entries it keeps; a deeper tree was
+/// made by hand, and the walk refuses it rather than recurse as deep as the
+/// tree goes.
+pub(crate) const MAX_TREE_DEPTH: usize = 16;
 
 /// A project path that the driver could not access.
 #[derive(Debug)]

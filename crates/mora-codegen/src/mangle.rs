@@ -1,18 +1,33 @@
 //! Symbol names.
 
 use mora_hir::{BodyOwner, Ty, owner_name};
+use mora_rt_core::symbol::{END, PREFIX};
 use mora_span::Db;
 
 /// The symbol of the function whose qualified name has the given segments:
 /// `_M`, then each segment as its byte length in decimal followed by the
-/// segment, then `E`.
+/// segment, then `E` (§13.7). The grammar is `mora_rt_core::symbol`'s, which
+/// reads it back.
+///
+/// # Panics
+///
+/// With an internal error when a segment is empty or starts with a digit,
+/// since its length would not end where it does and the symbol could not be
+/// read back. The names of declarations never do.
 pub fn mangle<'a>(segments: impl IntoIterator<Item = &'a str>) -> String {
-    let mut symbol = String::from("_M");
+    let mut symbol = String::from(PREFIX);
     for segment in segments {
+        assert!(
+            segment
+                .bytes()
+                .next()
+                .is_some_and(|byte| !byte.is_ascii_digit()),
+            "internal error mangling a symbol: the segment {segment:?} is empty or starts with a digit"
+        );
         symbol.push_str(&segment.len().to_string());
         symbol.push_str(segment);
     }
-    symbol.push('E');
+    symbol.push(char::from(END));
     symbol
 }
 
@@ -48,6 +63,8 @@ fn type_text(db: &dyn Db, ty: &Ty) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mora_rt_core::symbol::demangle;
+
     use super::mangle;
 
     #[test]
@@ -57,5 +74,45 @@ mod tests {
             "_M8UsersApi9UserStore3AddE"
         );
         assert_eq!(mangle(["Ünï"]), "_M5ÜnïE");
+    }
+
+    #[test]
+    fn a_segment_that_starts_with_a_digit_is_an_internal_error() {
+        // The length of the segment before it would run into its digits, so
+        // the symbol could not be read back (§13.7).
+        for segments in [vec!["1x"], vec!["UsersApi", "9"], vec!["", "a"]] {
+            let failed = std::panic::catch_unwind(|| mangle(segments.iter().copied()))
+                .expect_err("a segment must not start with a digit or be empty");
+            let message = failed.downcast_ref::<String>().cloned().unwrap_or_default();
+            assert!(
+                message.starts_with("internal error mangling a symbol:"),
+                "{segments:?}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_mangle_writes_demangles_back_to_its_segments() {
+        let pool = [
+            "UsersApi",
+            "Add(int,string)",
+            "top-level",
+            "Ünï",
+            "a.b",
+            "a1",
+            "x\u{1}y",
+            "日本",
+            "file(src/Tools.mr)",
+        ];
+        let mut random = mora_test_support::Xorshift::new(0x2545_f491_4f6c_dd1d);
+        for _ in 0..500 {
+            let segments: Vec<&str> = (0..=random.below(5))
+                .map(|_| pool[random.below(pool.len())])
+                .collect();
+            let symbol = mangle(segments.iter().copied());
+            let name =
+                demangle(symbol.as_bytes()).unwrap_or_else(|| panic!("{symbol} is not a symbol"));
+            assert_eq!(name.to_string(), segments.join("."), "{symbol}");
+        }
     }
 }

@@ -6,6 +6,8 @@
 //!   libraries each runtime build records: it reads the toolchain's
 //!   `libmora_rt.libs` and builds the line, as every `mora build` does once.
 //!   The linker run itself is an external process and is not measured.
+//!   `command/ld64-with-dsymutil` adds the `dsymutil` line a macOS link with
+//!   line tables runs after it.
 //! - `libs/parse` times reading the six libraries the `gnullvm` runtime
 //!   records, the longest of the three lists, from the text of the file.
 //!
@@ -20,7 +22,7 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use mora_link::{Host, LinkJob, MacosSdk, Toolchain, command, recorded_libs};
+use mora_link::{Host, LinkJob, MacosSdk, Toolchain, command, dsymutil, recorded_libs};
 use mora_target::{LIBS_FILE, LinkerFlavor, RuntimeBuild, Target};
 
 /// What the `gnullvm` runtime build records, the fixture of the tests.
@@ -72,6 +74,7 @@ fn commands(c: &mut Criterion) {
             objects: &objects,
             output: &output,
             build: RuntimeBuild::Release,
+            dsym: None,
         };
         assert!(command(&toolchain, &job, &host).unwrap().args.len() > 10);
         let flavor = match target.linker.flavor {
@@ -87,6 +90,22 @@ fn commands(c: &mut Criterion) {
                 )
             });
         });
+        if target.linker.flavor == LinkerFlavor::Ld64 {
+            // The line that follows the link on macOS, with the debug bundle.
+            let dsym = project.join("main.dSYM");
+            let job = LinkJob {
+                dsym: Some(&dsym),
+                ..job
+            };
+            assert!(dsymutil(&toolchain, &job).unwrap().is_some());
+            group.bench_function("ld64-with-dsymutil", |b| {
+                b.iter(|| {
+                    let job = black_box(&job);
+                    let link = command(black_box(&toolchain), job, black_box(&host)).unwrap();
+                    black_box((link, dsymutil(black_box(&toolchain), job).unwrap()))
+                });
+            });
+        }
     }
     group.finish();
 }

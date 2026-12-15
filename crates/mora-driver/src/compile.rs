@@ -19,7 +19,7 @@ use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_mir::Waiting;
 use mora_pkg::is_project_name;
 use mora_span::{Db, Dependency, Project, SourceFile, Span};
-use mora_target::{RuntimeBuild, Target};
+use mora_target::{ObjectFormat, RuntimeBuild, Target};
 
 use crate::{Artifact, Profile};
 
@@ -235,7 +235,24 @@ pub fn build(
     let name = project.name(db);
     check_project_name(name)?;
     let bytes = object(db, project, target, profile)?;
-    link_object(name, target, profile.runtime, toolchain, out_dir, &bytes)
+    let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
+    link_object(
+        name,
+        target,
+        profile.runtime,
+        toolchain,
+        out_dir,
+        &bytes,
+        bundle,
+    )
+}
+
+/// The debug bundle a link writes: a macOS executable's debug information
+/// stays in its object file, so a build with line tables collects it into a
+/// `.dSYM` folder while the object exists (§14.14). Other formats keep it in
+/// the executable.
+pub(crate) fn debug_bundle(format: ObjectFormat, line_tables: bool) -> Option<Artifact> {
+    (format == ObjectFormat::Macho && line_tables).then_some(Artifact::Debug)
 }
 
 /// Refuses a `name` that is not a project name ([`is_project_name`], §17.2)
@@ -256,6 +273,7 @@ pub(crate) fn link_object(
     toolchain: &Toolchain,
     out_dir: &Path,
     bytes: &[u8],
+    bundle: Option<Artifact>,
 ) -> Result<PathBuf, BuildError> {
     check_project_name(name)?;
     let object = out_dir.join(Artifact::Object.file_name(name));
@@ -264,11 +282,13 @@ pub(crate) fn link_object(
         source,
     })?;
     let executable = out_dir.join(Artifact::Executable(target.object_format).file_name(name));
+    let dsym = bundle.map(|bundle| out_dir.join(bundle.file_name(name)));
     let job = LinkJob {
         target,
         objects: &[object],
         output: &executable,
         build: runtime,
+        dsym: dsym.as_deref(),
     };
     mora_link::link(toolchain, &job).map_err(BuildError::Link)?;
     Ok(executable)
@@ -283,6 +303,18 @@ fn collect(db: &dyn Db, project: Project) -> Result<(Vec<Diagnostic>, Program<'_
     }
     let program = program.ok_or(BuildError::Internal(CodegenError::NoEntryPoint))?;
     Ok((diagnostics, program))
+}
+
+/// An artifact a failed publication could not put back, beyond the first
+/// that [`BuildError::Restore`] names.
+#[derive(Debug)]
+pub struct Unrestored {
+    /// The artifact's place in the output folder.
+    pub artifact: PathBuf,
+    /// Why it could not be put back.
+    pub source: io::Error,
+    /// Where the artifact it replaced is kept, when there was one.
+    pub backup: Option<PathBuf>,
 }
 
 /// Why [`jit`], [`object`] or [`build`] could not build a project.
@@ -303,11 +335,14 @@ pub enum BuildError {
         source: io::Error,
     },
     /// An earlier artifact could not be restored after publication failed.
+    /// `artifact` is the first that could not be, in the order the restores
+    /// run, and `also` are the others (§17.3).
     Restore {
         failed: Box<Self>,
         artifact: PathBuf,
         source: io::Error,
         backup: Option<PathBuf>,
+        also: Vec<Unrestored>,
     },
     /// The executable could not be linked.
     Link(LinkError),
@@ -329,20 +364,33 @@ impl std::fmt::Display for BuildError {
                 artifact,
                 source,
                 backup,
+                also,
             } => {
-                let artifact = artifact.display();
-                match backup {
-                    Some(backup) => write!(
-                        f,
-                        "{failed}; cannot restore {artifact}: {source}; previous artifact is at {}",
-                        backup.display()
-                    ),
-                    None => write!(f, "{failed}; cannot restore {artifact}: {source}"),
+                write!(f, "{failed}; ")?;
+                restore_failure(f, artifact, source, backup.as_deref())?;
+                for other in also {
+                    f.write_str("\nnote: ")?;
+                    restore_failure(f, &other.artifact, &other.source, other.backup.as_deref())?;
                 }
+                Ok(())
             }
             Self::Link(error) => error.fmt(f),
             Self::ProjectName(name) => write!(f, "invalid project name {name:?}"),
         }
+    }
+}
+
+/// `cannot restore <artifact>: <why>`, and where its backup is, if it has one.
+fn restore_failure(
+    f: &mut std::fmt::Formatter<'_>,
+    artifact: &Path,
+    source: &io::Error,
+    backup: Option<&Path>,
+) -> std::fmt::Result {
+    write!(f, "cannot restore {}: {source}", artifact.display())?;
+    match backup {
+        Some(backup) => write!(f, "; previous artifact is at {}", backup.display()),
+        None => Ok(()),
     }
 }
 
@@ -388,6 +436,7 @@ mod tests {
                 &toolchain,
                 &out_dir,
                 b"object",
+                Some(Artifact::Debug),
             )
             .unwrap_err();
             assert!(
@@ -398,6 +447,39 @@ mod tests {
         let written = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
         assert_eq!(written(&out_dir), 0);
         assert_eq!(written(&root), 1);
+    }
+
+    #[test]
+    fn a_restore_failure_names_the_backup_only_when_there_is_one() {
+        let failure = |backup: Option<&str>| BuildError::Restore {
+            failed: Box::new(BuildError::ProjectName("x".to_owned())),
+            artifact: PathBuf::from("out/app.o"),
+            source: io::Error::other("no space"),
+            backup: backup.map(PathBuf::from),
+            also: Vec::new(),
+        };
+        assert_eq!(
+            failure(None).to_string(),
+            "invalid project name \"x\"; cannot restore out/app.o: no space"
+        );
+        assert_eq!(
+            failure(Some("tmp/.previous/app.o")).to_string(),
+            "invalid project name \"x\"; cannot restore out/app.o: no space; \
+             previous artifact is at tmp/.previous/app.o"
+        );
+    }
+
+    #[test]
+    fn only_a_macos_build_with_line_tables_has_a_debug_bundle() {
+        use mora_target::ObjectFormat;
+        for (format, line_tables, bundle) in [
+            (ObjectFormat::Macho, true, Some(Artifact::Debug)),
+            (ObjectFormat::Macho, false, None),
+            (ObjectFormat::Elf, true, None),
+            (ObjectFormat::Coff, true, None),
+        ] {
+            assert_eq!(debug_bundle(format, line_tables), bundle, "{format:?}");
+        }
     }
 
     #[test]

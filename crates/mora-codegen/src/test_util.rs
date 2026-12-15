@@ -14,11 +14,13 @@ use crate::{Backend, CodegenError, Cranelift, JitBackend, JitProgram, Program, S
 pub(crate) const CHECKED_SETTINGS: Settings = Settings {
     optimize: crate::Optimize::None,
     overflow_checks: true,
+    line_tables: false,
 };
 
 pub(crate) const WRAPPING_SETTINGS: Settings = Settings {
     optimize: crate::Optimize::Speed,
     overflow_checks: false,
+    line_tables: false,
 };
 
 /// `text` as `src/Program.mr`, alone in an app. The front end and MIR lowering
@@ -198,6 +200,32 @@ pub(crate) fn build_object(
     let project = app_of(&db, text);
     let program = Program::collect(&db, project, &crate::MirSource).unwrap();
     Cranelift.object(&program, target, &profile)
+}
+
+/// The object file for `target` of a program whose project and standard
+/// library each have a file `src/Console.mr`: the project's `Two` and the
+/// library's `One` each add to their argument, so each has an overflow check
+/// that names its file.
+pub(crate) fn object_of_clashing_files(target: &Target, profile: Settings) -> Vec<u8> {
+    let db = TestDb::default();
+    let std_project =
+        db.std_project(&[("src/Console.mr", "public One(move a: int): int => a + 1;\n")]);
+    let dependency = Dependency {
+        name: mora_hir::STD.into(),
+        project: std_project,
+    };
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[
+            ("src/Console.mr", "Two(move a: int): int => a + 2;\n"),
+            ("src/Program.mr", "Main(): int => Std.One(1) + Two(2);\n"),
+        ],
+        vec![dependency],
+    );
+    assert_no_errors(&db, project, "the clashing files");
+    let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+    Cranelift.object(&program, target, &profile).unwrap()
 }
 
 /// The first `len` bytes of the object of the heap string `string`, which a

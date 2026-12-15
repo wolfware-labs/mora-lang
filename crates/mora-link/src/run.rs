@@ -88,7 +88,7 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
         }
     };
     if output.status.success() {
-        return Ok(());
+        return write_debug_bundle(toolchain, job);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     if loader_failed(output.status.code(), &stderr)
@@ -100,6 +100,34 @@ pub fn link(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
         program: program.clone(),
         status: output.status,
         stderr: stderr.into_owned(),
+    })
+}
+
+/// Runs `dsymutil` on the linked executable when the job asks for a debug
+/// bundle, with the environment of the linker.
+fn write_debug_bundle(toolchain: &Toolchain, job: &LinkJob<'_>) -> Result<(), LinkError> {
+    let Some(line) = command::dsymutil(toolchain, job)? else {
+        return Ok(());
+    };
+    let mut command = Command::new(&line.program);
+    for name in LINKER_VARIABLES {
+        command.env_remove(name);
+    }
+    let output = command
+        .args(&line.args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|source| LinkError::Io {
+            path: line.program.clone(),
+            source,
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(LinkError::LinkerFailed {
+        program: line.program,
+        status: output.status,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
 }
 

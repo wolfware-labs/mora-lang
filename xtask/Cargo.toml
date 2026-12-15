@@ -13,11 +13,14 @@ workspace = true
 cargo_metadata.workspace = true
 mora-diag = { workspace = true, features = ["markdown"] }
 mora-target.workspace = true
+object.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 toml.workspace = true
 ungrammar.workspace = true
 
 [dev-dependencies]
+# Writes the object files of the strip tests.
+object = { workspace = true, features = ["write"] }
 mora-span.workspace = true
 mora-test-support.workspace = true

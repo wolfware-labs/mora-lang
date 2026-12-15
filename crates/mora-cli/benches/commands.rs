@@ -1,7 +1,9 @@
-//! Checking, building and running a one-file project, and converting a child status.
+//! Checking, building and running a one-file project, converting a child status
+//! and demangling a symbol.
 
 #![allow(clippy::unwrap_used)]
 
+use std::ffi::OsString;
 use std::fs;
 use std::hint::black_box;
 use std::io;
@@ -9,7 +11,7 @@ use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, exit_code_of, run_project};
+use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, demangle, exit_code_of, run_project};
 use mora_test_support::Scratch;
 
 #[path = "../tests/support/mod.rs"]
@@ -71,6 +73,17 @@ fn commands(c: &mut Criterion) {
     c.bench_function("commands/exit-code", |b| {
         b.iter(|| black_box(exit_code_of(black_box(status))))
     });
+
+    let symbol = OsString::from("_M8UsersApi9UserStore18Add(UsersApi.User)E");
+    let text = OsString::from("not a mangled symbol");
+    assert_eq!(demangle(&symbol), b"UsersApi.UserStore.Add(UsersApi.User)");
+    assert_eq!(demangle(&text), b"not a mangled symbol");
+    c.bench_function("commands/demangle", |b| {
+        b.iter(|| black_box(demangle(black_box(&symbol))))
+    });
+    c.bench_function("commands/demangle-unchanged", |b| {
+        b.iter(|| black_box(demangle(black_box(&text))))
+    });
 }
 
 fn build_and_run(c: &mut Criterion) {
@@ -114,6 +127,11 @@ fn build_and_run(c: &mut Criterion) {
             "commands/build-hello-mir",
             &["build", "--emit", "mir"][..],
             Some("sample.mir"),
+        ),
+        (
+            "commands/build-hello-clif",
+            &["build", "--emit", "clif"][..],
+            Some("sample.clif"),
         ),
         ("commands/run-hello", &["run"][..], None),
     ] {

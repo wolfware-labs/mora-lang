@@ -2,7 +2,7 @@
 //! entry points, and the read-only data a panic names its location and
 //! message with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cranelift_codegen::ir::Endianness;
@@ -12,7 +12,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
-use mora_span::{Db, LineIndex, SourceFile, Span, line_index};
+use mora_span::{Db, FileId, Project, SourceFile, Span, line_index};
 
 use super::cranelift_error;
 use super::function::export_signature;
@@ -87,25 +87,86 @@ impl RuntimeFn {
     }
 }
 
-/// A source file's path in read-only data, and its line starts.
+/// A source file's path in read-only data.
 struct FileData {
     path: DataId,
     path_len: usize,
-    lines: LineIndex,
+}
+
+/// The source files of the projects of a program, by id: what a span's file
+/// id says, found again as the file whose text and line starts the span's
+/// range is read in.
+pub(super) struct Files {
+    by_id: HashMap<FileId, SourceFile>,
+    /// The files of the standard library, named apart in the output.
+    std: HashSet<SourceFile>,
+}
+
+impl Files {
+    /// The files of `projects`.
+    pub(super) fn of(db: &dyn Db, projects: impl IntoIterator<Item = Project>) -> Self {
+        let mut by_id = HashMap::new();
+        let mut std = HashSet::new();
+        for project in projects {
+            for file in project.files(db) {
+                by_id.insert(file.id(db), *file);
+                if project.is_std(db) {
+                    std.insert(*file);
+                }
+            }
+        }
+        Self { by_id, std }
+    }
+
+    /// The files of the projects `program` has functions of.
+    pub(super) fn for_program(program: &Program<'_>) -> Self {
+        let mut projects: Vec<Project> = Vec::new();
+        for function in program.functions() {
+            if !projects.contains(&function.key.project) {
+                projects.push(function.key.project);
+            }
+        }
+        Self::of(program.db(), projects)
+    }
+
+    /// The name of `file` in the debug information and in a panic's place:
+    /// its path in its project, `src/Program.mr`, and for a file of the
+    /// standard library `<std>/` before it, a prefix no project's path can
+    /// have, so a library file and a project file of one path stay two files.
+    pub(super) fn name(&self, db: &dyn Db, file: SourceFile) -> String {
+        let path = file.path(db);
+        if self.std.contains(&file) {
+            format!("<std>/{path}")
+        } else {
+            path.to_owned()
+        }
+    }
+
+    /// The file `span` is in and the line and column, counting from 1, where
+    /// it starts; `None` when the file is not one of the program's or the
+    /// span starts outside it.
+    pub(super) fn location(&self, db: &dyn Db, span: Span) -> Option<(SourceFile, u32, u32)> {
+        let file = *self.by_id.get(&span.file)?;
+        let start = usize::from(span.range.start());
+        let (line, column) = mora_diag::line_column(file.text(db), line_index(db, file), start)?;
+        Some((file, line, column))
+    }
 }
 
 /// What a module holds for the runtime: the imports, and the data of every
 /// file of the program.
-pub(super) struct Runtime {
+pub(super) struct Runtime<'f> {
     functions: Vec<FuncId>,
     zero_message: DataId,
     files: HashMap<SourceFile, FileData>,
+    /// The files of the program, built once by the caller.
+    all_files: &'f Files,
     // The object of each string literal longer than an inline string holds.
     strings: HashMap<Arc<str>, DataId>,
     big_endian: bool,
 }
 
-impl Runtime {
+impl<'f> Runtime<'f> {
     /// Declares the imports and defines the data `program` needs in `module`.
     ///
     /// # Errors
@@ -114,7 +175,8 @@ impl Runtime {
     pub(super) fn define<M: Module>(
         module: &mut M,
         program: &Program<'_>,
-    ) -> Result<Runtime, CodegenError> {
+        all_files: &'f Files,
+    ) -> Result<Runtime<'f>, CodegenError> {
         let pointer = module.isa().pointer_type();
         let call_conv = module.isa().default_call_conv();
         let functions = RuntimeFn::ALL
@@ -138,11 +200,10 @@ impl Runtime {
             if files.contains_key(&file) {
                 continue;
             }
-            let path = file.path(program.db());
+            let path = all_files.name(program.db(), file);
             let data = FileData {
                 path: define_bytes(module, path.as_bytes())?,
                 path_len: path.len(),
-                lines: line_index(program.db(), file).clone(),
             };
             files.insert(file, data);
         }
@@ -157,6 +218,7 @@ impl Runtime {
             functions,
             zero_message,
             files,
+            all_files,
             strings,
             big_endian,
         })
@@ -200,9 +262,19 @@ impl Runtime {
             colocated: pic,
             big_endian: self.big_endian,
             file: function.key.file,
-            lines: &file.lines,
+            files: self.all_files,
             db: program.db(),
         }
+    }
+
+    /// The file `span` is in, and its line and column; see
+    /// [`Files::location`].
+    pub(super) fn source_location(
+        &self,
+        db: &dyn Db,
+        span: Span,
+    ) -> Option<(SourceFile, u32, u32)> {
+        self.all_files.location(db, span)
     }
 }
 
@@ -277,8 +349,8 @@ pub(super) struct Env<'a> {
     pub(super) big_endian: bool,
     /// The file the function is in.
     pub(super) file: SourceFile,
-    /// The line starts of the file.
-    pub(super) lines: &'a LineIndex,
+    /// The files of the program, which a place is read in.
+    pub(super) files: &'a Files,
     /// The database of the file.
     pub(super) db: &'a dyn Db,
 }
@@ -289,11 +361,10 @@ impl Env<'_> {
         self.functions[function.index()]
     }
 
-    /// The line and column, counting from 1, where `span` starts; `None`
-    /// when it starts outside the file.
-    pub(super) fn location(&self, span: Span) -> Option<(u32, u32)> {
-        let start = usize::from(span.range.start());
-        mora_diag::line_column(self.file.text(self.db), self.lines, start)
+    /// The file `span` is in, and the line and column, counting from 1,
+    /// where it starts; `None` when it starts outside its file.
+    pub(super) fn source_location(&self, span: Span) -> Option<(SourceFile, u32, u32)> {
+        self.files.location(self.db, span)
     }
 }
 
@@ -330,7 +401,8 @@ mod tests {
             let target = Target::host().unwrap();
             let mut module =
                 JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
-            let runtime = Runtime::define(&mut module, &program).unwrap();
+            let files = Files::for_program(&program);
+            let runtime = Runtime::define(&mut module, &program, &files).unwrap();
             let mut seen: Vec<SourceFile> = Vec::new();
             for function in program.functions() {
                 if !seen.contains(&function.key.file) {
@@ -354,6 +426,48 @@ mod tests {
             );
             assert_eq!(ids, [first, first + 1]);
         }
+    }
+
+    #[test]
+    fn a_source_location_is_read_in_the_file_the_span_names() {
+        use cranelift_jit::JITModule;
+        use mora_hir::test_support::{app, file_named};
+        use mora_span::TextRange;
+
+        use crate::cranelift::{isa, jit_builder};
+        let db = TestDb::default();
+        let project = app(
+            &db,
+            &[
+                ("src/Program.mr", "Main(): int { return F(); }\n"),
+                ("src/Lib.mr", "\n\nF(): int => 1;\n"),
+            ],
+        );
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let target = Target::host().unwrap();
+        let mut module =
+            JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
+        let files = Files::for_program(&program);
+        let runtime = Runtime::define(&mut module, &program, &files).unwrap();
+        let (main, lib) = (
+            file_named(&db, project, "src/Program.mr"),
+            file_named(&db, project, "src/Lib.mr"),
+        );
+        let at = |file: SourceFile, offset: u32| {
+            Span::new(file.id(&db), TextRange::empty(offset.into()))
+        };
+        // `F` starts the third line of `Lib.mr`, at its second byte.
+        assert_eq!(runtime.source_location(&db, at(lib, 2)), Some((lib, 3, 1)));
+        assert_eq!(runtime.source_location(&db, at(lib, 5)), Some((lib, 3, 4)));
+        assert_eq!(
+            runtime.source_location(&db, at(main, 7)),
+            Some((main, 1, 8))
+        );
+        // Past the end of the file, and in a file the program's project does
+        // not hold.
+        assert_eq!(runtime.source_location(&db, at(lib, 1000)), None);
+        let stray = db.file("src/Stray.mr", "x\n");
+        assert_eq!(runtime.source_location(&db, at(stray, 0)), None);
     }
 
     #[test]

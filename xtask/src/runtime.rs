@@ -4,6 +4,7 @@
 //! `lib/rt/`, and with `--test` links C programs against each one and checks
 //! how they end.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,10 @@ use mora_target::{
     LIBS_FILE, MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, builtin_names,
     is_library_name,
 };
+use object::read::archive::ArchiveFile;
+use object::{Object as _, ObjectSection as _};
 
+use crate::sysroot::BuildTool;
 use crate::{paths, tools};
 
 /// A C program `--test` links against each runtime, and how it must end.
@@ -158,7 +162,183 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
     fs::create_dir_all(&dir)
         .and_then(|()| fs::copy(&built, &lib))
         .map_err(|err| format!("cannot copy {}: {err}", built.display()))?;
+    // The copy carries the DWARF of the runtime and of the prebuilt standard
+    // library, which a macOS link would record in the executable's debug map
+    // by the archive's absolute path (§13.2).
+    strip_debug(&target_dir, &lib)?;
     Ok(Built { lib, native_libs })
+}
+
+/// The pinned `llvm-objcopy` installed under `target_dir` by
+/// `cargo xtask sysroot`.
+pub fn strip_tool(target_dir: &Path) -> PathBuf {
+    BuildTool::Objcopy.installed(target_dir)
+}
+
+/// Strips debug information from the objects in `lib`, preserving symbol
+/// tables and COFF short imports used to link the Windows runtime.
+///
+/// # Errors
+///
+/// Returns the failing archive or tool path if stripping fails.
+pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
+    let tool = strip_tool(target_dir);
+    if !tool.is_file() {
+        return Err(format!(
+            "the strip tool {} is missing; run `cargo xtask sysroot` first",
+            tool.display()
+        ));
+    }
+    let data = fs::read(lib).map_err(paths::error_at(lib))?;
+    let archive = ArchiveFile::parse(&*data).map_err(paths::error_at(lib))?;
+    let mut members = Vec::new();
+    let mut objects = HashSet::new();
+    let mut mixed = false;
+    for member in archive.members() {
+        let member = member.map_err(paths::error_at(lib))?;
+        let bytes = member.data(&*data).map_err(paths::error_at(lib))?;
+        let is_object = object::File::parse(bytes).is_ok();
+        if is_object {
+            objects.insert(member.name());
+        } else {
+            mixed = true;
+        }
+        members.push((member.name(), bytes, is_object));
+    }
+    if !mixed {
+        return strip_file(&tool, lib);
+    }
+    if objects.is_empty() {
+        return Ok(());
+    }
+
+    // Replace objects in a copy so llvm-ar retains the archive format and
+    // rebuilds its symbol index, including the symbols of short imports.
+    let work = StripDir::create(lib)?;
+    let copy = work.0.join("runtime.a");
+    fs::copy(lib, &copy).map_err(paths::error_at(lib))?;
+    let mut inputs = String::new();
+    for (index, (name, bytes, is_object)) in members.into_iter().enumerate() {
+        // Replace all occurrences of a selected name, in their original
+        // order. Different directories keep duplicate names distinct.
+        if !objects.contains(name) {
+            continue;
+        }
+        let name = std::str::from_utf8(name).map_err(paths::error_at(lib))?;
+        if !is_archive_member_name(name) {
+            return Err(format!("invalid runtime object member name {name:?}"));
+        }
+        let dir = work.0.join(index.to_string());
+        fs::create_dir(&dir).map_err(paths::error_at(&dir))?;
+        let file = dir.join(name);
+        fs::write(&file, bytes).map_err(paths::error_at(&file))?;
+        if is_object {
+            strip_file(&tool, &file)?;
+        }
+        inputs.push_str(&format!("{index}/{name}\n"));
+    }
+    // A response file also fits Windows command-line limits.
+    let list = work.0.join("members.rsp");
+    fs::write(&list, inputs).map_err(paths::error_at(&list))?;
+    let archiver = BuildTool::Ar.installed(target_dir);
+    let output = Command::new(&archiver)
+        .current_dir(&work.0)
+        .args(["r", "runtime.a", "@members.rsp"])
+        .output()
+        .map_err(paths::error_at(&archiver))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{}: {}",
+            archiver.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    fs::rename(&copy, lib).map_err(paths::error_at(lib))
+}
+
+/// Whether the archive member name is one plain path component on every host.
+fn is_archive_member_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !mora_target::is_reserved_device_name(name)
+}
+
+struct StripDir(PathBuf);
+
+impl StripDir {
+    fn create(lib: &Path) -> Result<Self, String> {
+        let dir = lib.with_added_extension("strip");
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(paths::error_at(&dir)(err)),
+        }
+        fs::create_dir(&dir).map_err(paths::error_at(&dir))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for StripDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn strip_file(tool: &Path, lib: &Path) -> Result<(), String> {
+    let output = Command::new(tool)
+        .arg("--strip-debug")
+        .arg(lib)
+        .output()
+        .map_err(|err| format!("cannot run {}: {err}", tool.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} --strip-debug {} failed:\n{}",
+        tool.display(),
+        lib.display(),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
+/// The members of the archive `lib` that have a DWARF section: `.debug_*` in
+/// an ELF or COFF object, `__DWARF,__debug_*` in a Mach-O one.
+pub fn members_with_debug_info(lib: &Path) -> Result<Vec<String>, String> {
+    let fail = |err: &dyn std::fmt::Display| format!("cannot read {}: {err}", lib.display());
+    let data = fs::read(lib).map_err(|err| fail(&err))?;
+    let archive = ArchiveFile::parse(&*data).map_err(|err| fail(&err))?;
+    let mut found = Vec::new();
+    for member in archive.members() {
+        let member = member.map_err(|err| fail(&err))?;
+        let bytes = member.data(&*data).map_err(|err| fail(&err))?;
+        // A member that is no object file holds no section.
+        let has_debug = object::File::parse(bytes).is_ok_and(|file| {
+            file.sections().any(|section| {
+                let name = section.name().unwrap_or_default();
+                name.starts_with(".debug_") || name.starts_with("__debug_")
+            })
+        });
+        if has_debug {
+            found.push(String::from_utf8_lossy(member.name()).into_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// Checks that no member of the archive `lib` has debug information.
+pub fn check_stripped(lib: &Path) -> Result<(), String> {
+    let members = members_with_debug_info(lib)?;
+    if members.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} still has debug information in {}",
+        lib.display(),
+        members.join(", ")
+    ))
 }
 
 /// Copies `built` into `<target_dir>/sysroot/rt/<name>/` as `file` and
@@ -179,9 +359,11 @@ pub fn install(
     Ok(dir)
 }
 
-/// Links each of [`TEST_PROGRAMS`] against `built` and checks how it ends;
+/// Checks that `built` has no debug information, then links each of
+/// [`TEST_PROGRAMS`] against it and checks how it ends;
 /// see [`test_program`]. The host must be able to run programs for `target`.
 pub fn test(root: &Path, target: &str, built: &Built) -> Result<(), String> {
+    check_stripped(&built.lib)?;
     TEST_PROGRAMS
         .iter()
         .try_for_each(|program| test_program(root, target, built, program))
@@ -269,6 +451,287 @@ fn self_contained(target: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An object with the function `answer` and a debug section, in the
+    /// format `format` (ELF, or Mach-O whose DWARF is `__DWARF,__debug_info`).
+    fn object_with_debug(format: object::BinaryFormat, debug: bool) -> Vec<u8> {
+        use object::write::{Object, Symbol, SymbolSection};
+        use object::{Architecture, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
+
+        let mut file = Object::new(format, Architecture::X86_64, Endianness::Little);
+        let (segment, text, info) = if format == object::BinaryFormat::MachO {
+            (&b"__TEXT"[..], &b"__text"[..], &b"__debug_info"[..])
+        } else {
+            (&b""[..], &b".text"[..], &b".debug_info"[..])
+        };
+        let section = file.add_section(segment.to_vec(), text.to_vec(), SectionKind::Text);
+        file.set_section_data(section, vec![0xc3], 1);
+        file.add_symbol(Symbol {
+            name: b"answer".to_vec(),
+            value: 0,
+            size: 1,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: SymbolFlags::None,
+        });
+        if debug {
+            let segment = if format == object::BinaryFormat::MachO {
+                b"__DWARF".to_vec()
+            } else {
+                Vec::new()
+            };
+            let dwarf = file.add_section(segment, info.to_vec(), SectionKind::Debug);
+            file.set_section_data(dwarf, vec![0; 8], 1);
+        }
+        file.write().unwrap()
+    }
+
+    /// The bytes of an `ar` archive of `members`, by name.
+    fn archive_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut bytes = b"!<arch>\n".to_vec();
+        for (name, data) in members {
+            // BSD extended names carry a literal slash in the name payload.
+            let extended = name.contains('/');
+            let (label, prefix) = if extended {
+                (format!("#1/{}", name.len()), name.as_bytes())
+            } else {
+                (format!("{name}/"), &[][..])
+            };
+            let size = prefix.len() + data.len();
+            let header = format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                label, 0, 0, 0, 644, size
+            );
+            bytes.extend_from_slice(header.as_bytes());
+            bytes.extend_from_slice(prefix);
+            bytes.extend_from_slice(data);
+            if size % 2 == 1 {
+                bytes.push(b'\n');
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_member_with_a_debug_section_is_found_in_either_format() {
+        let dir = paths::scratch("debug-members");
+        for format in [object::BinaryFormat::Elf, object::BinaryFormat::MachO] {
+            let (with, without) = (
+                object_with_debug(format, true),
+                object_with_debug(format, false),
+            );
+            let archive = dir.join(format!("{format:?}.a"));
+            fs::write(&archive, archive_of(&[("a.o", &without), ("b.o", &with)])).unwrap();
+            assert_eq!(
+                members_with_debug_info(&archive).unwrap(),
+                ["b.o"],
+                "{format:?}"
+            );
+            let message = check_stripped(&archive).unwrap_err();
+            assert!(
+                message.contains("b.o") && !message.contains("a.o"),
+                "{message}"
+            );
+            fs::write(&archive, archive_of(&[("a.o", &without)])).unwrap();
+            check_stripped(&archive).unwrap();
+        }
+    }
+
+    /// CI runs `cargo xtask sysroot` first. A missing llvm-objcopy fails this
+    /// test with the required tool's path and the command to install it.
+    #[test]
+    fn stripping_keeps_the_symbols_and_drops_every_debug_section() {
+        let dir = paths::scratch("strip");
+        let archive = dir.join("libx.a");
+        let object = object_with_debug(object::BinaryFormat::Elf, true);
+        fs::write(&archive, archive_of(&[("x.o", &object)])).unwrap();
+        assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
+        strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap();
+        check_stripped(&archive).unwrap();
+        // The symbol table stays: a backtrace names Rust frames from it.
+        let data = fs::read(&archive).unwrap();
+        let members = object::read::archive::ArchiveFile::parse(&*data).unwrap();
+        let mut names = Vec::new();
+        for member in members.members() {
+            let member = member.unwrap();
+            let file = object::File::parse(member.data(&*data).unwrap()).unwrap();
+            names.extend(
+                object::Object::symbols(&file).filter_map(|symbol| {
+                    object::ObjectSymbol::name(&symbol).ok().map(str::to_owned)
+                }),
+            );
+        }
+        assert!(names.contains(&"answer".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn stripping_a_mixed_archive_preserves_opaque_members_and_their_order() {
+        let dir = paths::scratch("strip-mixed");
+        let archive = dir.join("libmixed.a");
+        let object = object_with_debug(object::BinaryFormat::Coff, true);
+        let members: &[(&str, &[u8])] = &[
+            ("x.o", b"first opaque member"),
+            ("x.o", &object),
+            ("extra", b"second opaque member"),
+        ];
+        let work = dir.join("libmixed.a.strip");
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("stale"), b"previous run").unwrap();
+        fs::write(&archive, archive_of(members)).unwrap();
+        assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
+        strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap();
+        check_stripped(&archive).unwrap();
+        let data = fs::read(&archive).unwrap();
+        assert!(!work.exists());
+        let result = ArchiveFile::parse(&*data).unwrap();
+        let mut symbols = result.symbols().unwrap().unwrap();
+        assert!(symbols.any(|s| s.unwrap().name() == b"answer"));
+        let result: Vec<_> = result
+            .members()
+            .map(|member| {
+                let member = member.unwrap();
+                (member.name(), member.data(&*data).unwrap())
+            })
+            .collect();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], (b"x.o".as_slice(), members[0].1));
+        assert_eq!(result[1].0, b"x.o");
+        assert_eq!(result[2], (b"extra".as_slice(), members[2].1));
+    }
+
+    fn close_handle_import(target_dir: &Path) -> Vec<u8> {
+        let lib = target_dir.join("sysroot/sysroot/x86_64-windows/libkernel32.a");
+        let data = fs::read(lib).unwrap();
+        let archive = ArchiveFile::parse(&*data).unwrap();
+        archive
+            .members()
+            .map(|m| m.unwrap().data(&*data).unwrap())
+            .find(|bytes| {
+                object::read::coff::ImportFile::parse(*bytes)
+                    .is_ok_and(|import| import.symbol() == b"CloseHandle")
+            })
+            .unwrap()
+            .to_vec()
+    }
+
+    #[test]
+    fn an_import_only_archive_stays_byte_for_byte_identical() {
+        let dir = paths::scratch("strip-import-only");
+        let target = paths::target_dir(&paths::root());
+        let archive = dir.join("imports.a");
+        let import = close_handle_import(&target);
+        let bytes = archive_of(&[("kernel32.dll", &import)]);
+        fs::write(&archive, &bytes).unwrap();
+        strip_debug(&target, &archive).unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), bytes);
+    }
+
+    #[test]
+    fn stripping_preserves_a_short_import_and_indexes_its_symbol() {
+        let dir = paths::scratch("strip-short-import");
+        let target = paths::target_dir(&paths::root());
+        let archive = dir.join("mixed.a");
+        let import = close_handle_import(&target);
+        let object = object_with_debug(object::BinaryFormat::Coff, true);
+        let bytes = archive_of(&[("x.o", &object), ("kernel32.dll", &import)]);
+        fs::write(&archive, bytes).unwrap();
+        strip_debug(&target, &archive).unwrap();
+        check_stripped(&archive).unwrap();
+        let bytes = fs::read(&archive).unwrap();
+        let result = ArchiveFile::parse(&*bytes).unwrap();
+        let mut symbols = result.symbols().unwrap().unwrap();
+        let symbol = symbols
+            .find(|s| s.as_ref().unwrap().name() == b"CloseHandle")
+            .unwrap()
+            .unwrap();
+        let member = result.member(symbol.offset()).unwrap();
+        assert_eq!(member.name(), b"kernel32.dll");
+        assert_eq!(member.data(&*bytes).unwrap(), import);
+    }
+
+    #[test]
+    fn an_unsafe_member_name_leaves_the_archive_untouched() {
+        let dir = paths::scratch("strip-member-name");
+        let target = paths::target_dir(&paths::root());
+        let archive = dir.join("mixed.a");
+        let object = object_with_debug(object::BinaryFormat::Coff, true);
+        for name in ["..", "a/b", "con.o", "x."] {
+            let bytes = archive_of(&[(name, &object), ("extra", b"opaque")]);
+            fs::write(&archive, &bytes).unwrap();
+            let message = strip_debug(&target, &archive).unwrap_err();
+            assert!(message.contains(&format!("{name:?}")), "{message}");
+            assert_eq!(fs::read(&archive).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn member_names_refuse_single_and_double_dots() {
+        assert!(!is_archive_member_name(".") && !is_archive_member_name(".."));
+    }
+
+    #[test]
+    fn member_names_refuse_path_separators() {
+        assert!(!is_archive_member_name("a/b") && !is_archive_member_name(r"a\b"));
+    }
+
+    #[test]
+    fn member_names_refuse_a_trailing_dot() {
+        assert!(!is_archive_member_name("x."));
+    }
+
+    #[test]
+    fn member_names_refuse_a_reserved_device() {
+        assert!(!is_archive_member_name("CON.o"));
+    }
+
+    #[test]
+    fn member_names_refuse_empty_names() {
+        assert!(!is_archive_member_name(""));
+    }
+
+    #[test]
+    fn member_names_refuse_characters_outside_the_portable_set() {
+        assert!(!is_archive_member_name("a b") && !is_archive_member_name("é"));
+    }
+
+    #[test]
+    fn member_names_accept_a_plain_component() {
+        assert!(is_archive_member_name("unit-A_2.o"));
+    }
+
+    #[test]
+    fn stripping_a_mixed_archive_cleans_up_after_a_tool_failure() {
+        let dir = paths::scratch("strip-failure");
+        let archive = dir.join("libx.a");
+        let mut object = object_with_debug(object::BinaryFormat::Coff, true);
+        // The COFF header and section table parse, but the first section's
+        // PointerToRawData points past the member, so llvm-objcopy fails.
+        object[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(object::File::parse(&*object).is_ok());
+        let original = archive_of(&[("x.o", &object), ("extra", b"opaque")]);
+        fs::write(&archive, &original).unwrap();
+        let work = dir.join("libx.a.strip");
+        fs::create_dir(&work).unwrap();
+        let err = strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap_err();
+        assert!(err.contains("--strip-debug"), "{err}");
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn a_missing_strip_tool_is_an_error_that_names_its_path() {
+        let dir = paths::scratch("no-strip");
+        let tool = strip_tool(&dir);
+        assert!(
+            tool.starts_with(dir.join("sysroot-tools/bin")),
+            "{}",
+            tool.display()
+        );
+        let message = strip_debug(&dir, &dir.join("libx.a")).unwrap_err();
+        assert!(message.contains(&tool.display().to_string()), "{message}");
+    }
 
     #[test]
     fn reads_the_native_libraries_from_rustc() {

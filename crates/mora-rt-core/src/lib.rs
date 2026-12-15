@@ -11,6 +11,7 @@ pub mod line;
 pub mod pal;
 pub mod panic;
 pub mod string;
+pub mod symbol;
 
 /// Whether this is the debug runtime (`libmora_rt_debug.a`, §13.2), which
 /// adds poisoning, leak tracking and extra assertions.

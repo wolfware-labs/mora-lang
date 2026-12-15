@@ -115,6 +115,7 @@ fn hello_builds_and_runs_in_both_profiles() {
         let dir = scratch(&format!("hello-{}", profile.name.as_str()));
         let executable = build(HELLO, profile, &dir).unwrap();
         assert_eq!(executable.parent(), Some(&*dir));
+        assert!(executable.with_extension("o").is_file());
         let output = run(&executable);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
@@ -123,6 +124,26 @@ fn hello_builds_and_runs_in_both_profiles() {
         assert_eq!(String::from_utf8_lossy(&output.stderr), "");
         assert_eq!(output.status.code(), Some(0), "{profile:?}");
     }
+}
+
+/// A panic below `Main` prints a backtrace that steps through the frames of
+/// compiled code and names them by their symbols, demangled (§11.4, §13.7):
+/// the unwind tables of the object are what let the unwinder pass them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_backtrace_names_the_mora_functions_it_passes_through() {
+    let text = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
+    let dir = scratch("backtrace-names");
+    let executable = build(text, Profile::dev(), &dir).unwrap();
+    let output = run(&executable);
+    assert_eq!(output.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (first, second) = (stderr.find("UsersApi.F()"), stderr.find("UsersApi.Main"));
+    assert!(
+        matches!((first, second), (Some(first), Some(second)) if first < second),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("_M8UsersApi"), "{stderr}");
 }
 
 /// A build asked for the MIR writes it beside the executable: each function
@@ -157,6 +178,47 @@ fn a_session_build_publishes_the_mir_it_was_asked_for() {
     assert!(!mir.starts_with('\n'), "{mir:?}");
     assert!(mir.contains("Helper"), "{mir}");
     assert!(mir.contains("\n\n"), "two functions, one line apart: {mir}");
+}
+
+/// A build asked for the Cranelift IR writes it beside the executable: one
+/// function for each symbol of the object, the entry last.
+#[test]
+fn a_session_build_publishes_the_clif_it_was_asked_for() {
+    let root = scratch("session-clif");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("mora.toml"), "[project]\nname = 'app'\n").unwrap();
+    fs::write(
+        root.join("src/Program.mr"),
+        "Helper(): int { return 2; }\nreturn Helper();\n",
+    )
+    .unwrap();
+    let target = Target::host().unwrap();
+    let toolchain = dev_toolchain(&target);
+    let report = mora_driver::on_compiler_stack(|| {
+        mora_driver::Session::open(&root)
+            .unwrap()
+            .build(mora_driver::DiskBuild {
+                target: mora_driver::TargetChoice::Host(&target),
+                profile: mora_driver::ProfileName::Dev,
+                emit: Some(mora_driver::Emit::Clif),
+                toolchain: &toolchain,
+                keep_for_run: false,
+            })
+    })
+    .unwrap();
+    let (built, diagnostics) = report.result.unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let clif = fs::read_to_string(built.output().with_extension("clif")).unwrap();
+    let headers: Vec<&str> = clif
+        .lines()
+        .filter_map(|line| line.strip_prefix("; "))
+        .collect();
+    assert_eq!(headers.last(), Some(&"__mora_main"), "{clif}");
+    assert!(
+        headers.iter().any(|symbol| symbol.contains("Helper")),
+        "{clif}"
+    );
+    assert_eq!(clif.matches("function ").count(), headers.len(), "{clif}");
 }
 
 #[test]

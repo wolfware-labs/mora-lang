@@ -284,6 +284,11 @@ jobs:
           if ($actual -ne $expected) { throw "llvm-mingw checksum mismatch: $actual" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP "$name\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      # Checks the pinned linker and sysroot downloads for this host, and
+      # installs the llvm-objcopy that `xtask runtime` strips the archives
+      # with.
+      - name: xtask sysroot
+        run: cargo xtask sysroot
       - name: xtask runtime
         shell: bash
         env:
@@ -292,10 +297,6 @@ jobs:
           TARGET: ${{ matrix.target }}
           TEST: ${{ matrix.test }}
         run: cargo xtask runtime $TEST "$TARGET"
-      # Checks the pinned linker and sysroot downloads for this host.
-      - name: xtask sysroot
-        if: ${{ !cancelled() }}
-        run: cargo xtask sysroot
 
   # Test coverage (spec §20.5). This job runs the pull request's code, so it
   # gets no elevated permission; it hands the reports to `coverage-upload`

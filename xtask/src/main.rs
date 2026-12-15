@@ -171,8 +171,9 @@ fn run_runtime(args: &[&str]) -> CommandResult {
 fn run_sysroot() -> CommandResult {
     let root = root();
     let archives = sysroot::archives(std::env::consts::ARCH, std::env::consts::OS)?;
-    let out = paths::target_dir(&root).join("sysroot");
-    match sysroot::install(&archives, &root.join("LICENSES"), &out)? {
+    let target_dir = paths::target_dir(&root);
+    let out = target_dir.join("sysroot");
+    match sysroot::install(&archives, &root.join("LICENSES"), &target_dir)? {
         sysroot::Installed::UpToDate => println!("sysroot: {} is up to date", out.display()),
         sysroot::Installed::Fresh(lld) => {
             println!("sysroot: installed into {} ({lld})", out.display());

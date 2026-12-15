@@ -21,6 +21,9 @@ mod symbols;
 mod test_util;
 
 pub use backtraces::BACKTRACE_SETTING;
+// The text of the backtrace printer, for the benchmarks.
+#[doc(hidden)]
+pub use backtraces::backtrace_text;
 pub use entry::run_entry;
 pub use mora_rt_core::DEBUG;
 pub use pal::block_prefix;

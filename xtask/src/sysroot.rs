@@ -15,6 +15,9 @@
 //! - `LICENSES/`: the repository's `LICENSES/`, which covers every piece,
 //!   and Mora's own `LICENSE-MIT` and `LICENSE-APACHE`.
 //!
+//! `sysroot-tools/` beside the mirror holds `llvm-ar`, `llvm-objcopy` and
+//! their libraries for building the runtime archives.
+//!
 //! Every archive is checked against its SHA-256 before anything is unpacked.
 
 use std::fs;
@@ -281,23 +284,61 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
     Ok(copied)
 }
 
-/// Installs `lld` and the MinGW-w64 pieces from an unpacked llvm-mingw.
-fn install_llvm_mingw(root: &Path, out: &Path) -> Result<(), String> {
+const BUILD_TOOLS: &str = "sysroot-tools";
+
+/// A host tool from the pinned llvm-mingw archive.
+#[derive(Clone, Copy)]
+pub enum BuildTool {
+    Ar,
+    Objcopy,
+}
+
+impl BuildTool {
+    fn path(self) -> PathBuf {
+        let name = match self {
+            Self::Ar => "llvm-ar",
+            Self::Objcopy => "llvm-objcopy",
+        };
+        Path::new("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// The installed executable under the Cargo target directory.
+    pub fn installed(self, target_dir: &Path) -> PathBuf {
+        target_dir.join(BUILD_TOOLS).join(self.path())
+    }
+}
+
+/// Installs the linker, runtime build tools and MinGW-w64 target files
+/// from the unpacked llvm-mingw archive.
+fn install_llvm_mingw(root: &Path, target_dir: &Path) -> Result<(), String> {
+    let out = target_dir.join("sysroot");
+    let tools = target_dir.join(BUILD_TOOLS);
+    let tool_bin = tools.join("bin");
+    fs::create_dir_all(&tool_bin).map_err(crate::paths::error_at(&tool_bin))?;
+    for tool in [BuildTool::Ar, BuildTool::Objcopy] {
+        let source = root.join(tool.path());
+        fs::copy(&source, tool.installed(target_dir)).map_err(crate::paths::error_at(&source))?;
+    }
     let bin = out.join("ld").join("bin");
     if cfg!(windows) {
         // lld and the DLLs it loads, which Windows finds beside it.
         let dlls = ["libLLVM-", "libc++.dll", "libunwind.dll"];
-        copy_files(&root.join("bin"), &bin, |name| {
-            name == "ld.lld.exe" || dlls.iter().any(|dll| name.starts_with(dll))
-        })?;
+        for dest in [&bin, &tool_bin] {
+            copy_files(&root.join("bin"), dest, |name| {
+                dlls.iter().any(|dll| name.starts_with(dll))
+            })?;
+        }
+        copy_files(&root.join("bin"), &bin, |name| name == "ld.lld.exe")?;
         fs::copy(bin.join("ld.lld.exe"), bin.join("lld-link.exe"))
             .map_err(|err| format!("cannot copy ld.lld.exe: {err}"))?;
     } else {
         copy_files(&root.join("bin"), &bin, |name| name == "lld")?;
-        // lld finds it through `$ORIGIN/../lib` or `@loader_path/../lib`.
-        copy_files(&root.join("lib"), &out.join("ld").join("lib"), |name| {
-            name.starts_with("libLLVM")
-        })?;
+        // The linker and build tools load libLLVM from ../lib.
+        for dest in [out.join("ld"), tools] {
+            copy_files(&root.join("lib"), &dest.join("lib"), |name| {
+                name.starts_with("libLLVM")
+            })?;
+        }
         link_lld(&bin)?;
     }
     for (arch, target) in MINGW_TARGETS {
@@ -360,11 +401,13 @@ fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<
 
 /// Changes whenever the installed layout does, so that the stamp of an
 /// older layout is not trusted.
-const LAYOUT: u32 = 1;
+const LAYOUT: u32 = 4;
 
-/// Every file and symlink an install put under `ld/` and `sysroot/`,
-/// relative to `out` with `/` separators, sorted.
-fn manifest(out: &Path) -> Vec<String> {
+const INSTALLED_DIRS: [&str; 3] = ["sysroot/ld", "sysroot/sysroot", BUILD_TOOLS];
+
+/// Installed linker, sysroot and build-tool files, relative to the target
+/// directory with `/` separators, sorted.
+fn manifest(target_dir: &Path) -> Vec<String> {
     fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -379,8 +422,8 @@ fn manifest(out: &Path) -> Vec<String> {
         }
     }
     let mut files = Vec::new();
-    for top in ["ld", "sysroot"] {
-        walk(&out.join(top), top, &mut files);
+    for top in INSTALLED_DIRS {
+        walk(&target_dir.join(top), top, &mut files);
     }
     files.sort();
     files
@@ -389,15 +432,15 @@ fn manifest(out: &Path) -> Vec<String> {
 /// Whether the stamp records an install of the same archives and layout,
 /// and every file it lists is still there. `exists` follows symlinks, so a
 /// dangling `ld.lld` fails too.
-fn stamped(out: &Path, header: &str) -> bool {
-    let Ok(stamp) = fs::read_to_string(out.join("stamp")) else {
+fn stamped(target_dir: &Path, header: &str) -> bool {
+    let Ok(stamp) = fs::read_to_string(target_dir.join("sysroot").join("stamp")) else {
         return false;
     };
     let Some(files) = stamp.strip_prefix(header) else {
         return false;
     };
     let mut files = files.lines().peekable();
-    files.peek().is_some() && files.all(|file| out.join(file).exists())
+    files.peek().is_some() && files.all(|file| target_dir.join(file).exists())
 }
 
 /// Replaces `out/LICENSES` with the repository's `LICENSES/` and Mora's own
@@ -439,12 +482,17 @@ pub enum Installed {
     Fresh(String),
 }
 
-/// Installs every archive into `out` (normally `target/sysroot`), keeping
-/// downloads in `out/downloads`. `licenses` is the repository's
+/// Installs the toolchain mirror and its build tools under `target_dir`,
+/// keeping downloads in `sysroot/downloads/`. `licenses` is the repository's
 /// `LICENSES/`; Mora's `LICENSE-*` files beside it are copied too. Only
 /// the licenses are copied again when the stamp names the same archives
 /// and layout, every file it lists is there and `ld.lld` runs.
-pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Installed, String> {
+pub fn install(
+    archives: &[Archive],
+    licenses: &Path,
+    target_dir: &Path,
+) -> Result<Installed, String> {
+    let out = &target_dir.join("sysroot");
     let stamp_file = out.join("stamp");
     let header: String = std::iter::once(format!("layout {LAYOUT}\n"))
         .chain(
@@ -454,7 +502,7 @@ pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Inst
         )
         .chain(std::iter::once("files\n".to_owned()))
         .collect();
-    if stamped(out, &header) && lld_version(out).is_ok() {
+    if stamped(target_dir, &header) && lld_version(out).is_ok() {
         // Cheap, and keeps them in step with the repository.
         copy_licenses(licenses, out)?;
         return Ok(Installed::UpToDate);
@@ -466,16 +514,21 @@ pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Inst
         .map(|archive| fetch(archive, &downloads))
         .collect::<Result<Vec<_>, _>>()?;
 
-    for stale in ["stamp", "ld", "sysroot", "LICENSES"] {
-        let path = out.join(stale);
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_dir_all(&path);
+    let _ = fs::remove_file(&stamp_file);
+    for folder in INSTALLED_DIRS {
+        let path = target_dir.join(folder);
+        match fs::remove_dir_all(&path) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                return Err(crate::paths::error_at(&path)(err));
+            }
+            _ => {}
+        }
     }
     let work = out.join("work");
     for (archive, path) in archives.iter().zip(&paths) {
         let root = unpack(path, &work)?;
         if archive.file.starts_with("llvm-mingw-") {
-            install_llvm_mingw(&root, out)?;
+            install_llvm_mingw(&root, target_dir)?;
         } else if let Some(musl) = RUST_STD_MUSL
             .iter()
             .find(|musl| archive.file.contains(musl.target))
@@ -489,7 +542,7 @@ pub fn install(archives: &[Archive], licenses: &Path, out: &Path) -> Result<Inst
     copy_licenses(licenses, out)?;
     let version = lld_version(out)?;
     let stamp: String = std::iter::once(header)
-        .chain(manifest(out).into_iter().map(|file| file + "\n"))
+        .chain(manifest(target_dir).into_iter().map(|file| file + "\n"))
         .collect();
     fs::write(&stamp_file, stamp)
         .map_err(|err| format!("cannot write {}: {err}", stamp_file.display()))?;
@@ -612,32 +665,36 @@ mod tests {
 
     #[test]
     fn the_stamp_lists_every_installed_file() {
-        let out = scratch("stamp");
+        let target_dir = scratch("stamp");
+        let out = target_dir.join("sysroot");
         for file in [
-            "ld/bin/ld.lld",
-            "ld/lib/libLLVM.so",
-            "sysroot/x86_64-linux/libc.a",
+            "sysroot/ld/bin/ld.lld",
+            "sysroot/ld/lib/libLLVM.so",
+            "sysroot/sysroot/x86_64-linux/libc.a",
+            "sysroot-tools/bin/llvm-objcopy",
         ] {
-            fs::create_dir_all(out.join(file).parent().unwrap()).unwrap();
-            fs::write(out.join(file), "").unwrap();
+            fs::create_dir_all(target_dir.join(file).parent().unwrap()).unwrap();
+            fs::write(target_dir.join(file), "").unwrap();
         }
-        let header = "layout 1\nfiles\n";
-        let files = manifest(&out);
+        let header = format!("layout {LAYOUT}\nfiles\n");
+        let files = manifest(&target_dir);
         assert_eq!(
             files,
             [
-                "ld/bin/ld.lld",
-                "ld/lib/libLLVM.so",
-                "sysroot/x86_64-linux/libc.a"
+                "sysroot-tools/bin/llvm-objcopy",
+                "sysroot/ld/bin/ld.lld",
+                "sysroot/ld/lib/libLLVM.so",
+                "sysroot/sysroot/x86_64-linux/libc.a"
             ]
         );
         let stamp: String = files.iter().map(|file| format!("{file}\n")).collect();
         fs::write(out.join("stamp"), format!("{header}{stamp}")).unwrap();
-        assert!(stamped(&out, header));
-        assert!(!stamped(&out, "layout 2\nfiles\n"));
+        assert!(stamped(&target_dir, &header));
+        let other = format!("layout {}\nfiles\n", LAYOUT + 1);
+        assert!(!stamped(&target_dir, &other));
 
-        fs::remove_file(out.join("sysroot/x86_64-linux/libc.a")).unwrap();
-        assert!(!stamped(&out, header));
+        fs::remove_file(target_dir.join("sysroot-tools/bin/llvm-objcopy")).unwrap();
+        assert!(!stamped(&target_dir, &header));
     }
 
     #[test]
@@ -749,13 +806,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn llvm_mingw_supplies_lld_and_the_mingw_sysroot() {
+    fn llvm_mingw_supplies_lld_objcopy_and_the_mingw_sysroot() {
         let dir = scratch("llvm-mingw");
         let root = dir.join("llvm-mingw");
         write_files(
             &root,
             &[
                 "bin/lld",
+                "bin/llvm-ar",
+                "bin/llvm-objcopy",
                 "bin/clang",
                 "lib/libLLVM-21.so",
                 "lib/libc++.so",
@@ -774,20 +833,29 @@ mod tests {
             root.join("x86_64-w64-mingw32/lib/libmingw32.a"),
         )
         .unwrap();
-        let out = dir.join("out");
-        install_llvm_mingw(&root, &out).unwrap();
+        let out = dir.join("sysroot");
+        install_llvm_mingw(&root, &dir).unwrap();
+        let tool = BuildTool::Objcopy.installed(&dir);
+        assert_eq!(fs::read_to_string(tool).unwrap(), "bin/llvm-objcopy");
         assert_eq!(
-            manifest(&out),
+            fs::read_to_string(dir.join("sysroot-tools/lib/libLLVM-21.so")).unwrap(),
+            "lib/libLLVM-21.so"
+        );
+        assert_eq!(
+            manifest(&dir),
             [
-                "ld/bin/ld.lld",
-                "ld/bin/lld",
-                "ld/bin/lld-link",
-                "ld/lib/libLLVM-21.so",
-                "sysroot/aarch64-windows/crt2.o",
-                "sysroot/aarch64-windows/libclang_rt.builtins-aarch64.a",
-                "sysroot/x86_64-windows/crt2.o",
-                "sysroot/x86_64-windows/libclang_rt.builtins-x86_64.a",
-                "sysroot/x86_64-windows/libmingwex.a",
+                "sysroot-tools/bin/llvm-ar",
+                "sysroot-tools/bin/llvm-objcopy",
+                "sysroot-tools/lib/libLLVM-21.so",
+                "sysroot/ld/bin/ld.lld",
+                "sysroot/ld/bin/lld",
+                "sysroot/ld/bin/lld-link",
+                "sysroot/ld/lib/libLLVM-21.so",
+                "sysroot/sysroot/aarch64-windows/crt2.o",
+                "sysroot/sysroot/aarch64-windows/libclang_rt.builtins-aarch64.a",
+                "sysroot/sysroot/x86_64-windows/crt2.o",
+                "sysroot/sysroot/x86_64-windows/libclang_rt.builtins-x86_64.a",
+                "sysroot/sysroot/x86_64-windows/libmingwex.a",
             ]
         );
         for name in ["ld.lld", "lld-link"] {
@@ -838,30 +906,46 @@ mod tests {
         let lld = format!("ld/bin/ld.lld{}", std::env::consts::EXE_SUFFIX);
         fs::write(
             out.join("stamp"),
-            format!("layout {LAYOUT}\nfiles\n{lld}\n"),
+            format!("layout {LAYOUT}\nfiles\nsysroot/{lld}\n"),
         )
         .unwrap();
         lld
     }
 
     #[test]
+    fn install_reports_a_folder_it_cannot_remove() {
+        let dir = scratch("cannot-clear-sysroot");
+        let licenses = licenses(&dir);
+        let blocked = dir.join("sysroot-tools");
+        fs::write(&blocked, b"keep").unwrap();
+        let error = install(&[], &licenses, &dir).unwrap_err();
+        assert!(
+            error.starts_with(&format!("{}:", blocked.display())),
+            "{error}"
+        );
+        assert_eq!(fs::read(blocked).unwrap(), b"keep");
+    }
+
+    #[test]
     fn a_stamped_install_whose_lld_fails_is_redone() {
         let dir = scratch("broken-lld");
         let licenses = licenses(&dir);
-        let out = dir.join("out");
+        let out = dir.join("sysroot");
         fs::create_dir_all(&out).unwrap();
         let lld = stamp_lld(&out);
         write_files(&out, &[&lld]);
-        let error = install(&[], &licenses, &out).unwrap_err();
+        write_files(&dir, &["sysroot-tools/bin/old"]);
+        let error = install(&[], &licenses, &dir).unwrap_err();
         assert!(error.contains("cannot run"), "{error}");
         assert!(!out.join("stamp").exists());
+        assert!(!dir.join("sysroot-tools/bin/old").exists());
     }
 
     #[test]
     fn a_musl_archive_installs_its_self_contained_files() {
         let dir = scratch("musl");
         let licenses = licenses(&dir);
-        let out = dir.join("out");
+        let out = dir.join("sysroot");
         let tarball = pack_rust_std(&dir, "x86_64-unknown-linux-musl", &out.join("downloads"));
         let archive = Archive {
             file: tarball.file_name().unwrap().to_string_lossy().into_owned(),
@@ -869,7 +953,7 @@ mod tests {
             sha256: sha256(&tarball).unwrap(),
         };
         // A rust-std archive brings no `ld.lld`, so the check after it fails.
-        let error = install(&[archive], &licenses, &out).unwrap_err();
+        let error = install(&[archive], &licenses, &dir).unwrap_err();
         assert!(error.contains("cannot run"), "{error}");
         assert_eq!(
             fs::read_to_string(out.join("sysroot/x86_64-linux/crt1.o")).unwrap(),
@@ -910,9 +994,9 @@ mod tests {
     fn a_stamped_install_whose_lld_runs_is_up_to_date() {
         let dir = scratch("up-to-date");
         let licenses = licenses(&dir);
-        let out = dir.join("out");
+        let out = dir.join("sysroot");
         fake_lld(&out, "echo LLD");
-        assert_eq!(install(&[], &licenses, &out), Ok(Installed::UpToDate));
+        assert_eq!(install(&[], &licenses, &dir), Ok(Installed::UpToDate));
         assert!(out.join("LICENSES/MIT.txt").is_file());
     }
 

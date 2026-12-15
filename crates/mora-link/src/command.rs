@@ -28,6 +28,11 @@ pub struct LinkJob<'a> {
     pub output: &'a Path,
     /// Which build of the runtime library to link.
     pub build: RuntimeBuild,
+    /// The debug bundle (`<name>.dSYM`) to write once the executable is
+    /// linked, on a macOS target: its debug information stays in the
+    /// object files, which the bundle collects. `None` writes none, and
+    /// so does any other target.
+    pub dsym: Option<&'a Path>,
 }
 
 /// A program and its arguments, each passed as one argument.
@@ -59,6 +64,43 @@ pub fn command(
     host: &Host,
 ) -> Result<LinkCommand, LinkError> {
     plan(toolchain, job, host).map(|plan| plan.command)
+}
+
+/// The command that writes the debug bundle of `job` (§14.14): `xcrun`
+/// finds `dsymutil`, which reads the executable and the object files it names
+/// by the paths the linker was given, so it runs while they exist. `None`
+/// when the job asks for no bundle or its target is not a macOS one.
+///
+/// # Errors
+///
+/// [`LinkError::Unsupported`] for a target [`command()`] refuses;
+/// [`LinkError::Io`] for a path that cannot be made absolute.
+pub fn dsymutil(
+    toolchain: &Toolchain,
+    job: &LinkJob<'_>,
+) -> Result<Option<LinkCommand>, LinkError> {
+    let Some(dsym) = job.dsym else {
+        return Ok(None);
+    };
+    if !matches!(linker(job.target)?, SupportedLinker::Macho { .. }) {
+        return Ok(None);
+    }
+    let output = absolute(job.output)?;
+    // The link line's `-oso_prefix` made the debug map's object paths
+    // relative to the output's folder: `--oso-prepend-path` (dsymutil's own
+    // option, LLVM's command guide) puts that folder back in front of them.
+    let folder = output.parent().map(Path::to_owned).unwrap_or_default();
+    Ok(Some(LinkCommand {
+        program: toolchain.xcrun.clone(),
+        args: vec![
+            "dsymutil".into(),
+            output.into_os_string(),
+            "-o".into(),
+            absolute(dsym)?.into_os_string(),
+            "--oso-prepend-path".into(),
+            folder.into_os_string(),
+        ],
+    }))
 }
 
 /// A command, the files it reads, and the error to report when its program
@@ -519,6 +561,15 @@ fn macho(
     line.arg(&sdk.version);
     line.arg("-syslibroot");
     line.arg(&sdk.path);
+    // The debug map names each object relative to the output's folder, so
+    // the executable holds no path of the machine that built it; `dsymutil`
+    // is given the folder to find them in (see `dsymutil`).
+    if let Some(folder) = parts.output.parent() {
+        let mut prefix = folder.as_os_str().to_owned();
+        prefix.push("/");
+        line.arg("-oso_prefix");
+        line.arg(prefix);
+    }
     line.arg("-o");
     line.arg(&parts.output);
     line.inputs(parts.objects.iter().cloned());

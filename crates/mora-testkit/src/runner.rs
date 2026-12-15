@@ -184,6 +184,7 @@ impl RunnerProfile {
                 let settings = Settings {
                     optimize,
                     overflow_checks: overflow_checks.parse().ok()?,
+                    line_tables: false,
                 };
                 Some(Self::Resolved(Profile {
                     name: named.name,
@@ -474,10 +475,12 @@ fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
     let Profile {
         name: _,
         runtime,
-        settings: Settings {
-            optimize,
-            overflow_checks,
-        },
+        settings:
+            Settings {
+                optimize,
+                overflow_checks,
+                ..
+            },
     } = profile;
     let runtime = match runtime {
         RuntimeBuild::Debug => "debug",
@@ -692,6 +695,7 @@ mod tests {
                             settings: Settings {
                                 optimize,
                                 overflow_checks,
+                                line_tables: false,
                             },
                             ..base
                         };

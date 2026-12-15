@@ -22,6 +22,18 @@ exclude_globs = [
 # at the same spot still run, and an edit that moves the code brings the
 # mutant back for review instead of hiding a new one with the same name.
 exclude_re = [
+    # LittleEndian is a unit struct. Its default is its only value.
+    '^crates/mora-codegen/src/cranelift/dwarf\.rs:68:9: replace <impl Writer for Section>::endian -> LittleEndian with Default::default\(\)$',
+    # The section type 0x0b and attributes 0x40000000, 0x20000000 and
+    # 0x08000000 have disjoint bits at each step, so XOR equals OR.
+    '^crates/mora-codegen/src/cranelift/dwarf\.rs:279:9: replace \| with \^ in macho_eh_flags$',
+    '^crates/mora-codegen/src/cranelift/dwarf\.rs:280:9: replace \| with \^ in macho_eh_flags$',
+    '^crates/mora-codegen/src/cranelift/dwarf\.rs:281:9: replace \| with \^ in macho_eh_flags$',
+    # PC-relative (0x10) and signed four-byte (0x0b) have disjoint bits.
+    '^crates/mora-codegen/src/cranelift/dwarf/unwind\.rs:29:67: replace \| with \^ in eh_frame$',
+    # Only Windows installs ld.lld.exe. Both Windows platforms and runtime
+    # CI jobs install it and link with its lld-link.exe copy.
+    '^xtask/src/sysroot\.rs:331:57: replace == with != in install_llvm_mingw$',
     # Lexer arithmetic that lands on the same result: index 0 of an
     # identifier is always an identifier character.
     '^crates/mora-syntax/src/lexer/mod\.rs:506:35: replace > with >= in Lexer<.a>::code_token$',

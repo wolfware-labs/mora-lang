@@ -3,5 +3,5 @@
 mod commands;
 
 pub use commands::{
-    MessageFormat, OutputOptions, ProjectCommand, exit_code_of, report_error, run_project,
+    MessageFormat, OutputOptions, ProjectCommand, demangle, exit_code_of, report_error, run_project,
 };

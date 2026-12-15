@@ -14,6 +14,11 @@
 //!   starts from a fresh database and is the whole front end.
 //!   `def_map-sibling-clashes-4096` puts one file in each of 4,096 sibling folders
 //!   that give the same namespace name.
+//! - `cold/export-names` is `diagnostics` on the project with one more part
+//!   per file whose functions carry `@Export` with valid names, which
+//!   report `MR0508`, and with names that are refused, which report
+//!   `MR0455`. The generated project holds no `@Export`, since every valid
+//!   one is an error until M5.19.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
 //!   and `cold/diagnostics` do, on the project with one more part per file
@@ -192,6 +197,27 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
+/// Functions per file, added to [`file_text`], that carry `@Export`: one with
+/// a valid name, which reports `MR0508`, and five that report `MR0455`, one
+/// for each way the check refuses a name. [`check_exports`] lists the codes.
+fn exports_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "@Export(Name = \"Visible{n}\")\n\
+         public Visible{n}(): int => 1;\n\
+         @Export(Name = \"_hidden{n}\")\n\
+         public Hidden{n}(): int => 1;\n\
+         @Export(Name = \"main\")\n\
+         public Reserved{n}(): int => 1;\n\
+         @Export(Name = \"1{n}\")\n\
+         public Digit{n}(): int => 1;\n\
+         @Export(\"Positional{n}\")\n\
+         public Positional{n}(): int => 1;\n\
+         @Export\n\
+         public Bare{n}(): int => 1;\n"
+    )
+}
+
 /// A function per file, added to [`file_text`], whose body refers to names of
 /// the prelude that the standard library does not declare yet (`Result`,
 /// `Ok`), which wait for their milestone, and names nothing declares
@@ -229,6 +255,11 @@ fn generate_with_features() -> Generated {
 /// The generated project with [`mistakes_text`] added to each file.
 fn generate_with_mistakes() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &mistakes_text(folder, file))
+}
+
+/// The generated project with [`exports_text`] added to each file.
+fn generate_with_exports() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &exports_text(folder, file))
 }
 
 /// The generated project with [`waits_text`] added to each file.
@@ -526,6 +557,16 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    group.bench_function("export-names", |b| {
+        b.iter_batched(
+            generate_with_exports,
+            |g| {
+                black_box(diagnostics(&g.db, g.project).len());
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
     group.finish();
 }
 
@@ -650,6 +691,24 @@ fn check_recovery(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
+/// The project with [`exports_text`] added reports one `MR0508` for the valid
+/// name and five `MR0455` diagnostics for the refused exports in every file, and
+/// nothing else, so `export-names` measures the check of `@Export` and not a
+/// cascade of errors.
+fn check_exports(_: &mut Criterion) {
+    let g = generate_with_exports();
+    let generated = FOLDERS * FILES;
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    for diagnostic in diagnostics(&g.db, g.project) {
+        *found.entry(diagnostic.code.to_string()).or_default() += 1;
+    }
+    let expected: BTreeMap<String, usize> = [("MR0455", 5), ("MR0508", 1)]
+        .iter()
+        .map(|(code, count)| ((*code).to_owned(), count * generated))
+        .collect();
+    assert_eq!(found, expected);
+}
+
 /// The project with [`waits_text`] added reports only the two names
 /// nothing declares, once each in every file (`MR0127`): the names of the
 /// prelude wait, so `body_resolution-recovery` measures the lookup that
@@ -673,6 +732,7 @@ criterion_group!(
     check_generated,
     check_sibling_clashes,
     check_recovery,
+    check_exports,
     check_waits,
     cold,
     std_features,

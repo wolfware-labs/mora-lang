@@ -3,7 +3,9 @@
 
 mod aggregates;
 mod checks;
+mod dwarf;
 mod function;
+mod observer;
 mod ops;
 mod runtime;
 mod strings;
@@ -17,6 +19,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError, default_libcall_names};
+use cranelift_object::object::write::SymbolId;
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use mora_hir::{Primitive, Ty, item_tree};
 use mora_mir::{Body, LocalId, TerminatorKind};
@@ -27,7 +30,8 @@ use target_lexicon::{
     Riscv64Architecture, Triple,
 };
 
-use self::runtime::{Call, Runtime};
+use self::observer::{Keeps, Lines, Location, NoObserver, ObjectObserver, Observer};
+use self::runtime::{Call, Files, Runtime};
 use crate::abi::FnAbi;
 use crate::error::CodegenError;
 use crate::jit::JitProgram;
@@ -48,22 +52,89 @@ impl Backend for Cranelift {
         target: &Target,
         settings: &Settings,
     ) -> Result<Vec<u8>, CodegenError> {
-        // Cranelift's object writer lacks the COFF relocations of its
-        // position-independent sequences on aarch64 (see `data_symbol`), so
-        // a COFF object holds absolute addresses, which the linker's base
-        // relocations adjust.
-        let isa = isa(
-            target,
-            *settings,
-            target.object_format != ObjectFormat::Coff,
-        )?;
-        let builder =
-            ObjectBuilder::new(isa, "mora", default_libcall_names()).map_err(cranelift_error)?;
-        let mut module = ObjectModule::new(builder);
-        let layouts = Layouts::new(program.db(), target);
-        define_program(&mut module, program, &layouts, *settings)?;
-        module.finish().emit().map_err(cranelift_error)
+        object(program, target, settings, false).map(|(bytes, _)| bytes)
     }
+}
+
+impl Cranelift {
+    /// The object file of `program` for `target`, as [`Backend::object`]
+    /// writes it, and the text of the Cranelift IR it was compiled from:
+    /// each function under a `; <symbol>` comment, in the order they were
+    /// defined and the entry `__mora_main` last (§14.13).
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::object`].
+    pub fn object_with_clif(
+        &self,
+        program: &Program<'_>,
+        target: &Target,
+        settings: &Settings,
+    ) -> Result<(Vec<u8>, String), CodegenError> {
+        let (bytes, clif) = object(program, target, settings, true)?;
+        Ok((bytes, clif.unwrap_or_default()))
+    }
+}
+
+/// The object file of `program`, and the text of its IR when `clif`.
+fn object(
+    program: &Program<'_>,
+    target: &Target,
+    settings: &Settings,
+    clif: bool,
+) -> Result<(Vec<u8>, Option<String>), CodegenError> {
+    // Cranelift's object writer lacks the COFF relocations of its
+    // position-independent sequences on aarch64 (see `data_symbol`), so
+    // a COFF object holds absolute addresses, which the linker's base
+    // relocations adjust.
+    let isa = isa(
+        target,
+        *settings,
+        target.object_format != ObjectFormat::Coff,
+    )?;
+    let builder = ObjectBuilder::new(isa.clone(), "mora", default_libcall_names())
+        .map_err(cranelift_error)?;
+    let mut module = ObjectModule::new(builder);
+    let layouts = Layouts::new(program.db(), target);
+    // Linux and macOS objects carry unwind tables whatever the profile
+    // says (§13.7): a COFF object has none yet.
+    let unwind = matches!(
+        target.object_format,
+        ObjectFormat::Elf | ObjectFormat::Macho
+    );
+    let keeps = Keeps {
+        unwind,
+        lines: unwind && settings.line_tables,
+        clif,
+    };
+    let mut lowering = *settings;
+    // CLIF prints source locations even when the object has no line tables.
+    lowering.line_tables = keeps.lines || (keeps.clif && settings.line_tables);
+    let mut observer = ObjectObserver::new(keeps);
+    let files = Files::for_program(program);
+    define_program(
+        &mut module,
+        program,
+        &files,
+        &layouts,
+        lowering,
+        &mut observer,
+    )?;
+    let product = module.finish();
+    let (functions, clif) = observer.finish();
+    let symbols: Vec<SymbolId> = functions
+        .iter()
+        .map(|function| product.function_symbol(function.id))
+        .collect();
+    let mut object = product.object;
+    let inputs = dwarf::Inputs {
+        isa: &*isa,
+        db: program.db(),
+        files: &files,
+    };
+    dwarf::write(&mut object, &inputs, &symbols, &functions)?;
+    let bytes = object.write().map_err(cranelift_error)?;
+    Ok((bytes, clif))
 }
 
 impl JitBackend for Cranelift {
@@ -73,7 +144,18 @@ impl JitBackend for Cranelift {
         let isa = isa(&target, *settings, false)?;
         let mut jit = JitProgram::new(JITModule::new(jit_builder(isa)));
         let layouts = Layouts::new(program.db(), &target);
-        define_program(jit.module_mut(), program, &layouts, *settings)?;
+        let files = Files::for_program(program);
+        let mut lowering = *settings;
+        // The JIT discards source locations when it finalizes the code.
+        lowering.line_tables = false;
+        define_program(
+            jit.module_mut(),
+            program,
+            &files,
+            &layouts,
+            lowering,
+            &mut NoObserver,
+        )?;
         jit.module_mut()
             .finalize_definitions()
             .map_err(cranelift_error)?;
@@ -361,15 +443,17 @@ fn isa(target: &Target, settings: Settings, pic: bool) -> Result<OwnedTargetIsa,
 fn define_program<M: Module>(
     module: &mut M,
     program: &Program<'_>,
+    files: &Files,
     layouts: &Layouts<'_>,
     settings: Settings,
+    observer: &mut dyn Observer,
 ) -> Result<(), CodegenError> {
     let entry = program.function(program.entry());
     // Before the sizes, which need a layout of the result.
     let exit = Exit::of(entry.body, layouts);
     crate::size::check_structs(layouts, entry.key.project)?;
     crate::size::check_locals(layouts, program)?;
-    let ids = define_functions(module, program, layouts, settings)?;
+    let ids = define_functions(module, program, files, layouts, settings, observer)?;
     let call_conv = module.isa().default_call_conv();
     let mut signature = Signature::new(call_conv);
     signature.returns.push(AbiParam::new(types::I32));
@@ -392,9 +476,36 @@ fn define_program<M: Module>(
     };
     builder.ins().return_(&[code]);
     builder.finalize(module.isa().frontend_config());
+    observer.before_compile(MAIN, &context.func);
     module
         .define_function(main, &mut context)
-        .map_err(cranelift_error)
+        .map_err(cranelift_error)?;
+    let none = Lines {
+        own: None,
+        spans: &[],
+    };
+    compiled(module, &context, main, MAIN, observer, &none)
+}
+
+/// Tells `observer` that `context` holds the compiled function `id`, whose
+/// symbol is `symbol`.
+///
+/// # Errors
+///
+/// [`CodegenError::Cranelift`] when the observer cannot get what it needs
+/// from the code.
+fn compiled<M: Module>(
+    module: &M,
+    context: &cranelift_codegen::Context,
+    id: FuncId,
+    symbol: &str,
+    observer: &mut dyn Observer,
+    lines: &Lines<'_>,
+) -> Result<(), CodegenError> {
+    let code = context
+        .compiled_code()
+        .ok_or_else(|| cranelift_error(format!("`{symbol}` has no compiled code")))?;
+    observer.after_compile(id, symbol, code, module.isa(), lines)
 }
 
 /// Declares every function of `program` in `module`, then defines them.
@@ -402,10 +513,12 @@ fn define_program<M: Module>(
 fn define_functions<M: Module>(
     module: &mut M,
     program: &Program<'_>,
+    files: &Files,
     layouts: &Layouts<'_>,
     settings: Settings,
+    observer: &mut dyn Observer,
 ) -> Result<Vec<FuncId>, CodegenError> {
-    let runtime = Runtime::define(module, program)?;
+    let runtime = Runtime::define(module, program, files)?;
     let call_conv = module.isa().default_call_conv();
     let pointer = module.isa().pointer_type();
     let mut declared = Vec::with_capacity(program.functions().len());
@@ -444,7 +557,7 @@ fn define_functions<M: Module>(
             calls,
         );
         crate::size::check_temporaries(layouts, function)?;
-        function::lower(
+        let spans = function::lower(
             &mut context.func,
             &mut function_context,
             function.body,
@@ -454,6 +567,7 @@ fn define_functions<M: Module>(
             &env,
         );
         crate::size::check_frame(program.db(), function, &context.func)?;
+        observer.before_compile(&function.symbol, &context.func);
         module
             .define_function(*id, &mut context)
             .map_err(|error| match error {
@@ -465,6 +579,22 @@ fn define_functions<M: Module>(
                 }
                 error => cranelift_error(error),
             })?;
+        let db = program.db();
+        let (own, spans) = if observer.wants_lines() {
+            let place = |span| {
+                runtime
+                    .source_location(db, span)
+                    .map(|(file, line, column)| Location { file, line, column })
+            };
+            (
+                place(function.body.span),
+                spans.into_iter().map(place).collect(),
+            )
+        } else {
+            (None, Vec::new())
+        };
+        let lines = Lines { own, spans: &spans };
+        compiled(module, &context, *id, &function.symbol, observer, &lines)?;
         module.clear_context(&mut context);
     }
     Ok(ids)
@@ -764,7 +894,16 @@ mod tests {
         let project = app_of(&db, "Main(): int { return 7; }\n");
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let layouts = Layouts::new(&db, &target);
-        define_program(jit.module_mut(), &program, &layouts, CHECKED_SETTINGS).unwrap();
+        let files = Files::for_program(&program);
+        define_program(
+            jit.module_mut(),
+            &program,
+            &files,
+            &layouts,
+            CHECKED_SETTINGS,
+            &mut NoObserver,
+        )
+        .unwrap();
         jit.module_mut().finalize_definitions().unwrap();
         assert_eq!(jit.run_main(), 7);
         assert!(!freed.load(Ordering::SeqCst));
@@ -837,6 +976,68 @@ mod tests {
             let error = jit_with_std(&std, "Main(): int => Std.Call();\n", CHECKED_SETTINGS).err();
             let expected = format!("the runtime has no function `{name}`");
             assert_eq!(error, Some(CodegenError::Cranelift(expected)));
+        }
+    }
+
+    #[test]
+    fn coff_clif_prints_source_locations_only_with_line_tables() {
+        let db = TestDb::default();
+        let project = app_of(&db, "Main(): int => 3;\n");
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let target = Target::builtin("x86_64-windows").unwrap();
+        for line_tables in [true, false] {
+            let settings = Settings {
+                line_tables,
+                ..CHECKED_SETTINGS
+            };
+            let (_, clif) = Cranelift
+                .object_with_clif(&program, &target, &settings)
+                .unwrap();
+            assert_eq!(
+                clif.lines().any(|line| line.starts_with('@')),
+                line_tables,
+                "{clif}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_clif_of_an_object_is_what_each_function_was_compiled_from() {
+        let db = TestDb::default();
+        let project = app_of(&db, "G(): int => 2;\nMain(): int { return G(); }\n");
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let (bytes, clif) = Cranelift
+            .object_with_clif(&program, &x86_64(), &CHECKED_SETTINGS)
+            .unwrap();
+        // The object is the one `Backend::object` writes.
+        let plain = Cranelift
+            .object(&program, &x86_64(), &CHECKED_SETTINGS)
+            .unwrap();
+        assert_eq!(bytes, plain);
+        // One function per symbol, each under a comment with its symbol,
+        // in the order they were defined and the entry last.
+        let mut symbols: Vec<String> = program
+            .functions()
+            .iter()
+            .map(|f| f.symbol.clone())
+            .collect();
+        symbols.push(MAIN.to_owned());
+        let headers: Vec<&str> = clif
+            .lines()
+            .filter_map(|line| line.strip_prefix("; "))
+            .collect();
+        assert_eq!(headers, symbols, "{clif}");
+        assert_eq!(
+            clif.matches("\nfunction ").count() + usize::from(clif.starts_with("function ")),
+            symbols.len(),
+            "{clif}"
+        );
+        let object = object::File::parse(&*bytes).unwrap();
+        for symbol in &symbols {
+            let defined = object
+                .symbols()
+                .any(|s| s.name() == Ok(symbol.as_str()) && !s.is_undefined());
+            assert!(defined, "{symbol} is not defined in the object");
         }
     }
 

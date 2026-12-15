@@ -8,6 +8,8 @@ macos
 15.2
 -syslibroot
 /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+-oso_prefix
+<project>/
 -o
 <project>/main
 <project>/main.o

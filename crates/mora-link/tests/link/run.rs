@@ -37,6 +37,7 @@ fn job<'a>(target: &'a Target, objects: &'a [PathBuf], output: &'a Path) -> Link
         objects,
         output,
         build: RuntimeBuild::Release,
+        dsym: None,
     }
 }
 
@@ -285,6 +286,151 @@ fn a_macos_link_runs_xcrun_with_the_sdk_it_reports() {
     link(&toolchain, &job).unwrap();
     assert_eq!(line.program, xcrun);
     assert_eq!(recorded(&args), texts(&line.args));
+}
+
+/// A fake `xcrun` that answers the SDK queries, and for any other command
+/// records its arguments in `log` (one line per call, the arguments
+/// separated by spaces) and exits with `code` for `dsymutil`, which writes
+/// `said` to its standard error.
+#[cfg(unix)]
+fn recording_xcrun(xcrun: &Path, log: &Path, code: i32, said: &str) {
+    fake::script(
+        xcrun,
+        &format!(
+            "case \"$1\" in\n\
+             --show-sdk-path) echo /sdk/MacOSX.sdk ;;\n\
+             --show-sdk-version) echo 15.2 ;;\n\
+             dsymutil) echo \"$*\" >> '{log}'; echo '{said}' >&2; exit {code} ;;\n\
+             *) echo \"$1\" >> '{log}' ;;\n\
+             esac\n",
+            log = log.display()
+        ),
+    );
+}
+
+/// A macOS link with a debug bundle runs `dsymutil` after the linker, on
+/// the executable it wrote.
+#[cfg(unix)]
+#[test]
+fn a_macos_link_with_a_debug_bundle_runs_dsymutil_after_the_linker() {
+    let dir = fake::scratch("run-dsymutil");
+    let target = Target::builtin("aarch64-macos").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let (xcrun, log) = (dir.join("bin/xcrun"), dir.join("log"));
+    recording_xcrun(&xcrun, &log, 0, "");
+    let toolchain = Toolchain::at(&lib).with_xcrun(&xcrun);
+    let dsym = dir.join("hello.dSYM");
+    let job = LinkJob {
+        dsym: Some(&dsym),
+        ..job(&target, &objects, &output)
+    };
+    let line = command(&toolchain, &job, &macos_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    link(&toolchain, &job).unwrap();
+    assert_eq!(
+        recorded(&log),
+        [
+            "ld".to_owned(),
+            format!(
+                "dsymutil {} -o {} --oso-prepend-path {}",
+                output.display(),
+                dsym.display(),
+                output.parent().unwrap().display()
+            ),
+        ]
+    );
+}
+
+/// Without a debug bundle the linker is the only command.
+#[cfg(unix)]
+#[test]
+fn a_macos_link_without_a_debug_bundle_runs_no_dsymutil() {
+    let dir = fake::scratch("no-run-dsymutil");
+    let target = Target::builtin("aarch64-macos").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let (xcrun, log) = (dir.join("bin/xcrun"), dir.join("log"));
+    recording_xcrun(&xcrun, &log, 0, "");
+    let toolchain = Toolchain::at(&lib).with_xcrun(&xcrun);
+    let job = job(&target, &objects, &output);
+    let line = command(&toolchain, &job, &macos_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    link(&toolchain, &job).unwrap();
+    assert_eq!(recorded(&log), ["ld".to_owned()]);
+}
+
+/// A `dsymutil` that fails is a link error that carries what it wrote.
+#[cfg(unix)]
+#[test]
+fn a_failing_dsymutil_is_a_link_error_with_its_stderr() {
+    let dir = fake::scratch("failing-dsymutil");
+    let target = Target::builtin("aarch64-macos").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let (xcrun, log) = (dir.join("bin/xcrun"), dir.join("log"));
+    recording_xcrun(&xcrun, &log, 1, "error: no such object file");
+    let toolchain = Toolchain::at(&lib).with_xcrun(&xcrun);
+    let dsym = dir.join("hello.dSYM");
+    let job = LinkJob {
+        dsym: Some(&dsym),
+        ..job(&target, &objects, &output)
+    };
+    let line = command(&toolchain, &job, &macos_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    let err = link(&toolchain, &job).unwrap_err();
+    assert!(
+        matches!(&err, LinkError::LinkerFailed { stderr, .. } if stderr.contains("no such object file")),
+        "{err:?}"
+    );
+}
+
+/// A `dsymutil` that cannot be started is an I/O error that names `xcrun`,
+/// the program that was to run it. The fake `xcrun` removes itself when the
+/// linker has run, so that the next start finds no program.
+#[cfg(unix)]
+#[test]
+fn a_dsymutil_that_cannot_start_is_an_io_error_naming_xcrun() {
+    let dir = fake::scratch("dsymutil-not-started");
+    let target = Target::builtin("aarch64-macos").unwrap();
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (objects, output) = project(&dir, &target);
+    let xcrun = dir.join("bin/xcrun");
+    fake::script(
+        &xcrun,
+        "case \"$1\" in\n\
+         --show-sdk-path) echo /sdk/MacOSX.sdk ;;\n\
+         --show-sdk-version) echo 15.2 ;;\n\
+         *) rm -- \"$0\" ;;\n\
+         esac\n",
+    );
+    let toolchain = Toolchain::at(&lib).with_xcrun(&xcrun);
+    let dsym = dir.join("hello.dSYM");
+    let job = LinkJob {
+        dsym: Some(&dsym),
+        ..job(&target, &objects, &output)
+    };
+    let line = command(&toolchain, &job, &macos_host()).unwrap();
+    fake::touch_inputs(&line, &lib);
+    let err = link(&toolchain, &job).unwrap_err();
+    let LinkError::Io { path, source } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(path, &xcrun);
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(err.to_string(), format!("{}: {source}", xcrun.display()));
+}
+
+/// The host facts of a macOS machine whose SDK is `/sdk/MacOSX.sdk`.
+#[cfg(unix)]
+fn macos_host() -> Host {
+    Host {
+        sdk: Some(mora_link::MacosSdk {
+            path: PathBuf::from("/sdk/MacOSX.sdk"),
+            version: "15.2".to_owned(),
+        }),
+        windows: false,
+    }
 }
 
 /// Each argument reaches the linker whole, through no shell.

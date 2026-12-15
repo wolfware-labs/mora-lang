@@ -1,0 +1,114 @@
+// `@Export` gives a function a name C sees (§13.7). An attribute that gives
+// none, or one C reserves, is `MR0455`, whatever else is wrong with the
+// program, and each attribute of a function is checked on its own.
+
+// no argument
+@Export //~ ERROR MR0455
+Refused0() {}
+
+// an empty list
+@Export() //~ ERROR MR0455
+Refused1() {}
+
+// a positional argument
+@Export("Greet") //~ ERROR MR0455
+Refused2() {}
+
+// Name twice
+@Export(Name = "A", Name = "B") //~ ERROR MR0455
+Refused3() {}
+
+// another argument
+@Export(Name = "A", Other = 1) //~ ERROR MR0455
+Refused4() {}
+
+// another argument alone
+@Export(Other = "A") //~ ERROR MR0455
+Refused5() {}
+
+// not a literal
+@Export(Name = A) //~ ERROR MR0455
+Refused6() {}
+
+// a raw string
+@Export(Name = `A`) //~ ERROR MR0455
+Refused7() {}
+
+// a u8 string
+@Export(Name = "A"u8) //~ ERROR MR0455
+Refused8() {}
+
+// an interpolated string
+@Export(Name = $"A") //~ ERROR MR0455
+Refused9() {}
+
+// empty
+@Export(Name = "") //~ ERROR MR0455
+Refused10() {}
+
+// starts with a digit
+@Export(Name = "1A") //~ ERROR MR0455
+Refused11() {}
+
+// not an identifier character
+@Export(Name = "a-b") //~ ERROR MR0455
+Refused12() {}
+
+// a space
+@Export(Name = "a b") //~ ERROR MR0455
+Refused13() {}
+
+// not ASCII
+@Export(Name = "é") //~ ERROR MR0455
+Refused14() {}
+
+// reserved: starts with `_`
+@Export(Name = "_A") //~ ERROR MR0455
+Refused15() {}
+
+// reserved: starts with `_`
+@Export(Name = "__a") //~ ERROR MR0455
+Refused16() {}
+
+// reserved: starts with `_`
+@Export(Name = "_Z9") //~ ERROR MR0455
+Refused17() {}
+
+// the runtime
+@Export(Name = "mora_x") //~ ERROR MR0455
+Refused18() {}
+
+// the runtime
+@Export(Name = "mora_") //~ ERROR MR0455
+Refused19() {}
+
+// the entry point
+@Export(Name = "main") //~ ERROR MR0455
+Refused20() {}
+
+// the entry point of a program
+@Export(Name = "__mora_main") //~ ERROR MR0455
+Refused21() {}
+
+// every name that starts with `_` is reserved, whatever follows
+@Export(Name = "_a") //~ ERROR MR0455
+Refused22() {}
+
+// the same, alone
+@Export(Name = "_") //~ ERROR MR0455
+Refused23() {}
+
+// the same, then a digit
+@Export(Name = "_1") //~ ERROR MR0455
+Refused24() {}
+
+// the platform's entry symbol
+@Export(Name = "_start") //~ ERROR MR0455
+Refused25() {}
+
+// Two on one function.
+@Export(Name = "main") //~ ERROR MR0455
+@Export(Name = "Greet") //~ ERROR MR0508
+Twice() {}
+
+return 0;

@@ -11,11 +11,11 @@ use mora_span::{Project, ProjectKind};
 use mora_target::Target;
 
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
-use crate::compile::{analyze, check_project_name, link_object};
+use crate::compile::{analyze, check_project_name, debug_bundle, link_object};
 use crate::layout::{Launch, kept_under};
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, ProfileName, ProjectInput,
-    ProjectIoError, discover, load, read_manifest,
+    ProjectIoError, Sidecars, discover, load, read_manifest,
 };
 
 /// The optional extra artifact from `mora build`.
@@ -247,10 +247,7 @@ impl Session {
                 Some("building library projects is not supported until M3.14"),
                 None,
             ),
-            (_, Some(Emit::Clif)) => (
-                Some("emitting Cranelift IR is not supported until M1.17"),
-                None,
-            ),
+            (_, Some(Emit::Clif)) => (None, Some(Artifact::Clif)),
             (_, Some(Emit::Object)) => (None, Some(Artifact::Object)),
             (_, Some(Emit::Mir)) => (None, Some(Artifact::Mir)),
             (_, None) => (None, None),
@@ -267,14 +264,22 @@ impl Session {
             mora_codegen::CodegenError::NoEntryPoint,
         ))?;
         let profile = profile.defaults().with_manifest(&loaded.manifest);
-        let bytes = match Cranelift.object(&program, target, &profile.settings) {
-            Ok(bytes) => bytes,
+        let made = if artifact == Some(Artifact::Clif) {
+            Cranelift.object_with_clif(&program, target, &profile.settings)
+        } else {
+            Cranelift
+                .object(&program, target, &profile.settings)
+                .map(|bytes| (bytes, String::new()))
+        };
+        let (bytes, clif) = match made {
+            Ok(made) => made,
             Err(error) => return Err(BuildError::from_codegen(diagnostics, error)),
         };
         let name = &loaded.manifest.name;
         let layout = Layout::prepare(&self.root, profile.name, target_name)?;
         *cleaned_up = layout.kept_backups().map(<[PathBuf]>::to_vec);
         let work = layout.work_dir()?;
+        let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
         link_object(
             name,
             target,
@@ -282,6 +287,7 @@ impl Session {
             toolchain,
             work.path(),
             &bytes,
+            bundle,
         )?;
         if artifact == Some(Artifact::Mir) {
             let mut text = String::new();
@@ -294,7 +300,12 @@ impl Session {
             let path = work.path().join(Artifact::Mir.file_name(name));
             fs::write(&path, text).map_err(|source| BuildError::Write { path, source })?;
         }
-        let built = layout.publish_as(work, name, target.object_format, artifact, launch)?;
+        if artifact == Some(Artifact::Clif) {
+            let path = work.path().join(Artifact::Clif.file_name(name));
+            fs::write(&path, clif).map_err(|source| BuildError::Write { path, source })?;
+        }
+        let sidecars = Sidecars::new(artifact.into_iter().chain(bundle));
+        let built = layout.publish_as(work, name, target.object_format, sidecars, launch)?;
         Ok((built, diagnostics))
     }
 

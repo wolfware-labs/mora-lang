@@ -728,6 +728,12 @@ name = "gimli"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+dependencies = [
+ "fnv",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "half"
@@ -973,6 +979,7 @@ dependencies = [
  "mora-diag",
  "mora-driver",
  "mora-link",
+ "mora-rt-core",
  "mora-target",
  "mora-test-support",
  "serde",
@@ -990,6 +997,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-object",
  "criterion",
+ "gimli 0.34.0",
  "mora-diag",
  "mora-hir",
  "mora-mir",
@@ -1130,6 +1138,9 @@ dependencies = [
 [[package]]
 name = "mora-rt-core"
 version = "0.0.0"
+dependencies = [
+ "mora-test-support",
+]
 
 [[package]]
 name = "mora-span"
@@ -2007,6 +2018,7 @@ dependencies = [
  "mora-span",
  "mora-target",
  "mora-test-support",
+ "object 0.41.0",
  "serde_json",
  "sha2",
  "toml",
