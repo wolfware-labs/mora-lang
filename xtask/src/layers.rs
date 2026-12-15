@@ -222,12 +222,11 @@ mod tests {
     fn workspace_json() -> Value {
         static JSON: OnceLock<Value> = OnceLock::new();
         JSON.get_or_init(|| {
-            let output = crate::metadata_command(&crate::paths::root())
-                .cargo_command()
-                .output()
-                .expect("run cargo metadata");
-            assert!(output.status.success(), "cargo metadata failed");
-            serde_json::from_slice(&output.stdout).expect("parse cargo metadata")
+            let json = crate::tools::stdout_of(
+                &mut crate::metadata_command(&crate::paths::root()).cargo_command(),
+            )
+            .unwrap_or_else(|message| panic!("{message}"));
+            serde_json::from_str(&json).expect("parse cargo metadata")
         })
         .clone()
     }
@@ -640,14 +639,14 @@ mod tests {
         for name in names {
             // `cargo tree -p` resolves the features of that package alone,
             // not of the workspace, so the testkit's use of the parser is out.
-            let output = std::process::Command::new(crate::tools::cargo())
-                .current_dir(crate::paths::root())
-                .args(["tree", "--locked", "--offline", "-e", "normal"])
-                .args(["--prefix", "none", "-p", name])
-                .output()
-                .expect("run cargo tree");
-            assert!(output.status.success(), "cargo tree -p {name} failed");
-            let tree = String::from_utf8(output.stdout).unwrap();
+            // `cargo fetch --locked` supplies the crates the offline check needs.
+            let tree = crate::tools::stdout_of(
+                std::process::Command::new(crate::tools::cargo())
+                    .current_dir(crate::paths::root())
+                    .args(["tree", "--locked", "--offline", "-e", "normal"])
+                    .args(["--prefix", "none", "-p", name]),
+            )
+            .unwrap_or_else(|message| panic!("{message}"));
             let found: Vec<_> = tree
                 .lines()
                 .filter(|line| line.starts_with("pulldown-cmark "))
