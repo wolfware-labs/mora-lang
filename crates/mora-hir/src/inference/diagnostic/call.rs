@@ -62,7 +62,7 @@ pub(super) fn mode(
             "pass it as `ref`".to_owned(),
             // Only a place of a fitting type becomes right with `ref`.
             fixable.then(|| {
-                Fix::new(
+                Fix::review(
                     "mark it `ref`",
                     vec![TextEdit::insert(file, span.range.start(), "ref ")],
                 )
@@ -75,7 +75,7 @@ pub(super) fn mode(
             ),
             "pass it as `ref`".to_owned(),
             marker.map(|marker| {
-                Fix::new(
+                Fix::review(
                     "mark it `ref`",
                     vec![TextEdit::replace(Span::new(file, marker), "ref")],
                 )
@@ -94,6 +94,7 @@ pub(super) fn mode(
                         file,
                         source.file.text(source.db),
                         marker,
+                        mora_diag::Applicability::Review,
                         format!("remove `{word}`"),
                     )
                 }),

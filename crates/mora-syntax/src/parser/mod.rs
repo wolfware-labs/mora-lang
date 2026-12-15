@@ -34,7 +34,7 @@ pub use types::PREDEFINED_TYPES;
 
 use std::num::NonZeroU32;
 
-use mora_diag::codes;
+use mora_diag::{Applicability, codes};
 use mora_span::TextRange;
 
 use crate::ast::{self, AstNode};
@@ -438,6 +438,8 @@ pub(crate) enum Event {
 pub(crate) struct TokenFix {
     /// What the fix does, shown with the error.
     message: String,
+    /// How much review the replacement needs.
+    applicability: Applicability,
     /// The text that takes the token's place.
     replacement: String,
 }
@@ -880,6 +882,7 @@ impl<'t> Parser<'t> {
         &mut self,
         message: impl Into<String>,
         fix: impl Into<String>,
+        applicability: Applicability,
         replacement: impl Into<String>,
     ) {
         if self.stopped.is_some() {
@@ -889,6 +892,7 @@ impl<'t> Parser<'t> {
             message: message.into(),
             fix: Some(TokenFix {
                 message: fix.into(),
+                applicability,
                 replacement: replacement.into(),
             }),
         });

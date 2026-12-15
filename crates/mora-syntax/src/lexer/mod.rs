@@ -24,7 +24,7 @@ pub mod number;
 use std::borrow::Cow;
 
 use logos::Logos;
-use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
+use mora_diag::{Applicability, Code, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{
     BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_identifier,
     is_allowed_in_source, to_text_size, without_bom,
@@ -92,7 +92,11 @@ impl SyntaxError {
                 .iter()
                 .map(|(range, text)| TextEdit::replace(span(*range), text))
                 .collect();
-            diagnostic = diagnostic.with_fix(Fix::new(&fix.message, edits));
+            diagnostic = diagnostic.with_fix(Fix {
+                message: fix.message.clone(),
+                applicability: fix.applicability,
+                edits,
+            });
         }
         diagnostic
     }
@@ -103,6 +107,7 @@ impl SyntaxError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxFix {
     pub message: String,
+    pub applicability: Applicability,
     pub edits: Vec<(TextRange, String)>,
 }
 

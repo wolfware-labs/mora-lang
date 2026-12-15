@@ -19,7 +19,7 @@ fn sample(files: &mut Files) -> Diagnostic {
     )
     .with_secondary(Label::unlabeled(span(b, 4, 5)))
     .with_note("names from another file need a `using`")
-    .with_fix(Fix::new(
+    .with_fix(Fix::review(
         "import it",
         vec![
             TextEdit::insert(a, 0.into(), "using B;\n"),
@@ -59,10 +59,12 @@ fn has_every_field_of_the_spec() {
             "message",
             "note",
             "primary",
+            "schema",
             "secondary",
             "severity"
         ]
     );
+    assert_eq!(value["schema"], "mora.diagnostic/1");
     assert_eq!(value["code"], "MR0201");
     assert_eq!(value["severity"], "error");
     assert_eq!(value["note"], "names from another file need a `using`");
@@ -80,12 +82,30 @@ fn has_every_field_of_the_spec() {
         ]
     );
     assert_eq!(value["secondary"][0]["label"], serde_json::Value::Null);
-    assert_eq!(keys(&value["fixes"][0]), ["edits", "message"]);
+    assert_eq!(
+        keys(&value["fixes"][0]),
+        ["applicability", "edits", "message"]
+    );
+    assert_eq!(value["fixes"][0]["applicability"], "review");
     assert_eq!(
         keys(&value["fixes"][0]["edits"][1]),
         ["replacement", "span"]
     );
     assert_eq!(value["fixes"][0]["edits"][1]["span"]["file"], "src/B.mr");
+}
+
+#[test]
+fn the_schema_comes_first_and_applicability_follows_the_fix_message() {
+    let mut files = Files::new();
+    let line = to_json_line(&sample(&mut files), &files);
+    assert!(
+        line.starts_with(r#"{"schema":"mora.diagnostic/1","#),
+        "{line}"
+    );
+    assert!(
+        line.contains(r#""message":"import it","applicability":"review","#),
+        "{line}"
+    );
 }
 
 #[test]

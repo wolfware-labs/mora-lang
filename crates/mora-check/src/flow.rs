@@ -975,10 +975,13 @@ impl Flow<'_> {
         );
         // The `let` before the name, when it is written there.
         if let Some(&at) = self.map.lets.get(&local) {
-            diagnostic = diagnostic.with_fix(Fix::new(
-                "declare it with `var`",
-                vec![TextEdit::replace(self.span(at), "var")],
-            ));
+            let edits = vec![TextEdit::replace(self.span(at), "var")];
+            let message = "declare it with `var`";
+            diagnostic = diagnostic.with_fix(if in_closure {
+                Fix::review(message, edits)
+            } else {
+                Fix::safe(message, edits)
+            });
         }
         self.out.push(diagnostic);
     }

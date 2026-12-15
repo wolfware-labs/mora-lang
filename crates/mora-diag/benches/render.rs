@@ -73,7 +73,7 @@ fn diagnostic(file: FileId, text: &str) -> Diagnostic {
     )
     .with_secondary(Label::new(param, "`conn` is only borrowed for this call"))
     .with_note("a unique object has one owner")
-    .with_fix(Fix::new(
+    .with_fix(Fix::review(
         "take ownership of the parameter",
         vec![TextEdit::insert(file, param.range.start(), "move ")],
     ))

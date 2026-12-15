@@ -148,6 +148,12 @@ fn a_let_is_assigned_exactly_once() {
     );
     // The fix declares it with `var`, and the result is right.
     let text = "let a = 1;\na = 2;\nlet b: int;\nb = 1;\nb = 2;\n";
+    for diagnostic in diagnostics_of(text) {
+        assert_eq!(
+            diagnostic.fixes[0].applicability,
+            mora_diag::Applicability::Safe
+        );
+    }
     let after = fixed(text);
     assert_eq!(after, "var a = 1;\na = 2;\nvar b: int;\nb = 1;\nb = 2;\n");
     assert_eq!(reported(&after), Vec::<String>::new());
@@ -170,6 +176,11 @@ fn a_let_is_assigned_exactly_once() {
 
 #[test]
 fn closures_see_what_is_assigned_where_they_are_declared() {
+    let captured = diagnostics_of("let z = 1;\nlet h = () => {\n    z = 2;\n};\n");
+    assert_eq!(
+        captured[0].fixes[0].applicability,
+        mora_diag::Applicability::Review
+    );
     for (text, expected) in [
         ("let x: int;\nlet f = () => x;\nx = 1;\n", vec!["MR0181"]),
         ("var y = 1;\nlet g = () => {\n    y = 2;\n};\n", vec![]),

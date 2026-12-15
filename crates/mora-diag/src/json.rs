@@ -4,12 +4,13 @@ use mora_span::{FileId, LineIndex, Span, TextSize, is_hidden, to_text_size, with
 use serde::{Deserialize, Serialize};
 
 use crate::sources::clamp;
-use crate::{Code, Diagnostic, Label, Severity, Sources};
+use crate::{Applicability, Code, Diagnostic, Label, Severity, Sources};
 
 /// A diagnostic as `--message-format json` prints it: one object per line,
 /// with every field of §17.6 and spans resolved to paths, lines and columns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonDiagnostic {
+    pub schema: String,
     pub code: Code,
     pub severity: Severity,
     pub message: String,
@@ -28,6 +29,7 @@ pub struct JsonLabel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonFix {
     pub message: String,
+    pub applicability: Applicability,
     pub edits: Vec<JsonEdit>,
 }
 
@@ -51,12 +53,15 @@ pub struct JsonSpan {
 }
 
 impl JsonDiagnostic {
+    pub const SCHEMA: &'static str = "mora.diagnostic/1";
+
     pub fn new(diagnostic: &Diagnostic, sources: &dyn Sources) -> Self {
         let label = |label: &Label| JsonLabel {
             span: JsonSpan::new(label.span, sources),
             label: label.message.clone(),
         };
         Self {
+            schema: Self::SCHEMA.to_owned(),
             code: diagnostic.code,
             severity: diagnostic.severity,
             message: diagnostic.message.clone(),
@@ -68,6 +73,7 @@ impl JsonDiagnostic {
                 .iter()
                 .map(|fix| JsonFix {
                     message: fix.message.clone(),
+                    applicability: fix.applicability,
                     edits: fix
                         .edits
                         .iter()

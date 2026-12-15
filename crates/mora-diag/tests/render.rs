@@ -47,7 +47,7 @@ fn mr0310(files: &mut Files) -> Diagnostic {
         ),
     )
     .with_secondary(Label::new(param, "`conn` is only borrowed for this call"))
-    .with_fix(Fix::new(
+    .with_fix(Fix::review(
         "take ownership of the parameter",
         vec![TextEdit::insert(file, param.range.start(), "move ")],
     ))
@@ -166,7 +166,7 @@ fn spans_out_of_range_or_inside_a_character_do_not_panic() {
             "bad span",
             Label::new(span(start, end), "here"),
         )
-        .with_fix(Fix::new(
+        .with_fix(Fix::review(
             "replace it",
             vec![TextEdit::replace(span(start, end), "x")],
         ));
@@ -228,7 +228,7 @@ fn hidden_text_diagnostic(files: &mut Files) -> Diagnostic {
         Label::new(span, "label\u{2028}\u{200b}"),
     )
     .with_note("note\u{2028}\u{200b}")
-    .with_fix(Fix::new(
+    .with_fix(Fix::review(
         "fix\u{2028}\u{200b}",
         vec![TextEdit::insert(file, span.range.start(), "x")],
     ))
@@ -311,10 +311,12 @@ fn hidden_snippet_diagnostic(files: &mut Files) -> Diagnostic {
     let text = "let a\u{9b} = \u{e0001}\u{200b}bad;\n";
     let file = files.add("src/Main.mr", text);
     let span = span_of(file, text, "bad", 0);
-    Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(Fix::new(
-        "use good",
-        vec![TextEdit::replace(span, "g\u{200e}o\u{2028}od")],
-    ))
+    Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(
+        Fix::review(
+            "use good",
+            vec![TextEdit::replace(span, "g\u{200e}o\u{2028}od")],
+        ),
+    )
 }
 
 #[test]
@@ -379,7 +381,7 @@ fn a_leading_byte_order_mark_is_not_a_column_nor_printed() {
     let file = files.add("src/Bom.mr", text);
     let at = span_of(file, text, "x", 0);
     let diagnostic = Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
-        .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+        .with_fix(Fix::review("rename it", vec![TextEdit::replace(at, "y")]));
     let without = {
         let mut files = Files::new();
         let plain = "let x = 1;\n";
@@ -387,7 +389,7 @@ fn a_leading_byte_order_mark_is_not_a_column_nor_printed() {
         let at = span_of(file, plain, "x", 0);
         let diagnostic =
             Diagnostic::warning(Code::new(2001), "`x` is unused", Label::new(at, "here"))
-                .with_fix(Fix::new("rename it", vec![TextEdit::replace(at, "y")]));
+                .with_fix(Fix::review("rename it", vec![TextEdit::replace(at, "y")]));
         render(&diagnostic, &files, false)
     };
     let rendered = render(&diagnostic, &files, false);
@@ -408,7 +410,7 @@ fn a_byte_order_mark_then_a_hidden_character_and_a_replacement_that_starts_with_
     let span = span_of(file, text, "bad", 0);
     let diagnostic =
         Diagnostic::error(Code::new(201), "no `bad` here", Label::new(span, "here")).with_fix(
-            Fix::new("use good", vec![TextEdit::replace(span, "\u{FEFF}good")]),
+            Fix::review("use good", vec![TextEdit::replace(span, "\u{FEFF}good")]),
         );
     let expected = "\
 error[MR0201]: no `bad` here

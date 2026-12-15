@@ -1730,6 +1730,14 @@ fn a_thin_arrow_gets_a_fix_to_the_fat_arrow() {
         let error = &parsed.errors()[0];
         assert_eq!(error.message, "expected `=>`", "{text}");
         assert_eq!(&text[error.range], "->", "{text}");
+        assert_eq!(
+            error.fix.as_ref().unwrap().applicability,
+            mora_diag::Applicability::Safe
+        );
+        assert_eq!(
+            error.to_diagnostic(mora_span::FileId::new(0)).fixes[0].applicability,
+            mora_diag::Applicability::Safe
+        );
         let fixed = error.fix.as_ref().unwrap().apply(text);
         assert_eq!(fixed, text.replace("->", "=>"));
         assert!(parse(&fixed).errors().is_empty(), "{fixed}");
