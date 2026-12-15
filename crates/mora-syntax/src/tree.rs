@@ -478,3 +478,35 @@ fn token_hash(kind: rowan::SyntaxKind, text: &str) -> u64 {
 fn raw(kind: SyntaxKind) -> rowan::SyntaxKind {
     <Mora as rowan::Language>::kind_to_raw(kind)
 }
+
+#[test]
+fn the_level_check_reports_the_deepest_node_and_its_offset() {
+    for levels in [257, 100_000] {
+        let mut builder = TreeBuilder::new();
+        builder.start_node(SyntaxKind::SourceFile);
+        for _ in 0..levels {
+            builder.token(SyntaxKind::Whitespace, " ");
+            builder.start_node(SyntaxKind::ParenExpr);
+        }
+        for _ in 0..=levels {
+            builder.finish_node();
+        }
+        let tree = builder.finish();
+        let result = crate::check_depths(tree.root());
+        // Keep every 128th node alive so rowan drops this synthetic tree in short runs.
+        let anchors: Vec<_> = tree
+            .root()
+            .descendants()
+            .step_by(128)
+            .map(|node| node.green.to_owned())
+            .collect();
+        drop(tree);
+        for anchor in anchors {
+            drop(anchor);
+        }
+        assert_eq!(
+            result,
+            Err(format!("MAX_DEPTH (256): {levels} levels at byte {levels}"))
+        );
+    }
+}

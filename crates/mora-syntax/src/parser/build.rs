@@ -318,7 +318,7 @@ impl Sink<'_> {
             return;
         }
         let parent = self.open.last().map(|&(parent, _)| parent);
-        let nests = nests(kind, parent);
+        let nests = is_level(kind, parent);
         if nests && self.levels == MAX_DEPTH {
             self.too_deep(first_token());
             self.flattened = Some(0);
@@ -549,7 +549,7 @@ const TOO_DEEP: &str = "nesting is too deep";
 /// Whether a node of this kind, inside a node of kind `parent`, is a level
 /// of nesting (§14.4). The fields of a case pattern, `(let r)` in
 /// `Circle(let r)`, are part of that pattern.
-fn nests(kind: SyntaxKind, parent: Option<SyntaxKind>) -> bool {
+pub(crate) fn is_level(kind: SyntaxKind, parent: Option<SyntaxKind>) -> bool {
     if kind == K::PositionalPattern && parent == Some(K::CasePattern) {
         return false;
     }

@@ -6,7 +6,7 @@
 //! out of stack far past it.
 
 use mora_diag::{Code, codes};
-use mora_syntax::{SyntaxKind as K, parse};
+use mora_syntax::{Depths, SyntaxKind as K, TreeBuilder, check_depths, parse};
 
 mod common;
 
@@ -154,6 +154,52 @@ fn on_small_stack(test: impl FnOnce() + Send + 'static) {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn finished_trees_respect_the_level_limit() {
+    for shape in SHAPES {
+        for n in [shape.limit, shape.limit + 1] {
+            let parsed = parse(&(shape.text)(n));
+            let depths = check_depths(parsed.syntax()).unwrap();
+            if n == shape.limit {
+                assert_eq!(depths.levels, 256, "{}", shape.name);
+            }
+            assert!(depths.nodes >= depths.levels, "{}", shape.name);
+        }
+    }
+    let parsed = parse("");
+    assert_eq!(
+        check_depths(parsed.syntax()),
+        Ok(Depths {
+            levels: 0,
+            nodes: 1
+        })
+    );
+}
+
+#[test]
+fn node_and_level_maxima_can_come_from_different_branches() {
+    let mut builder = TreeBuilder::new();
+    builder.start_node(K::ParenExpr);
+    for kind in [K::ParenExpr, K::LiteralExpr] {
+        builder.start_node(kind);
+    }
+    builder.finish_node();
+    builder.finish_node();
+    for kind in [K::Path, K::PathSegment, K::NameRef] {
+        builder.start_node(kind);
+    }
+    for _ in 0..4 {
+        builder.finish_node();
+    }
+    assert_eq!(
+        check_depths(builder.finish().root()),
+        Ok(Depths {
+            levels: 3,
+            nodes: 4
+        })
+    );
 }
 
 #[test]

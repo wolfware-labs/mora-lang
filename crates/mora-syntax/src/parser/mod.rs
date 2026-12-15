@@ -21,7 +21,7 @@
 //! the parser cannot see while it wraps a left operand, as in a long chain
 //! `a + b + c`.
 
-mod build;
+pub(super) mod build;
 mod exprs;
 mod items;
 mod patterns;
