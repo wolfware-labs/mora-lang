@@ -145,7 +145,17 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u64,
 pub fn to_json_line(diagnostic: &Diagnostic, sources: &dyn Sources) -> String {
     let json = JsonDiagnostic::new(diagnostic, sources);
     // Serializing plain structs of strings and integers cannot fail.
-    escape_hidden(serde_json::to_string(&json).unwrap_or_default())
+    to_json_object(&json).unwrap_or_default()
+}
+
+/// Serializes a toolchain JSON object on one line, escaping hidden characters
+/// and leaving the trailing newline to the caller (§17.10).
+///
+/// # Errors
+///
+/// Returns the serialization error if the value cannot be encoded as JSON.
+pub fn to_json_object<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
+    serde_json::to_string(value).map(escape_hidden)
 }
 
 /// Writes the characters a terminal acts on that serde_json leaves raw (the C1
@@ -174,6 +184,17 @@ fn escape_hidden(line: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_objects_escape_control_and_format_characters_and_line_separators() {
+        let value = serde_json::json!({"text": "\x1b\u{85}\u{202e}\u{2028}"});
+        let line = to_json_object(&value).unwrap();
+        assert_eq!(line, r#"{"text":"\u001b\u0085\u202e\u2028"}"#);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            value
+        );
+    }
 
     #[test]
     fn columns_count_characters_and_lines_start_at_one() {

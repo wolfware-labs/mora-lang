@@ -22,7 +22,10 @@ mod sources;
 pub use code::{Code, ParseCodeError};
 pub use diagnostic::{Diagnostic, Fix, Label, Severity, TextEdit};
 pub use fix::{Applicability, EditProblem, check_edit};
-pub use json::{JsonDiagnostic, JsonEdit, JsonFix, JsonLabel, JsonSpan, line_column, to_json_line};
+pub use json::{
+    JsonDiagnostic, JsonEdit, JsonFix, JsonLabel, JsonSpan, line_column, to_json_line,
+    to_json_object,
+};
 pub use order::sort_for_output;
 pub use registry::codes;
 pub use render::{render, terminal_text};

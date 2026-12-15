@@ -42,6 +42,20 @@ fn round_trips_through_serde_json() {
 }
 
 #[test]
+fn messages_and_labels_escape_controls_and_round_trip() {
+    let mut files = Files::new();
+    let mut diagnostic = sample(&mut files);
+    diagnostic.message = "error\x1b\u{85}".to_owned();
+    diagnostic.primary.message = Some("label\x01\u{9b}".to_owned());
+    let line = to_json_line(&diagnostic, &files);
+    assert!(line.contains(r"error\u001b\u0085"), "{line:?}");
+    assert!(line.contains(r"label\u0001\u009b"), "{line:?}");
+    let parsed: JsonDiagnostic = serde_json::from_str(&line).unwrap();
+    assert_eq!(parsed.message, diagnostic.message);
+    assert_eq!(parsed.primary.label, diagnostic.primary.message);
+}
+
+#[test]
 fn has_every_field_of_the_spec() {
     let mut files = Files::new();
     let value: serde_json::Value =

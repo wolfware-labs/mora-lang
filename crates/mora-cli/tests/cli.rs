@@ -223,6 +223,12 @@ fn version_lists_the_runtimes_installed_beside_the_executable() {
             .ends_with(",\"runtime_targets\":[\"alpha-os\",\"beta-os\"]}"),
         "{json}"
     );
+
+    let hidden = root.join("lib/rt/delta\u{85}\u{202e}\u{2028}");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::write(hidden.join("libmora_rt.a"), "").unwrap();
+    let json = stdout(&run(&["version", "--message-format", "json"]));
+    assert!(json.contains(r"delta\u0085\u202e\u2028"), "{json:?}");
 }
 
 /// Command lines that write to stdout: `mora version` in both formats,
