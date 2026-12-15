@@ -89,13 +89,12 @@ impl Fixture {
 
     /// Has cargo write the lockfile of the manifest in `dir`.
     fn lock(&self, dir: &str) {
-        let output = Command::new(tools::cargo())
-            .args(["generate-lockfile", "--offline", "--quiet"])
-            .current_dir(self.0.join(dir))
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stderr}");
+        tools::stdout_of(
+            Command::new(tools::cargo())
+                .args(["generate-lockfile", "--offline", "--quiet"])
+                .current_dir(self.0.join(dir)),
+        )
+        .unwrap_or_else(|message| panic!("{message}"));
     }
 
     /// Appends `text` to `file`.
@@ -504,14 +503,13 @@ fn the_printed_update_works_when_two_packages_share_a_version() {
         .find(|part| part.starts_with("cargo update"))
         .unwrap_or_else(|| panic!("{shown}"));
     let args: Vec<&str> = command.split(' ').skip(1).collect();
-    let output = Command::new(tools::cargo())
-        .args(&args)
-        .arg("--offline")
-        .current_dir(&fixture.0)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{command}: {stderr}");
+    tools::stdout_of(
+        Command::new(tools::cargo())
+            .args(&args)
+            .arg("--offline")
+            .current_dir(&fixture.0),
+    )
+    .unwrap_or_else(|message| panic!("{command}: {message}"));
     assert_eq!(fixture.check().unwrap().problems, []);
 }
 
