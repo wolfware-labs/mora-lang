@@ -7,7 +7,8 @@
 //!   the lossless tree.
 //!
 //! `small` is one file of a few dozen lines, as an editor sees on most
-//! keystrokes; `large` is one file of about 10,000 lines.
+//! keystrokes; `large` is one file of about 10,000 lines. `parse/nested`
+//! parses tuple designations and unions with member sections.
 //!
 //! `cargo bench -p mora-syntax --bench syntax`, or `cargo xtask bench-compare`
 //! to compare a branch with `origin/main`.
@@ -144,6 +145,23 @@ fn valid_lex_inputs() -> impl Iterator<Item = (&'static str, String)> {
         .chain([("hidden-allowed", hidden_lex_source(ALLOWED, ALLOWED))])
 }
 
+fn nested_source() -> String {
+    let mut text =
+        String::from("union Batch { Rows; union Row { Pairs; union Pair { Left, Right } } }\n");
+    for n in 0..8 {
+        writeln!(
+            text,
+            "foreach (let ((start, end), label) in rows) {{\n    var ((x, y), (w, h)) = bounds[{n}];\n}}"
+        )
+        .unwrap();
+    }
+    text
+}
+
+fn parse_inputs() -> impl Iterator<Item = (&'static str, String)> {
+    inputs().into_iter().chain([("nested", nested_source())])
+}
+
 fn lexing(c: &mut Criterion) {
     let mut group = c.benchmark_group("lex");
     for (name, text) in valid_lex_inputs().chain([("hidden-refused", refused_source())]) {
@@ -156,7 +174,7 @@ fn lexing(c: &mut Criterion) {
 
 fn parsing(c: &mut Criterion) {
     let mut group = c.benchmark_group("parse");
-    for (name, text) in inputs() {
+    for (name, text) in parse_inputs() {
         group.bench_function(name, |b| {
             b.iter(|| black_box(parse(black_box(&text)).errors().len()));
         });
@@ -167,7 +185,7 @@ fn parsing(c: &mut Criterion) {
 /// The plain inputs must parse cleanly or the benchmarks time error
 /// recovery on the common path. Only `hidden-refused` measures character errors.
 fn check_generated(_: &mut Criterion) {
-    for (name, text) in valid_lex_inputs() {
+    for (name, text) in valid_lex_inputs().chain([("nested", nested_source())]) {
         let parsed = parse(&text);
         let errors = parsed.errors();
         assert!(errors.is_empty(), "{name}: {errors:?}");
