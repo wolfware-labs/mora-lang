@@ -299,8 +299,7 @@ jobs:
         run: cargo xtask runtime $TEST "$TARGET"
 
   # Test coverage (spec §20.5). This job runs the pull request's code, so it
-  # gets no elevated permission; it hands the reports to `coverage-upload`
-  # and `upload-coverage-rust`.
+  # gets no OIDC permission; it hands the report to `coverage-upload`.
   coverage:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -337,12 +336,7 @@ jobs:
       # line instead.
       - name: coverage
         run: |
-          cargo llvm-cov --workspace --locked --no-report
-          cargo llvm-cov report --lcov --output-path lcov.info
-          # GitHub's code coverage API only accepts Cobertura XML, generated
-          # here from the same instrumented run as lcov.info above (no
-          # second test pass).
-          cargo llvm-cov report --cobertura --output-path cobertura.xml
+          cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
           cargo llvm-cov -p mora-rt -p mora-rt-core --features mora-rt/debug --locked --lcov --output-path lcov-debug.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -350,13 +344,6 @@ jobs:
           path: |
             lcov.info
             lcov-debug.info
-          retention-days: 1
-      - name: Upload coverage artifact
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: coverage-report-rust
-          path: cobertura.xml
           retention-days: 1
 
   # Uploads the reports to Codecov through GitHub OIDC, so no token is stored.
@@ -386,29 +373,6 @@ jobs:
           use_oidc: true
           # A Codecov outage must not fail a pull request; the tests are the gate.
           fail_ci_if_error: false
-
-  # Uploads the Cobertura report to GitHub's own code coverage API, so pull
-  # requests get native coverage annotations alongside the Codecov comment.
-  # Needs code-quality: write, so it runs as a separate job from `coverage`,
-  # which executes the pull request's code.
-  upload-coverage-rust:
-    needs: coverage
-    if: ${{ !cancelled() && needs.coverage.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      code-quality: write
-    steps:
-      - name: Download coverage artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: coverage-report-rust
-      - uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1.4.4
-        with:
-          file: cobertura.xml
-          language: Rust
-          label: code-coverage-agent
 
   # Every benchmark suite in the workspace (`crates/*/benches/`), built in the
   # bench profile and run once without measuring, so a benchmark that no
