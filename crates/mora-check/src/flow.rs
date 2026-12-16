@@ -189,6 +189,8 @@ pub(crate) fn check(
         bound,
         no_return,
         depth: vec![0; len],
+        captured: Locals::empty(len),
+        reassignments: Vec::new(),
         closure: 0,
         loops: Vec::new(),
         dry: false,
@@ -203,6 +205,7 @@ pub(crate) fn check(
         flow.expr(call);
     }
     flow.function_body(root);
+    flow.add_reassignment_fixes();
 }
 
 /// The function `owner` is, when it returns a value: an item whose
@@ -277,6 +280,11 @@ struct Flow<'a> {
     no_return: Locals,
     /// How many closures each local is declared inside.
     depth: Vec<u32>,
+    /// Locals captured by any closure in the body.
+    captured: Locals,
+    /// Each reassignment's diagnostic index and local. A closure after the
+    /// assignment can still capture the local.
+    reassignments: Vec<(usize, LocalId)>,
     /// How many closures the walk is inside.
     closure: u32,
     /// The loops around the walk, innermost last.
@@ -820,6 +828,7 @@ impl Flow<'_> {
                 // A capture reads its local where the lambda is declared.
                 for (index, capture) in lambda.captures.iter().enumerate() {
                     if let CaptureTarget::Local(local) = capture.target {
+                        self.captured.insert(local);
                         let at = self.map.captures.get(&(expr, index)).copied();
                         self.read_at(at.unwrap_or_default(), local);
                     }
@@ -859,6 +868,15 @@ impl Flow<'_> {
             .get_or_init(|| infer(self.db, self.project, self.file, self.owner))
     }
 
+    /// Records a capture when a closure uses a local from an outer scope.
+    fn record_capture(&mut self, local: LocalId) -> bool {
+        let captured = self.depth[arena_index(local)] < self.closure;
+        if captured {
+            self.captured.insert(local);
+        }
+        captured
+    }
+
     /// A read of `local` at `expr`: `MR0181` when it may not be assigned.
     fn read(&mut self, expr: ExprId, local: LocalId) {
         self.read_at(self.map.expr(expr), local);
@@ -866,6 +884,7 @@ impl Flow<'_> {
 
     /// A read of `local` at `at`, an expression or a capture.
     fn read_at(&mut self, at: TextRange, local: LocalId) {
+        let in_closure = self.record_capture(local);
         if self.state.assigned.contains(local) || self.reported.contains(local) {
             return;
         }
@@ -873,7 +892,6 @@ impl Flow<'_> {
         // Reported once; the rest of the path treats it as assigned.
         self.state.assigned.insert(local);
         let name = &self.body.locals[local].name;
-        let in_closure = self.depth[arena_index(local)] < self.closure;
         let (declared, note) = if self.bound.contains(local) {
             (
                 "bound here",
@@ -939,10 +957,10 @@ impl Flow<'_> {
             return;
         };
         let data = &self.body.locals[local];
-        let in_closure = self.depth[arena_index(local)] < self.closure;
+        let in_closure = self.record_capture(local);
         let twice = data.kind == LocalKind::Let
             && (in_closure || !self.unassigned.contains(local) || self.state.maybe.contains(local));
-        if twice && self.state.reachable {
+        if twice && self.state.reachable && !self.dry {
             self.reassigned(place, local, in_closure);
         }
         if !in_closure {
@@ -951,8 +969,7 @@ impl Flow<'_> {
         }
     }
 
-    /// `MR0182` for the assignment `place` of the `let` local `local`, with
-    /// the fix that declares it with `var`.
+    /// `MR0182` for the assignment `place` of the `let` local `local`.
     fn reassigned(&mut self, place: ExprId, local: LocalId, in_closure: bool) {
         let name = &self.body.locals[local].name;
         let message = if in_closure {
@@ -963,7 +980,7 @@ impl Flow<'_> {
             format!("`{name}` is declared with `let`, so it cannot be assigned again")
         };
         let declared = self.map.local(local);
-        let mut diagnostic = Diagnostic::error(
+        let diagnostic = Diagnostic::error(
             codes::MR0182,
             message,
             Label::new(self.span(self.map.expr(place)), "assigned again here"),
@@ -973,17 +990,26 @@ impl Flow<'_> {
             "a `let` local is assigned exactly once, and a closure may run more than once; \
              declare a local that changes with `var`",
         );
-        // The `let` before the name, when it is written there.
-        if let Some(&at) = self.map.lets.get(&local) {
+        self.reassignments.push((self.out.len(), local));
+        self.out.push(diagnostic);
+    }
+
+    /// Adds the `let` to `var` fixes once all captures are known.
+    fn add_reassignment_fixes(&mut self) {
+        for &(index, local) in &self.reassignments {
+            let Some(&at) = self.map.lets.get(&local) else {
+                continue;
+            };
             let edits = vec![TextEdit::replace(self.span(at), "var")];
             let message = "declare it with `var`";
-            diagnostic = diagnostic.with_fix(if in_closure {
-                Fix::review(message, edits)
-            } else {
-                Fix::safe(message, edits)
-            });
+            self.out[index]
+                .fixes
+                .push(if self.captured.contains(local) {
+                    Fix::review(message, edits)
+                } else {
+                    Fix::safe(message, edits)
+                });
         }
-        self.out.push(diagnostic);
     }
 
     /// Where the `break`, `continue` or `return` statement `stmt` is.

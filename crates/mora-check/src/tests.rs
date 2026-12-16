@@ -1,6 +1,6 @@
 //! Tests of the control-flow checks.
 
-use mora_diag::Diagnostic;
+use mora_diag::{Applicability, Diagnostic};
 use mora_hir::test_support::{TestDb, app, apply_fixes, codes, file_named, source_text};
 use salsa::Setter;
 
@@ -149,10 +149,7 @@ fn a_let_is_assigned_exactly_once() {
     // The fix declares it with `var`, and the result is right.
     let text = "let a = 1;\na = 2;\nlet b: int;\nb = 1;\nb = 2;\n";
     for diagnostic in diagnostics_of(text) {
-        assert_eq!(
-            diagnostic.fixes[0].applicability,
-            mora_diag::Applicability::Safe
-        );
+        assert_eq!(diagnostic.fixes[0].applicability, Applicability::Safe);
     }
     let after = fixed(text);
     assert_eq!(after, "var a = 1;\na = 2;\nvar b: int;\nb = 1;\nb = 2;\n");
@@ -175,12 +172,49 @@ fn a_let_is_assigned_exactly_once() {
 }
 
 #[test]
+fn reassigning_a_local_read_by_a_closure_requires_review() {
+    let found = diagnostics_of("F() { let w = 1; let k = () => w; w = 3; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_later_capture_also_requires_review() {
+    let found = diagnostics_of("let w = 1;\nw = 3;\nlet k = () => w;\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn an_explicit_capture_without_a_read_requires_review() {
+    let found = diagnostics_of("let w = 1;\nlet k = [move w] () => 0;\nw = 3;\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn reassigning_a_local_declared_inside_the_closure_is_safe() {
+    let found = diagnostics_of("let h = () => { let q = 1; q = 2; };\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_loop_reports_one_fix_per_reassignment_after_checking_captures() {
+    let found = diagnostics_of(
+        "F(c: bool) { let w = 1; let q = 1; while (c) { w = 2; q = 2; } let k = () => w; }\n",
+    );
+    assert_eq!(codes(&found), ["MR0182"; 2]);
+    assert_eq!(found[0].fixes.len(), 1);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+    assert_eq!(found[1].fixes.len(), 1);
+    assert_eq!(found[1].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
 fn closures_see_what_is_assigned_where_they_are_declared() {
     let captured = diagnostics_of("let z = 1;\nlet h = () => {\n    z = 2;\n};\n");
-    assert_eq!(
-        captured[0].fixes[0].applicability,
-        mora_diag::Applicability::Review
-    );
+    assert_eq!(captured[0].fixes[0].applicability, Applicability::Review);
     for (text, expected) in [
         ("let x: int;\nlet f = () => x;\nx = 1;\n", vec!["MR0181"]),
         ("var y = 1;\nlet g = () => {\n    y = 2;\n};\n", vec![]),

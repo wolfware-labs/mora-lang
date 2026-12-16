@@ -2,6 +2,8 @@
 //!
 //! - `cold/check` runs [`mora_driver::check`] on a fresh database: every
 //!   pass up to the sizes of the types, constant evaluation included.
+//! - `cold/check-reassignments` checks the fixes for a captured local and
+//!   a local declared inside a closure on a fresh database.
 //! - `cold/jit-debug` runs [`mora_driver::jit`] on a fresh database: the
 //!   same passes, then code generation for this process in the debug
 //!   profile.
@@ -84,7 +86,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mora_diag::Sources;
+use mora_diag::{Applicability, Sources};
 use mora_driver::Profile;
 use mora_driver::{BuildError, Database, ProjectFile, ProjectInput};
 use mora_hir::test_support::{TestDb, app, codes, doubling};
@@ -304,6 +306,28 @@ fn cold(c: &mut Criterion) {
                 (db, project)
             },
             BatchSize::LargeInput,
+        );
+    });
+    let reassignments = || {
+        let db = TestDb::isolated();
+        let text =
+            "F() { let w = 1; let k = () => w; w = 3; let h = () => { let q = 1; q = 2; }; }\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        (db, project)
+    };
+    let (db, project) = reassignments();
+    let found = mora_check::diagnostics(&db, project);
+    assert_eq!(codes(found), ["MR0182"; 2]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+    assert_eq!(found[1].fixes[0].applicability, Applicability::Safe);
+    group.bench_function("check-reassignments", |b| {
+        b.iter_batched(
+            reassignments,
+            |(db, project)| {
+                black_box(mora_check::diagnostics(&db, black_box(project)).len());
+                (db, project)
+            },
+            BatchSize::SmallInput,
         );
     });
     group.bench_function("jit-debug", |b| {
