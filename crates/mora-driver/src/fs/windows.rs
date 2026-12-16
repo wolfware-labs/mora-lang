@@ -394,7 +394,9 @@ fn set_disposition(file: &File, posix: bool) -> NTSTATUS {
             )
         }
     } else {
-        let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+        let info = FILE_DISPOSITION_INFORMATION {
+            DeleteFile: u8::from(true),
+        };
         // SAFETY: `info` is the structure `FileDispositionInformation` names,
         // live for the call, with its size passed; `handle` stays open
         // through `file`, and `block` is a live local.
@@ -472,9 +474,9 @@ impl Entries {
                 self.buffer.as_mut_ptr().cast(),
                 (self.buffer.len() * size_of::<u64>()) as u32,
                 FileNamesInformation,
-                false,
+                u8::from(false),
                 null(),
-                self.restart,
+                u8::from(self.restart),
             )
         };
         self.restart = false;
@@ -629,6 +631,10 @@ mod tests {
             .unwrap()
             .open_dir("tree".as_ref())
             .unwrap();
+        assert!(matches!(
+            tree.open_file("file".as_ref()),
+            Err(OpenProblem::Io(error)) if error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32)
+        ));
         tree.remove_entry("file".as_ref()).unwrap();
         drop(pending);
         assert!(!path.exists());
