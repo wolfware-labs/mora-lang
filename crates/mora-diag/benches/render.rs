@@ -107,6 +107,16 @@ fn ordering(c: &mut Criterion) {
             Diagnostic::error(codes::MR0310, format!("error {i}"), Label::unlabeled(span))
         })
         .collect();
+    let mut ordered: Vec<_> = diagnostics.iter().collect();
+    sort_for_output(&mut ordered, &files);
+    assert_eq!(
+        ordered[0].primary.span,
+        Span::new(ids[0], TextRange::empty(0.into()))
+    );
+    assert_eq!(
+        ordered[999].primary.span,
+        Span::new(ids[9], TextRange::empty(49.into()))
+    );
     c.bench_function("order/1000", |b| {
         b.iter_batched(
             || diagnostics.iter().collect::<Vec<_>>(),

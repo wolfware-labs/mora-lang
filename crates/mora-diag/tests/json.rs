@@ -109,6 +109,25 @@ fn has_every_field_of_the_spec() {
 }
 
 #[test]
+fn each_fix_keeps_its_applicability_in_json() {
+    let mut files = Files::new();
+    let file = files.add("src/A.mr", "x");
+    let span = Span::new(file, TextRange::new(0.into(), 1.into()));
+    let edit = || vec![TextEdit::replace(span, "y")];
+    let diagnostic = Diagnostic::error(Code::new(201), "unknown name", Label::unlabeled(span))
+        .with_fix(Fix::safe("first", edit()))
+        .with_fix(Fix::review("second", edit()))
+        .with_fix(Fix::placeholder("third", edit()));
+    let line = to_json_line(&diagnostic, &files);
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let fixes = value["fixes"].as_array().unwrap();
+    assert_eq!(fixes.len(), 3);
+    assert_eq!(fixes[0]["applicability"], "safe");
+    assert_eq!(fixes[1]["applicability"], "review");
+    assert_eq!(fixes[2]["applicability"], "placeholder");
+}
+
+#[test]
 fn the_schema_comes_first_and_applicability_follows_the_fix_message() {
     let mut files = Files::new();
     let line = to_json_line(&sample(&mut files), &files);

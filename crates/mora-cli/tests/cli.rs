@@ -1020,6 +1020,23 @@ fn project_with_three_errors(name: &str) -> mora_test_support::Scratch {
 }
 
 #[test]
+fn project_check_marks_a_repeated_modifier_fix_safe_in_json() {
+    let root = project(
+        "cli-safe-modifier",
+        MANIFEST,
+        "struct Q { public public X: int; }\n",
+    );
+    let result = project_command(&root)
+        .args(["check", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "MR0111");
+    assert_eq!(diagnostic["fixes"][0]["applicability"], "safe");
+}
+
+#[test]
 fn project_check_orders_json_diagnostics_identically_across_runs() {
     let root = project_with_three_errors("cli-order-json");
     let check = || {
