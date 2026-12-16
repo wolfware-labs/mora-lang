@@ -6,7 +6,9 @@
 //! out of stack far past it.
 
 use mora_diag::{Code, codes};
-use mora_syntax::{Depths, SyntaxKind as K, TreeBuilder, check_depths, parse};
+use mora_syntax::{
+    Depths, MAX_DEPTH, MAX_NODE_DEPTH, SyntaxKind as K, TreeBuilder, check_depths, parse,
+};
 
 mod common;
 
@@ -135,6 +137,7 @@ const SHAPES: &[Shape] = &[
 fn too_deep(text: &str) -> usize {
     let parse = parse(text);
     assert_eq!(parse.syntax().text(), text);
+    check_depths(parse.syntax()).unwrap();
     assert_errors_hold_tokens(text);
     let others: Vec<_> = parse
         .errors()
@@ -167,7 +170,11 @@ fn union_bodies_share_the_enclosing_member_list_budget() {
             let source = format!("{prefix}{body} }}{} class After {{}}", "}".repeat(classes));
             let parsed = parse(&source);
             assert_eq!(too_deep(&source), classes - 254, "{body}");
-            assert_eq!(check_depths(parsed.syntax()).unwrap().levels, 256, "{body}");
+            assert_eq!(
+                check_depths(parsed.syntax()).unwrap().levels,
+                MAX_DEPTH,
+                "{body}"
+            );
             assert_eq!(count(&source, K::ClassDecl), classes + 1);
             if classes == 254 {
                 assert_eq!(count(&source, K::UnionBody), 2);
@@ -198,13 +205,13 @@ fn tuple_designations_share_the_enclosing_level_budget() {
         ("let b = e is User {} ((x, y), z);", 5),
     ] {
         for extra in [0, 1] {
-            let blocks = 256 - levels + extra;
+            let blocks = MAX_DEPTH - levels + extra;
             let source = format!("{}{statement}{}", "{ ".repeat(blocks), "}".repeat(blocks));
             let parsed = parse(&source);
             assert_eq!(too_deep(&source), extra, "{statement}");
             assert_eq!(
                 check_depths(parsed.syntax()).unwrap().levels,
-                256,
+                MAX_DEPTH,
                 "{statement}"
             );
             if extra == 0 {
@@ -233,9 +240,13 @@ fn finished_trees_respect_the_level_limit() {
             let parsed = parse(&(shape.text)(n));
             let depths = check_depths(parsed.syntax()).unwrap();
             if n == shape.limit {
-                assert_eq!(depths.levels, 256, "{}", shape.name);
+                assert_eq!(depths.levels, MAX_DEPTH, "{}", shape.name);
             }
-            assert!(depths.nodes >= depths.levels, "{}", shape.name);
+            assert!(
+                (depths.levels..=MAX_NODE_DEPTH).contains(&depths.nodes),
+                "{}",
+                shape.name
+            );
         }
     }
     let parsed = parse("");

@@ -12,7 +12,7 @@ mod tree;
 pub use depth::{Depths, check_depths};
 pub use generated::SyntaxKind;
 pub use lexer::{Lexed, SyntaxError, SyntaxFix, Token, lex, text_diagnostic};
-pub use parser::{PREDEFINED_TYPES, Parse, parse};
+pub use parser::{MAX_DEPTH, MAX_NODE_DEPTH, PREDEFINED_TYPES, Parse, parse};
 pub use tree::{
     Checkpoint, GreenNode, SyntaxElement, SyntaxElementChildren, SyntaxNode, SyntaxNodeChildren,
     SyntaxToken, TreeBuilder,

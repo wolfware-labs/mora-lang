@@ -25,6 +25,7 @@ unicode-normalization.workspace = true
 criterion.workspace = true
 mora-diag = { workspace = true, features = ["markdown"] }
 mora-test-support.workspace = true
+ungrammar.workspace = true
 
 [[bench]]
 name = "syntax"

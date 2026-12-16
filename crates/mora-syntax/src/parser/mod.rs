@@ -441,9 +441,28 @@ pub(crate) struct TokenFix {
     replacement: String,
 }
 
-/// How many expressions, statements, types, patterns and member lists can
-/// nest inside each other (§14.4).
-pub(crate) const MAX_DEPTH: usize = 256;
+/// Maximum nesting levels in a finished tree (§14.4). Expressions,
+/// statements, types, patterns, member lists, tuple designations and
+/// union bodies count. A case pattern includes its positional fields.
+pub const MAX_DEPTH: usize = 256;
+
+/// Wrappers before the first level, including the root and recovery.
+const TOP: usize = 9;
+/// Wrappers between adjacent levels, including a recovery node.
+const BETWEEN: usize = 8;
+/// Wrappers below the last level, including recovery and rejected text.
+const BELOW: usize = 9;
+/// One Error node replaces a level that would exceed the limit.
+const CUTOFF: usize = 1;
+
+/// Maximum nodes on a path from the root to a leaf, counting both
+/// endpoints (§14.4). After the last level the path may end in ordinary
+/// wrappers or reach the next level's cutoff, whichever is deeper.
+pub const MAX_NODE_DEPTH: usize = {
+    let cutoff = BETWEEN + CUTOFF;
+    let tail = if BELOW > cutoff { BELOW } else { cutoff };
+    TOP + MAX_DEPTH + (MAX_DEPTH - 1) * BETWEEN + tail
+};
 
 /// How many events the parser may emit for each token before it counts as
 /// stuck. Every loop in the parser takes a token or ends, so a parse emits
@@ -900,6 +919,8 @@ pub(crate) const SYNTAX_ERROR: mora_diag::Code = codes::MR0110;
 
 #[cfg(test)]
 mod tests {
+    mod node_depth;
+
     use std::fmt::Write;
 
     use super::{Input, Parser, Pass, STUCK, items, lex, parse, parse_with, parse_within};
