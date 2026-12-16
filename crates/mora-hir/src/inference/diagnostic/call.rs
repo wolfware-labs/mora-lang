@@ -1,6 +1,6 @@
 //! The diagnostics of calls: `MR0205` to `MR0208`.
 
-use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
+use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::Span;
 
 use super::Source;
@@ -94,7 +94,7 @@ pub(super) fn mode(
                         file,
                         source.file.text(source.db),
                         marker,
-                        mora_diag::Applicability::Review,
+                        Applicability::Review,
                         format!("remove `{word}`"),
                     )
                 }),

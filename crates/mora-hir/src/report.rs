@@ -3,7 +3,7 @@ mod exports;
 mod externs;
 mod modifiers;
 
-use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
+use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{Db, Project, ProjectKind, SourceFile, Span, TextRange, TextSize};
 
 use crate::arena::arena_index;
@@ -247,7 +247,7 @@ fn ref_default(db: &dyn Db, file: SourceFile, name: &str, written: RefDefaultRan
         id,
         file.text(db),
         written.keyword,
-        mora_diag::Applicability::Review,
+        Applicability::Review,
         "remove `ref`",
     ))
 }

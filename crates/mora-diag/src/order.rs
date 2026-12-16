@@ -9,16 +9,16 @@ pub fn sort_for_output(diagnostics: &mut [&Diagnostic], sources: &dyn Sources) {
     };
     diagnostics.sort_by_cached_key(key);
     for group in diagnostics.chunk_by_mut(|a, b| key(a) == key(b)) {
-        if group.len() > 1 {
-            group.sort_by_cached_key(|diagnostic| to_json_line(diagnostic, sources));
-        }
+        group.sort_by_cached_key(|diagnostic| to_json_line(diagnostic, sources));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{Code, Diagnostic, Files, Label, sort_for_output};
     use mora_span::{Span, TextRange};
+
+    use super::*;
+    use crate::{Code, Files, Label};
 
     #[test]
     fn every_pass_order_gives_the_same_output() {
