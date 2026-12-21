@@ -289,6 +289,42 @@ mod tests {
         assert!(emulated.get_envs().all(|(name, _)| name != "PATH"));
     }
 
+    #[cfg(unix)]
+    const EMULATOR_CHILD: &str = "MORA_TESTKIT_EMULATOR_CHILD";
+
+    #[cfg(unix)]
+    #[test]
+    fn the_emulator_does_not_inherit_qemu_settings() {
+        let dir = Scratch::new(std::env::temp_dir(), "mora-testkit-emulator");
+        mora_test_support::write_script(
+            &dir.join("emulator"),
+            r#"printf '%s\n' "${QEMU_VERSION-unset}" "$MORA_TESTKIT_EMULATOR_CHILD" > "$1"
+"#,
+        );
+        mora_test_support::assert_child_passes(
+            mora_test_support::child_test("aot::tests::child_runs_the_emulator", EMULATOR_CHILD)
+                .current_dir(dir.path())
+                .env("QEMU_VERSION", "test"),
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("environment")).unwrap(),
+            "unset\n1\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_runs_the_emulator() {
+        mora_test_support::only_in_child(EMULATOR_CHILD, || {
+            assert_eq!(std::env::var("QEMU_VERSION").unwrap(), "test");
+            let dir = std::env::current_dir().unwrap();
+            let aot = aot_in(dir.clone()).with_emulator(dir.join("emulator"));
+            let status = aot.command(&dir.join("environment")).status().unwrap();
+            assert!(status.success(), "{status}");
+        });
+    }
+
     #[test]
     fn only_the_emulator_takes_the_executable_as_an_argument() {
         let dir = std::env::temp_dir();
