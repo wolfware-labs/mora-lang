@@ -118,7 +118,7 @@ fn inputs() -> [(&'static str, String); 2] {
 
 const ALLOWED: &str = "é𝄞\u{200d}";
 
-fn hidden_source(doc: &str, literal: &str) -> String {
+fn hidden_lex_source(doc: &str, literal: &str) -> String {
     const BLOCKS: usize = 160;
     let mut text = source(BLOCKS, doc, literal);
     for n in 0..BLOCKS {
@@ -130,13 +130,13 @@ fn hidden_source(doc: &str, literal: &str) -> String {
 }
 
 fn refused_source() -> String {
-    hidden_source(&format!("{ALLOWED}\r\u{202e}"), &format!("{ALLOWED}\x1b"))
+    hidden_lex_source(&format!("{ALLOWED}\r\u{202e}"), &format!("{ALLOWED}\x1b"))
 }
 
 fn valid_lex_inputs() -> impl Iterator<Item = (&'static str, String)> {
     inputs()
         .into_iter()
-        .chain([("hidden-allowed", hidden_source(ALLOWED, ALLOWED))])
+        .chain([("hidden-allowed", hidden_lex_source(ALLOWED, ALLOWED))])
 }
 
 fn lexing(c: &mut Criterion) {

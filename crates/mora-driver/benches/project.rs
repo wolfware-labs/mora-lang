@@ -272,13 +272,13 @@ fn session(c: &mut Criterion) {
 }
 
 fn mir_artifact(c: &mut Criterion) {
-    mir_dump(
+    bench_mir_body(
         c,
         "session/emit-mir-body",
         "Main(): int { return 7; }\n",
         &["Sample.Main"],
     );
-    mir_dump(
+    bench_mir_body(
         c,
         "session/emit-mir-body-literals",
         r#"Main(): int {
@@ -291,7 +291,7 @@ fn mir_artifact(c: &mut Criterion) {
     );
 }
 
-fn mir_dump(c: &mut Criterion, name: &str, source: &str, expected: &[&str]) {
+fn bench_mir_body(c: &mut Criterion, name: &str, source: &str, expected: &[&str]) {
     let mut db = Database::new();
     let project = mora_driver::load(
         &mut db,
