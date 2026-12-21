@@ -193,10 +193,7 @@ impl Directory {
             return Err(replaced());
         }
         let status = match set_disposition(&file, true) {
-            STATUS_INVALID_PARAMETER
-            | STATUS_NOT_SUPPORTED
-            | STATUS_INVALID_DEVICE_REQUEST
-            | STATUS_NOT_IMPLEMENTED => set_disposition(&file, false),
+            status if ex_form_unsupported(status) => set_disposition(&file, false),
             status => status,
         };
         if status < 0 {
@@ -257,20 +254,7 @@ impl Directory {
         disposition: u32,
         options: u32,
     ) -> Result<File, OpenProblem> {
-        let wide: Vec<u16> = name.encode_wide().collect();
-        // One plain name: no separator, drive or stream colon, `.` or `..`.
-        let plain = !wide.is_empty()
-            && wide
-                .iter()
-                .all(|&unit| !matches!(unit, 0 | 0x2f | 0x3a | 0x5c))
-            && wide != [0x2e]
-            && wide != [0x2e, 0x2e];
-        let length = u16::try_from(wide.len() * 2).ok().filter(|_| plain);
-        let Some(length) = length else {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "not a single file name").into(),
-            );
-        };
+        let (wide, length) = plain_name(name)?;
         let string = UNICODE_STRING {
             Length: length,
             MaximumLength: length,
@@ -313,6 +297,37 @@ impl Directory {
         // else owns.
         Ok(File::from(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
+}
+
+/// A single leaf name and its length in bytes for a folder-relative operation.
+fn plain_name(name: &OsStr) -> io::Result<(Vec<u16>, u16)> {
+    let wide: Vec<u16> = name.encode_wide().collect();
+    // One plain name: no separator, drive or stream colon, `.` or `..`.
+    let plain = !wide.is_empty()
+        && wide
+            .iter()
+            .all(|&unit| !matches!(unit, 0 | 0x2f | 0x3a | 0x5c))
+        && wide != [0x2e]
+        && wide != [0x2e, 0x2e];
+    let length = u16::try_from(wide.len() * 2).ok().filter(|_| plain);
+    let Some(length) = length else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a single file name",
+        ));
+    };
+    Ok((wide, length))
+}
+
+/// Whether the file system or the system lacks the extended operation.
+fn ex_form_unsupported(status: NTSTATUS) -> bool {
+    matches!(
+        status,
+        STATUS_INVALID_PARAMETER
+            | STATUS_NOT_SUPPORTED
+            | STATUS_INVALID_DEVICE_REQUEST
+            | STATUS_NOT_IMPLEMENTED
+    )
 }
 
 /// Why opening a child failed with `status`. A pending delete keeps its own
