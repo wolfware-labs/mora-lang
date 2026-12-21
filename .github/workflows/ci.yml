@@ -185,8 +185,6 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      QEMU_VERSION: "1:8.2.2+ds-0ubuntu1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,23 +204,25 @@ jobs:
           grep -Fx "image=$ImageOS" target/guest/BUNDLE
           sha256sum --check --strict target/guest/SHA256SUMS
       - name: Install QEMU
+        env:
+          PINNED_QEMU_USER: "1:8.2.2+ds-0ubuntu1"
         shell: bash
         run: |
           sudo apt-get update
           apt-cache madison qemu-user > "$RUNNER_TEMP/qemu-versions"
           cat "$RUNNER_TEMP/qemu-versions"
-          if ! awk -F'|' -v v="$QEMU_VERSION" '
+          if ! awk -F'|' -v v="$PINNED_QEMU_USER" '
             {for (i = 1; i <= 3; i++) gsub(/^ +| +$/, "", $i)}
             $1 == "qemu-user" && $2 == v && $3 ~ /Packages$/ {found = 1}
             END {exit !found}' "$RUNNER_TEMP/qemu-versions"; then
-            echo "::error::qemu-user $QEMU_VERSION is not offered by this image's apt sources (listed above); set QEMU_VERSION in .github/workflows/ci.yml to one they offer"
+            echo "::error::qemu-user $PINNED_QEMU_USER is not offered by this image's apt sources (listed above); set PINNED_QEMU_USER in .github/workflows/ci.yml to one they offer"
             exit 1
           fi
-          sudo apt-get install -y --no-install-recommends --allow-downgrades "qemu-user=$QEMU_VERSION"
+          sudo apt-get install -y --no-install-recommends --allow-downgrades "qemu-user=$PINNED_QEMU_USER"
           installed=$(dpkg-query -W -f='${Version}' qemu-user)
-          echo "qemu-user installed: $installed, pin: $QEMU_VERSION"
-          if [ "$installed" != "$QEMU_VERSION" ]; then
-            echo "::error::qemu-user $installed is installed, the pin is $QEMU_VERSION"
+          echo "qemu-user installed: $installed, pin: $PINNED_QEMU_USER"
+          if [ "$installed" != "$PINNED_QEMU_USER" ]; then
+            echo "::error::qemu-user $installed is installed, the pin is $PINNED_QEMU_USER"
             exit 1
           fi
           /usr/bin/qemu-riscv64 --version
