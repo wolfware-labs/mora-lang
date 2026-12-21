@@ -107,7 +107,14 @@ impl Walk<'_> {
     }
 }
 
-fn wrapper_runs(grammar: &Grammar) -> (usize, usize, usize) {
+/// Longest runs of non-level nodes, including recovery.
+struct Wrappers {
+    top: usize,
+    between: usize,
+    below: usize,
+}
+
+fn wrapper_runs(grammar: &Grammar) -> Wrappers {
     let walk = Walk {
         grammar,
         rules: productions(grammar),
@@ -131,23 +138,39 @@ fn wrapper_runs(grammar: &Grammar) -> (usize, usize, usize) {
     // in Error. An invalid accessor body can wrap its initializer. Each
     // reaches a level before another such wrapper. At the leaf add room
     // for a run of rejected tokens inside an Error (Sink::add_raw).
-    (top.to_level + 1, inner.to_level + 1, inner.to_leaf + 2)
+    Wrappers {
+        top: top.to_level + 1,
+        between: inner.to_level + 1,
+        below: inner.to_leaf + 2,
+    }
+}
+
+#[test]
+fn the_node_bound_counts_each_wrapper_run() {
+    // node -e 'console.log(3+256+255*5+11)'
+    assert_eq!(crate::parser::node_bound(3, 5, 11, 2), 1_545);
+}
+
+#[test]
+#[should_panic(expected = "BELOW must cover BETWEEN and CUTOFF")]
+fn the_last_run_must_cover_a_cutoff() {
+    crate::parser::node_bound(0, 8, 8, 1);
 }
 
 #[test]
 fn the_grammar_fits_the_node_bound() {
-    use crate::parser::{BELOW, BETWEEN, CUTOFF, MAX_DEPTH, MAX_NODE_DEPTH, TOP};
+    use crate::parser::{BELOW, BETWEEN, CUTOFF, MAX_NODE_DEPTH, TOP};
 
     let grammar = include_str!("../../../mora.ungram")
         .parse::<Grammar>()
         .unwrap();
-    let (top, between, below) = wrapper_runs(&grammar);
-    assert!(top <= TOP, "TOP needs {top}");
-    assert!(between <= BETWEEN, "BETWEEN needs {between}");
-    assert!(below <= BELOW, "BELOW needs {below}");
+    let wrappers = wrapper_runs(&grammar);
+    assert_eq!(wrappers.top, TOP);
+    assert_eq!(wrappers.between, BETWEEN);
+    assert_eq!(wrappers.below, BELOW);
     assert_eq!(CUTOFF, 1);
-    let bound = top + MAX_DEPTH + (MAX_DEPTH - 1) * between + below.max(between + 1);
-    assert!(bound <= MAX_NODE_DEPTH, "MAX_NODE_DEPTH needs {bound}");
+    // §14.4 derives the bound for the levels counted under D-174.
+    assert_eq!(MAX_NODE_DEPTH, 2_314);
 }
 
 #[test]

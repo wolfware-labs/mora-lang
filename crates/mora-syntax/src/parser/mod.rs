@@ -456,14 +456,24 @@ const BELOW: usize = 9;
 /// One Error node replaces a level that would exceed the limit.
 const CUTOFF: usize = 1;
 
+/// The longest path through all levels and their wrappers.
+///
+/// # Panics
+///
+/// If the wrappers below the last level do not cover the path to a cutoff.
+const fn node_bound(top: usize, between: usize, below: usize, cutoff: usize) -> usize {
+    assert!(
+        below >= between + cutoff,
+        "BELOW must cover BETWEEN and CUTOFF"
+    );
+    top + MAX_DEPTH + (MAX_DEPTH - 1) * between + below
+}
+
 /// Maximum nodes on a path from the root to a leaf, counting both
-/// endpoints (§14.4). After the last level the path may end in ordinary
-/// wrappers or reach the next level's cutoff, whichever is deeper.
-pub const MAX_NODE_DEPTH: usize = {
-    let cutoff = BETWEEN + CUTOFF;
-    let tail = if BELOW > cutoff { BELOW } else { cutoff };
-    TOP + MAX_DEPTH + (MAX_DEPTH - 1) * BETWEEN + tail
-};
+/// endpoints (§14.4). When a grammar rule changes, check which nodes
+/// `is_level` counts and how recovery wraps each path.
+/// `the_grammar_fits_the_node_bound` checks all three wrapper runs.
+pub const MAX_NODE_DEPTH: usize = node_bound(TOP, BETWEEN, BELOW, CUTOFF);
 
 /// How many events the parser may emit for each token before it counts as
 /// stuck. Every loop in the parser takes a token or ends, so a parse emits
