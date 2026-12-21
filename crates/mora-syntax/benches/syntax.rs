@@ -1,7 +1,8 @@
 //! Benchmarks of the lexer and the parser on generated source (§3, §14.4).
 //!
 //! - `lex/*` time [`mora_syntax::lex`] alone. The two `hidden` inputs
-//!   exercise allowed and refused characters in comments and strings.
+//!   cover allowed and refused characters in comments and strings, line
+//!   endings, regular string escapes and interpolated hole formats.
 //! - `parse/*` time [`mora_syntax::parse`], which lexes, parses and builds
 //!   the lossless tree.
 //!
@@ -18,6 +19,7 @@ use std::fmt::Write;
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use mora_diag::codes;
 use mora_syntax::{lex, parse};
 
 /// One block of declarations: a doc-commented struct with methods, a class,
@@ -116,20 +118,30 @@ fn inputs() -> [(&'static str, String); 2] {
 
 const ALLOWED: &str = "é𝄞\u{200d}";
 
+fn hidden_source(doc: &str, literal: &str) -> String {
+    const BLOCKS: usize = 160;
+    let mut text = source(BLOCKS, doc, literal);
+    for n in 0..BLOCKS {
+        write!(text, r#"let escaped{n} = "\t\u{{41}}\\";"#).unwrap();
+        text.push_str("\r\n");
+        writeln!(text, r#"let formatted{n} = $"{{p{n}.X:D4}}";"#).unwrap();
+    }
+    text
+}
+
+fn refused_source() -> String {
+    hidden_source(&format!("{ALLOWED}\r\u{202e}"), &format!("{ALLOWED}\x1b"))
+}
+
 fn valid_lex_inputs() -> impl Iterator<Item = (&'static str, String)> {
     inputs()
         .into_iter()
-        .chain([("hidden-allowed", source(160, ALLOWED, ALLOWED))])
+        .chain([("hidden-allowed", hidden_source(ALLOWED, ALLOWED))])
 }
 
 fn lexing(c: &mut Criterion) {
     let mut group = c.benchmark_group("lex");
-    let refused = source(
-        160,
-        &format!("{ALLOWED}\r\u{202e}"),
-        &format!("{ALLOWED}\x1b"),
-    );
-    for (name, text) in valid_lex_inputs().chain([("hidden-refused", refused)]) {
+    for (name, text) in valid_lex_inputs().chain([("hidden-refused", refused_source())]) {
         group.bench_function(name, |b| {
             b.iter(|| black_box(lex(black_box(&text)).tokens.len()));
         });
@@ -147,13 +159,18 @@ fn parsing(c: &mut Criterion) {
     group.finish();
 }
 
-/// Only the refused input should exercise error recovery.
+/// The plain inputs must parse cleanly or the benchmarks time error
+/// recovery on the common path. Only `hidden-refused` measures character errors.
 fn check_generated(_: &mut Criterion) {
     for (name, text) in valid_lex_inputs() {
         let parsed = parse(&text);
         let errors = parsed.errors();
         assert!(errors.is_empty(), "{name}: {errors:?}");
     }
+    let errors = lex(&refused_source()).errors;
+    assert_eq!(errors.len(), 101);
+    assert!(errors.iter().all(|e| e.code == codes::MR0017));
+    assert!(errors[100].message.starts_with("1020 more characters "));
 }
 
 criterion_group!(benches, check_generated, lexing, parsing);
