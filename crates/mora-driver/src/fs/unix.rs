@@ -337,6 +337,10 @@ impl FolderId {
     }
 }
 
+pub(super) fn opened_id(_: &File, metadata: &Metadata) -> io::Result<FolderId> {
+    Ok(FolderId::of(metadata))
+}
+
 pub(super) use replace::TempFile;
 
 mod replace {

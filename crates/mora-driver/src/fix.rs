@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::{
     ProjectIoError, Session,
-    fs::{Directory, ReplaceProblem},
+    fs::{Directory, Expected, ReplaceProblem},
+    session::ProjectSource,
 };
 
 use mora_diag::{
@@ -226,10 +227,18 @@ fn write_fixes(
     file: FileId,
     fixes: &[(usize, &Fix)],
 ) -> Result<(), NotApplied> {
-    let (path, text) = session
+    let ProjectSource {
+        path,
+        text,
+        identity,
+    } = session
         .project_file(file)
-        .filter(|(path, _)| source_path(path))
+        .filter(|source| source_path(source.path))
         .ok_or(NotApplied::NotProjectSource)?;
+    let expected = Expected {
+        identity,
+        bytes: text.as_bytes(),
+    };
     let mut edits: Vec<_> = fixes
         .iter()
         .flat_map(|(_, fix)| fix.edits.iter().cloned())
@@ -243,7 +252,7 @@ fn write_fixes(
             .open_dir(part.as_ref())
             .map_err(ReplaceProblem::from)?;
     }
-    folder.replace_unchanged(name.as_ref(), text.as_bytes(), new.as_bytes())?;
+    folder.replace_unchanged(name.as_ref(), &expected, new.as_bytes())?;
     Ok(())
 }
 

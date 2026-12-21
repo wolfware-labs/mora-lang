@@ -1,5 +1,6 @@
 //! The driver session shared by project commands (§17.1).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,10 +13,11 @@ use mora_target::Target;
 
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
 use crate::compile::{analyze_loaded, check_project_name, debug_bundle, link_object};
+use crate::fs::{FolderId, discover_with_identity};
 use crate::layout::{Launch, kept_under};
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, Loaded, ProfileName, ProjectInput,
-    ProjectIoError, Sidecars, discover, load, read_manifest,
+    ProjectIoError, Sidecars, load, read_manifest,
 };
 
 /// The optional extra artifact from `mora build`.
@@ -52,8 +54,15 @@ pub struct BuildReport {
 pub struct Session {
     root: PathBuf,
     db: Database,
+    identities: BTreeMap<String, FolderId>,
     loaded: Option<LoadedProject>,
     diagnostics: Vec<Diagnostic>,
+}
+
+pub(crate) struct ProjectSource<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) identity: FolderId,
 }
 
 struct LoadedProject {
@@ -86,6 +95,7 @@ impl Session {
         let mut session = Self {
             root: root.to_owned(),
             db,
+            identities: BTreeMap::new(),
             loaded: None,
             diagnostics: Vec::new(),
         };
@@ -97,7 +107,8 @@ impl Session {
                 return Ok(session);
             }
         };
-        let discovery = discover(&mut session.db, root, file)?;
+        let (discovery, identities) = discover_with_identity(&mut session.db, root, file)?;
+        session.identities = identities;
         let sources_refused = discovery.diagnostics.iter().any(Diagnostic::is_error);
         session.diagnostics = discovery.diagnostics;
         let input = ProjectInput::from_manifest(&manifest, discovery.files);
@@ -117,13 +128,18 @@ impl Session {
     }
 
     /// Only the root project's files, in the ID order assigned by the loader.
-    pub(crate) fn project_file(&self, id: FileId) -> Option<(&str, &str)> {
+    pub(crate) fn project_file(&self, id: FileId) -> Option<ProjectSource<'_>> {
         let files = self.loaded.as_ref()?.loaded.project().files(&self.db);
         let index = files
             .binary_search_by_key(&id, |file| file.id(&self.db))
             .ok()?;
         let file = files[index];
-        Some((file.path(&self.db), file.text(&self.db).as_str()))
+        let path = file.path(&self.db);
+        Some(ProjectSource {
+            path,
+            text: file.text(&self.db).as_str(),
+            identity: *self.identities.get(path)?,
+        })
     }
 
     /// The number of loaded source files.

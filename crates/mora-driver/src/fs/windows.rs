@@ -746,6 +746,10 @@ mod tests {
     }
 }
 
+pub(super) fn opened_id(file: &File, _: &Metadata) -> io::Result<FolderId> {
+    identity(file)
+}
+
 pub(super) use replace::TempFile;
 
 mod replace {

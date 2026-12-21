@@ -28,8 +28,13 @@ pub fn replace_unchanged_for_bench(
     expected: &[u8],
     new: &[u8],
 ) -> std::io::Result<()> {
-    crate::fs::Directory::root(folder)?
-        .replace_unchanged(name, expected, new)
+    let folder = crate::fs::Directory::root(folder)?;
+    let expected = crate::fs::Expected {
+        identity: crate::fs::file_identity(&folder, name)?,
+        bytes: expected,
+    };
+    folder
+        .replace_unchanged(name, &expected, new)
         .map_err(|problem| match problem {
             crate::fs::ReplaceProblem::Io(error) => error,
             other => std::io::Error::other(format!("{other:?}")),

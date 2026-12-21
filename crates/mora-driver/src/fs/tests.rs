@@ -29,6 +29,33 @@ fn id_of(dir: &Directory, name: &str) -> super::FolderId {
 }
 
 #[test]
+fn discovery_identity_matches_each_source_handle() {
+    let root = Scratch::in_temp("source-identity");
+    fs::create_dir_all(root.join("src/nested")).unwrap();
+    for path in ["src/A.mr", "src/nested/A.mr", "src/B.tests.mr"] {
+        fs::write(root.join(path), b"old").unwrap();
+    }
+    let discover =
+        || super::discover_with_identity(&mut Database::new(), &root, FileId::new(0)).unwrap();
+    let (found, identities) = discover();
+    assert_eq!(found.files.len(), 2);
+    assert_eq!(identities.len(), found.files.len());
+    for file in found.files {
+        let path = root.join(&file.path);
+        let folder = Directory::root(path.parent().unwrap()).unwrap();
+        assert_eq!(
+            identities[&file.path],
+            super::file_identity(&folder, path.file_name().unwrap()).unwrap()
+        );
+    }
+    fs::write(root.join("save"), b"old").unwrap();
+    fs::rename(root.join("save"), root.join("src/A.mr")).unwrap();
+    let (_, saved) = discover();
+    assert_ne!(identities["src/A.mr"], saved["src/A.mr"]);
+    assert_eq!(identities["src/nested/A.mr"], saved["src/nested/A.mr"]);
+}
+
+#[test]
 fn a_folder_has_one_identity_however_it_is_opened() {
     let root = Scratch::in_temp("folder-identity");
     fs::create_dir(root.join("a")).unwrap();
@@ -137,10 +164,10 @@ fn source_limit_stops_before_reading_an_extra_file() {
     let manifest = db
         .file("mora.toml", "mora.toml", SourceText::default())
         .id(&db);
-    let at_limit = discover_with_limit(&mut db, &root, manifest, 2).unwrap();
+    let (at_limit, _) = discover_with_limit(&mut db, &root, manifest, 2).unwrap();
     assert_eq!(at_limit.files.len(), 2);
     assert!(at_limit.diagnostics.is_empty());
-    let too_many = discover_with_limit(&mut db, &root, manifest, 1).unwrap();
+    let (too_many, _) = discover_with_limit(&mut db, &root, manifest, 1).unwrap();
     assert_eq!(too_many.files.len(), 1);
     assert_eq!(too_many.diagnostics.len(), 1);
     let error = &too_many.diagnostics[0];
@@ -255,7 +282,7 @@ fn a_missing_manifest_keeps_its_path_and_io_cause() {
 #[test]
 fn a_project_without_a_source_directory_discovers_no_files() {
     let root = Scratch::in_temp("missing-source-directory");
-    let found = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 1).unwrap();
+    let (found, _) = discover_with_limit(&mut Database::new(), &root, FileId::new(0), 1).unwrap();
     assert!(found.files.is_empty());
     assert!(found.diagnostics.is_empty());
 }
@@ -311,7 +338,7 @@ fn discovery_reports_a_sparse_source_over_the_size_limit() {
         .unwrap();
 
     let mut db = Database::new();
-    let found = discover_with_limit(&mut db, &root, FileId::new(0), 1).unwrap();
+    let (found, _) = discover_with_limit(&mut db, &root, FileId::new(0), 1).unwrap();
     assert!(found.files.is_empty());
     assert_eq!(found.diagnostics[0].code.to_string(), "MR0003");
     assert_eq!(
@@ -359,7 +386,9 @@ fn discover_entries(root: &Scratch, limit: usize) -> super::Discovery {
     let manifest = db
         .file("mora.toml", "mora.toml", SourceText::default())
         .id(&db);
-    discover_with_limit(&mut db, root, manifest, limit).unwrap()
+    discover_with_limit(&mut db, root, manifest, limit)
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -485,16 +514,24 @@ mod replace {
     use mora_test_support::Scratch;
     use nix::unistd::{Uid, chown, geteuid, mkfifo};
 
-    use crate::fs::Directory;
     use crate::fs::replace::{ReplaceProblem, reserve_temp, same_bytes};
+    use crate::fs::{Directory, Expected};
 
     const NAME: &str = "main.mr";
 
-    fn source(label: &str) -> (Scratch, Directory) {
+    fn source(label: &str) -> (Scratch, Directory, Expected<'static>) {
         let root = Scratch::in_temp(&format!("replace-{label}"));
         fs::write(root.join(NAME), b"old").unwrap();
         let folder = Directory::root(&root).unwrap();
-        (root, folder)
+        let identity = crate::fs::file_identity(&folder, NAME.as_ref()).unwrap();
+        (
+            root,
+            folder,
+            Expected {
+                identity,
+                bytes: b"old",
+            },
+        )
     }
 
     fn refused(result: Result<(), ReplaceProblem>, expected: ReplaceProblem) {
@@ -520,13 +557,42 @@ mod replace {
     }
 
     #[test]
+    fn an_identical_save_by_rename_before_open_keeps_the_saved_file() {
+        let root = Scratch::in_temp("replace-identical");
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        let name = OsStr::new("A.mr");
+        fs::write(src.join(name), b"old").unwrap();
+        let folder = Directory::root(&src).unwrap();
+        let (bytes, identity) = crate::fs::read_source(&folder, name, 3).unwrap();
+        fs::write(src.join("save"), &bytes).unwrap();
+        let saved = folder.child_id(OsStr::new("save")).unwrap();
+        assert_ne!(identity, saved);
+        fs::rename(src.join("save"), src.join(name)).unwrap();
+        refused(
+            folder.replace_unchanged(
+                name,
+                &Expected {
+                    identity,
+                    bytes: &bytes,
+                },
+                b"new",
+            ),
+            ReplaceProblem::Changed,
+        );
+        assert_eq!(folder.child_id(name).unwrap(), saved);
+        assert_eq!(fs::read(src.join(name)).unwrap(), bytes);
+        no_temp(&src);
+    }
+
+    #[test]
     fn replacement_keeps_permissions_and_survives_close() {
-        let (root, folder) = source("mode");
+        let (root, folder, expected) = source("mode");
         let path = root.join(NAME);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
         let old = fs::metadata(&path).unwrap();
         folder
-            .replace_unchanged(NAME.as_ref(), b"old", b"new text")
+            .replace_unchanged(NAME.as_ref(), &expected, b"new text")
             .unwrap();
         drop(folder);
         let new = fs::metadata(&path).unwrap();
@@ -538,12 +604,15 @@ mod replace {
 
     #[test]
     fn changed_or_longer_source_never_reaches_the_temp_step() {
-        let (root, folder) = source("changed");
-        for expected in [b"odd".as_slice(), b"ol", b"older"] {
+        let (root, folder, expected) = source("changed");
+        for bytes in [b"odd".as_slice(), b"ol", b"older"] {
             refused(
-                folder.replace_unchanged_with(NAME.as_ref(), expected, b"new", |_| {
-                    panic!("prepared a temp")
-                }),
+                folder.replace_unchanged_with(
+                    NAME.as_ref(),
+                    &Expected { bytes, ..expected },
+                    b"new",
+                    |_| panic!("prepared a temp"),
+                ),
                 ReplaceProblem::Changed,
             );
             assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
@@ -553,8 +622,8 @@ mod replace {
 
     #[test]
     fn an_in_place_edit_after_the_first_comparison_survives() {
-        let (root, folder) = source("in-place");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), b"old", b"new", |temp| {
+        let (root, folder, expected) = source("in-place");
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
             assert_eq!(fs::read(root.join(temp)).unwrap(), b"new");
             fs::write(root.join(NAME), b"edit").unwrap();
         });
@@ -565,8 +634,8 @@ mod replace {
 
     #[test]
     fn a_save_by_rename_after_the_first_comparison_survives() {
-        let (root, folder) = source("rename");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), b"old", b"new", |_| {
+        let (root, folder, expected) = source("rename");
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
             fs::write(root.join("save"), b"edit").unwrap();
             fs::rename(root.join("save"), root.join(NAME)).unwrap();
         });
@@ -577,9 +646,9 @@ mod replace {
 
     #[test]
     fn another_file_at_the_temp_name_is_neither_installed_nor_removed() {
-        let (root, folder) = source("swapped-temp");
+        let (root, folder, expected) = source("swapped-temp");
         let mut taken = None;
-        let result = folder.replace_unchanged_with(NAME.as_ref(), b"old", b"new", |temp| {
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
             let path = root.join(temp);
             fs::remove_file(&path).unwrap();
             fs::write(&path, b"other").unwrap();
@@ -592,8 +661,8 @@ mod replace {
 
     #[test]
     fn a_missing_name_is_not_recreated() {
-        let (root, folder) = source("missing");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), b"old", b"new", |_| {
+        let (root, folder, expected) = source("missing");
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
             fs::remove_file(root.join(NAME)).unwrap();
         });
         refused(result, ReplaceProblem::Changed);
@@ -603,9 +672,9 @@ mod replace {
 
     #[test]
     fn a_link_swapped_in_after_the_check_is_left_alone() {
-        let (root, folder) = source("link");
-        let (outside, _) = source("link-out");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), b"old", b"new", |_| {
+        let (root, folder, expected) = source("link");
+        let (outside, _, _) = source("link-out");
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
             fs::remove_file(root.join(NAME)).unwrap();
             symlink(outside.join(NAME), root.join(NAME)).unwrap();
         });
@@ -617,8 +686,8 @@ mod replace {
 
     #[test]
     fn a_link_in_place_of_a_source_folder_is_refused() {
-        let (root, folder) = source("dir");
-        let (outside, _) = source("dir-out");
+        let (root, folder, expected) = source("dir");
+        let (outside, _, _) = source("dir-out");
         let src = root.join("src");
         fs::create_dir(&src).unwrap();
         fs::rename(root.join(NAME), src.join(NAME)).unwrap();
@@ -627,7 +696,7 @@ mod replace {
         let result = folder
             .open_dir("src".as_ref())
             .map_err(ReplaceProblem::from)
-            .and_then(|dir| dir.replace_unchanged(NAME.as_ref(), b"old", b"new"));
+            .and_then(|dir| dir.replace_unchanged(NAME.as_ref(), &expected, b"new"));
         refused(result, ReplaceProblem::NonRegular);
         assert_eq!(fs::read(outside.join(NAME)).unwrap(), b"old");
         no_temp(&outside);
@@ -636,12 +705,12 @@ mod replace {
 
     #[test]
     fn a_name_must_be_one_component() {
-        let (root, folder) = source("leaf");
-        let (outside, _) = source("leaf-out");
+        let (root, folder, expected) = source("leaf");
+        let (outside, _, _) = source("leaf-out");
         symlink(outside.path(), root.join("link")).unwrap();
         for name in [OsStr::new("link/main.mr"), outside.join(NAME).as_os_str()] {
             refused(
-                folder.replace_unchanged(name, b"old", b"new"),
+                folder.replace_unchanged(name, &expected, b"new"),
                 ReplaceProblem::NonRegular,
             );
         }
@@ -651,10 +720,10 @@ mod replace {
 
     #[test]
     fn a_fifo_is_refused_without_waiting_for_a_writer() {
-        let (root, folder) = source("fifo");
+        let (root, folder, expected) = source("fifo");
         mkfifo(root.join("pipe").as_path(), nix::sys::stat::Mode::S_IRUSR).unwrap();
         refused(
-            folder.replace_unchanged("pipe".as_ref(), b"", b"new"),
+            folder.replace_unchanged("pipe".as_ref(), &expected, b"new"),
             ReplaceProblem::NonRegular,
         );
         no_temp(&root);
@@ -662,10 +731,10 @@ mod replace {
 
     #[test]
     fn group_write_does_not_replace_the_owner_write_bit() {
-        let (root, folder) = source("write-bit");
+        let (root, folder, expected) = source("write-bit");
         fs::set_permissions(root.join(NAME), fs::Permissions::from_mode(0o460)).unwrap();
         refused(
-            folder.replace_unchanged(NAME.as_ref(), b"old", b"new"),
+            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
             ReplaceProblem::ReadOnly,
         );
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
@@ -677,10 +746,10 @@ mod replace {
         if !geteuid().is_root() {
             return;
         }
-        let (root, folder) = source("owner");
+        let (root, folder, expected) = source("owner");
         chown(root.join(NAME).as_path(), Some(Uid::from_raw(1)), None).unwrap();
         refused(
-            folder.replace_unchanged(NAME.as_ref(), b"old", b"new"),
+            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
             ReplaceProblem::ReadOnly,
         );
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
@@ -689,10 +758,10 @@ mod replace {
 
     #[test]
     fn a_second_link_is_not_split_off() {
-        let (root, folder) = source("hardlink");
+        let (root, folder, expected) = source("hardlink");
         fs::hard_link(root.join(NAME), root.join("other")).unwrap();
         refused(
-            folder.replace_unchanged(NAME.as_ref(), b"old", b"new"),
+            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
             ReplaceProblem::Linked,
         );
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");

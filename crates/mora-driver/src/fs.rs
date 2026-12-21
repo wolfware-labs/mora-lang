@@ -1,5 +1,6 @@
 //! Bounded project input from regular files (§17.2, §17.3).
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, Read};
@@ -296,6 +297,14 @@ pub fn discover(
     root: &Path,
     manifest: FileId,
 ) -> Result<Discovery, ProjectIoError> {
+    discover_with_identity(db, root, manifest).map(|(found, _)| found)
+}
+
+pub(crate) fn discover_with_identity(
+    db: &mut Database,
+    root: &Path,
+    manifest: FileId,
+) -> Result<(Discovery, BTreeMap<String, FolderId>), ProjectIoError> {
     discover_with_limit(db, root, manifest, MAX_ENTRIES)
 }
 
@@ -304,21 +313,22 @@ fn discover_with_limit(
     root: &Path,
     manifest: FileId,
     limit: usize,
-) -> Result<Discovery, ProjectIoError> {
+) -> Result<(Discovery, BTreeMap<String, FolderId>), ProjectIoError> {
     let show_io = |relative: &Path, source| ProjectIoError {
         path: root.join(relative),
         source,
     };
     let mut found = Discovery::default();
+    let mut identities = BTreeMap::new();
     let src = match Directory::root(root).and_then(|dir| dir.open_dir("src".as_ref())) {
         Ok(dir) => dir,
         Err(OpenProblem::Io(source)) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(found);
+            return Ok((found, identities));
         }
         Err(OpenProblem::Io(source)) => return Err(show_io(Path::new("src"), source)),
         Err(OpenProblem::NonRegular) => {
             found.diagnostics.push(not_regular(db.rejected_file("src")));
-            return Ok(found);
+            return Ok((found, identities));
         }
     };
     let mut pending =
@@ -361,17 +371,20 @@ fn discover_with_limit(
                 Err(problem) => Err(problem.into()),
             },
             Kind::Regular if text_name.ends_with(".mr") && !text_name.ends_with(".tests.mr") => {
-                read_regular(&parent.dir, &name, LineIndex::MAX_LEN as u64)
+                read_source(&parent.dir, &name, LineIndex::MAX_LEN as u64)
             }
             Kind::Regular => continue,
             Kind::Other => Err(ReadProblem::Refused(Refusal::NonRegular)),
         };
         match attempt {
-            Ok(bytes) => found.files.push(ProjectFile {
-                shown: relative.clone(),
-                path: relative,
-                bytes,
-            }),
+            Ok((bytes, identity)) => {
+                identities.insert(relative.clone(), identity);
+                found.files.push(ProjectFile {
+                    shown: relative.clone(),
+                    path: relative,
+                    bytes,
+                });
+            }
             Err(ReadProblem::Io(source)) => return Err(show_io(full, source)),
             Err(ReadProblem::Refused(problem)) => refused.push((relative, problem)),
         }
@@ -389,7 +402,7 @@ fn discover_with_limit(
                 }
             }
         }));
-    Ok(found)
+    Ok((found, identities))
 }
 
 /// A directory and its streaming iterator, kept on the traversal stack.
@@ -408,6 +421,23 @@ impl Walk {
             entries,
         })
     }
+}
+
+fn read_source(
+    dir: &Directory,
+    name: &OsStr,
+    limit: u64,
+) -> Result<(Vec<u8>, FolderId), ReadProblem> {
+    let (file, metadata) = dir.open_file(name)?;
+    let identity = platform::opened_id(&file, &metadata)?;
+    let bytes = read_bounded(file, metadata.len(), limit)?;
+    Ok((bytes, identity))
+}
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+pub(crate) fn file_identity(dir: &Directory, name: &OsStr) -> io::Result<FolderId> {
+    let (file, metadata) = dir.open_file(name)?;
+    platform::opened_id(&file, &metadata)
 }
 
 pub(crate) fn read_regular(
@@ -458,7 +488,7 @@ pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
     Ok(None)
 }
 
-pub(crate) use replace::ReplaceProblem;
+pub(crate) use replace::{Expected, ReplaceProblem};
 
 mod replace {
     use std::ffi::{OsStr, OsString};
@@ -466,8 +496,14 @@ mod replace {
     use std::path::Path;
 
     use super::{
-        COUNTER_TRIES, Directory, OpenProblem, counter_name, make_unique, platform::TempFile,
+        COUNTER_TRIES, Directory, FolderId, OpenProblem, counter_name, make_unique,
+        platform::TempFile,
     };
+
+    pub(crate) struct Expected<'a> {
+        pub(crate) identity: FolderId,
+        pub(crate) bytes: &'a [u8],
+    }
 
     #[derive(Debug)]
     pub(crate) enum ReplaceProblem {
@@ -496,13 +532,13 @@ mod replace {
     }
 
     impl Directory {
-        /// Replaces one regular file in this folder only if its name and bytes
+        /// Replaces one regular file in this folder only if its identity and bytes
         /// still match at the final check. A save between that check and the
         /// rename can still be lost (§17.6).
         pub(crate) fn replace_unchanged(
             &self,
             name: &OsStr,
-            expected: &[u8],
+            expected: &Expected<'_>,
             new: &[u8],
         ) -> Result<(), ReplaceProblem> {
             self.replace_unchanged_with(name, expected, new, |_| {})
@@ -511,15 +547,15 @@ mod replace {
         pub(crate) fn replace_unchanged_with(
             &self,
             name: &OsStr,
-            expected: &[u8],
+            expected: &Expected<'_>,
             new: &[u8],
             pause: impl FnOnce(&OsStr),
         ) -> Result<(), ReplaceProblem> {
             if Path::new(name).file_name() != Some(name) {
                 return Err(ReplaceProblem::NonRegular);
             }
-            let (mut source, id) = self.open_to_replace(name)?;
-            if !same_bytes(&source, expected)? {
+            let (mut source, identity) = self.open_to_replace(name)?;
+            if identity != expected.identity || !same_bytes(&source, expected.bytes)? {
                 return Err(ReplaceProblem::Changed);
             }
 
@@ -531,7 +567,7 @@ mod replace {
             pause(&temp.name);
 
             source.rewind()?;
-            if self.child_id(name)? != id || !same_bytes(&source, expected)? {
+            if self.child_id(name)? != identity || !same_bytes(&source, expected.bytes)? {
                 return Err(ReplaceProblem::Changed);
             }
             self.rename_temp_over(temp, name)
