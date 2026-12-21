@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::env;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -235,7 +236,8 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         if is_object {
             strip_file(&tool, &file)?;
         }
-        inputs.push_str(&format!("{index}/{name}\n"));
+        // Writing to a String cannot fail.
+        let _ = writeln!(inputs, "{index}/{name}");
     }
     // A response file also fits Windows command-line limits.
     let list = work.0.join("members.rsp");
@@ -575,12 +577,13 @@ mod tests {
             ("x.o", b"first opaque member"),
             ("x.o", &object),
             ("extra", b"second opaque member"),
+            ("y.o", &object),
         ];
         let work = dir.join("libmixed.a.strip");
         fs::create_dir(&work).unwrap();
         fs::write(work.join("stale"), b"previous run").unwrap();
         fs::write(&archive, archive_of(members)).unwrap();
-        assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o"]);
+        assert_eq!(members_with_debug_info(&archive).unwrap(), ["x.o", "y.o"]);
         strip_debug(&paths::target_dir(&paths::root()), &archive).unwrap();
         check_stripped(&archive).unwrap();
         let data = fs::read(&archive).unwrap();
@@ -595,10 +598,13 @@ mod tests {
                 (member.name(), member.data(&*data).unwrap())
             })
             .collect();
-        assert_eq!(result.len(), 3);
+        assert_eq!(result.len(), members.len());
         assert_eq!(result[0], (b"x.o".as_slice(), members[0].1));
-        assert_eq!(result[1].0, b"x.o");
         assert_eq!(result[2], (b"extra".as_slice(), members[2].1));
+        for index in [1, 3] {
+            assert_eq!(result[index].0, members[index].0.as_bytes());
+            object::File::parse(result[index].1).unwrap();
+        }
     }
 
     fn close_handle_import(target_dir: &Path) -> Vec<u8> {

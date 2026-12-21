@@ -394,7 +394,9 @@ fn set_disposition(file: &File, posix: bool) -> NTSTATUS {
             )
         }
     } else {
-        let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+        let info = FILE_DISPOSITION_INFORMATION {
+            DeleteFile: u8::from(true),
+        };
         // SAFETY: `info` is the structure `FileDispositionInformation` names,
         // live for the call, with its size passed; `handle` stays open
         // through `file`, and `block` is a live local.
@@ -444,7 +446,9 @@ const BUFFER_WORDS: usize = 2048;
 
 /// The names in a folder, read through the folder's own handle.
 pub(crate) struct Entries {
+    /// The folder whose handle keeps the enumeration open.
     held: Arc<Held>,
+    /// Aligned storage for a batch of directory records.
     buffer: Vec<u64>,
     /// How many bytes of `buffer` the last read filled.
     filled: usize,
@@ -452,7 +456,9 @@ pub(crate) struct Entries {
     offset: usize,
     /// Whether `buffer` still holds records.
     pending: bool,
+    /// Whether the next read starts at the beginning of the folder.
     restart: bool,
+    /// Whether the iterator reached the end or stopped on an error.
     done: bool,
 }
 
@@ -472,9 +478,9 @@ impl Entries {
                 self.buffer.as_mut_ptr().cast(),
                 (self.buffer.len() * size_of::<u64>()) as u32,
                 FileNamesInformation,
-                false,
+                u8::from(false),
                 null(),
-                self.restart,
+                u8::from(self.restart),
             )
         };
         self.restart = false;
@@ -609,6 +615,21 @@ mod tests {
             panic!("a pending delete is an I/O error");
         };
         assert_eq!(error.raw_os_error(), Some(ERROR_DELETE_PENDING as i32));
+    }
+
+    #[test]
+    fn a_classic_delete_removes_the_file_when_the_last_handle_closes() {
+        let root = mora_test_support::Scratch::in_temp("windows-classic-delete");
+        let path = root.join("file");
+        fs::write(&path, "x").unwrap();
+        let file = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(SHARE_ALL)
+            .open(&path)
+            .unwrap();
+        assert!(set_disposition(&file, false) >= 0);
+        drop(file);
+        assert!(!path.exists());
     }
 
     #[test]
