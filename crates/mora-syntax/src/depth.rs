@@ -1,7 +1,7 @@
 //! Depth of a finished syntax tree (§3.1, §14.4).
 
 use crate::SyntaxNode;
-use crate::parser::{MAX_DEPTH, MAX_NODE_DEPTH, build::is_level};
+use crate::parser::{MAX_DEPTH, MAX_NODE_DEPTH, is_level};
 
 /// Maximum depths along paths from the root to a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

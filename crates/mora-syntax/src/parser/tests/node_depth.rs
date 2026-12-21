@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ungrammar::{Grammar, Node, Rule};
 
 use crate::SyntaxKind as K;
-use crate::parser::build::is_level;
+use crate::parser::is_level;
 
 fn children(rule: &Rule, out: &mut Vec<Node>) {
     match rule {

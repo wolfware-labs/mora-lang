@@ -21,7 +21,7 @@
 //! the parser cannot see while it wraps a left operand, as in a long chain
 //! `a + b + c`.
 
-pub(super) mod build;
+mod build;
 mod exprs;
 mod items;
 mod patterns;
@@ -29,6 +29,7 @@ mod rejected;
 mod stmts;
 mod types;
 
+pub(crate) use build::is_level;
 pub use types::PREDEFINED_TYPES;
 
 use std::num::NonZeroU32;
