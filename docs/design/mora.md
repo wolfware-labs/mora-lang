@@ -3113,7 +3113,9 @@ A closure captures an outer local it names in its body or capture list. A local 
 
 A fix must edit a single file. A fix with no edits is ignored. Within a file, consider fixes in order of their earliest edit, breaking ties by diagnostic order (§17.10). If any edit touches or overlaps an edit of a fix already selected in this round, the whole later fix waits for the next round.
 
-`mora fix` writes only the project's own source files, then prints the diagnostics that remain and exits 1 if an error remains.
+`mora fix` prints one outcome per selected fix to standard error in round and selection order, followed by the remaining diagnostics. A human line gives the file, code, whether the fix was applied, its message and, for a skipped fix, the reason. With `--message-format json` each outcome is one object on its own line with `schema` set to `mora.fix/1`, `file`, `code`, `message` and a Boolean `applied`. Only a skipped fix has a `reason` string. File names, messages and reasons follow the escaping rules above.
+
+The command exits 1 if any error remains or a file operation fails with an I/O error. A changed, busy, read-only or multiply linked file is skipped without a separate I/O failure. With no errors the command exits 0. An invalid option, including an unregistered diagnostic code, gives exit 2.
 
 For each file, `mora fix` opens the source through its parent folder without following symbolic links. It skips a nonregular, read-only or multiply linked file and reports a busy file if another program prevents replacement. It checks the bytes against the text it analyzed, writes a temporary file beside the source and syncs it. Just before renaming the temporary file over the source, it checks that the name still identifies the file it opened and that the bytes still match. A mismatch leaves the source alone. The rename replaces the file in one step. An interrupted run can leave a temporary file named `.mora-fix-<pid>-<counter>.tmp`. Later runs leave it alone.
 
