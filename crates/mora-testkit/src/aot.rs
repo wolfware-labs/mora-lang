@@ -15,14 +15,14 @@ use mora_test_support::Scratch;
 use crate::Profile;
 use crate::compiler::profile_name;
 
-/// A built-in target and the program that runs its executables.
+/// A guest pinned by `cargo xtask sysroot --guest` and its emulator.
 pub struct Guest {
     target: String,
     emulator: PathBuf,
 }
 
 impl Guest {
-    /// The variable naming the built-in target.
+    /// The variable naming the pinned guest.
     pub const TARGET: &str = "MORA_RUN_TARGET";
     /// The variable naming the emulator executable.
     pub const EMULATOR: &str = "MORA_RUN_EMULATOR";
@@ -122,7 +122,8 @@ impl Aot {
         })
     }
 
-    /// Builds for a guest and runs each executable under its emulator.
+    /// Builds for a guest pinned by `cargo xtask sysroot --guest` and
+    /// runs each executable under its emulator.
     ///
     /// # Errors
     ///
@@ -285,11 +286,7 @@ mod tests {
     #[test]
     fn a_guest_needs_a_known_target_an_emulator_file_and_its_toolchain() {
         let dir = Scratch::new(std::env::temp_dir(), "guest-tools");
-        let host = Target::host().unwrap();
-        let name = mora_target::builtin_names()
-            .find(|&name| name != host.name)
-            .unwrap();
-        let target = Target::builtin(name).unwrap();
+        let name = mora_target::builtin_names().next().unwrap();
         let emulator = dir.join("emulator");
         let build = dir.join("build");
         let lib = dir.join("lib");
@@ -309,20 +306,17 @@ mod tests {
             "{missing}"
         );
         fs::write(&emulator, "").unwrap();
+        let target = Target::builtin(name).unwrap();
         let missing = Aot::guest_in(guest(name), build.clone(), Some(&lib))
             .err()
             .unwrap();
-        assert!(missing.contains(&format!("--guest {name}")), "{missing}");
-        assert!(
-            missing.contains(&format!("runtime {}", target.triple)),
-            "{missing}"
+        let advice = format!(
+            "cargo xtask sysroot --guest {} && cargo xtask runtime {}",
+            target.name, target.triple
         );
+        assert!(missing.contains(&advice), "{missing}");
         assert!(!build.exists());
-        let host = Host {
-            sdk: None,
-            windows: cfg!(windows),
-        };
-        for file in mora_link::toolchain_files(&lib, &target, &host).unwrap() {
+        for file in toolchain_files(&target, &lib).unwrap() {
             let path = lib.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "").unwrap();

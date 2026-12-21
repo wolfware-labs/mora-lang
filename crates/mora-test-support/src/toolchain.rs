@@ -57,7 +57,7 @@ pub fn toolchain_at(
     })
 }
 
-/// Checks the development toolchain for an emulated target.
+/// Checks the development toolchain for a guest pinned by `cargo xtask sysroot --guest`.
 ///
 /// # Errors
 ///
@@ -202,7 +202,8 @@ mod tests {
             problem.unwrap_err(),
             format!(
                 "no development toolchain for alpha-os in {}, which lacks a, b and c; \
-                 run `cargo xtask sysroot --guest alpha-os && cargo xtask runtime alpha-unknown-os`",
+                 run `cargo xtask sysroot --guest alpha-os && cargo xtask runtime \
+                 alpha-unknown-os`",
                 lib.display()
             )
         );

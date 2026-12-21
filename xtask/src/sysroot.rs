@@ -847,6 +847,17 @@ mod tests {
     }
 
     #[test]
+    fn every_guest_row_is_a_builtin_target() {
+        let names: Vec<_> = guests().map(|row| row.dir).collect();
+        assert_eq!(names, ["riscv64gc-linux"]);
+        for row in guests() {
+            let target = mora_target::Target::builtin(row.dir).unwrap();
+            assert_eq!(target.triple, row.target);
+            assert_eq!(parse_args(&["--guest", row.dir]).unwrap(), [row.dir]);
+        }
+    }
+
+    #[test]
     fn only_a_guest_row_can_be_named() {
         for name in ["x86_64-linux", "riscv64gc-unknown-linux-musl", "no-such"] {
             let error = guest_archives(&[name.to_owned()]).unwrap_err();
