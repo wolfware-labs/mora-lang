@@ -236,6 +236,7 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         if is_object {
             strip_file(&tool, &file)?;
         }
+        // Writing to a String cannot fail.
         let _ = writeln!(inputs, "{index}/{name}");
     }
     // A response file also fits Windows command-line limits.
