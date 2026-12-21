@@ -249,10 +249,6 @@ enum Raw {
     #[token("\n")]
     #[token("\r\n")]
     Newline,
-    #[regex(r"//[^\n\r]*", allow_greedy = true)]
-    LineComment,
-    #[regex(r"///([^/\n\r][^\n\r]*)?", priority = 10, allow_greedy = true)]
-    DocComment,
     #[regex(r"[0-9][0-9A-Za-z_]*")]
     #[regex(r"[0-9][0-9_]*\.[0-9][0-9A-Za-z_]*")]
     #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?[eE][+-][0-9A-Za-z_]*")]
@@ -376,8 +372,6 @@ impl Raw {
         match self {
             Raw::Whitespace => SyntaxKind::Whitespace,
             Raw::Newline => SyntaxKind::Newline,
-            Raw::LineComment => SyntaxKind::LineComment,
-            Raw::DocComment => SyntaxKind::DocComment,
             // Classified by `number::check`.
             Raw::Number => SyntaxKind::IntNumber,
             Raw::LBrace => SyntaxKind::LBrace,
@@ -496,6 +490,10 @@ impl<'a> Lexer<'a> {
         if self.string_or_char() {
             return;
         }
+        if rest.starts_with("//") {
+            self.line_comment();
+            return;
+        }
         if rest.starts_with("/*") {
             self.block_comment();
             return;
@@ -564,8 +562,12 @@ impl<'a> Lexer<'a> {
             }
             if rest.starts_with(':') {
                 let plain = s.delim_len == 0;
-                let stop = |c: char| c == '}' || (plain && (c == '"' || c == '\n'));
-                let len = rest.find(stop).unwrap_or(rest.len());
+                let len = rest
+                    .char_indices()
+                    .find(|&(i, c)| {
+                        c == '}' || (plain && (c == '"' || newline_len(&rest[i..]).is_some()))
+                    })
+                    .map_or(rest.len(), |(i, _)| i);
                 self.push(SyntaxKind::HoleFormat, len);
                 return;
             }
@@ -751,6 +753,17 @@ impl<'a> Lexer<'a> {
                 self.push(SyntaxKind::Char, i);
             }
         }
+    }
+
+    fn line_comment(&mut self) {
+        let rest = self.rest();
+        let line = rest.lines().next().unwrap_or(rest);
+        let kind = if line.starts_with("///") && !line.starts_with("////") {
+            SyntaxKind::DocComment
+        } else {
+            SyntaxKind::LineComment
+        };
+        self.push(kind, line.len());
     }
 
     fn block_comment(&mut self) {

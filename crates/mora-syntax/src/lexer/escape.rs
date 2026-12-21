@@ -22,12 +22,19 @@ pub(crate) fn escape(text: &str) -> Result<(char, usize), EscapeError> {
             message: "a backslash at the end of the file".into(),
         });
     };
-    if c == '\n' || c == '\r' {
+    if super::newline_len(&text[1..]).is_some() {
         // The line break is not part of the escape: the literal ends here.
         return Err(EscapeError {
             code: codes::MR0013,
             len: 1,
             message: "a backslash at the end of a line".into(),
+        });
+    }
+    if c == '\r' {
+        return Err(EscapeError {
+            code: codes::MR0013,
+            len: 2,
+            message: "a backslash before a carriage return is not an escape. Write `\\r`".into(),
         });
     }
     let simple = match c {
@@ -136,6 +143,17 @@ mod tests {
         assert_eq!(escape(r"\u{1D11E}x"), Ok(('𝄞', 9)));
         assert_eq!(escape(r"\u{0}"), Ok(('\0', 5)));
         assert_eq!(escape(r"\u{10FFFF}"), Ok(('\u{10FFFF}', 10)));
+    }
+
+    #[test]
+    fn a_backslash_before_a_lone_cr_is_not_an_escape() {
+        let err = escape("\\\rx").unwrap_err();
+        assert_eq!((err.code, err.len), (codes::MR0013, 2));
+        assert!(!err.message.contains("end of a line"));
+        assert!(err.message.contains("\\r"));
+        let err = escape("\\\r\n").unwrap_err();
+        assert_eq!((err.code, err.len), (codes::MR0013, 1));
+        assert!(err.message.contains("end of a line"));
     }
 
     #[test]

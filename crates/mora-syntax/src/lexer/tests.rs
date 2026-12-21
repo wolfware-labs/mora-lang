@@ -179,6 +179,78 @@ fn numbers() {
 }
 
 #[test]
+fn a_lone_cr_ends_no_comment() {
+    for (prefix, kind) in [("//", K::LineComment), ("///", K::DocComment)] {
+        for suffix in ["\rx", "a\r"] {
+            let text = format!("{prefix}{suffix}");
+            assert_eq!(tokens(&text), [(kind, text.as_str())]);
+        }
+        for (body, ending) in [("", "\n"), ("", "\r\n"), ("a\r", "\r\n"), ("a\rb\rc", "\n")] {
+            let comment = format!("{prefix}{body}");
+            let text = format!("{comment}{ending}x");
+            assert_eq!(
+                tokens(&text),
+                [
+                    (kind, comment.as_str()),
+                    (K::Newline, ending),
+                    (K::Ident, "x")
+                ]
+            );
+        }
+    }
+    assert_eq!(
+        tokens("////a\rb\nx"),
+        [
+            (K::LineComment, "////a\rb"),
+            (K::Newline, "\n"),
+            (K::Ident, "x")
+        ]
+    );
+    assert_eq!(
+        tokens("// c\r evil();\nlet x = 1;")[..3],
+        [
+            (K::LineComment, "// c\r evil();"),
+            (K::Newline, "\n"),
+            (K::LetKw, "let")
+        ]
+    );
+}
+
+#[test]
+fn a_crlf_ends_a_hole_format_before_its_cr() {
+    assert_eq!(
+        tokens("$\"{x:a\r\nx")[3..],
+        [(K::HoleFormat, ":a"), (K::Newline, "\r\n"), (K::Ident, "x")]
+    );
+    assert_eq!(tokens("$\"{x:a\rb}\"")[3], (K::HoleFormat, ":a\rb"));
+}
+
+#[test]
+fn a_lone_cr_stays_on_its_line_for_the_lexer_and_the_line_index() {
+    use mora_span::{LineCol, LineIndex};
+
+    for (text, kind, body) in [
+        ("// a\rb\nx", K::LineComment, "// a\rb"),
+        ("\"a\rb\"\nx", K::String, "\"a\rb\""),
+        ("$\"a\rb\"\nx", K::InterpText, "a\rb"),
+        ("'\r'\nx", K::Char, "'\r'"),
+    ] {
+        let pieces = tokens(text);
+        assert!(pieces.contains(&(kind, body)), "{text:?}");
+        assert_eq!(
+            pieces[pieces.len() - 2..],
+            [(K::Newline, "\n"), (K::Ident, "x")]
+        );
+        let index = LineIndex::new(text).unwrap();
+        assert_eq!(
+            index.line_col(to_text_size(text.len() - 1)),
+            Some(LineCol { line: 1, col: 0 })
+        );
+        assert!(errors(text).is_empty(), "{text:?}");
+    }
+}
+
+#[test]
 fn comments_and_trivia() {
     let text = "\u{feff}a // line\r\n/// doc\n//// not doc\n/* block\n */b\r c";
     assert_eq!(
