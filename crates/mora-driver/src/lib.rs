@@ -145,6 +145,8 @@
 mod cache;
 mod compile;
 mod db;
+#[cfg(any(test, feature = "std-cache-fixture"))]
+mod fix;
 mod fs;
 mod layout;
 mod load;

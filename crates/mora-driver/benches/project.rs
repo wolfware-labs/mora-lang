@@ -326,5 +326,40 @@ fn bench_mir_body(c: &mut Criterion, name: &str, source: &str, expected: &[&str]
     c.bench_function(name, |b| b.iter(|| black_box(dump())));
 }
 
-criterion_group!(benches, sources, output, session, mir_artifact);
+fn select_fixes(c: &mut Criterion) {
+    use mora_diag::{Diagnostic, Files, Fix, Label, TextEdit, codes};
+    use mora_driver::test_support::select_fixes_for_bench;
+    use mora_span::{Span, TextRange, TextSize};
+
+    let mut files = Files::new();
+    let declaration = "public public class A {}\n";
+    let file = files.add("src/Main.mr", declaration.repeat(1_000));
+    let line = TextSize::of(declaration);
+    let diagnostics: Vec<_> = (0u32..1_000)
+        .map(|i| {
+            let start = TextSize::new(i * u32::from(line));
+            let span = Span::new(file, TextRange::at(start, TextSize::of("public ")));
+            let diagnostic =
+                Diagnostic::error(codes::MR0111, "repeated modifier", Label::unlabeled(span));
+            if i % 2 == 0 {
+                diagnostic.with_fix(Fix::safe("remove it", vec![TextEdit::replace(span, "")]))
+            } else {
+                diagnostic
+            }
+        })
+        .collect();
+    assert_eq!(select_fixes_for_bench(&diagnostics, &files), 500);
+    c.bench_function("fix/select", |b| {
+        b.iter(|| select_fixes_for_bench(black_box(&diagnostics), &files));
+    });
+}
+
+criterion_group!(
+    benches,
+    sources,
+    output,
+    session,
+    mir_artifact,
+    select_fixes
+);
 criterion_main!(benches);

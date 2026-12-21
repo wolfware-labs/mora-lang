@@ -35,7 +35,11 @@ pub fn check_edit(text: &str, edit: &TextEdit) -> Result<(), EditProblem> {
 
 /// Checks one file in range order. Touching replacements form one stream
 /// even when a deletion puts two distant characters next to each other.
-fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
+///
+/// # Errors
+///
+/// Returns the same range, ordering, replacement and size errors as [`apply_edits`].
+pub fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
     check_edits_within(text, edits, LineIndex::MAX_LEN).map(|_| ())
 }
 

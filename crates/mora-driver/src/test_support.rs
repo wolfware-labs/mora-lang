@@ -19,6 +19,22 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
     })
 }
 
+/// Counts the safe fixes a round would apply before opening any files.
+#[cfg(feature = "std-cache-fixture")]
+pub fn select_fixes_for_bench(
+    diagnostics: &[mora_diag::Diagnostic],
+    sources: &dyn mora_diag::Sources,
+) -> usize {
+    let filter = crate::fix::FixFilter {
+        level: mora_diag::Applicability::Safe,
+        codes: Default::default(),
+    };
+    crate::fix::select_fixes(diagnostics, sources, &filter)
+        .into_iter()
+        .filter(|(_, _, result)| result.is_ok())
+        .count()
+}
+
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
