@@ -912,35 +912,22 @@ pub fn escape_char(ch: char, quote: char, out: &mut String) {
             out.push('\\');
             out.push(ch);
         }
-        _ if ch.is_control() || is_invisible(ch) => {
+        _ if is_invisible(ch) => {
             let _ = write!(out, "\\u{{{:x}}}", u32::from(ch));
         }
         _ => out.push(ch),
     }
 }
 
-/// Whether `ch` is a space or format character that shows as nothing or as
-/// a space.
+/// Whether the dump escapes a hidden character, a default-ignorable
+/// character or a space that looks like an ordinary space.
 fn is_invisible(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{a0}'
-            | '\u{ad}'
-            | '\u{34f}'
-            | '\u{61c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{2000}'..='\u{200f}'
-            | '\u{2028}'..='\u{202f}'
-            | '\u{205f}'..='\u{206f}'
-            | '\u{3000}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff9}'..='\u{fffb}'
-    )
+    mora_span::is_hidden(ch)
+        || mora_span::is_default_ignorable(ch)
+        || matches!(
+            ch,
+            '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        )
 }
 
 /// The word the dump uses for an item of the kind.
