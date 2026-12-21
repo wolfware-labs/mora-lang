@@ -864,6 +864,55 @@ fn random_inputs_are_lossless() {
 }
 
 #[test]
+fn default_ignorable_characters_other_than_the_joiners_are_refused_in_identifiers() {
+    for c in [
+        '\u{3164}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{ffa0}',
+        '\u{34f}',
+        '\u{fe0f}',
+        '\u{180b}',
+        '\u{e0100}',
+    ] {
+        let name = if c == '\u{3164}' {
+            c.to_string()
+        } else {
+            format!("a{c}b")
+        };
+        let text = format!("let {name} = 1;");
+        let start = text.find(c).unwrap();
+        assert_eq!(
+            error_ranges(&text),
+            [(codes::MR0017, start, start + c.len_utf8())],
+            "{text:?}"
+        );
+        assert_eq!(tokens(&text)[1], (K::Ident, name.as_str()));
+        let lexed = lex(&text);
+        let error = &lexed.errors[0];
+        assert_eq!(
+            error.message,
+            format!("U+{:04X} is not allowed in an identifier", u32::from(c))
+        );
+        assert!(error.note.as_deref().unwrap().contains("U+200C and U+200D"));
+        assert!(errors(&format!("\"{c}\" // {c}")).is_empty());
+    }
+    for text in ["a\u{200c}b", "a\u{200d}b"] {
+        assert_eq!(tokens(text), [(K::Ident, text)]);
+        assert!(errors(text).is_empty());
+    }
+}
+
+#[test]
+fn the_hand_unicode_lists_match_unicode_ident() {
+    assert_eq!(
+        unicode_ident::UNICODE_VERSION,
+        (18, 0, 0),
+        "recheck mora_span::is_format and mora_span::is_default_ignorable for this version"
+    );
+}
+
+#[test]
 fn every_refused_character_in_random_input_is_reported_once() {
     random_inputs(|text, lexed| {
         assert!(
@@ -872,27 +921,29 @@ fn every_refused_character_in_random_input_is_reported_once() {
                 .iter()
                 .all(|e| !e.message.contains("more character"))
         );
-        let expected: Vec<_> = text
-            .char_indices()
-            .filter_map(|(start, c)| {
-                if mora_span::is_allowed_in_source(c) || (start == 0 && c == BYTE_ORDER_MARK) {
-                    return None;
+        let mut expected = Vec::new();
+        for token in &lexed.tokens {
+            let start = usize::from(token.range.start());
+            for (offset, c) in text[token.range].char_indices() {
+                let at = start + offset;
+                if at == 0 && c == BYTE_ORDER_MARK {
+                    continue;
                 }
-                Some(TextRange::new(
-                    to_text_size(start),
-                    to_text_size(start + c.len_utf8()),
-                ))
-            })
-            .collect();
+                if !mora_span::is_allowed_in_source(c)
+                    || token.kind == K::Unknown
+                    || (token.kind == K::Ident && matches!(c, '\u{3164}' | '\u{fe0f}'))
+                {
+                    expected.push(TextRange::new(
+                        to_text_size(at),
+                        to_text_size(at + c.len_utf8()),
+                    ));
+                }
+            }
+        }
         let mut actual: Vec<_> = lexed
             .errors
             .iter()
             .filter(|e| e.code == codes::MR0017)
-            .filter(|e| {
-                text[e.range]
-                    .chars()
-                    .any(|c| !mora_span::is_allowed_in_source(c))
-            })
             .map(|e| e.range)
             .collect();
         actual.sort_by_key(|range| range.start());
@@ -904,7 +955,7 @@ fn random_inputs(check: impl Fn(&str, &Lexed)) {
     const PIECES: &[&str] = &[
         "$", "@", "{", "}", "\"", "'", "\\", "/", "*", "\n", "\r", "#", "x", "u8", "0", "1e", ".",
         "_", ":", ",", " ", "é", "𝄞", "\u{301}", "\"\"\"", "\\u{", "0x", "`", "\u{202e}", "\u{1b}",
-        "\u{c}", "\u{85}", "\u{200d}", "\u{feff}",
+        "\u{c}", "\u{85}", "\u{200d}", "\u{feff}", "\u{3164}", "\u{fe0f}",
     ];
     let mut random = mora_test_support::Xorshift::new(0x9E37_79B9_7F4A_7C15);
     let mut next = move || random.next_u64();
