@@ -291,6 +291,7 @@ fn skip_reason(problem: &NotApplied) -> &str {
         NotApplied::NonRegular => "expected a regular file without links",
         NotApplied::ReadOnly => "file is read-only",
         NotApplied::Linked => "file has multiple hard links",
+        NotApplied::Busy => "file is open elsewhere",
         NotApplied::Changed => "file changed since the check",
         NotApplied::Io(message) => message,
         NotApplied::SeveralFiles => "fix edits more than one file",

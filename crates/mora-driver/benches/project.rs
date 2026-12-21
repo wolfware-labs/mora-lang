@@ -357,9 +357,6 @@ fn select_fixes(c: &mut Criterion) {
 fn replace_unchanged(c: &mut Criterion) {
     use mora_driver::test_support::replace_unchanged_for_bench;
 
-    if cfg!(windows) {
-        return;
-    }
     let root = Scratch::in_temp("mora-bench-replace");
     let name = std::ffi::OsStr::new("main.mr");
     let path = root.join(name);
@@ -380,9 +377,6 @@ fn replace_unchanged(c: &mut Criterion) {
 fn fix_project(c: &mut Criterion) {
     use mora_driver::{FixRequest, fix};
 
-    if cfg!(windows) {
-        return;
-    }
     let root = Scratch::in_temp("mora-bench-fix");
     fs::write(root.join("mora.toml"), MANIFEST).unwrap();
     fs::create_dir(root.join("src")).unwrap();

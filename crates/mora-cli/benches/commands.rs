@@ -169,9 +169,6 @@ fn build_and_run(c: &mut Criterion) {
 }
 
 fn fix_safe(c: &mut Criterion) {
-    if cfg!(windows) {
-        return;
-    }
     let root = Scratch::in_temp("mora-bench-cli-fix");
     fs::create_dir(root.join("src")).unwrap();
     fs::write(

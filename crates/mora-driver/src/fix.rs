@@ -27,7 +27,6 @@ pub enum NotApplied {
     NonRegular,
     ReadOnly,
     Linked,
-    #[cfg(all(windows, test))]
     Busy,
     Changed,
     Io(String),
@@ -268,11 +267,9 @@ impl From<ReplaceProblem> for NotApplied {
             ReplaceProblem::Io(error) => Self::Io(error.to_string()),
             ReplaceProblem::NonRegular => Self::NonRegular,
             ReplaceProblem::Changed => Self::Changed,
-            #[cfg(any(unix, test))]
             ReplaceProblem::ReadOnly => Self::ReadOnly,
-            #[cfg(any(unix, test))]
             ReplaceProblem::Linked => Self::Linked,
-            #[cfg(all(windows, test))]
+            #[cfg(windows)]
             ReplaceProblem::Busy => Self::Busy,
         }
     }

@@ -510,11 +510,9 @@ mod replace {
         Io(io::Error),
         NonRegular,
         Changed,
-        #[cfg(any(unix, test))]
         ReadOnly,
-        #[cfg(any(unix, test))]
         Linked,
-        #[cfg(all(windows, test))]
+        #[cfg(windows)]
         Busy,
     }
 

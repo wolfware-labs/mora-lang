@@ -192,13 +192,7 @@ impl Directory {
         {
             return Err(replaced());
         }
-        let status = match set_disposition(&file, true) {
-            status if ex_form_unsupported(status) => set_disposition(&file, false),
-            status => status,
-        };
-        if status < 0 {
-            return Err(status_error(status));
-        }
+        delete_on_close(&file)?;
         // The delete happens as this handle closes.
         drop(file);
         Ok(())
@@ -373,16 +367,32 @@ fn identity(file: &File) -> io::Result<FolderId> {
             index: u128::from_le_bytes(wide.FileId.Identifier),
         });
     }
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: `info` is a live local the call fills, and the handle stays
-    // open through `file`.
-    if unsafe { GetFileInformationByHandle(handle, &raw mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let info = file_information(file)?;
     Ok(FolderId {
         volume: u64::from(info.dwVolumeSerialNumber),
         index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
     })
+}
+
+fn file_information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `info` is a live local the call fills, and the handle stays
+    // open through `file`.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+fn delete_on_close(file: &File) -> io::Result<()> {
+    let status = match set_disposition(file, true) {
+        status if ex_form_unsupported(status) => set_disposition(file, false),
+        status => status,
+    };
+    if status < 0 {
+        return Err(status_error(status));
+    }
+    Ok(())
 }
 
 /// Marks the open `file` for deletion: a POSIX delete that ignores the
@@ -849,51 +859,174 @@ pub(super) fn opened_id(file: &File, _: &Metadata) -> io::Result<FolderId> {
 pub(super) use replace::TempFile;
 
 mod replace {
-    use super::{Directory, File, FolderId, OsStr, OsString, io};
+    use std::mem::offset_of;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
+        FileRenameInformationEx,
+    };
+    use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, STATUS_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+    use super::{
+        DELETE, Directory, FILE_CREATE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, File, FolderId, IO_STATUS_BLOCK, NtSetInformationFile, OpenProblem, OsStr,
+        OsString, SHARE_ALL, SYNCHRONIZE, delete_on_close, ex_form_unsupported, file_information,
+        identity, io, plain_name, regular, status_error,
+    };
     use crate::fs::ReplaceProblem;
 
-    impl Directory {
-        #[cfg(test)]
-        pub(super) fn rename_request(&self, _: &OsStr) -> io::Result<(Vec<u64>, u32)> {
-            Ok((Vec::new(), 0))
-        }
+    // Keep writers out while allowing a POSIX rename over the open source.
+    const SHARE_READ_DELETE: u32 = FILE_SHARE_READ | FILE_SHARE_DELETE;
 
+    impl Directory {
         pub(in crate::fs) fn open_to_replace(
             &self,
-            _: &OsStr,
+            name: &OsStr,
         ) -> Result<(File, FolderId), ReplaceProblem> {
-            Err(io::Error::from(io::ErrorKind::Unsupported).into())
+            let file = self
+                .open_child_as(
+                    name,
+                    FILE_GENERIC_READ | DELETE,
+                    SHARE_READ_DELETE,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                )
+                .map_err(|problem| match problem {
+                    OpenProblem::Io(error)
+                        if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) =>
+                    {
+                        ReplaceProblem::Busy
+                    }
+                    other => other.into(),
+                })?;
+            if !regular(&file.metadata()?) {
+                return Err(ReplaceProblem::NonRegular);
+            }
+            let info = file_information(&file)?;
+            if info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
+                return Err(ReplaceProblem::ReadOnly);
+            }
+            if info.nNumberOfLinks != 1 {
+                return Err(ReplaceProblem::Linked);
+            }
+            let id = identity(&file)?;
+            Ok((file, id))
         }
 
-        pub(in crate::fs) fn child_id(&self, _: &OsStr) -> Result<FolderId, ReplaceProblem> {
-            Err(io::Error::from(io::ErrorKind::Unsupported).into())
+        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<FolderId, ReplaceProblem> {
+            match self.open_child_as(
+                name,
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                SHARE_ALL,
+                FILE_OPEN,
+                0,
+            ) {
+                Ok(file) => Ok(identity(&file)?),
+                Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    Err(ReplaceProblem::Changed)
+                }
+                Err(problem) => Err(problem.into()),
+            }
         }
 
-        pub(in crate::fs) fn make_file(&self, _: &OsStr) -> io::Result<File> {
-            Err(io::ErrorKind::Unsupported.into())
+        pub(in crate::fs) fn make_file(&self, name: &OsStr) -> io::Result<File> {
+            self.open_child_as(
+                name,
+                FILE_GENERIC_WRITE | DELETE,
+                SHARE_READ_DELETE,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE,
+            )
+            .map_err(io::Error::from)
+        }
+
+        pub(super) fn rename_request(&self, name: &OsStr) -> io::Result<(Vec<u64>, u32)> {
+            let (wide, bytes) = plain_name(name)?;
+            let length = size_of::<FILE_RENAME_INFORMATION>() + usize::from(bytes);
+            let mut buffer = vec![0u64; length.div_ceil(size_of::<u64>())];
+            let base = buffer.as_mut_ptr().cast::<u8>();
+            let info = base.cast::<FILE_RENAME_INFORMATION>();
+            // SAFETY: The u64 buffer aligns the header and holds the entire name
+            // starting at FileName. The folder stays open through the rename.
+            unsafe {
+                (*info).Anonymous.Flags =
+                    FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+                (*info).RootDirectory = self.held.file.as_raw_handle();
+                (*info).FileNameLength = u32::from(bytes);
+                base.add(offset_of!(FILE_RENAME_INFORMATION, FileName))
+                    .cast::<u16>()
+                    .copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+            }
+            Ok((buffer, length as u32))
         }
 
         pub(in crate::fs) fn rename_temp_over(
             &self,
-            _: TempFile,
-            _: &OsStr,
+            mut temp: TempFile,
+            name: &OsStr,
         ) -> Result<(), ReplaceProblem> {
-            Err(io::Error::from(io::ErrorKind::Unsupported).into())
+            if self.child_id(&temp.name)? != identity(&temp.file)? {
+                return Err(ReplaceProblem::Changed);
+            }
+            let (buffer, length) = self.rename_request(name)?;
+            let mut block = IO_STATUS_BLOCK::default();
+            // SAFETY: The request holds the header and leaf for FileRenameInformationEx.
+            // Both handles, the buffer and the status block live through this call.
+            let status = unsafe {
+                NtSetInformationFile(
+                    temp.file.as_raw_handle(),
+                    &raw mut block,
+                    buffer.as_ptr().cast(),
+                    length,
+                    FileRenameInformationEx,
+                )
+            };
+            if status == STATUS_SHARING_VIOLATION {
+                return Err(ReplaceProblem::Busy);
+            }
+            if ex_form_unsupported(status) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "this file system cannot replace a file that is open",
+                )
+                .into());
+            }
+            if status < 0 {
+                return Err(status_error(status).into());
+            }
+            temp.armed = false;
+            Ok(())
         }
     }
 
     pub(in crate::fs) struct TempFile {
         pub(in crate::fs) name: OsString,
         pub(in crate::fs) file: File,
+        armed: bool,
     }
 
     impl TempFile {
         pub(in crate::fs) fn new(_: &Directory, name: OsString, file: File) -> Self {
-            Self { name, file }
+            Self {
+                name,
+                file,
+                armed: true,
+            }
         }
 
         pub(in crate::fs) fn finish(&self, _: &File) -> io::Result<()> {
-            Err(io::ErrorKind::Unsupported.into())
+            Ok(())
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = delete_on_close(&self.file);
+            }
         }
     }
 }
