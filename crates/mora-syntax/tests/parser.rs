@@ -35,26 +35,6 @@ fn render(text: &str) -> String {
 }
 
 #[test]
-fn a_refused_character_in_a_comment_leaves_the_tree_as_it_was() {
-    let text = "// \u{202e}\nlet x = 1;";
-    let clean = "// \nlet x = 1;";
-    let kinds = |source: &str| {
-        assert_errors_hold_tokens(source);
-        parse(source)
-            .syntax()
-            .descendants()
-            .map(|n| n.kind())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(kinds(text), kinds(clean));
-    let parsed = parse(text);
-    assert_eq!(parsed.errors().len(), 1);
-    let error = &parsed.errors()[0];
-    assert_eq!(error.code, mora_diag::codes::MR0017);
-    assert_eq!(error.range, mora_span::TextRange::new(3.into(), 6.into()));
-}
-
-#[test]
 fn snapshots() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parser");
     let bless = std::env::var_os("MORA_BLESS").is_some();

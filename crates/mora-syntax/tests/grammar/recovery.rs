@@ -69,6 +69,30 @@ fn codes_of(text: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_refused_character_in_a_comment_leaves_the_tree_as_it_was() {
+    let text = "// \u{202e}\nlet x = 1;";
+    let clean = "// \nlet x = 1;";
+    let kinds = |source: &str| {
+        assert_errors_hold_tokens(source);
+        parse(source)
+            .syntax()
+            .descendants()
+            .map(|n| n.kind())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(text), kinds(clean));
+    assert_eq!(
+        full_errors(text),
+        [(
+            "MR0017".to_owned(),
+            "U+202E is not allowed in source text".to_owned(),
+            3,
+            6,
+        )]
+    );
+}
+
+#[test]
 fn a_curly_quoted_argument_reports_only_the_rejected_characters() {
     assert_eq!(
         codes_of("Console.WriteLine(\u{201c}Hello\u{201d});\n"),
