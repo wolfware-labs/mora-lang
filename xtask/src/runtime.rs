@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::env;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -235,7 +236,7 @@ pub fn strip_debug(target_dir: &Path, lib: &Path) -> Result<(), String> {
         if is_object {
             strip_file(&tool, &file)?;
         }
-        inputs.push_str(&format!("{index}/{name}\n"));
+        let _ = writeln!(inputs, "{index}/{name}");
     }
     // A response file also fits Windows command-line limits.
     let list = work.0.join("members.rsp");
