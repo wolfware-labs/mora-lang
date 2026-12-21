@@ -247,9 +247,10 @@ enum Frame {
     Hole(Interp, u32, usize),
 }
 
-/// Limit individual character diagnostics so a file of control bytes
-/// cannot allocate a diagnostic for every byte.
-pub(super) const MAX_CHARACTER_ERRORS: usize = 100;
+/// Report the first 100 character errors (§3.6, D-178). These show
+/// which stray characters to fix. More than 100 may mean binary data
+/// or an attack, so count the rest without allocating a diagnostic each.
+pub(crate) const MAX_CHARACTER_ERRORS: usize = 100;
 
 struct Lexer<'a> {
     /// The whole text.

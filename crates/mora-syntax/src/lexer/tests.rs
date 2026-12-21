@@ -463,6 +463,11 @@ fn only_a_byte_order_mark_at_the_start_is_allowed() {
 }
 
 #[test]
+fn the_character_error_limit_matches_the_spec() {
+    assert_eq!(MAX_CHARACTER_ERRORS, 100, "spec §3.6 and D-178 state 100");
+}
+
+#[test]
 fn character_errors_stop_at_the_cap_with_a_closing_count() {
     let cap = MAX_CHARACTER_ERRORS;
     let check = |text: &str, extra: usize, first: usize| {
