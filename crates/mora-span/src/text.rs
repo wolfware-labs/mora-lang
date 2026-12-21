@@ -108,6 +108,12 @@ pub fn without_bom(text: &str) -> &str {
     text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
 }
 
+/// Whether source may contain this character anywhere (§3.1, D-178).
+/// The lexer handles a leading [`BYTE_ORDER_MARK`] separately.
+pub fn is_allowed_in_source(c: char) -> bool {
+    !is_hidden(c) || matches!(c, '\t' | '\n' | '\r' | '\u{200c}' | '\u{200d}')
+}
+
 /// Whether `c` is a control, format, line separator or paragraph separator
 /// character (Unicode categories Cc, Cf, Zl and Zp).
 pub fn is_hidden(c: char) -> bool {
@@ -189,6 +195,35 @@ pub fn with_text_limit<T>(limit: u64, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_tab_line_breaks_and_the_joiners_are_allowed_among_hidden_characters() {
+        for c in ['a', 'é', '\u{a0}', '\t', '\n', '\r', '\u{200c}', '\u{200d}'] {
+            assert!(is_allowed_in_source(c), "U+{:04X}", u32::from(c));
+        }
+        for c in [
+            '\0',
+            '\u{b}',
+            '\u{c}',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{85}',
+            '\u{9f}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{200b}',
+            '\u{200e}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{feff}',
+            '\u{e0001}',
+        ] {
+            assert!(!is_allowed_in_source(c), "U+{:04X}", u32::from(c));
+        }
+    }
 
     #[test]
     fn valid_bytes_become_the_text_unchanged() {
