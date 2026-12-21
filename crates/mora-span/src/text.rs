@@ -111,7 +111,17 @@ pub fn without_bom(text: &str) -> &str {
 /// Whether source may contain this character anywhere (§3.1, D-178).
 /// The lexer handles a leading [`BYTE_ORDER_MARK`] separately.
 pub fn is_allowed_in_source(c: char) -> bool {
-    !is_hidden(c) || matches!(c, '\t' | '\n' | '\r' | '\u{200c}' | '\u{200d}')
+    !is_hidden(c) || matches!(c, '\t' | '\n' | '\r') || is_joiner(c)
+}
+
+/// Whether a character of an identifier passes the default-ignorable
+/// check (§3.3, D-178). Only the two joiners are exempt.
+pub fn is_allowed_in_identifier(c: char) -> bool {
+    !is_default_ignorable(c) || is_joiner(c)
+}
+
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
 }
 
 /// Whether `c` is a control, format, line separator or paragraph separator
@@ -221,6 +231,16 @@ pub fn with_text_limit<T>(limit: u64, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifiers_allow_the_two_joiners_but_no_other_default_ignorable_character() {
+        for c in ['a', 'é', '\u{200c}', '\u{200d}'] {
+            assert!(is_allowed_in_identifier(c), "U+{:04X}", u32::from(c));
+        }
+        for c in ['\u{3164}', '\u{fe0f}', '\u{34f}', '\u{ad}'] {
+            assert!(!is_allowed_in_identifier(c), "U+{:04X}", u32::from(c));
+        }
+    }
 
     #[test]
     fn only_tab_line_breaks_and_the_joiners_are_allowed_among_hidden_characters() {

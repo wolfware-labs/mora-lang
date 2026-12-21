@@ -26,8 +26,8 @@ use std::borrow::Cow;
 use logos::Logos;
 use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{
-    BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_source,
-    is_default_ignorable, to_text_size, without_bom,
+    BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_identifier,
+    is_allowed_in_source, to_text_size, without_bom,
 };
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -526,10 +526,7 @@ impl<'a> Lexer<'a> {
                     );
                     (message, Some(note))
                 });
-            } else if kind == SyntaxKind::Ident
-                && is_default_ignorable(c)
-                && !matches!(c, '\u{200c}' | '\u{200d}')
-            {
+            } else if kind == SyntaxKind::Ident && !is_allowed_in_identifier(c) {
                 self.character_error(start, c, || {
                     let message = format!("U+{:04X} is not allowed in an identifier", u32::from(c));
                     let note = "an identifier may hold U+200C and U+200D but no other \

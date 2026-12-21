@@ -21,7 +21,7 @@ pub use lines::{LineCol, LineIndex, Utf16LineCol, to_text_size};
 #[cfg(feature = "test-support")]
 pub use text::with_text_limit;
 pub use text::{
-    BYTE_ORDER_MARK, SourceText, TextError, is_allowed_in_source, is_default_ignorable, is_hidden,
-    without_bom,
+    BYTE_ORDER_MARK, SourceText, TextError, is_allowed_in_identifier, is_allowed_in_source,
+    is_default_ignorable, is_hidden, without_bom,
 };
 pub use text_size::{TextRange, TextSize};
