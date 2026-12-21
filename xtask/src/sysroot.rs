@@ -103,6 +103,7 @@ const RUST_STD_DATE: &str = "2026-10-15";
 /// The version of the pinned Rust toolchain.
 const RUST_VERSION: &str = "1.99.1";
 
+/// Whether the sysroot installs a target by default or only on request.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Host,
@@ -478,8 +479,10 @@ pub fn guest_std(target_dir: &Path, triple: &str) -> Result<Option<PathBuf>, Str
 fn stage_rust_std(root: &Path, target: &str, target_dir: &Path) -> Result<(), String> {
     let from = archive_lib(root, target);
     let to = rust_lib(&target_dir.join(RUST_STD), target);
-    copy_files(&from, &to, |_| true)?;
-    guest_std(target_dir, target)?;
+    let copied = copy_files(&from, &to, |_| true)?;
+    if copied == 0 {
+        return Err(format!("{} is empty", from.display()));
+    }
     Ok(())
 }
 
@@ -886,6 +889,21 @@ mod tests {
         );
         fs::write(lib.join("libcore-x.rlib"), "core").unwrap();
         assert_eq!(guest_std(&dir, triple).unwrap(), Some(root));
+    }
+
+    #[test]
+    fn an_empty_guest_library_cannot_reuse_an_earlier_copy() {
+        let dir = scratch("empty-guest");
+        let triple = guests().next().unwrap().target;
+        let from = archive_lib(&dir, triple);
+        fs::create_dir_all(from.join("self-contained")).unwrap();
+        let staged = rust_lib(&dir.join(RUST_STD), triple);
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("libcore-old.rlib"), "old").unwrap();
+        assert_eq!(
+            stage_rust_std(&dir, triple, &dir).unwrap_err(),
+            format!("{} is empty", from.display())
+        );
     }
 
     #[test]
