@@ -76,6 +76,9 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
+      - name: Test CI scripts
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test.sh
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -106,20 +109,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          run=$(cargo test --workspace --locked --no-run --message-format=json |
-            jq -rs 'map(select(.reason == "compiler-artifact" and .target.name == "run"
-              and .target.kind == ["test"] and .executable != null) | .executable)
-              | if length == 1 then .[0] else error("expected one run test executable") end')
-          mkdir -p target/guest
-          cp "$run" target/guest/run
-          printf 'sha=%s\nworkspace=%s\nimage=%s\nimage-version=%s\n' \
-            "$GITHUB_SHA" "$GITHUB_WORKSPACE" "${ImageOS:?missing ImageOS}" "$ImageVersion" > target/guest/BUNDLE
-          cat target/guest/BUNDLE
-          files=(target/guest/run target/guest/BUNDLE target/sysroot/ld
-            target/sysroot/rt/riscv64gc-linux target/sysroot/sysroot/riscv64gc-linux)
-          find "${files[@]}" \( -type f -o -type l \) -print0 > "$RUNNER_TEMP/bundle-files"
-          xargs -0 sha256sum < "$RUNNER_TEMP/bundle-files" > target/guest/SHA256SUMS
-          tar -cf "$RUNNER_TEMP/riscv64-bundle.tar" "${files[@]}" target/guest/SHA256SUMS
+          cargo test --workspace --locked --no-run --message-format=json > "$RUNNER_TEMP/tests.jsonl"
+          bash .github/scripts/riscv64-bundle.sh pack "$RUNNER_TEMP/tests.jsonl" "$RUNNER_TEMP/riscv64-bundle.tar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
@@ -195,14 +186,7 @@ jobs:
           path: ${{ runner.temp }}
       - name: Check the riscv64 bundle
         shell: bash
-        run: |
-          tar -xf "$RUNNER_TEMP/riscv64-bundle.tar"
-          cat target/guest/BUNDLE
-          echo "runner image: ${ImageOS:?missing ImageOS} $ImageVersion"
-          grep -Fx "sha=$GITHUB_SHA" target/guest/BUNDLE
-          grep -Fx "workspace=$GITHUB_WORKSPACE" target/guest/BUNDLE
-          grep -Fx "image=$ImageOS" target/guest/BUNDLE
-          sha256sum --check --strict target/guest/SHA256SUMS
+        run: bash .github/scripts/riscv64-bundle.sh check "$RUNNER_TEMP/riscv64-bundle.tar"
       - name: Install QEMU
         env:
           PINNED_QEMU_USER: "1:8.2.2+ds-0ubuntu1"
@@ -211,10 +195,7 @@ jobs:
           sudo apt-get update
           apt-cache madison qemu-user > "$RUNNER_TEMP/qemu-versions"
           cat "$RUNNER_TEMP/qemu-versions"
-          if ! awk -F'|' -v v="$PINNED_QEMU_USER" '
-            {for (i = 1; i <= 3; i++) gsub(/^ +| +$/, "", $i)}
-            $1 == "qemu-user" && $2 == v && $3 ~ /Packages$/ {found = 1}
-            END {exit !found}' "$RUNNER_TEMP/qemu-versions"; then
+          if ! bash .github/scripts/qemu-user-offered.sh "$RUNNER_TEMP/qemu-versions" "$PINNED_QEMU_USER"; then
             echo "::error::qemu-user $PINNED_QEMU_USER is not offered by this image's apt sources (listed above); set PINNED_QEMU_USER in .github/workflows/ci.yml to one they offer"
             exit 1
           fi
@@ -493,22 +474,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check job results
         env:
           CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "code: $CODE, job results: $RESULTS"
-          case "$CODE" in
-            true|false) ;;
-            *) exit 1 ;;
-          esac
-          set -- $RESULTS
-          [ "$#" -gt 0 ] || exit 1
-          for r in "$@"; do
-            case "$r" in
-              success) ;;
-              skipped) [ "$CODE" = false ] || exit 1 ;;
-              *) exit 1 ;;
-            esac
-          done
+        run: bash .github/scripts/ci-ok.sh
