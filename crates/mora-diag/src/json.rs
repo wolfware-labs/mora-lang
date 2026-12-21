@@ -1,9 +1,8 @@
 use std::fmt::Write;
 
-use mora_span::{FileId, LineIndex, Span, to_text_size, without_bom};
+use mora_span::{FileId, LineIndex, Span, is_hidden, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
-use crate::render::is_hidden;
 use crate::sources::clamp;
 use crate::{Code, Diagnostic, Label, Severity, Sources};
 
