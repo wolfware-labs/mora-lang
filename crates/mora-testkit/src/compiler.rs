@@ -24,6 +24,11 @@ pub trait Compiler: Sync {
     /// exists. A run test goes through each of them.
     fn backends(&self) -> &[Backend];
 
+    /// The target architecture of this backend, when known.
+    fn arch(&self, _backend: Backend) -> Option<String> {
+        None
+    }
+
     /// Builds the program in `profile` and runs it with `backend`, or
     /// returns the diagnostics that stopped the build.
     fn run(
@@ -273,6 +278,13 @@ impl Compiler for FrontEnd {
             (true, false) => &[Backend::Jit],
             (false, true) => &[Backend::Aot],
             (false, false) => &[],
+        }
+    }
+
+    fn arch(&self, backend: Backend) -> Option<String> {
+        match backend {
+            Backend::Jit => mora_target::Target::host().ok().map(|target| target.arch),
+            Backend::Aot => self.aot.as_ref().map(|aot| aot.target.arch.clone()),
         }
     }
 

@@ -83,6 +83,11 @@ impl Compiler for Fake {
         }
     }
 
+    fn arch(&self, _: Backend) -> Option<String> {
+        let name = mora_target::builtin_names().next().unwrap();
+        Some(mora_target::Target::builtin(name).unwrap().arch)
+    }
+
     fn backends(&self) -> &[Backend] {
         self.backends
     }
@@ -571,6 +576,47 @@ fn a_junction_under_a_suite_is_reported_and_its_target_not_run() {
 }
 
 #[test]
+fn a_skip_counts_separately_and_still_checks_snapshots() {
+    let arch = BOTH.arch(Backend::Jit).unwrap();
+    let skipped = format!("// skip[{arch}]: unsupported\nexit 2\n");
+    let root = suite_dir(
+        "run-skip",
+        "run",
+        &[("skip.mr", &skipped), ("pass.mr", "exit 0\n")],
+    );
+    let report = run(&BOTH, &root);
+    assert_eq!((report.passed, report.skipped), (1, 1));
+    assert_eq!(
+        report.summary("run"),
+        "run result: ok. 1 passed; 0 failed; 1 skipped"
+    );
+
+    let one = suite_dir("run-all-skipped", "run", &[("skip.mr", &skipped)]);
+    let mut report = run(&BOTH, &one);
+    assert_eq!((report.passed, report.skipped), (0, 1));
+    report.require_cases("tests/run");
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].1, "no case ran");
+
+    let bad = suite_dir(
+        "skip-snapshot",
+        "run",
+        &[
+            ("skip.mr", &skipped),
+            ("skip.hir", "wrong hir"),
+            ("skip.mir", "wrong mir"),
+        ],
+    );
+    let report = run(&BOTH, &bad);
+    assert_eq!(
+        (report.passed, report.skipped, report.failures.len()),
+        (0, 0, 1)
+    );
+    assert!(failure(&report).contains("hir"));
+    assert!(failure(&report).contains("mir"));
+}
+
+#[test]
 fn run_case_passes_on_every_backend() {
     let text = "// expect: one\n// expect: two\n// exit: 3\nprint one\nprint two\nexit 3\n";
     let root = suite_dir("run-pass", "run", &[("a.mr", text)]);
@@ -936,12 +982,14 @@ fn an_unreadable_snapshot_fails_its_case() {
 fn finish_fails_only_when_a_case_failed() {
     let code = |report: &Report| format!("{:?}", report.finish("ui"));
     let passed = Report {
+        skipped: 0,
         passed: 2,
         failures: Vec::new(),
     };
     assert_eq!(code(&passed), format!("{:?}", ExitCode::SUCCESS));
     assert_eq!(passed.summary("ui"), "ui result: ok. 2 passed; 0 failed");
     let failed = Report {
+        skipped: 0,
         passed: 1,
         failures: vec![("tests/ui/a.mr".to_owned(), "broken".to_owned())],
     };

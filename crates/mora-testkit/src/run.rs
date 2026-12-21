@@ -5,7 +5,7 @@
 //! written `// expect[debug]:`, `// stderr[release]:` and so on holds only
 //! for that profile.
 
-use mora_diag::expectations::{EXIT, EXPECT, STDERR, split_marker};
+use mora_diag::expectations::{EXIT, EXPECT, SKIP, STDERR, split_marker};
 use mora_rt::panic::PANIC_EXIT_CODE;
 use mora_target::RuntimeBuild;
 
@@ -109,8 +109,67 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
         .collect()
 }
 
+fn skip_reason<'a>(text: &'a str, arch: &str) -> Result<Option<&'a str>, String> {
+    let mut seen = Vec::new();
+    let mut reason = None;
+    for (number, line) in (1usize..).zip(text.lines()) {
+        let line = line.trim_start();
+        let Some((name, rest)) = split_marker(line, SKIP) else {
+            if line
+                .strip_prefix(SKIP)
+                .is_some_and(|suffix| suffix.starts_with('['))
+            {
+                return Err(format!("line {number}: expected `// skip[arch]: reason`"));
+            }
+            continue;
+        };
+        let Some(name) = name else {
+            return Err(format!(
+                "line {number}: `// skip` needs an architecture in brackets"
+            ));
+        };
+        if !mora_target::builtin_names().any(|target| {
+            mora_target::Target::builtin(target).is_ok_and(|target| target.arch == name)
+        }) {
+            return Err(format!(
+                "line {number}: no built-in target has architecture `{name}`"
+            ));
+        }
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return Err(format!("line {number}: `// skip[{name}]` needs a reason"));
+        }
+        if seen.contains(&name) {
+            return Err(format!("line {number}: a second `// skip` for `{name}`"));
+        }
+        seen.push(name);
+        if name == arch {
+            reason = Some(rest);
+        }
+    }
+    Ok(reason)
+}
+
+fn selected_backends(compiler: &dyn Compiler, text: &str) -> Result<Vec<Backend>, String> {
+    let backends = compiler.backends();
+    if !text.contains(SKIP) {
+        return Ok(backends.to_vec());
+    }
+    if backends.is_empty() {
+        skip_reason(text, "")?;
+    }
+    let mut selected = Vec::new();
+    for &backend in backends {
+        let arch = compiler.arch(backend).unwrap_or_default();
+        if skip_reason(text, &arch)?.is_none() {
+            selected.push(backend);
+        }
+    }
+    Ok(selected)
+}
+
 /// Checks one case: builds and runs `text` as `path` with every backend the
-/// compiler has, in each profile, and compares each run's output, error
+/// case allows, in each profile, and compares each run's output, error
 /// output and exit code with the ones expected in that profile, and those
 /// of the AOT build with the JIT's in the same profile, which must agree
 /// (§20.1). A backtrace after a panic's text is left out of both
@@ -123,14 +182,26 @@ pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
         Ok(expectations) => expectations,
         Err(problem) => return vec![problem],
     };
-    let backends = compiler.backends();
-    if backends.is_empty() {
+    if compiler.backends().is_empty() {
         return vec!["the compiler has no backend to run programs with".to_owned()];
     }
+    match selected_backends(compiler, text) {
+        Ok(backends) => run_backends(compiler, path, text, &backends, &expectations),
+        Err(problem) => vec![problem],
+    }
+}
+
+fn run_backends(
+    compiler: &dyn Compiler,
+    path: &str,
+    text: &str,
+    backends: &[Backend],
+    expectations: &[(Profile, Expected)],
+) -> Vec<String> {
     let mut problems = Vec::new();
     let mut outputs = Vec::new();
     for &backend in backends {
-        for (profile, expected) in &expectations {
+        for (profile, expected) in expectations {
             let name = format!("{} {}", backend.name(), profile_name(*profile));
             let (output, runtime) = match compiler.run_with_runtime(path, text, backend, *profile) {
                 Ok(output) => output,
@@ -297,6 +368,8 @@ fn disagreement(profile: Profile, jit: &Output, aot: &Output) -> Vec<String> {
 pub struct Outcome {
     /// What is wrong, empty when the case passes.
     pub problems: Vec<String>,
+    /// Whether the case skipped every available backend.
+    pub skipped: bool,
     /// The HIR of the program, for its `.hir` snapshot; `None` when it does
     /// not compile or does not lower.
     pub hir: Option<String>,
@@ -310,13 +383,18 @@ pub struct Outcome {
 /// Then it runs through every backend the compiler has, as [`check`] does;
 /// while there are none, compiling is the whole test.
 pub fn check_case(compiler: &dyn Compiler, path: &str, text: &str) -> Outcome {
-    if let Err(problem) = expectations(text) {
-        return Outcome {
-            problems: vec![problem],
-            hir: None,
-            mir: None,
-        };
-    }
+    let invalid = |problem| Outcome {
+        problems: vec![problem],
+        ..Outcome::default()
+    };
+    let expectations = match expectations(text) {
+        Ok(expectations) => expectations,
+        Err(problem) => return invalid(problem),
+    };
+    let backends = match selected_backends(compiler, text) {
+        Ok(backends) => backends,
+        Err(problem) => return invalid(problem),
+    };
     let hir = match compiler.hir(path, text) {
         Ok(hir) => hir,
         Err(checked) => {
@@ -325,8 +403,7 @@ pub fn check_case(compiler: &dyn Compiler, path: &str, text: &str) -> Outcome {
                     "the program does not compile:\n{}",
                     rendered(&checked)
                 )],
-                hir: None,
-                mir: None,
+                ..Outcome::default()
             };
         }
     };
@@ -340,18 +417,13 @@ pub fn check_case(compiler: &dyn Compiler, path: &str, text: &str) -> Outcome {
                     "the program does not lower:\n{}",
                     rendered(&checked)
                 )],
-                hir: None,
-                mir: None,
+                ..Outcome::default()
             };
         }
     };
-    let problems = if compiler.backends().is_empty() {
-        Vec::new()
-    } else {
-        check(compiler, path, text)
-    };
     Outcome {
-        problems,
+        skipped: backends.is_empty() && !compiler.backends().is_empty(),
+        problems: run_backends(compiler, path, text, &backends, &expectations),
         hir: Some(hir),
         mir: Some(mir),
     }
@@ -360,6 +432,106 @@ pub fn check_case(compiler: &dyn Compiler, path: &str, text: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn two_architectures() -> (String, String) {
+        let mut arches = mora_target::builtin_names()
+            .map(|name| mora_target::Target::builtin(name).unwrap().arch);
+        let first = arches.next().unwrap();
+        let other = arches.find(|arch| arch != &first).unwrap();
+        (first, other)
+    }
+
+    #[test]
+    fn a_skip_names_one_architecture_and_a_reason() {
+        let (arch, other) = two_architectures();
+        let text = format!("  // skip[{arch}]: first reason  \n");
+        assert_eq!(skip_reason(&text, &arch).unwrap(), Some("first reason"));
+        assert_eq!(skip_reason(&text, &other).unwrap(), None);
+        let both = format!("{text}// skip[{other}]: another reason");
+        assert_eq!(skip_reason(&both, &other).unwrap(), Some("another reason"));
+        for bad in [
+            "// skip: x".to_owned(),
+            "// skip[debug]: x".to_owned(),
+            "// skip[no-such-arch]: x".to_owned(),
+            format!("// skip[{arch}]:  "),
+            format!("// skip[{arch}] no colon"),
+            format!("{text}// skip[{arch}]: again"),
+        ] {
+            assert!(skip_reason(&bad, &other).is_err(), "{bad}");
+        }
+    }
+
+    struct PerBackend {
+        backends: &'static [Backend],
+        jit: String,
+        aot: String,
+        runs: std::sync::Mutex<Vec<Backend>>,
+    }
+
+    impl Compiler for PerBackend {
+        fn check(&self, _: &str, _: &str) -> crate::Checked {
+            unreachable!()
+        }
+
+        fn backends(&self) -> &[Backend] {
+            self.backends
+        }
+
+        fn arch(&self, backend: Backend) -> Option<String> {
+            Some(match backend {
+                Backend::Jit => self.jit.clone(),
+                Backend::Aot => self.aot.clone(),
+            })
+        }
+
+        fn run(
+            &self,
+            _: &str,
+            _: &str,
+            backend: Backend,
+            _: Profile,
+        ) -> Result<Output, crate::Checked> {
+            self.runs.lock().unwrap().push(backend);
+            Ok(Output {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit: 0,
+            })
+        }
+
+        fn hir(&self, _: &str, _: &str) -> Result<String, crate::Checked> {
+            Ok("hir".to_owned())
+        }
+
+        fn mir(&self, _: &str, _: &str) -> Result<String, crate::Checked> {
+            Ok("mir".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_skip_omits_only_the_matching_backend_in_both_profiles() {
+        let (jit, aot) = two_architectures();
+        let text = format!("// skip[{aot}]: not supported");
+        let mut compiler = PerBackend {
+            backends: &[Backend::Aot],
+            jit,
+            aot,
+            runs: std::sync::Mutex::new(Vec::new()),
+        };
+        let skipped = check_case(&compiler, "a.mr", &text);
+        assert!(skipped.skipped);
+        assert!(skipped.problems.is_empty());
+        assert_eq!(skipped.hir.as_deref(), Some("hir"));
+        assert_eq!(skipped.mir.as_deref(), Some("mir"));
+        assert!(compiler.runs.lock().unwrap().is_empty());
+        compiler.backends = &[Backend::Jit, Backend::Aot];
+        let partial = check_case(&compiler, "a.mr", &text);
+        assert!(!partial.skipped);
+        assert!(partial.problems.is_empty());
+        assert_eq!(*compiler.runs.lock().unwrap(), [Backend::Jit, Backend::Jit]);
+        assert!(!check(&compiler, "a.mr", "// skip: x").is_empty());
+        assert_eq!(compiler.runs.lock().unwrap().len(), 2);
+    }
 
     #[test]
     fn expect_lines_build_stdout_in_order() {
