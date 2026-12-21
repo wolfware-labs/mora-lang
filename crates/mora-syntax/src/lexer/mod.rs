@@ -571,7 +571,9 @@ impl<'a> Lexer<'a> {
         }
         let (message, note) = details();
         let mut error = SyntaxError::new(codes::MR0017, range, message);
-        error.note = note;
+        if let Some(note) = note {
+            error = error.with_note(note);
+        }
         self.out.errors.push(error);
     }
 
@@ -847,6 +849,7 @@ impl<'a> Lexer<'a> {
 
     fn line_comment(&mut self) {
         let rest = self.rest();
+        // `rest` starts with `//`, so `lines()` yields a first line.
         let line = rest.lines().next().unwrap_or(rest);
         let kind = if line.starts_with("///") && !line.starts_with("////") {
             SyntaxKind::DocComment

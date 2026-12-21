@@ -578,7 +578,6 @@ fn character_errors_stop_at_the_cap_with_a_closing_count() {
     }
     let mixed = format!("{}//\x1b", "\\".repeat(cap));
     check(&mixed, 1, cap + 2);
-    check(&mixed, 1, cap + 2);
 }
 
 #[test]
@@ -992,7 +991,7 @@ fn default_ignorable_characters_other_than_the_joiners_are_refused_in_identifier
 }
 
 #[test]
-fn the_hand_unicode_lists_match_unicode_ident() {
+fn the_hand_unicode_lists_follow_the_unicode_version_of_unicode_ident() {
     assert_eq!(
         unicode_ident::UNICODE_VERSION,
         (18, 0, 0),

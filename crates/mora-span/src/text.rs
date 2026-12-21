@@ -131,7 +131,7 @@ pub fn is_hidden(c: char) -> bool {
     c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
-/// Unicode Default_Ignorable_Code_Point from the Unicode 16.0.0 table in
+/// Unicode Default_Ignorable_Code_Point (§3.3) from the Unicode 16.0.0 table in
 /// regex-syntax 0.8.11. Additions to Other_Default_Ignorable_Code_Point
 /// outside its reserved ranges are unverified for Unicode 17 and 18.
 pub fn is_default_ignorable(c: char) -> bool {
