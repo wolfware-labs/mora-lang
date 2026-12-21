@@ -126,6 +126,16 @@ const SHAPES: &[Shape] = &[
         limit: 252,
     },
     Shape {
+        name: "tuple designations",
+        text: nested_deconstruction,
+        limit: 255,
+    },
+    Shape {
+        name: "union bodies",
+        text: |n| format!("{}{}", "union A{;".repeat(n), "}".repeat(n)),
+        limit: 256,
+    },
+    Shape {
         name: "nested types",
         text: |n| format!("{}{}", "class A { ".repeat(n), "}".repeat(n)),
         limit: 256,
@@ -157,6 +167,65 @@ fn on_small_stack(test: impl FnOnce() + Send + 'static) {
         .unwrap()
         .join()
         .unwrap();
+}
+
+fn nested_deconstruction(n: usize) -> String {
+    format!("let {}x{} = y;", "(".repeat(n), ")".repeat(n))
+}
+
+const FAR_PAST_LIMIT: usize = 100_000;
+
+fn assert_first_excess(text: String, start: usize) {
+    on_small_stack(move || {
+        let parsed = parse(&text);
+        assert_eq!(parsed.syntax().text(), text.as_str());
+        assert_eq!(check_depths(parsed.syntax()).unwrap().levels, MAX_DEPTH);
+        let ranges: Vec<_> = parsed
+            .errors()
+            .iter()
+            .filter(|error| error.code == codes::MR0018)
+            .map(|error| {
+                (
+                    usize::from(error.range.start()),
+                    usize::from(error.range.end()),
+                )
+            })
+            .collect();
+        assert_eq!(ranges, [(start, start + 1)]);
+        assert_errors_hold_tokens(&text);
+    });
+}
+
+#[test]
+fn standalone_unclosed_deconstruction_reports_the_first_excess_tuple() {
+    let text = format!("let {}", "(".repeat(FAR_PAST_LIMIT));
+    assert_first_excess(text, "let ".len() + MAX_DEPTH - 1);
+}
+
+#[test]
+fn standalone_balanced_deconstruction_reports_the_first_excess_tuple() {
+    assert_first_excess(
+        nested_deconstruction(FAR_PAST_LIMIT),
+        "let ".len() + MAX_DEPTH - 1,
+    );
+}
+
+#[test]
+fn standalone_foreach_reports_the_first_excess_tuple() {
+    let text = format!("foreach ({}", "(".repeat(FAR_PAST_LIMIT));
+    assert_first_excess(text, "foreach (".len() + MAX_DEPTH - 1);
+}
+
+#[test]
+fn standalone_binding_pattern_reports_the_first_excess_tuple() {
+    let text = format!("let b = x is let {};", "(".repeat(FAR_PAST_LIMIT));
+    assert_first_excess(text, "let b = x is let ".len() + MAX_DEPTH - 3);
+}
+
+#[test]
+fn standalone_union_members_report_the_first_excess_body() {
+    let text = "union A{;".repeat(FAR_PAST_LIMIT);
+    assert_first_excess(text, "union A{;".len() * MAX_DEPTH + "union A".len());
 }
 
 #[test]
