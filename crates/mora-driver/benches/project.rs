@@ -354,12 +354,36 @@ fn select_fixes(c: &mut Criterion) {
     });
 }
 
+fn replace_unchanged(c: &mut Criterion) {
+    use mora_driver::test_support::replace_unchanged_for_bench;
+
+    if cfg!(windows) {
+        return;
+    }
+    let root = Scratch::in_temp("mora-bench-replace");
+    let name = std::ffi::OsStr::new("main.mr");
+    let path = root.join(name);
+    let expected = HELLO.repeat(1_000);
+    let new = expected.replace("Hello", "Hi");
+    c.bench_function("fix/replace-unchanged", |b| {
+        b.iter_batched(
+            || fs::write(&path, &expected).unwrap(),
+            |()| {
+                replace_unchanged_for_bench(&root, name, expected.as_bytes(), new.as_bytes())
+                    .unwrap()
+            },
+            BatchSize::PerIteration,
+        );
+    });
+}
+
 criterion_group!(
     benches,
     sources,
     output,
     session,
     mir_artifact,
-    select_fixes
+    select_fixes,
+    replace_unchanged
 );
 criterion_main!(benches);

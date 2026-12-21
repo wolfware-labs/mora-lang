@@ -754,3 +754,52 @@ mod tests {
         assert_eq!(names, ["a.mr", "inner"]);
     }
 }
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+pub(super) use replace::TempFile;
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+mod replace {
+    use super::{Directory, File, FolderId, OsStr, OsString, io};
+    use crate::fs::ReplaceProblem;
+
+    impl Directory {
+        pub(in crate::fs) fn open_to_replace(
+            &self,
+            _: &OsStr,
+        ) -> Result<(File, FolderId), ReplaceProblem> {
+            Err(io::Error::from(io::ErrorKind::Unsupported).into())
+        }
+
+        pub(in crate::fs) fn child_id(&self, _: &OsStr) -> Result<FolderId, ReplaceProblem> {
+            Err(io::Error::from(io::ErrorKind::Unsupported).into())
+        }
+
+        pub(in crate::fs) fn make_file(&self, _: &OsStr) -> io::Result<File> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        pub(in crate::fs) fn rename_temp_over(
+            &self,
+            _: TempFile,
+            _: &OsStr,
+        ) -> Result<(), ReplaceProblem> {
+            Err(io::Error::from(io::ErrorKind::Unsupported).into())
+        }
+    }
+
+    pub(in crate::fs) struct TempFile {
+        pub(in crate::fs) name: OsString,
+        pub(in crate::fs) file: File,
+    }
+
+    impl TempFile {
+        pub(in crate::fs) fn new(_: &Directory, name: OsString, file: File) -> Self {
+            Self { name, file }
+        }
+
+        pub(in crate::fs) fn finish(&self, _: &File) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+}

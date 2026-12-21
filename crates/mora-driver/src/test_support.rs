@@ -19,6 +19,23 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
     })
 }
 
+/// Replaces a single source in the benchmark's scratch folder.
+#[cfg(feature = "std-cache-fixture")]
+#[doc(hidden)]
+pub fn replace_unchanged_for_bench(
+    folder: &std::path::Path,
+    name: &std::ffi::OsStr,
+    expected: &[u8],
+    new: &[u8],
+) -> std::io::Result<()> {
+    crate::fs::Directory::root(folder)?
+        .replace_unchanged(name, expected, new)
+        .map_err(|problem| match problem {
+            crate::fs::ReplaceProblem::Io(error) => error,
+            other => std::io::Error::other(format!("{other:?}")),
+        })
+}
+
 /// Counts the safe fixes a round would apply before opening any files.
 #[cfg(feature = "std-cache-fixture")]
 pub fn select_fixes_for_bench(

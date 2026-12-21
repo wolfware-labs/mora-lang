@@ -458,5 +458,117 @@ pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
     Ok(None)
 }
 
+#[cfg(any(test, feature = "std-cache-fixture"))]
+pub(crate) use replace::ReplaceProblem;
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+mod replace {
+    use std::ffi::{OsStr, OsString};
+    use std::io::{self, Read, Seek, Write};
+    use std::path::Path;
+
+    use super::{
+        COUNTER_TRIES, Directory, OpenProblem, counter_name, make_unique, platform::TempFile,
+    };
+
+    #[derive(Debug)]
+    pub(crate) enum ReplaceProblem {
+        Io(io::Error),
+        NonRegular,
+        Changed,
+        #[cfg(unix)]
+        ReadOnly,
+        #[cfg(unix)]
+        Linked,
+    }
+
+    impl From<io::Error> for ReplaceProblem {
+        fn from(error: io::Error) -> Self {
+            Self::Io(error)
+        }
+    }
+
+    impl From<OpenProblem> for ReplaceProblem {
+        fn from(problem: OpenProblem) -> Self {
+            match problem {
+                OpenProblem::NonRegular => Self::NonRegular,
+                OpenProblem::Io(error) => Self::Io(error),
+            }
+        }
+    }
+
+    impl Directory {
+        /// Replaces one regular file in this folder only if its name and bytes
+        /// still match at the final check. A save between that check and the
+        /// rename can still be lost (§17.6).
+        pub(crate) fn replace_unchanged(
+            &self,
+            name: &OsStr,
+            expected: &[u8],
+            new: &[u8],
+        ) -> Result<(), ReplaceProblem> {
+            self.replace_unchanged_with(name, expected, new, |_| {})
+        }
+
+        pub(crate) fn replace_unchanged_with(
+            &self,
+            name: &OsStr,
+            expected: &[u8],
+            new: &[u8],
+            pause: impl FnOnce(&OsStr),
+        ) -> Result<(), ReplaceProblem> {
+            if Path::new(name).file_name() != Some(name) {
+                return Err(ReplaceProblem::NonRegular);
+            }
+            let (mut source, id) = self.open_to_replace(name)?;
+            if !same_bytes(&source, expected)? {
+                return Err(ReplaceProblem::Changed);
+            }
+
+            let (candidate, file) = reserve_temp(|candidate| self.make_file(candidate))?;
+            let temp = TempFile::new(self, candidate, file);
+            (&temp.file).write_all(new)?;
+            temp.finish(&source)?;
+            temp.file.sync_all()?;
+            pause(&temp.name);
+
+            source.rewind()?;
+            if self.child_id(name)? != id || !same_bytes(&source, expected)? {
+                return Err(ReplaceProblem::Changed);
+            }
+            self.rename_temp_over(temp, name)
+        }
+    }
+
+    pub(super) fn reserve_temp<T>(
+        create: impl FnMut(&OsStr) -> io::Result<T>,
+    ) -> io::Result<(OsString, T)> {
+        make_unique(
+            COUNTER_TRIES,
+            || Ok(counter_name(".mora-fix-", ".tmp")),
+            create,
+        )?
+        .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Reads at most one byte past the expected length, even if the source grows.
+    pub(super) fn same_bytes(mut reader: impl Read, mut expected: &[u8]) -> io::Result<bool> {
+        let mut buffer = [0; 8192];
+        loop {
+            let limit = buffer.len().min(expected.len() + 1);
+            let read = match reader.read(&mut buffer[..limit]) {
+                Ok(0) => return Ok(expected.is_empty()),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            let Some(rest) = expected.strip_prefix(&buffer[..read]) else {
+                return Ok(false);
+            };
+            expected = rest;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

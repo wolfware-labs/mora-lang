@@ -19,7 +19,7 @@ use super::{Kind, OpenProblem, replaced};
 #[derive(Debug)]
 pub(crate) struct Directory(File);
 
-/// What tells one folder from another: its device and inode.
+/// The device and inode identify a file or folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FolderId {
     device: u64,
@@ -141,11 +141,7 @@ impl Directory {
 
     /// The identity of this folder.
     pub(crate) fn id(&self) -> io::Result<FolderId> {
-        let metadata = self.0.metadata()?;
-        Ok(FolderId {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
+        Ok(FolderId::of(&self.0.metadata()?))
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
@@ -167,12 +163,7 @@ impl Directory {
         })?;
         let file = File::from(fd);
         let current = file.metadata()?;
-        #[allow(
-            clippy::unnecessary_cast,
-            reason = "stat field widths vary by Unix platform"
-        )]
-        let identity = (before.st_dev as u64, before.st_ino as u64);
-        if !regular(&current) || (current.dev(), current.ino()) != identity {
+        if !regular(&current) || FolderId::of(&current) != FolderId::from_stat(&before) {
             return Err(OpenProblem::NonRegular);
         }
         Ok((file, current))
@@ -323,6 +314,114 @@ impl Directory {
     ) -> io::Result<()> {
         nix::fcntl::renameat(&self.0, source, &destination_dir.0, destination)
             .map_err(io::Error::from)
+    }
+}
+
+impl FolderId {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "stat field widths vary by Unix platform"
+    )]
+    fn from_stat(stat: &nix::sys::stat::FileStat) -> Self {
+        Self {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino as u64,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+pub(super) use replace::TempFile;
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+mod replace {
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{File, Permissions};
+    use std::io;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use super::{Directory, FolderId};
+    use crate::fs::ReplaceProblem;
+
+    impl Directory {
+        pub(in crate::fs) fn open_to_replace(
+            &self,
+            name: &OsStr,
+        ) -> Result<(File, FolderId), ReplaceProblem> {
+            let (file, metadata) = self.open_file(name)?;
+            if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o200 == 0 {
+                return Err(ReplaceProblem::ReadOnly);
+            }
+            if metadata.nlink() != 1 {
+                return Err(ReplaceProblem::Linked);
+            }
+            Ok((file, FolderId::of(&metadata)))
+        }
+
+        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<FolderId, ReplaceProblem> {
+            match self.stat(name) {
+                Ok(stat) => Ok(FolderId::from_stat(&stat)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Err(ReplaceProblem::Changed)
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+
+        pub(in crate::fs) fn rename_temp_over(
+            &self,
+            mut temp: TempFile<'_>,
+            name: &OsStr,
+        ) -> Result<(), ReplaceProblem> {
+            if !temp.still_named()? {
+                return Err(ReplaceProblem::Changed);
+            }
+            self.replace_file(&temp.name, self, name)?;
+            temp.armed = false;
+            Ok(())
+        }
+    }
+
+    pub(in crate::fs) struct TempFile<'a> {
+        folder: &'a Directory,
+        pub(in crate::fs) name: OsString,
+        pub(in crate::fs) file: File,
+        armed: bool,
+    }
+
+    impl<'a> TempFile<'a> {
+        pub(in crate::fs) fn new(folder: &'a Directory, name: OsString, file: File) -> Self {
+            Self {
+                folder,
+                name,
+                file,
+                armed: true,
+            }
+        }
+
+        pub(in crate::fs) fn finish(&self, source: &File) -> io::Result<()> {
+            let mode = source.metadata()?.mode() & 0o777;
+            self.file.set_permissions(Permissions::from_mode(mode))
+        }
+
+        fn still_named(&self) -> Result<bool, ReplaceProblem> {
+            Ok(self.folder.child_id(&self.name)? == FolderId::of(&self.file.metadata()?))
+        }
+    }
+
+    impl Drop for TempFile<'_> {
+        fn drop(&mut self) {
+            if self.armed && self.still_named().unwrap_or(false) {
+                let _ = self.folder.remove_entry(&self.name);
+            }
+        }
     }
 }
 
