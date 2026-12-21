@@ -12,6 +12,8 @@
 //! - `sysroot/x86_64-linux/`, `sysroot/aarch64-linux/`: the musl start files,
 //!   `libc.a` and `libunwind.a` that Rust's `rust-std` ships for the musl
 //!   targets, from the toolchain pinned in `rust-toolchain.toml`.
+//! - `sysroot/riscv64gc-linux/`: the same musl files for the optional guest.
+//!   Its Rust libraries go beside the mirror under `rust-std/`.
 //! - `LICENSES/`: the repository's `LICENSES/`, which covers every piece,
 //!   and Mora's own `LICENSE-MIT` and `LICENSE-APACHE`.
 //!
@@ -101,8 +103,16 @@ const RUST_STD_DATE: &str = "2026-10-15";
 /// The version of the pinned Rust toolchain.
 const RUST_VERSION: &str = "1.99.1";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Host,
+    Guest,
+}
+
 /// A musl target whose pieces come from the pinned toolchain's `rust-std`.
 struct MuslTarget {
+    /// Hosts are always installed. Guests are selected with `--guest`.
+    role: Role,
     /// The Rust target.
     target: &'static str,
     /// The directory under `sysroot/`.
@@ -114,14 +124,22 @@ struct MuslTarget {
 /// The musl targets.
 const RUST_STD_MUSL: &[MuslTarget] = &[
     MuslTarget {
+        role: Role::Host,
         target: "x86_64-unknown-linux-musl",
         dir: "x86_64-linux",
         sha256: "89703fc52323fad35169fcf649e56844b7dd62bf9dd9a4113bbcd96865690e36",
     },
     MuslTarget {
+        role: Role::Host,
         target: "aarch64-unknown-linux-musl",
         dir: "aarch64-linux",
         sha256: "5202b22bf78e62f95304f6dfafd7e3e10ac839fb808e01cd12d66bbb99e7c1b8",
+    },
+    MuslTarget {
+        role: Role::Guest,
+        target: "riscv64gc-unknown-linux-musl",
+        dir: "riscv64gc-linux",
+        sha256: "7c760ddd5d89b93896d55ce31f6b77936518cd901075042a65b7d7dd1714970b",
     },
 ];
 
@@ -166,9 +184,53 @@ pub fn archives(arch: &str, os: &str) -> Result<Vec<Archive>, String> {
     archives.extend(
         RUST_STD_MUSL
             .iter()
+            .filter(|musl| musl.role == Role::Host)
             .map(|musl| rust_std(musl.target, musl.sha256)),
     );
     Ok(archives)
+}
+
+fn guests() -> impl Iterator<Item = &'static MuslTarget> {
+    RUST_STD_MUSL.iter().filter(|row| row.role == Role::Guest)
+}
+
+fn guest_error(reason: &str) -> String {
+    let names = guests().map(|row| row.dir).collect::<Vec<_>>().join(", ");
+    format!("{reason}. Pinned guests: {names}")
+}
+
+fn guest(name: &str) -> Result<&'static MuslTarget, String> {
+    guests()
+        .find(|row| row.dir == name)
+        .ok_or_else(|| guest_error(&format!("unknown guest `{name}`")))
+}
+
+/// Reads each guest name once, in the order given.
+pub fn parse_args(mut args: &[&str]) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    while !args.is_empty() {
+        let ["--guest", name, rest @ ..] = args else {
+            return Err(guest_error("expected --guest <target>"));
+        };
+        let row = guest(name)?;
+        if names.iter().any(|name| name == row.dir) {
+            return Err(guest_error(&format!("guest `{name}` named twice")));
+        }
+        names.push(row.dir.to_owned());
+        args = rest;
+    }
+    Ok(names)
+}
+
+/// The pinned archives for the guests requested alongside the host.
+pub fn guest_archives(names: &[String]) -> Result<Vec<Archive>, String> {
+    names
+        .iter()
+        .map(|name| {
+            let row = guest(name)?;
+            Ok(rust_std(row.target, row.sha256))
+        })
+        .collect()
 }
 
 /// The SHA-256 of a file, in lowercase hex.
@@ -285,6 +347,7 @@ fn copy_files(from: &Path, to: &Path, keep: impl Fn(&str) -> bool) -> Result<usi
 }
 
 const BUILD_TOOLS: &str = "sysroot-tools";
+const RUST_STD: &str = "rust-std";
 
 /// A host tool from the pinned llvm-mingw archive.
 #[derive(Clone, Copy)]
@@ -383,15 +446,46 @@ fn link_lld(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn rust_lib(root: &Path, target: &str) -> PathBuf {
+    root.join("lib").join("rustlib").join(target).join("lib")
+}
+
+fn archive_lib(root: &Path, target: &str) -> PathBuf {
+    rust_lib(&root.join(format!("rust-std-{target}")), target)
+}
+
+/// The rustc sysroot of a staged guest. Other targets use rustup's libraries.
+pub fn guest_std(target_dir: &Path, triple: &str) -> Result<Option<PathBuf>, String> {
+    let Some(row) = guests().find(|row| row.target == triple) else {
+        return Ok(None);
+    };
+    let root = target_dir.join(RUST_STD);
+    let lib = rust_lib(&root, triple);
+    if fs::read_dir(&lib).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+    }) {
+        return Ok(Some(root));
+    }
+    Err(format!(
+        "missing Rust standard library in {}. Run `cargo xtask sysroot --guest {}`",
+        lib.display(),
+        row.dir
+    ))
+}
+
+fn stage_rust_std(root: &Path, target: &str, target_dir: &Path) -> Result<(), String> {
+    let from = archive_lib(root, target);
+    let to = rust_lib(&target_dir.join(RUST_STD), target);
+    copy_files(&from, &to, |_| true)?;
+    guest_std(target_dir, target)?;
+    Ok(())
+}
+
 /// Installs the musl pieces from an unpacked `rust-std`.
 fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<(), String> {
-    let from = root
-        .join(format!("rust-std-{target}"))
-        .join("lib")
-        .join("rustlib")
-        .join(target)
-        .join("lib")
-        .join("self-contained");
+    let from = archive_lib(root, target).join("self-contained");
     let copied = copy_files(&from, &out.join("sysroot").join(dir), |_| true)?;
     if copied == 0 {
         return Err(format!("{} is empty", from.display()));
@@ -401,9 +495,9 @@ fn install_rust_std(root: &Path, target: &str, dir: &str, out: &Path) -> Result<
 
 /// Changes whenever the installed layout does, so that the stamp of an
 /// older layout is not trusted.
-const LAYOUT: u32 = 4;
+const LAYOUT: u32 = 5;
 
-const INSTALLED_DIRS: [&str; 3] = ["sysroot/ld", "sysroot/sysroot", BUILD_TOOLS];
+const INSTALLED_DIRS: [&str; 4] = ["sysroot/ld", "sysroot/sysroot", BUILD_TOOLS, RUST_STD];
 
 /// Installed linker, sysroot and build-tool files, relative to the target
 /// directory with `/` separators, sorted.
@@ -534,6 +628,9 @@ pub fn install(
             .find(|musl| archive.file.contains(musl.target))
         {
             install_rust_std(&root, musl.target, musl.dir, out)?;
+            if musl.role == Role::Guest {
+                stage_rust_std(&root, musl.target, target_dir)?;
+            }
         } else {
             return Err(format!("no install rule for {}", archive.file));
         }
@@ -668,6 +765,7 @@ mod tests {
         let target_dir = scratch("stamp");
         let out = target_dir.join("sysroot");
         for file in [
+            "rust-std/lib/rustlib/riscv64gc-unknown-linux-musl/lib/libcore-x.rlib",
             "sysroot/ld/bin/ld.lld",
             "sysroot/ld/lib/libLLVM.so",
             "sysroot/sysroot/x86_64-linux/libc.a",
@@ -681,6 +779,7 @@ mod tests {
         assert_eq!(
             files,
             [
+                "rust-std/lib/rustlib/riscv64gc-unknown-linux-musl/lib/libcore-x.rlib",
                 "sysroot-tools/bin/llvm-objcopy",
                 "sysroot/ld/bin/ld.lld",
                 "sysroot/ld/lib/libLLVM.so",
@@ -726,6 +825,93 @@ mod tests {
             }
         }
         assert!(llvm_mingw("riscv64", "linux").is_err());
+    }
+
+    #[test]
+    fn the_guest_archive_is_pinned() {
+        let files = guest_archives(&["riscv64gc-linux".to_owned()]).unwrap();
+        let file = "rust-std-1.99.1-riscv64gc-unknown-linux-musl.tar.gz";
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].file, file);
+        assert_eq!(
+            files[0].url,
+            format!("https://static.rust-lang.org/dist/2026-10-15/{file}")
+        );
+        assert_eq!(
+            files[0].sha256,
+            "7c760ddd5d89b93896d55ce31f6b77936518cd901075042a65b7d7dd1714970b"
+        );
+    }
+
+    #[test]
+    fn only_a_guest_row_can_be_named() {
+        for name in ["x86_64-linux", "riscv64gc-unknown-linux-musl", "no-such"] {
+            let error = guest_archives(&[name.to_owned()]).unwrap_err();
+            assert!(error.contains("riscv64gc-linux"), "{error}");
+            assert!(parse_args(&["--guest", name]).is_err());
+        }
+    }
+
+    #[test]
+    fn the_sysroot_arguments_name_guests() {
+        let name = "riscv64gc-linux";
+        assert!(parse_args(&[]).unwrap().is_empty());
+        assert!(guest_archives(&[]).unwrap().is_empty());
+        assert_eq!(parse_args(&["--guest", name]).unwrap(), [name]);
+        for args in [
+            &["--guest"][..],
+            &["--guest=x"],
+            &["--target", name],
+            &["--guest", name, "--guest", name],
+            &["--guest", name, "--guest"],
+        ] {
+            let error = parse_args(args).unwrap_err();
+            assert!(error.contains(name), "{args:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn guest_std_is_the_staged_folder() {
+        let dir = scratch("guest-std");
+        let triple = "riscv64gc-unknown-linux-musl";
+        assert_eq!(guest_std(&dir, "x86_64-unknown-linux-musl").unwrap(), None);
+        assert_eq!(guest_std(&dir, "other").unwrap(), None);
+        let root = dir.join("rust-std");
+        let lib = root.join("lib").join("rustlib").join(triple).join("lib");
+        fs::create_dir_all(lib.join("empty")).unwrap();
+        let error = guest_std(&dir, triple).unwrap_err();
+        assert!(
+            error.contains("cargo xtask sysroot --guest riscv64gc-linux"),
+            "{error}"
+        );
+        fs::write(lib.join("libcore-x.rlib"), "core").unwrap();
+        assert_eq!(guest_std(&dir, triple).unwrap(), Some(root));
+    }
+
+    #[test]
+    fn a_guest_archive_stages_its_rust_std() {
+        let dir = scratch("guest-install");
+        let triple = "riscv64gc-unknown-linux-musl";
+        let out = dir.join("sysroot");
+        let tarball = pack_rust_std(&dir, triple, &out.join("downloads"));
+        let archive = Archive {
+            file: tarball.file_name().unwrap().to_string_lossy().into_owned(),
+            url: String::new(),
+            sha256: sha256(&tarball).unwrap(),
+        };
+        let error = install(&[archive], &licenses(&dir), &dir).unwrap_err();
+        assert!(error.contains("cannot run"), "{error}");
+        assert_eq!(
+            fs::read_to_string(out.join("sysroot/riscv64gc-linux/crt1.o")).unwrap(),
+            "crt1"
+        );
+        let rust = guest_std(&dir, triple).unwrap().unwrap();
+        let lib = rust.join("lib").join("rustlib").join(triple).join("lib");
+        assert_eq!(
+            fs::read_to_string(lib.join("libcore-x.rlib")).unwrap(),
+            "core"
+        );
+        assert!(!lib.join("self-contained").exists());
     }
 
     #[test]
@@ -777,16 +963,17 @@ mod tests {
     /// `into` with its release name, and returns the tarball's path.
     fn pack_rust_std(dir: &Path, target: &str, into: &Path) -> PathBuf {
         let top = format!("rust-std-{RUST_VERSION}-{target}");
-        let contained = dir
+        let lib = dir
             .join("src")
             .join(&top)
             .join(format!("rust-std-{target}"))
             .join("lib")
             .join("rustlib")
             .join(target)
-            .join("lib")
-            .join("self-contained");
+            .join("lib");
+        let contained = lib.join("self-contained");
         fs::create_dir_all(&contained).unwrap();
+        fs::write(lib.join("libcore-x.rlib"), "core").unwrap();
         fs::write(contained.join("crt1.o"), "crt1").unwrap();
         fs::write(contained.join("libc.a"), "libc").unwrap();
         fs::create_dir_all(into).unwrap();
@@ -954,6 +1141,7 @@ mod tests {
         };
         // A rust-std archive brings no `ld.lld`, so the check after it fails.
         let error = install(&[archive], &licenses, &dir).unwrap_err();
+        assert!(!dir.join("rust-std").exists());
         assert!(error.contains("cannot run"), "{error}");
         assert_eq!(
             fs::read_to_string(out.join("sysroot/x86_64-linux/crt1.o")).unwrap(),
