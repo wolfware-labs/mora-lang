@@ -446,7 +446,9 @@ const BUFFER_WORDS: usize = 2048;
 
 /// The names in a folder, read through the folder's own handle.
 pub(crate) struct Entries {
+    /// The folder whose handle keeps the enumeration open.
     held: Arc<Held>,
+    /// Aligned storage for a batch of directory records.
     buffer: Vec<u64>,
     /// How many bytes of `buffer` the last read filled.
     filled: usize,
@@ -454,7 +456,9 @@ pub(crate) struct Entries {
     offset: usize,
     /// Whether `buffer` still holds records.
     pending: bool,
+    /// Whether the next read starts at the beginning of the folder.
     restart: bool,
+    /// Whether the iterator reached the end or stopped on an error.
     done: bool,
 }
 
