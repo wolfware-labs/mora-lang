@@ -337,10 +337,8 @@ impl FolderId {
     }
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
 pub(super) use replace::TempFile;
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
 mod replace {
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, Permissions};

@@ -458,10 +458,8 @@ pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
     Ok(None)
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
 pub(crate) use replace::ReplaceProblem;
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
 mod replace {
     use std::ffi::{OsStr, OsString};
     use std::io::{self, Read, Seek, Write};

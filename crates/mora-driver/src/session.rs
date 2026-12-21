@@ -7,7 +7,7 @@ use mora_codegen::{Backend, BodySource, Cranelift, MirSource, Program};
 use mora_diag::{Diagnostic, Label, Sources, codes};
 use mora_link::Toolchain;
 use mora_pkg::Manifest;
-use mora_span::ProjectKind;
+use mora_span::{FileId, ProjectKind};
 use mora_target::Target;
 
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
@@ -114,6 +114,16 @@ impl Session {
     /// The same files and spans used by the analysis.
     pub fn sources(&self) -> &dyn Sources {
         &self.db
+    }
+
+    /// Only the root project's files, in the ID order assigned by the loader.
+    pub(crate) fn project_file(&self, id: FileId) -> Option<(&str, &str)> {
+        let files = self.loaded.as_ref()?.loaded.project().files(&self.db);
+        let index = files
+            .binary_search_by_key(&id, |file| file.id(&self.db))
+            .ok()?;
+        let file = files[index];
+        Some((file.path(&self.db), file.text(&self.db).as_str()))
     }
 
     /// The number of loaded source files.

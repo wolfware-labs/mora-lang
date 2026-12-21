@@ -377,6 +377,38 @@ fn replace_unchanged(c: &mut Criterion) {
     });
 }
 
+fn fix_project(c: &mut Criterion) {
+    use mora_driver::{FixRequest, fix};
+
+    if cfg!(windows) {
+        return;
+    }
+    let root = Scratch::in_temp("mora-bench-fix");
+    fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let path = root.join("src/Program.mr");
+    let source: String = (0..50)
+        .map(|i| format!("public public class C{i} {{}}\n"))
+        .collect();
+    let restore = || fs::write(&path, &source).unwrap();
+    let apply = || {
+        on_compiler_stack(|| {
+            let report = fix(&root, FixRequest::default()).unwrap();
+            report
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.result.is_ok())
+                .count()
+        })
+        .unwrap()
+    };
+    restore();
+    assert_eq!(apply(), 50);
+    c.bench_function("fix/project", |b| {
+        b.iter_batched(restore, |()| apply(), BatchSize::PerIteration);
+    });
+}
+
 criterion_group!(
     benches,
     sources,
@@ -384,6 +416,7 @@ criterion_group!(
     session,
     mir_artifact,
     select_fixes,
-    replace_unchanged
+    replace_unchanged,
+    fix_project
 );
 criterion_main!(benches);

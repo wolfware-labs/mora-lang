@@ -145,7 +145,6 @@
 mod cache;
 mod compile;
 mod db;
-#[cfg(any(test, feature = "std-cache-fixture"))]
 mod fix;
 mod fs;
 mod layout;
@@ -165,6 +164,7 @@ pub use compile::{
     BuildError, Unrestored, build, check, check_loaded, jit, object, std_dependency,
 };
 pub use db::Database;
+pub use fix::{FixOutcome, FixReport, FixRequest, NotApplied, fix};
 pub use fs::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};
 pub use layout::{Artifact, BuildDir, BuiltProject, Layout, Sidecars};
 pub use load::{Loaded, ProjectFile, ProjectInput, load};

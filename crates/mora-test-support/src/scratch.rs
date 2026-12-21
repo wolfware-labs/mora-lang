@@ -125,6 +125,18 @@ impl Drop for Scratch {
     }
 }
 
+/// Makes `link` a junction to the folder `target`.
+#[cfg(windows)]
+pub fn junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .unwrap_or_else(|error| panic!("cannot start mklink: {error}"));
+    assert!(status.success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

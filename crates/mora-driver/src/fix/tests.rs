@@ -91,14 +91,14 @@ mod select {
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         let results: Vec<_> = picks
             .iter()
-            .map(|(_, fix, result)| (fix.message.as_str(), *result))
+            .map(|(_, fix, result)| (fix.message.as_str(), result.clone()))
             .collect();
         let overlap = Err(NotApplied::Edit(EditProblem::OverlappingRanges));
         assert_eq!(
             results,
             [
                 ("first", Ok(a)),
-                ("touch", overlap),
+                ("touch", overlap.clone()),
                 ("overlap", overlap),
                 ("gap", Ok(a)),
                 ("other", Ok(b))
@@ -180,5 +180,184 @@ mod select {
         assert_eq!(picks[0].2, Err(NotApplied::SeveralFiles));
         assert_eq!(picks[1].2, Err(NotApplied::Edit(EditProblem::OutOfBounds)));
         assert_eq!(picks[2].2, Ok(a));
+    }
+}
+
+mod rounds {
+    use std::fs;
+
+    use mora_diag::{Label, TextEdit, codes};
+    use mora_span::Span;
+    use mora_test_support::Scratch;
+
+    use super::super::*;
+
+    const MANIFEST: &str = "[project]\nname = 'sample'\n";
+    const MAIN: &str = "src/Program.mr";
+
+    fn project(label: &str) -> Scratch {
+        let root = Scratch::in_temp(label);
+        fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join(MAIN), "abc").unwrap();
+        root
+    }
+
+    fn manifest() -> FileId {
+        FileId::new(u32::try_from(mora_std::FILES.len()).unwrap())
+    }
+
+    fn first() -> FileId {
+        FileId::new(manifest().raw() + 1)
+    }
+
+    fn offer(file: FileId, text: &str) -> Diagnostic {
+        let span = Span::file_start(file);
+        Diagnostic::error(codes::MR0111, "problem", Label::unlabeled(span))
+            .with_fix(Fix::safe("insert", vec![TextEdit::replace(span, text)]))
+    }
+
+    #[test]
+    fn four_applying_rounds_end_with_a_fifth_check() {
+        let root = project("fix-four");
+        let mut seen = Vec::new();
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            seen.push(session.sources().text(first()).to_owned());
+            assert!(seen.len() <= 5);
+            vec![offer(first(), "x")]
+        })
+        .unwrap();
+        assert_eq!(seen, ["abc", "xabc", "xxabc", "xxxabc", "xxxxabc"]);
+        assert_eq!(report.outcomes.len(), 4);
+        for outcome in report.outcomes {
+            assert_eq!(outcome.file, MAIN);
+            assert_eq!(outcome.code, codes::MR0111);
+            assert_eq!(outcome.message, "insert");
+            assert_eq!(outcome.result, Ok(()));
+        }
+        assert_eq!(report.diagnostics, [offer(first(), "x")]);
+        assert_eq!(report.session.sources().text(first()), "xxxxabc");
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"xxxxabc");
+    }
+
+    #[test]
+    fn standard_library_and_manifest_edits_stop_after_one_check() {
+        let root = project("fix-scope");
+        let mut checks = 0;
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            checks += 1;
+            assert_eq!(session.sources().path(manifest()), "mora.toml");
+            assert!(!session.sources().text(FileId::new(0)).is_empty());
+            vec![offer(FileId::new(0), "x"), offer(manifest(), "x")]
+        })
+        .unwrap();
+        assert_eq!(checks, 1);
+        assert_eq!(report.outcomes.len(), 2);
+        for outcome in report.outcomes {
+            assert_eq!(outcome.result, Err(NotApplied::NotProjectSource));
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("mora.toml")).unwrap(),
+            MANIFEST
+        );
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn rejected_source_is_not_a_writable_input() {
+        let root = project("fix-rejected");
+        fs::write(root.join(MAIN), [0xff]).unwrap();
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            assert_eq!(session.sources().path(first()), MAIN);
+            vec![offer(first(), "x")]
+        })
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::NotProjectSource));
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), [0xff]);
+    }
+
+    #[test]
+    fn only_normal_source_paths_under_src_are_writable() {
+        assert!(source_path("src/nested/Program.mr"));
+        for path in [
+            "Program.mr",
+            "tests/a.mr",
+            "src2/a.mr",
+            "/src/a.mr",
+            "src/../a.mr",
+            "src/./a.mr",
+            "src//a.mr",
+            "src/mora.toml",
+            "src/a.mr/",
+        ] {
+            assert!(!source_path(path), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_swapped_in_after_the_check_cannot_redirect_a_fix() {
+        let root = project("fix-junction");
+        let outside = project("fix-junction-outside");
+        let report = fix_with(&root, FixRequest::default(), |_| {
+            fs::rename(root.join("src"), root.join("moved")).unwrap();
+            mora_test_support::junction(&root.join("src"), &outside.join("src"));
+            vec![offer(first(), "x")]
+        })
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::NonRegular));
+        assert_eq!(fs::read(outside.join(MAIN)).unwrap(), b"abc");
+        assert_eq!(fs::read(root.join("moved/Program.mr")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn a_racing_save_is_kept_and_the_next_round_reads_it() {
+        let root = project("fix-racing");
+        fs::write(root.join("src/Z.mr"), b"second").unwrap();
+        let second = FileId::new(first().raw() + 1);
+        let mut checks = 0;
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            checks += 1;
+            if checks == 1 {
+                assert_eq!(session.sources().text(first()), "abc");
+                fs::write(root.join("save"), b"saved").unwrap();
+                fs::rename(root.join("save"), root.join(MAIN)).unwrap();
+                vec![offer(first(), "x"), offer(second, "y")]
+            } else {
+                assert_eq!(session.sources().text(first()), "saved");
+                assert_eq!(session.sources().text(second), "ysecond");
+                Vec::new()
+            }
+        })
+        .unwrap();
+        assert_eq!(checks, 2);
+        assert_eq!(report.outcomes.len(), 2);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
+        assert_eq!(report.outcomes[1].result, Ok(()));
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"saved");
+    }
+
+    #[test]
+    fn disjoint_fixes_share_the_original_offsets_in_one_write() {
+        let root = project("fix-group");
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            if session.sources().text(first()) != "abc" {
+                return Vec::new();
+            }
+            let mut later = offer(first(), "z");
+            later.fixes[0].edits[0] = TextEdit::insert(first(), 3.into(), "z");
+            vec![later, offer(first(), "x"), offer(first(), "y")]
+        })
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 3);
+        assert_eq!(report.outcomes[0].result, Ok(()));
+        assert_eq!(
+            report.outcomes[1].result,
+            Err(NotApplied::Edit(EditProblem::OverlappingRanges))
+        );
+        assert_eq!(report.outcomes[2].result, Ok(()));
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"xabcz");
     }
 }

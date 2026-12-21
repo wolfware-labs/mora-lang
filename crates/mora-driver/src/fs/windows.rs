@@ -580,16 +580,7 @@ mod tests {
 
     use super::*;
 
-    /// Makes `link` a junction to the folder `target`.
-    fn junction(link: &Path, target: &Path) {
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
+    use mora_test_support::junction;
 
     #[test]
     fn a_child_swapped_for_a_junction_after_its_folder_was_held_is_refused() {
@@ -755,10 +746,8 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
 pub(super) use replace::TempFile;
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
 mod replace {
     use super::{Directory, File, FolderId, OsStr, OsString, io};
     use crate::fs::ReplaceProblem;
