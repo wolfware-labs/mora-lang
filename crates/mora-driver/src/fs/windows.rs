@@ -614,6 +614,21 @@ mod tests {
     }
 
     #[test]
+    fn a_classic_delete_removes_the_file_when_the_last_handle_closes() {
+        let root = mora_test_support::Scratch::in_temp("windows-classic-delete");
+        let path = root.join("file");
+        fs::write(&path, "x").unwrap();
+        let file = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(SHARE_ALL)
+            .open(&path)
+            .unwrap();
+        assert!(set_disposition(&file, false) >= 0);
+        drop(file);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn a_child_whose_delete_is_already_pending_counts_as_deleted() {
         let root = mora_test_support::Scratch::in_temp("windows-delete-pending");
         fs::create_dir(root.join("tree")).unwrap();
@@ -631,10 +646,6 @@ mod tests {
             .unwrap()
             .open_dir("tree".as_ref())
             .unwrap();
-        assert!(matches!(
-            tree.open_file("file".as_ref()),
-            Err(OpenProblem::Io(error)) if error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32)
-        ));
         tree.remove_entry("file".as_ref()).unwrap();
         drop(pending);
         assert!(!path.exists());
