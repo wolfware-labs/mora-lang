@@ -123,6 +123,10 @@ pub fn deployment_target(target: &Target) -> Option<(&'static str, &'static str)
         .then_some(("MACOSX_DEPLOYMENT_TARGET", MACOS_DEPLOYMENT_TARGET))
 }
 
+/// Every `ld.lld` executable links statically (§14.14), whatever rustc
+/// defaults to for the target. The guest's `rust-std` has `crt-static`
+/// off by default. Without `+crt-static`, rustc asks for `-lgcc_s`,
+/// which the musl sysroot lacks.
 fn runtime_rustflags(target: &Target, sysroot: Option<&Path>) -> Vec<OsString> {
     let mut flags = Vec::new();
     if let Some(root) = sysroot {
@@ -136,7 +140,10 @@ fn runtime_rustflags(target: &Target, sysroot: Option<&Path>) -> Vec<OsString> {
     flags
 }
 
-/// Preserve Cargo's flag precedence and keep a sysroot path with spaces in one argument.
+/// Keeps a sysroot path with spaces in one argument. Setting
+/// `CARGO_ENCODED_RUSTFLAGS` overrides `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`,
+/// `build.rustflags` and `target.<triple>.rustflags`. Only the caller's
+/// encoded flags or, failing those, `RUSTFLAGS` carry over.
 fn encoded_rustflags(
     encoded: Option<OsString>,
     plain: Option<OsString>,
@@ -169,6 +176,7 @@ fn encoded_rustflags(
 /// Builds `variant` for `target` with the release profile.
 pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, String> {
     let triple = &target.triple;
+    // Cargo runs in `root`, so it resolves the target directory as `paths` does.
     let target_dir = paths::target_dir(root);
     let sysroot = sysroot::guest_std(&target_dir, triple)?;
     let extra = runtime_rustflags(target, sysroot.as_deref());
