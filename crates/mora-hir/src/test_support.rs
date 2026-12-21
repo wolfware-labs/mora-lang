@@ -378,20 +378,19 @@ pub struct Fixed {
 
 /// `text` with every fix of the diagnostics `diagnostics_of` reports for it
 /// applied. A fix adds no line, so a line has one number in both texts.
+///
+/// # Panics
+///
+/// When the diagnostics offer invalid or overlapping edits.
 pub fn apply_fixes(text: &str, diagnostics_of: impl Fn(&str) -> Vec<Diagnostic>) -> Fixed {
     let mut edits: Vec<_> = diagnostics_of(text)
-        .iter()
-        .flat_map(|d| d.fixes.iter().flat_map(|fix| fix.edits.clone()))
+        .into_iter()
+        .flat_map(|d| d.fixes)
+        .flat_map(|fix| fix.edits)
         .collect();
-    // Edits apply from the end of the text, so earlier offsets hold.
-    edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.range.start()));
-    let mut fixed = text.to_owned();
-    for edit in &edits {
-        fixed.replace_range(
-            std::ops::Range::<usize>::from(edit.span.range),
-            &edit.replacement,
-        );
-    }
+    edits.sort_by_key(|edit| (edit.span.range.start(), !edit.span.range.is_empty()));
+    let fixed = mora_diag::apply_edits(text, &edits)
+        .unwrap_or_else(|problem| panic!("invalid fixes: {problem:?}"));
     let line_of = |index: &LineIndex, offset| index.line_col(offset).map(|at| at.line);
     let before = line_index(text);
     let fixed_lines: BTreeSet<_> = edits
