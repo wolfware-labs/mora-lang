@@ -328,6 +328,32 @@ fn inside_tokens(c: char) -> [(String, K, usize); 8] {
 
 #[test]
 fn refused_characters_are_mr0017_in_every_kind_of_token() {
+    fn check(error: &SyntaxError, c: char) {
+        assert_eq!(
+            error.message,
+            format!("U+{:04X} is not allowed in source text", u32::from(c))
+        );
+        let note = error.note.as_deref().unwrap();
+        if c == '\r' {
+            assert_eq!(
+                note,
+                "a carriage return may only end a line, right before a line feed; \
+                 delete it, or in a string or character literal write it as the escape \\r"
+            );
+        } else {
+            assert_eq!(
+                note,
+                format!(
+                    "control and format characters, and the line and paragraph separators, can \
+                     make code read differently from how it compiles; delete the character, \
+                     or in a string or character literal write it as the escape {}",
+                    c.escape_unicode()
+                )
+            );
+        }
+        assert!(!note.contains(c));
+    }
+
     let controls = ('\0'..='\u{8}')
         .chain('\u{b}'..='\u{1f}')
         .chain('\u{7f}'..='\u{9f}');
@@ -374,30 +400,7 @@ fn refused_characters_are_mr0017_in_every_kind_of_token() {
                     .any(|t| t.kind == kind && t.range.contains(to_text_size(start))),
                 "{text:?}"
             );
-            let error = &lexed.errors[0];
-            assert_eq!(
-                error.message,
-                format!("U+{:04X} is not allowed in source text", u32::from(c))
-            );
-            let note = error.note.as_deref().unwrap();
-            if c == '\r' {
-                assert_eq!(
-                    note,
-                    "a carriage return may only end a line, right before a line feed; \
-                     delete it, or in a string or character literal write it as the escape \\r"
-                );
-            } else {
-                assert_eq!(
-                    note,
-                    format!(
-                        "control and format characters, and the line and paragraph separators, can \
-                         make code read differently from how it compiles; delete the character, \
-                         or in a string or character literal write it as the escape {}",
-                        c.escape_unicode()
-                    )
-                );
-            }
-            assert!(!note.contains(c));
+            check(&lexed.errors[0], c);
         }
         let text = format!("a{c}b");
         assert_eq!(
@@ -410,8 +413,10 @@ fn refused_characters_are_mr0017_in_every_kind_of_token() {
         } else {
             K::Unknown
         };
+        let lexed = lex(&text);
+        check(&lexed.errors[0], c);
         assert_eq!(
-            lex(&text).tokens.iter().map(|t| t.kind).collect::<Vec<_>>(),
+            lexed.tokens.iter().map(|t| t.kind).collect::<Vec<_>>(),
             [K::Ident, kind, K::Ident]
         );
     }
