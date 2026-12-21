@@ -1,5 +1,5 @@
 mod select {
-    use mora_diag::{Files, Label, TextEdit};
+    use mora_diag::{Files, Label, TextEdit, codes};
     use mora_span::{Span, TextRange};
 
     use super::super::*;
@@ -9,13 +9,8 @@ mod select {
         TextEdit::replace(span, "x")
     }
 
-    fn diagnostic(code: u16, fix: Fix) -> Diagnostic {
-        Diagnostic::error(
-            Code::new(code),
-            "problem",
-            Label::unlabeled(fix.edits[0].span),
-        )
-        .with_fix(fix)
+    fn diagnostic(code: Code, fix: Fix) -> Diagnostic {
+        Diagnostic::error(code, "problem", Label::unlabeled(fix.edits[0].span)).with_fix(fix)
     }
 
     fn filter(level: Applicability) -> FixFilter {
@@ -30,9 +25,12 @@ mod select {
         let mut files = Files::new();
         let a = files.add("src/a.mr", "abcdef");
         let diagnostics = [
-            diagnostic(1, Fix::safe("one", vec![edit(a, 0, 1)])),
-            diagnostic(2, Fix::review("two", vec![edit(a, 2, 3)])),
-            diagnostic(3, Fix::placeholder("three", vec![edit(a, 4, 5)])),
+            diagnostic(codes::MR0111, Fix::safe("one", vec![edit(a, 0, 1)])),
+            diagnostic(codes::MR0112, Fix::review("two", vec![edit(a, 2, 3)])),
+            diagnostic(
+                codes::MR0113,
+                Fix::placeholder("three", vec![edit(a, 4, 5)]),
+            ),
         ];
         for level in [Applicability::Review, Applicability::Placeholder] {
             let picks = select_fixes(&diagnostics, &files, &filter(level));
@@ -41,10 +39,10 @@ mod select {
             assert_eq!(picks[1].1.message, "two");
         }
         let mut only = filter(Applicability::Review);
-        only.codes.insert(Code::new(2));
+        only.codes.insert(codes::MR0112);
         let picks = select_fixes(&diagnostics, &files, &only);
         assert_eq!(picks.len(), 1);
-        assert_eq!(picks[0].0.code, Code::new(2));
+        assert_eq!(picks[0].0.code, codes::MR0112);
     }
 
     #[test]
@@ -52,11 +50,15 @@ mod select {
         let mut files = Files::new();
         let a = files.add("src/a.mr", "ab");
         let diagnostics = [
-            diagnostic(1, Fix::safe("one", vec![edit(a, 0, 0)]))
+            diagnostic(codes::MR0111, Fix::safe("one", vec![edit(a, 0, 0)]))
                 .with_fix(Fix::review("two", vec![edit(a, 0, 1)])),
-            diagnostic(2, Fix::review("three", vec![edit(a, 2, 2)])),
-            Diagnostic::error(Code::new(3), "empty", Label::unlabeled(Span::file_start(a)))
-                .with_fix(Fix::safe("nothing", vec![])),
+            diagnostic(codes::MR0112, Fix::review("three", vec![edit(a, 2, 2)])),
+            Diagnostic::error(
+                codes::MR0113,
+                "empty",
+                Label::unlabeled(Span::file_start(a)),
+            )
+            .with_fix(Fix::safe("nothing", vec![])),
         ];
         for (level, expected) in [
             (Applicability::Safe, "one"),
@@ -74,11 +76,17 @@ mod select {
         let a = files.add("src/a.mr", "abcdefghij");
         let b = files.add("src/b.mr", "abcdefghij");
         let diagnostics = [
-            diagnostic(1, Fix::safe("touch", vec![edit(a, 1, 2)])),
-            diagnostic(2, Fix::safe("first", vec![edit(a, 8, 10), edit(a, 0, 1)])),
-            diagnostic(3, Fix::safe("overlap", vec![edit(a, 3, 4), edit(a, 9, 9)])),
-            diagnostic(4, Fix::safe("gap", vec![edit(a, 4, 5)])),
-            diagnostic(5, Fix::safe("other", vec![edit(b, 1, 2)])),
+            diagnostic(codes::MR0111, Fix::safe("touch", vec![edit(a, 1, 2)])),
+            diagnostic(
+                codes::MR0112,
+                Fix::safe("first", vec![edit(a, 8, 10), edit(a, 0, 1)]),
+            ),
+            diagnostic(
+                codes::MR0113,
+                Fix::safe("overlap", vec![edit(a, 3, 4), edit(a, 9, 9)]),
+            ),
+            diagnostic(codes::MR0114, Fix::safe("gap", vec![edit(a, 4, 5)])),
+            diagnostic(codes::MR0115, Fix::safe("other", vec![edit(b, 1, 2)])),
         ];
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         let results: Vec<_> = picks
@@ -103,8 +111,8 @@ mod select {
         let mut files = Files::new();
         let a = files.add("src/a.mr", "ab");
         let diagnostics = [
-            diagnostic(2, Fix::safe("second", vec![edit(a, 1, 1)])),
-            diagnostic(1, Fix::safe("first", vec![edit(a, 1, 1)])),
+            diagnostic(codes::MR0112, Fix::safe("second", vec![edit(a, 1, 1)])),
+            diagnostic(codes::MR0111, Fix::safe("first", vec![edit(a, 1, 1)])),
         ];
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         assert_eq!(picks.len(), 2);
@@ -121,8 +129,11 @@ mod select {
         let mut files = Files::new();
         let a = files.add("src/a.mr", "abc");
         let diagnostics = [
-            diagnostic(1, Fix::safe("invalid", vec![edit(a, 0, 2), edit(a, 1, 3)])),
-            diagnostic(2, Fix::safe("valid", vec![edit(a, 2, 3)])),
+            diagnostic(
+                codes::MR0111,
+                Fix::safe("invalid", vec![edit(a, 0, 2), edit(a, 1, 3)]),
+            ),
+            diagnostic(codes::MR0112, Fix::safe("valid", vec![edit(a, 2, 3)])),
         ];
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         assert_eq!(
@@ -137,8 +148,11 @@ mod select {
         let mut files = Files::new();
         let a = files.add("src/a.mr", "abc");
         let diagnostics = [
-            diagnostic(1, Fix::safe("both", vec![edit(a, 0, 2), edit(a, 0, 0)])),
-            diagnostic(2, Fix::safe("later", vec![edit(a, 2, 3)])),
+            diagnostic(
+                codes::MR0111,
+                Fix::safe("both", vec![edit(a, 0, 2), edit(a, 0, 0)]),
+            ),
+            diagnostic(codes::MR0112, Fix::safe("later", vec![edit(a, 2, 3)])),
         ];
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         assert_eq!(picks[0].2, Ok(a));
@@ -155,11 +169,11 @@ mod select {
         let b = files.add("src/b.mr", "x");
         let diagnostics = [
             diagnostic(
-                1,
+                codes::MR0111,
                 Fix::safe("two files", vec![edit(a, 0, 1), edit(b, 0, 1)]),
             ),
-            diagnostic(2, Fix::safe("outside", vec![edit(a, 0, 3)])),
-            diagnostic(3, Fix::safe("valid", vec![edit(a, 1, 2)])),
+            diagnostic(codes::MR0112, Fix::safe("outside", vec![edit(a, 0, 3)])),
+            diagnostic(codes::MR0113, Fix::safe("valid", vec![edit(a, 1, 2)])),
         ];
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         assert_eq!(picks.len(), 3);
