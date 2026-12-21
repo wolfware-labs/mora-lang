@@ -5,6 +5,8 @@
 //! written `// expect[debug]:`, `// stderr[release]:` and so on holds only
 //! for that profile.
 
+use std::collections::BTreeSet;
+
 use mora_diag::expectations::{EXIT, EXPECT, SKIP, STDERR, split_marker};
 use mora_rt::panic::PANIC_EXIT_CODE;
 use mora_target::RuntimeBuild;
@@ -109,9 +111,19 @@ fn expectations(text: &str) -> Result<Vec<(Profile, Expected)>, String> {
         .collect()
 }
 
-fn skip_reason<'a>(text: &'a str, arch: &str) -> Result<Option<&'a str>, String> {
-    let mut seen = Vec::new();
-    let mut reason = None;
+/// The architecture and reason of each skip in a run case.
+fn skips(text: &str) -> Result<Vec<(&str, &str)>, String> {
+    let mut skips = Vec::new();
+    if !text.contains(SKIP) {
+        return Ok(skips);
+    }
+    let arches: BTreeSet<_> = mora_target::builtin_names()
+        .filter_map(|name| {
+            mora_target::Target::builtin(name)
+                .ok()
+                .map(|target| target.arch)
+        })
+        .collect();
     for (number, line) in (1usize..).zip(text.lines()) {
         let line = line.trim_start();
         let Some((name, rest)) = split_marker(line, SKIP) else {
@@ -128,9 +140,7 @@ fn skip_reason<'a>(text: &'a str, arch: &str) -> Result<Option<&'a str>, String>
                 "line {number}: `// skip` needs an architecture in brackets"
             ));
         };
-        if !mora_target::builtin_names().any(|target| {
-            mora_target::Target::builtin(target).is_ok_and(|target| target.arch == name)
-        }) {
+        if !arches.contains(name) {
             return Err(format!(
                 "line {number}: no built-in target has architecture `{name}`"
             ));
@@ -139,33 +149,28 @@ fn skip_reason<'a>(text: &'a str, arch: &str) -> Result<Option<&'a str>, String>
         if rest.is_empty() {
             return Err(format!("line {number}: `// skip[{name}]` needs a reason"));
         }
-        if seen.contains(&name) {
+        if skips.iter().any(|&(arch, _)| arch == name) {
             return Err(format!("line {number}: a second `// skip` for `{name}`"));
         }
-        seen.push(name);
-        if name == arch {
-            reason = Some(rest);
-        }
+        skips.push((name, rest));
     }
-    Ok(reason)
+    Ok(skips)
 }
 
 fn selected_backends(compiler: &dyn Compiler, text: &str) -> Result<Vec<Backend>, String> {
     let backends = compiler.backends();
-    if !text.contains(SKIP) {
+    let skips = skips(text)?;
+    if skips.is_empty() {
         return Ok(backends.to_vec());
     }
-    if backends.is_empty() {
-        skip_reason(text, "")?;
-    }
-    let mut selected = Vec::new();
-    for &backend in backends {
-        let arch = compiler.arch(backend).unwrap_or_default();
-        if skip_reason(text, &arch)?.is_none() {
-            selected.push(backend);
-        }
-    }
-    Ok(selected)
+    Ok(backends
+        .iter()
+        .copied()
+        .filter(|&backend| {
+            let arch = compiler.arch(backend);
+            !skips.iter().any(|&(name, _)| Some(name) == arch.as_deref())
+        })
+        .collect())
 }
 
 /// Builds and runs a spec example on every backend in each profile.
@@ -454,10 +459,15 @@ mod tests {
     fn a_skip_names_one_architecture_and_a_reason() {
         let (arch, other) = two_architectures();
         let text = format!("  // skip[{arch}]: first reason  \n");
-        assert_eq!(skip_reason(&text, &arch).unwrap(), Some("first reason"));
-        assert_eq!(skip_reason(&text, &other).unwrap(), None);
+        assert_eq!(skips(&text).unwrap(), [(arch.as_str(), "first reason")]);
         let both = format!("{text}// skip[{other}]: another reason");
-        assert_eq!(skip_reason(&both, &other).unwrap(), Some("another reason"));
+        assert_eq!(
+            skips(&both).unwrap(),
+            [
+                (arch.as_str(), "first reason"),
+                (other.as_str(), "another reason")
+            ]
+        );
         for bad in [
             "// skip: x".to_owned(),
             "// skip[debug]: x".to_owned(),
@@ -466,7 +476,7 @@ mod tests {
             format!("// skip[{arch}] no colon"),
             format!("{text}// skip[{arch}]: again"),
         ] {
-            assert!(skip_reason(&bad, &other).is_err(), "{bad}");
+            assert!(skips(&bad).is_err(), "{bad}");
         }
     }
 

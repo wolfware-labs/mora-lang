@@ -576,6 +576,16 @@ fn a_junction_under_a_suite_is_reported_and_its_target_not_run() {
 }
 
 #[test]
+fn a_skip_needs_an_architecture_even_without_a_backend() {
+    let root = suite_dir("skip-no-backend", "run", &[("bad.mr", "// skip: x\n")]);
+    let report = run(&Fake { backends: &[] }, &root);
+    assert_eq!(
+        failure(&report),
+        "line 1: `// skip` needs an architecture in brackets"
+    );
+}
+
+#[test]
 fn a_skip_counts_separately_and_still_checks_snapshots() {
     let arch = BOTH.arch(Backend::Jit).unwrap();
     let skipped = format!("// skip[{arch}]: unsupported\nexit 2\n");
