@@ -237,7 +237,8 @@ fn hidden_text_diagnostic(files: &mut Files) -> Diagnostic {
     ))
 }
 
-/// Every field `render` prints outside a source line holds characters a terminal acts on or a reader cannot see.
+/// Every field `render` prints outside a source line holds characters a
+/// terminal acts on or a reader cannot see.
 fn hostile_text_diagnostic(files: &mut Files) -> Diagnostic {
     let primary = "let a = 1;\n";
     let secondary = "let b = 2;\n";
