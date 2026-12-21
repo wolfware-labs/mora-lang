@@ -3111,6 +3111,10 @@ A fix must edit a single file. A fix with no edits is ignored. Within a file, co
 
 `mora fix` writes only the project's own source files, then prints the diagnostics that remain and exits 1 if an error remains.
 
+For each file, `mora fix` opens the source through its parent folder without following symbolic links. It skips a nonregular, read-only or multiply linked file and reports a busy file if another program prevents replacement. It checks the bytes against the text it analyzed, writes a temporary file beside the source and syncs it. Just before renaming the temporary file over the source, it checks that the name still identifies the file it opened and that the bytes still match. A mismatch leaves the source alone. The rename replaces the file in one step. An interrupted run can leave a temporary file named `.mora-fix-<pid>-<counter>.tmp`. Later runs leave it alone.
+
+On Unix the effective user must own the file and its owner write bit must be set. The new file keeps the nine permission bits. It takes the group assigned at creation. The writer does not copy extended attributes or access control lists. A write in place or a save by rename between the final comparison and the rename can be lost. A write through a handle to the old file after the rename does not update the new file.
+
 **Watching** (D-113). `mora check --watch` keeps running and checks again after a source file or `mora.toml` changes. Each round prints every current diagnostic, not only the new ones, then a summary: the line `checked: 2 errors, 1 warning` in the human format, and the object `{"schema":"mora.check/1","errors":2,"warnings":1}` in the JSON format. A tool replaces what it shows with the diagnostics of the latest round. The command runs until it is interrupted.
 
 ### 17.7 Formatter
