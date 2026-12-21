@@ -81,6 +81,14 @@ pub struct Report {
 }
 
 impl Report {
+    /// Fails a suite that ran no case, even when the filter matched nothing.
+    pub fn require_cases(&mut self, dir: &str) {
+        if self.passed == 0 && self.failures.is_empty() {
+            self.failures
+                .push((dir.to_owned(), "no case ran".to_owned()));
+        }
+    }
+
     /// Prints the failures and a summary, and gives the exit code for them.
     pub fn finish(&self, suite: &str) -> ExitCode {
         for (path, problems) in &self.failures {

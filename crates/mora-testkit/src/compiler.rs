@@ -358,7 +358,7 @@ impl FrontEnd {
         let dir = aot.build_dir(profile);
         match crate::runner::build_executable(path, text, profile, aot, dir.path()) {
             Ok((executable, runtime)) => {
-                let command = crate::runner::program_command(&executable);
+                let command = aot.command(&executable);
                 // The program's standard input is empty, as under the JIT,
                 // where the runner has read the case from it.
                 let ended = crate::runner::spawn(command, "", self.timeout);

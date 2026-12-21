@@ -2,8 +2,10 @@
 //! with [`mora_driver::build`] and the toolchain of the development tree,
 //! and its executable runs as a process of its own.
 
+use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_link::{Host, Toolchain};
@@ -13,14 +15,69 @@ use mora_test_support::Scratch;
 use crate::Profile;
 use crate::compiler::profile_name;
 
+/// A built-in target and the program that runs its executables.
+pub struct Guest {
+    target: String,
+    emulator: PathBuf,
+}
+
+impl Guest {
+    /// The variable naming the built-in target.
+    pub const TARGET: &str = "MORA_RUN_TARGET";
+    /// The variable naming the emulator executable.
+    pub const EMULATOR: &str = "MORA_RUN_EMULATOR";
+
+    /// Reads the guest settings. With neither set the suite runs on the host.
+    ///
+    /// # Errors
+    ///
+    /// A guest needs both a nonempty UTF-8 target and an absolute emulator path.
+    pub fn from_values(
+        target: Option<OsString>,
+        emulator: Option<OsString>,
+    ) -> Result<Option<Self>, String> {
+        let (target, emulator) = match (target, emulator) {
+            (None, None) => return Ok(None),
+            (Some(target), Some(emulator)) => (target, PathBuf::from(emulator)),
+            _ => {
+                return Err(format!(
+                    "set {} and {} together",
+                    Self::TARGET,
+                    Self::EMULATOR
+                ));
+            }
+        };
+        let target = target
+            .into_string()
+            .map_err(|_| format!("{} must be UTF-8", Self::TARGET))?;
+        if target.is_empty() {
+            return Err(format!("{} must name a built-in target", Self::TARGET));
+        }
+        if !emulator.is_absolute() {
+            return Err(format!("{} must be an absolute path", Self::EMULATOR));
+        }
+        Ok(Some(Self { target, emulator }))
+    }
+}
+
+fn toolchain_files(target: &Target, lib: &Path) -> Result<Vec<PathBuf>, String> {
+    let host = Host {
+        sdk: None,
+        windows: cfg!(windows),
+    };
+    mora_link::toolchain_files(lib, target, &host).map_err(|error| error.to_string())
+}
+
 /// What the AOT backend builds with, and where.
 pub struct Aot {
     /// The toolchain that links the executables.
     pub(crate) toolchain: Toolchain,
-    /// The target the executables are built for, the host's.
+    /// The target the executables are built for.
     pub(crate) target: Target,
     /// The folder each build gets a folder of its own in.
     pub(crate) dir: PathBuf,
+    /// The program that runs each executable, if any.
+    emulator: Option<PathBuf>,
     /// The number of the next build's folder.
     builds: AtomicU64,
 }
@@ -33,6 +90,7 @@ impl Aot {
             toolchain,
             target,
             dir,
+            emulator: None,
             builds: AtomicU64::new(0),
         }
     }
@@ -52,15 +110,67 @@ impl Aot {
     /// commands that install the toolchain.
     pub fn dev(dir: PathBuf) -> Result<Aot, String> {
         let target = Target::host().map_err(|error| error.to_string())?;
-        let host = Host {
-            sdk: None,
-            windows: cfg!(windows),
-        };
-        let lib = mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
-            mora_link::toolchain_files(lib, &target, &host).map_err(|error| error.to_string())
+        Self::for_target(target, dir, |target| {
+            mora_test_support::dev_toolchain(&target.name, &target.triple, |lib| {
+                toolchain_files(target, lib)
+            })
+        })
+    }
+
+    /// Builds for a guest and runs each executable under its emulator.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown targets, missing emulator files and toolchain or
+    /// build folder errors as in [`Self::dev`].
+    pub fn guest(guest: Guest, dir: PathBuf) -> Result<Aot, String> {
+        Self::guest_in(guest, dir, None)
+    }
+
+    fn guest_in(guest: Guest, dir: PathBuf, lib: Option<&Path>) -> Result<Aot, String> {
+        let target = Target::builtin(&guest.target).map_err(|error| error.to_string())?;
+        if !guest.emulator.is_file() {
+            return Err(format!(
+                "{} is not an emulator file",
+                guest.emulator.display()
+            ));
+        }
+        let aot = Self::for_target(target, dir, |target| {
+            let files = |lib: &Path| toolchain_files(target, lib);
+            match lib {
+                Some(lib) => {
+                    mora_test_support::guest_toolchain_at(lib, &target.name, &target.triple, files)
+                }
+                None => mora_test_support::guest_toolchain(&target.name, &target.triple, files),
+            }
         })?;
+        Ok(aot.with_emulator(guest.emulator))
+    }
+
+    fn for_target(
+        target: Target,
+        dir: PathBuf,
+        lookup: impl FnOnce(&Target) -> Result<PathBuf, String>,
+    ) -> Result<Aot, String> {
+        let lib = lookup(&target)?;
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Aot::new(Toolchain::at(lib), target, dir))
+    }
+
+    /// Runs each executable as the emulator's only argument.
+    #[must_use]
+    pub fn with_emulator(mut self, emulator: PathBuf) -> Self {
+        self.emulator = Some(emulator);
+        self
+    }
+
+    pub(crate) fn command(&self, executable: &Path) -> Command {
+        let Some(emulator) = &self.emulator else {
+            return crate::runner::program_command(executable);
+        };
+        let mut command = crate::runner::program_command(emulator);
+        command.arg(executable);
+        command
     }
 
     /// A new folder for one build in `profile`:
@@ -95,6 +205,106 @@ pub(crate) fn aot_in(dir: PathBuf) -> Aot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_needs_both_settings_and_an_absolute_emulator() {
+        let name = mora_target::builtin_names().next().unwrap();
+        let path = std::env::temp_dir().join("an emulator");
+        assert!(Guest::from_values(None, None).unwrap().is_none());
+        for (target, emulator) in [
+            (Some(name.into()), None),
+            (None, Some(path.clone().into())),
+            (Some("".into()), Some(path.clone().into())),
+            (Some(name.into()), Some("".into())),
+            (Some(name.into()), Some("bin/emulator".into())),
+            (Some(name.into()), Some("emulator".into())),
+        ] {
+            assert!(Guest::from_values(target, emulator).is_err());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad = std::ffi::OsString::from_vec(vec![0xff]);
+            assert!(Guest::from_values(Some(bad), Some(path.clone().into())).is_err());
+        }
+        let guest = Guest::from_values(Some(name.into()), Some(path.clone().into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(guest.target, name);
+        assert_eq!(guest.emulator, path);
+    }
+
+    #[test]
+    fn only_the_emulator_takes_the_executable_as_an_argument() {
+        let dir = std::env::temp_dir();
+        let exe = dir.join("program 50%");
+        let emulator = dir.join("an emulator");
+        let aot = aot_in(dir);
+        let direct = aot.command(&exe);
+        assert_eq!(direct.get_program(), exe);
+        assert_eq!(direct.get_args().len(), 0);
+        let emulated = aot.with_emulator(emulator.clone()).command(&exe);
+        assert_eq!(emulated.get_program(), emulator);
+        assert_eq!(emulated.get_args().collect::<Vec<_>>(), [exe.as_os_str()]);
+        for command in [direct, emulated] {
+            let setting = mora_rt::BACKTRACE_SETTING;
+            assert_eq!(
+                command.get_envs().find(|(name, _)| *name == setting),
+                Some((setting.as_ref(), None))
+            );
+        }
+    }
+
+    #[test]
+    fn a_guest_needs_a_known_target_an_emulator_file_and_its_toolchain() {
+        let dir = Scratch::new(std::env::temp_dir(), "guest-tools");
+        let host = Target::host().unwrap();
+        let name = mora_target::builtin_names()
+            .find(|&name| name != host.name)
+            .unwrap();
+        let target = Target::builtin(name).unwrap();
+        let emulator = dir.join("emulator");
+        let build = dir.join("build");
+        let lib = dir.join("lib");
+        let guest = |name: &str| Guest {
+            target: name.to_owned(),
+            emulator: emulator.clone(),
+        };
+        let unknown = Aot::guest(guest("no-such-target"), build.clone())
+            .err()
+            .unwrap();
+        assert!(unknown.contains("no-such-target"), "{unknown}");
+        let missing = Aot::guest_in(guest(name), build.clone(), Some(&lib))
+            .err()
+            .unwrap();
+        assert!(
+            missing.contains(&emulator.display().to_string()),
+            "{missing}"
+        );
+        fs::write(&emulator, "").unwrap();
+        let missing = Aot::guest_in(guest(name), build.clone(), Some(&lib))
+            .err()
+            .unwrap();
+        assert!(missing.contains(&format!("--guest {name}")), "{missing}");
+        assert!(
+            missing.contains(&format!("runtime {}", target.triple)),
+            "{missing}"
+        );
+        assert!(!build.exists());
+        let host = Host {
+            sdk: None,
+            windows: cfg!(windows),
+        };
+        for file in mora_link::toolchain_files(&lib, &target, &host).unwrap() {
+            let path = lib.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let aot = Aot::guest_in(guest(name), build.clone(), Some(&lib)).unwrap();
+        assert!(build.is_dir());
+        assert_eq!(aot.target.name, name);
+        assert_eq!(aot.command(&build.join("program")).get_program(), emulator);
+    }
 
     /// The name of `build`'s folder.
     fn name(build: &Scratch) -> String {

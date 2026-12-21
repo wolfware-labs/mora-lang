@@ -20,7 +20,7 @@ pub mod runner;
 pub mod spec_examples;
 pub mod ui;
 
-pub use aot::Aot;
+pub use aot::{Aot, Guest};
 pub use compiler::{Backend, Checked, Compiler, FrontEnd, Output, Unbuilt, compiler};
 pub use mora_driver::Profile;
 pub use runner::Runners;

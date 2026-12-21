@@ -349,6 +349,26 @@ fn a_missing_suite_directory_is_an_error() {
 }
 
 #[test]
+fn require_cases_fails_a_suite_that_ran_nothing() {
+    let root = suite_dir("run-empty", "run", &[]);
+    let mut report = run(&BOTH, &root);
+    report.require_cases("tests/run");
+    assert_eq!(
+        report.failures,
+        [("tests/run".to_owned(), "no case ran".to_owned())]
+    );
+    let root = suite_dir("run-one", "run", &[("a.mr", "// exit: 3\nexit 3\n")]);
+    let mut report = run(&BOTH, &root);
+    report.require_cases("tests/run");
+    assert_eq!((report.passed, report.failures.len()), (1, 0));
+    let root = suite_dir("run-one-failed", "run", &[("a.mr", "// exit: 3\nexit 4\n")]);
+    let mut report = run(&BOTH, &root);
+    report.require_cases("tests/run");
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].0.ends_with("a.mr"));
+}
+
+#[test]
 fn an_empty_suite_passes() {
     let root = suite_dir("ui-empty", "ui", &[]);
     let report = ui(&root, &Options::default());
