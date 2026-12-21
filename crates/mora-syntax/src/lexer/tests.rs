@@ -447,6 +447,25 @@ fn allowed_hidden_characters_pass_in_every_kind_of_token() {
 }
 
 #[test]
+fn unknown_tokens_show_only_visible_characters_beside_the_code_point() {
+    for (text, message) in [
+        ("\u{200d}", "U+200D cannot start a token"),
+        ("\u{200c}", "U+200C cannot start a token"),
+        ("\u{a0}", "U+00A0 cannot start a token"),
+        ("\u{3000}", "U+3000 cannot start a token"),
+        ("\u{fe0f}", "U+FE0F cannot start a token"),
+        ("€", "`€` (U+20AC) cannot start a token"),
+    ] {
+        let lexed = lex(text);
+        let [error] = lexed.errors.as_slice() else {
+            panic!("{text:?}: {:?}", lexed.errors);
+        };
+        assert_eq!(error.code, codes::MR0017);
+        assert_eq!(error.message, message, "{text:?}");
+    }
+}
+
+#[test]
 fn the_issue_examples_report_each_refused_character_once() {
     let joined = "let a\u{200d}b = 1;";
     let cases: &[(&str, &[(usize, usize)])] = &[

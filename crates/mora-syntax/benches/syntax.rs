@@ -2,7 +2,7 @@
 //!
 //! - `lex/*` time [`mora_syntax::lex`] alone. The two `hidden` inputs
 //!   cover allowed and refused characters in comments and strings, line
-//!   endings, regular string escapes and interpolated hole formats.
+//!   endings, unknown tokens, regular string escapes and interpolated hole formats.
 //! - `parse/*` time [`mora_syntax::parse`], which lexes, parses and builds
 //!   the lossless tree.
 //!
@@ -130,7 +130,12 @@ fn hidden_lex_source(doc: &str, literal: &str) -> String {
 }
 
 fn refused_source() -> String {
-    hidden_lex_source(&format!("{ALLOWED}\r\u{202e}"), &format!("{ALLOWED}\x1b"))
+    let mut text = String::from("\u{200d}\u{a0}\u{fe0f}€\n");
+    text.push_str(&hidden_lex_source(
+        &format!("{ALLOWED}\r\u{202e}"),
+        &format!("{ALLOWED}\x1b"),
+    ));
+    text
 }
 
 fn valid_lex_inputs() -> impl Iterator<Item = (&'static str, String)> {
@@ -170,7 +175,7 @@ fn check_generated(_: &mut Criterion) {
     let errors = lex(&refused_source()).errors;
     assert_eq!(errors.len(), 101);
     assert!(errors.iter().all(|e| e.code == codes::MR0017));
-    assert!(errors[100].message.starts_with("1020 more characters "));
+    assert!(errors[100].message.starts_with("1024 more characters "));
 }
 
 criterion_group!(benches, check_generated, lexing, parsing);
