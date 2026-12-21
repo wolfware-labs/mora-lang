@@ -68,6 +68,11 @@ fn toolchain_files(target: &Target, lib: &Path) -> Result<Vec<PathBuf>, String> 
     mora_link::toolchain_files(lib, target, &host).map_err(|error| error.to_string())
 }
 
+/// QEMU reads these variables as command-line options.
+fn qemu_settings(names: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsString> {
+    names.filter(|name| name.as_encoded_bytes().starts_with(b"QEMU_"))
+}
+
 /// What the AOT backend builds with, and where.
 pub struct Aot {
     /// The toolchain that links the executables.
@@ -169,6 +174,9 @@ impl Aot {
             return crate::runner::program_command(executable);
         };
         let mut command = crate::runner::program_command(emulator);
+        for name in qemu_settings(std::env::vars_os().map(|(name, _)| name)) {
+            command.env_remove(name);
+        }
         command.arg(executable);
         command
     }
@@ -232,6 +240,25 @@ mod tests {
             .unwrap();
         assert_eq!(guest.target, name);
         assert_eq!(guest.emulator, path);
+    }
+
+    #[test]
+    fn the_emulator_drops_every_qemu_setting() {
+        let names = ["QEMUX", "QEMU_NOT_IN_ANY_LIST", "PATH", "QEMU_VERSION"];
+        let removed = qemu_settings(names.into_iter().map(OsString::from));
+        assert_eq!(
+            removed.collect::<Vec<_>>(),
+            ["QEMU_NOT_IN_ANY_LIST", "QEMU_VERSION"]
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let setting = OsString::from_vec(b"QEMU_\xff".to_vec());
+            let other = OsString::from_vec(b"\xffQEMU_".to_vec());
+            let removed = qemu_settings([other, setting.clone()].into_iter());
+            assert_eq!(removed.collect::<Vec<_>>(), [setting]);
+        }
     }
 
     #[test]
