@@ -64,7 +64,7 @@ jobs:
   linux:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,14 +86,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy -p mora-testkit --test spec_examples --locked -- -D warnings
       # The development toolchain the tests link executables with (§14.14):
-      # the linker and the C runtime, then both runtime libraries for the
-      # host's Mora target, all under target/sysroot.
+      # the linker, C runtimes and both Mora runtime libraries for
+      # the host and riscv64, all under target/sysroot.
       - name: dev toolchain
         if: ${{ !cancelled() }}
         run: |
           rustup target add x86_64-unknown-linux-musl
-          cargo xtask sysroot
+          cargo xtask sysroot --guest riscv64gc-linux
           cargo xtask runtime
+          cargo xtask runtime riscv64gc-unknown-linux-musl
       # mora-driver's ELF test copies the executable it linked to
       # MORA_KEEP_EXECUTABLE, a new file, for the next step to read.
       - name: test
@@ -101,6 +102,31 @@ jobs:
         env:
           MORA_KEEP_EXECUTABLE: ${{ runner.temp }}/static-pie
         run: cargo test --workspace --locked
+      - name: Pack the riscv64 run suite
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          run=$(cargo test --workspace --locked --no-run --message-format=json |
+            jq -rs 'map(select(.reason == "compiler-artifact" and .target.name == "run"
+              and .target.kind == ["test"] and .executable != null) | .executable)
+              | if length == 1 then .[0] else error("expected one run test executable") end')
+          mkdir -p target/guest
+          cp "$run" target/guest/run
+          printf 'sha=%s\nworkspace=%s\nimage=%s\nimage-version=%s\n' \
+            "$GITHUB_SHA" "$GITHUB_WORKSPACE" "${ImageOS:?missing ImageOS}" "$ImageVersion" > target/guest/BUNDLE
+          cat target/guest/BUNDLE
+          files=(target/guest/run target/guest/BUNDLE target/sysroot/ld
+            target/sysroot/rt/riscv64gc-linux target/sysroot/sysroot/riscv64gc-linux)
+          find "${files[@]}" \( -type f -o -type l \) -print0 > "$RUNNER_TEMP/bundle-files"
+          xargs -0 sha256sum < "$RUNNER_TEMP/bundle-files" > target/guest/SHA256SUMS
+          tar -cf "$RUNNER_TEMP/riscv64-bundle.tar" "${files[@]}" target/guest/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: riscv64-bundle
+          path: ${{ runner.temp }}/riscv64-bundle.tar
+          retention-days: 1
+          if-no-files-found: error
       # The executable mora-driver's ELF test linked and kept, as `file`
       # reads it: a static position-independent executable (§14.14).
       - name: file of a linked executable
@@ -153,6 +179,58 @@ jobs:
       - name: xtask codegen
         if: ${{ !cancelled() }}
         run: cargo xtask codegen --check
+
+  riscv64:
+    needs: [changes, linux]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      QEMU_VERSION: "1:8.2.2+ds-0ubuntu1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: riscv64-bundle
+          path: ${{ runner.temp }}
+      - name: Check the riscv64 bundle
+        shell: bash
+        run: |
+          tar -xf "$RUNNER_TEMP/riscv64-bundle.tar"
+          cat target/guest/BUNDLE
+          echo "runner image: ${ImageOS:?missing ImageOS} $ImageVersion"
+          grep -Fx "sha=$GITHUB_SHA" target/guest/BUNDLE
+          grep -Fx "workspace=$GITHUB_WORKSPACE" target/guest/BUNDLE
+          grep -Fx "image=$ImageOS" target/guest/BUNDLE
+          sha256sum --check --strict target/guest/SHA256SUMS
+      - name: Install QEMU
+        shell: bash
+        run: |
+          sudo apt-get update
+          apt-cache madison qemu-user > "$RUNNER_TEMP/qemu-versions"
+          cat "$RUNNER_TEMP/qemu-versions"
+          if ! awk -F'|' -v v="$QEMU_VERSION" '
+            {for (i = 1; i <= 3; i++) gsub(/^ +| +$/, "", $i)}
+            $1 == "qemu-user" && $2 == v && $3 ~ /Packages$/ {found = 1}
+            END {exit !found}' "$RUNNER_TEMP/qemu-versions"; then
+            echo "::error::qemu-user $QEMU_VERSION is not offered by this image's apt sources (listed above); set QEMU_VERSION in .github/workflows/ci.yml to one they offer"
+            exit 1
+          fi
+          sudo apt-get install -y --no-install-recommends --allow-downgrades "qemu-user=$QEMU_VERSION"
+          installed=$(dpkg-query -W -f='${Version}' qemu-user)
+          echo "qemu-user installed: $installed, pin: $QEMU_VERSION"
+          if [ "$installed" != "$QEMU_VERSION" ]; then
+            echo "::error::qemu-user $installed is installed, the pin is $QEMU_VERSION"
+            exit 1
+          fi
+          /usr/bin/qemu-riscv64 --version
+      - name: Run the suite under QEMU
+        env:
+          MORA_RUN_TARGET: riscv64gc-linux
+          MORA_RUN_EMULATOR: /usr/bin/qemu-riscv64
+        run: target/guest/run
 
   # Lints and tests on the other Tier 1 and Tier 2 hosts (spec §19.1).
   platforms:
@@ -410,19 +488,27 @@ jobs:
   # or was skipped by the change filter. `coverage-upload` is left out: its
   # failure only means Codecov missed a report.
   ci-ok:
-    needs: [changes, linux, platforms, thumbv7em, runtime, coverage, benchmarks]
+    needs: [changes, linux, riscv64, platforms, thumbv7em, runtime, coverage, benchmarks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check job results
         env:
+          CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "job results: $RESULTS"
-          for r in $RESULTS; do
+          echo "code: $CODE, job results: $RESULTS"
+          case "$CODE" in
+            true|false) ;;
+            *) exit 1 ;;
+          esac
+          set -- $RESULTS
+          [ "$#" -gt 0 ] || exit 1
+          for r in "$@"; do
             case "$r" in
-              success|skipped) ;;
+              success) ;;
+              skipped) [ "$CODE" = false ] || exit 1 ;;
               *) exit 1 ;;
             esac
           done
