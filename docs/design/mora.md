@@ -3105,7 +3105,11 @@ Two fixes always qualify as `safe`. `MR0110` replaces `->` with `=>` and `MR0111
 
 A closure captures an outer local it names in its body or capture list. A local function's default value is evaluated where the function is declared and gives the function itself nothing to capture. A closure written in that default captures the outer locals it names. Reading a local in the default remains an error (`MR0460`, §14.6). `nameof` gives the name without reading the local, so its operand captures nothing. Until this specification defines lambda defaults, count a local named in one, outside a `nameof` operand, as captured. Recheck the `safe` rule if a milestone lets defaults read locals. A missing expression, statement or pattern, a macro call, or a parse error anywhere in the owner's code (its parameter list, defaults, constructor call and body) counts as capturing every local of that body. Every `MR0182` fix in it therefore requires `review`.
 
-`mora fix` runs the checks of `mora check`, applies fixes and checks again, repeating while new fixes appear, for at most four rounds. `--code MRnnnn`, which may be repeated, limits it to diagnostics with those codes. The requested applicability is an upper bound. The default selects only `safe` fixes. `--applicability review` accepts both `safe` and `review`. Neither accepts `placeholder`. A diagnostic must offer exactly one fix at or below that level. If it offers more, the author must choose.
+`mora fix` runs the checks of `mora check` at the start of each round. It stops when a round applies no fixes. After four rounds that each apply at least one fix, it checks once more without applying any fixes. It reports the diagnostics from the last check.
+
+`mora fix` can write only `.mr` files loaded as part of the root project under `src/`. It never writes the manifest, a rejected file, the standard library or a dependency.
+
+`--code MRnnnn`, which may be repeated, limits it to diagnostics with those codes. The requested applicability is an upper bound. The default selects only `safe` fixes. `--applicability review` accepts both `safe` and `review`. Neither accepts `placeholder`. A diagnostic must offer exactly one fix at or below that level. If it offers more, the author must choose.
 
 A fix must edit a single file. A fix with no edits is ignored. Within a file, consider fixes in order of their earliest edit, breaking ties by diagnostic order (§17.10). If any edit touches or overlaps an edit of a fix already selected in this round, the whole later fix waits for the next round.
 
