@@ -3121,6 +3121,8 @@ For each file, `mora fix` opens the source through its parent folder without fol
 
 On Unix the effective user must own the file and its owner write bit must be set. The new file keeps the nine permission bits. It takes the group assigned at creation. The writer does not copy extended attributes or access control lists. A write in place or a save by rename between the final comparison and the rename can be lost. A write through a handle to the old file after the rename does not update the new file.
 
+On Windows the open handle blocks in-place writers from the final open until the rename. If another open handle prevents replacement, `mora fix` reports the file as busy. A save by rename between the final comparison and the rename can be lost. The new file inherits the folder's permissions and takes the default attributes. It loses the old file's alternate data streams. On a file system without the POSIX rename, such as FAT, `mora fix` refuses with an I/O error.
+
 **Watching** (D-113). `mora check --watch` keeps running and checks again after a source file or `mora.toml` changes. Each round prints every current diagnostic, not only the new ones, then a summary: the line `checked: 2 errors, 1 warning` in the human format, and the object `{"schema":"mora.check/1","errors":2,"warnings":1}` in the JSON format. A tool replaces what it shows with the diagnostics of the latest round. The command runs until it is interrupted.
 
 ### 17.7 Formatter
