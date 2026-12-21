@@ -132,10 +132,6 @@ impl Aot {
     /// Rejects unknown targets, missing emulator files and toolchain or
     /// build folder errors as in [`Self::dev`].
     pub fn guest(guest: Guest, dir: PathBuf) -> Result<Aot, String> {
-        Self::guest_in(guest, dir, None)
-    }
-
-    fn guest_in(guest: Guest, dir: PathBuf, lib: Option<&Path>) -> Result<Aot, String> {
         let target = Target::builtin(&guest.target).map_err(|error| error.to_string())?;
         if !guest.emulator.is_file() {
             return Err(format!(
@@ -144,13 +140,9 @@ impl Aot {
             ));
         }
         let aot = Self::for_target(target, dir, |target| {
-            let files = |lib: &Path| toolchain_files(target, lib);
-            match lib {
-                Some(lib) => {
-                    mora_test_support::guest_toolchain_at(lib, &target.name, &target.triple, files)
-                }
-                None => mora_test_support::guest_toolchain(&target.name, &target.triple, files),
-            }
+            mora_test_support::guest_toolchain(&target.name, &target.triple, |lib| {
+                toolchain_files(target, lib)
+            })
         })?;
         Ok(aot.with_emulator(guest.emulator))
     }
@@ -346,51 +338,63 @@ mod tests {
         }
     }
 
+    const GUEST_CHILD: &str = "MORA_TESTKIT_GUEST_CHILD";
+
     /// This checks the advice for any built-in target. The error from
     /// `cargo xtask sysroot --guest` lists the guests it pins.
     #[test]
     fn guest_setup_checks_the_target_and_emulator_and_defers_pins_to_xtask() {
-        let dir = Scratch::new(std::env::temp_dir(), "guest-tools");
-        let name = mora_target::builtin_names().next().unwrap();
-        let emulator = dir.join("emulator");
-        let build = dir.join("build");
-        let lib = dir.join("lib");
-        let guest = |name: &str| Guest {
-            target: name.to_owned(),
-            emulator: emulator.clone(),
-        };
-        let unknown = Aot::guest(guest("no-such-target"), build.clone())
-            .err()
-            .unwrap();
-        assert!(unknown.contains("no-such-target"), "{unknown}");
-        let missing = Aot::guest_in(guest(name), build.clone(), Some(&lib))
-            .err()
-            .unwrap();
-        assert!(
-            missing.contains(&emulator.display().to_string()),
-            "{missing}"
+        let dir = Scratch::in_temp("guest-tools");
+        mora_test_support::assert_child_passes(
+            mora_test_support::child_test("aot::tests::child_checks_guest_setup", GUEST_CHILD)
+                .current_dir(dir.path())
+                .env("CARGO_TARGET_DIR", dir.path()),
         );
-        fs::write(&emulator, "").unwrap();
-        let target = Target::builtin(name).unwrap();
-        let missing = Aot::guest_in(guest(name), build.clone(), Some(&lib))
-            .err()
-            .unwrap();
-        let advice = format!(
-            "for a pinned guest, run `cargo xtask sysroot --guest {} && cargo xtask runtime {}`. \
-             The sysroot command rejects unpinned names and lists the guests it pins.",
-            target.name, target.triple
-        );
-        assert!(missing.contains(&advice), "{missing}");
-        assert!(!build.exists());
-        for file in toolchain_files(&target, &lib).unwrap() {
-            let path = lib.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        let aot = Aot::guest_in(guest(name), build.clone(), Some(&lib)).unwrap();
-        assert!(build.is_dir());
-        assert_eq!(aot.target.name, name);
-        assert_eq!(aot.command(&build.join("program")).get_program(), emulator);
+    }
+
+    #[test]
+    #[ignore = "runs in a child process"]
+    fn child_checks_guest_setup() {
+        mora_test_support::only_in_child(GUEST_CHILD, || {
+            let dir = std::env::current_dir().unwrap();
+            let name = mora_target::builtin_names().next().unwrap();
+            let emulator = dir.join("emulator");
+            let build = dir.join("build");
+            let lib = dir.join("sysroot");
+            let guest = |name: &str| Guest {
+                target: name.to_owned(),
+                emulator: emulator.clone(),
+            };
+            let unknown = Aot::guest(guest("no-such-target"), build.clone())
+                .err()
+                .unwrap();
+            assert!(unknown.contains("no-such-target"), "{unknown}");
+            let missing = Aot::guest(guest(name), build.clone()).err().unwrap();
+            assert!(
+                missing.contains(&emulator.display().to_string()),
+                "{missing}"
+            );
+            fs::write(&emulator, "").unwrap();
+            let target = Target::builtin(name).unwrap();
+            let missing = Aot::guest(guest(name), build.clone()).err().unwrap();
+            let advice = format!(
+                "for a pinned guest, run `cargo xtask sysroot --guest {} && cargo xtask runtime {}`. \
+                 The sysroot command rejects unpinned names and lists the guests it pins.",
+                target.name, target.triple
+            );
+            assert!(missing.contains(&advice), "{missing}");
+            assert!(!build.exists());
+            fs::create_dir(&lib).unwrap();
+            for file in toolchain_files(&target, &lib).unwrap() {
+                let path = lib.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "").unwrap();
+            }
+            let aot = Aot::guest(guest(name), build.clone()).unwrap();
+            assert!(build.is_dir());
+            assert_eq!(aot.target.name, name);
+            assert_eq!(aot.command(&build.join("program")).get_program(), emulator);
+        });
     }
 
     /// The name of `build`'s folder.
