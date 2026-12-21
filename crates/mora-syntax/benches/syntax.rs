@@ -114,7 +114,7 @@ fn inputs() -> [(&'static str, String); 2] {
     [("small", source(1, "", "")), ("large", source(160, "", ""))]
 }
 
-const ALLOWED: &str = "é𝄞\u{200d}\r";
+const ALLOWED: &str = "é𝄞\u{200d}";
 
 fn valid_lex_inputs() -> impl Iterator<Item = (&'static str, String)> {
     inputs()
@@ -126,7 +126,7 @@ fn lexing(c: &mut Criterion) {
     let mut group = c.benchmark_group("lex");
     let refused = source(
         160,
-        &format!("{ALLOWED}\u{202e}"),
+        &format!("{ALLOWED}\r\u{202e}"),
         &format!("{ALLOWED}\x1b"),
     );
     for (name, text) in valid_lex_inputs().chain([("hidden-refused", refused)]) {

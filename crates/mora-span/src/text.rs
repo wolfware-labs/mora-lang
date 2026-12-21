@@ -108,8 +108,9 @@ pub fn without_bom(text: &str) -> &str {
     text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
 }
 
-/// Whether source may contain this character anywhere (§3.1, D-178).
-/// The lexer handles a leading [`BYTE_ORDER_MARK`] separately.
+/// Whether source may contain this character (§3.1, D-178). The lexer
+/// handles a leading [`BYTE_ORDER_MARK`] separately and checks that an
+/// LF follows each CR, which a single character cannot tell us.
 pub fn is_allowed_in_source(c: char) -> bool {
     !is_hidden(c) || matches!(c, '\t' | '\n' | '\r') || is_joiner(c)
 }

@@ -515,15 +515,23 @@ impl<'a> Lexer<'a> {
         let token_start = end - text.len();
         for (offset, c) in text.char_indices() {
             let start = token_start + offset;
-            if !is_allowed_in_source(c) {
+            if !is_allowed_in_source(c) || (c == '\r' && newline_len(&self.text[start..]).is_none())
+            {
                 self.character_error(start, c, || {
                     let message = format!("U+{:04X} is not allowed in source text", u32::from(c));
-                    let note = format!(
-                        "control and format characters, and the line and paragraph separators, can \
-                         make code read differently from how it compiles. Delete the character, \
-                         or in a string or character literal write it as the escape {}",
-                        c.escape_unicode()
-                    );
+                    let note = if c == '\r' {
+                        "a carriage return may only end a line, right before a line feed; \
+                         delete it, or in a string or character literal write it as the escape \\r"
+                            .to_owned()
+                    } else {
+                        format!(
+                            "control and format characters, and the line and paragraph \
+                             separators, can make code read differently from how it compiles. \
+                             Delete the character, or in a string or character literal write it as \
+                             the escape {}",
+                            c.escape_unicode()
+                        )
+                    };
                     (message, Some(note))
                 });
             } else if kind == SyntaxKind::Ident && !is_allowed_in_identifier(c) {

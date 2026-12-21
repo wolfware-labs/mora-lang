@@ -31,11 +31,9 @@ pub(crate) fn escape(text: &str) -> Result<(char, usize), EscapeError> {
         });
     }
     if c == '\r' {
-        return Err(EscapeError {
-            code: codes::MR0013,
-            len: 2,
-            message: "a backslash before a carriage return is not an escape. Write `\\r`".into(),
-        });
+        // §3.1 refuses the lone CR. check_characters reports MR0017
+        // at the CR itself, so the escape adds no second error.
+        return Ok(('\r', 2));
     }
     let simple = match c {
         '\'' => Some('\''),
@@ -146,11 +144,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backslash_before_a_lone_cr_is_not_an_escape() {
-        let err = escape("\\\rx").unwrap_err();
-        assert_eq!((err.code, err.len), (codes::MR0013, 2));
-        assert!(!err.message.contains("end of a line"));
-        assert!(err.message.contains("\\r"));
+    fn a_backslash_before_a_lone_cr_leaves_the_error_to_the_character_check() {
+        assert_eq!(escape("\\\rx"), Ok(('\r', 2)));
         let err = escape("\\\r\n").unwrap_err();
         assert_eq!((err.code, err.len), (codes::MR0013, 1));
         assert!(err.message.contains("end of a line"));

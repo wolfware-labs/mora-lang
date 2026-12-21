@@ -179,15 +179,49 @@ fn numbers() {
 }
 
 #[test]
+fn a_carriage_return_before_a_line_feed_is_allowed() {
+    for text in [
+        "//a\r\nx",
+        "\"a\"\r\nx",
+        "a\r\nb",
+        "/*a\r\nb*/",
+        "`\r\n  a\r\n  `",
+    ] {
+        assert!(errors(text).is_empty(), "{text:?}");
+    }
+    assert_eq!(errors("$\"{x:a\r\nx"), [(codes::MR0012, "$\"")]);
+    for text in ["a\r", "a\r\r\nb"] {
+        assert_eq!(error_ranges(text), [(codes::MR0017, 1, 2)], "{text:?}");
+    }
+}
+
+#[test]
+fn a_backslash_before_a_lone_cr_leaves_the_literal_closed() {
+    for (text, kind) in [("'\\\r'", K::Char), ("\"\\\rx\"", K::String)] {
+        assert_eq!(tokens(text), [(kind, text)]);
+        assert_eq!(error_ranges(text), [(codes::MR0017, 2, 3)]);
+    }
+}
+
+#[test]
 fn a_lone_cr_ends_no_comment() {
+    let check = |text: &str, comment: &str| {
+        let expected: Vec<_> = comment
+            .match_indices('\r')
+            .map(|(at, _)| (codes::MR0017, at, at + 1))
+            .collect();
+        assert_eq!(error_ranges(text), expected, "{text:?}");
+    };
     for (prefix, kind) in [("//", K::LineComment), ("///", K::DocComment)] {
         for suffix in ["\rx", "a\r"] {
             let text = format!("{prefix}{suffix}");
+            check(&text, &text);
             assert_eq!(tokens(&text), [(kind, text.as_str())]);
         }
         for (body, ending) in [("", "\n"), ("", "\r\n"), ("a\r", "\r\n"), ("a\rb\rc", "\n")] {
             let comment = format!("{prefix}{body}");
             let text = format!("{comment}{ending}x");
+            check(&text, &comment);
             assert_eq!(
                 tokens(&text),
                 [
@@ -198,6 +232,7 @@ fn a_lone_cr_ends_no_comment() {
             );
         }
     }
+    assert_eq!(error_ranges("////a\rb\nx"), [(codes::MR0017, 5, 6)]);
     assert_eq!(
         tokens("////a\rb\nx"),
         [
@@ -205,6 +240,10 @@ fn a_lone_cr_ends_no_comment() {
             (K::Newline, "\n"),
             (K::Ident, "x")
         ]
+    );
+    assert_eq!(
+        error_ranges("// c\r evil();\nlet x = 1;"),
+        [(codes::MR0017, 4, 5)]
     );
     assert_eq!(
         tokens("// c\r evil();\nlet x = 1;")[..3],
@@ -223,6 +262,7 @@ fn a_crlf_ends_a_hole_format_before_its_cr() {
         [(K::HoleFormat, ":a"), (K::Newline, "\r\n"), (K::Ident, "x")]
     );
     assert_eq!(tokens("$\"{x:a\rb}\"")[3], (K::HoleFormat, ":a\rb"));
+    assert_eq!(error_ranges("$\"{x:a\rb}\""), [(codes::MR0017, 6, 7)]);
 }
 
 #[test]
@@ -246,7 +286,12 @@ fn a_lone_cr_stays_on_its_line_for_the_lexer_and_the_line_index() {
             index.line_col(to_text_size(text.len() - 1)),
             Some(LineCol { line: 1, col: 0 })
         );
-        assert!(errors(text).is_empty(), "{text:?}");
+        let at = text.find('\r').unwrap();
+        assert_eq!(
+            error_ranges(text),
+            [(codes::MR0017, at, at + 1)],
+            "{text:?}"
+        );
     }
 }
 
@@ -284,8 +329,7 @@ fn inside_tokens(c: char) -> [(String, K, usize); 8] {
 #[test]
 fn refused_characters_are_mr0017_in_every_kind_of_token() {
     let controls = ('\0'..='\u{8}')
-        .chain('\u{b}'..='\u{c}')
-        .chain('\u{e}'..='\u{1f}')
+        .chain('\u{b}'..='\u{1f}')
         .chain('\u{7f}'..='\u{9f}');
     let others = [
         '\u{ad}',
@@ -336,7 +380,15 @@ fn refused_characters_are_mr0017_in_every_kind_of_token() {
                 format!("U+{:04X} is not allowed in source text", u32::from(c))
             );
             let note = error.note.as_deref().unwrap();
-            assert!(note.contains(&c.escape_unicode().to_string()));
+            if c == '\r' {
+                assert_eq!(
+                    note,
+                    "a carriage return may only end a line, right before a line feed; \
+                     delete it, or in a string or character literal write it as the escape \\r"
+                );
+            } else {
+                assert!(note.contains(&c.escape_unicode().to_string()));
+            }
             assert!(!note.contains(c));
         }
         let text = format!("a{c}b");
@@ -345,7 +397,7 @@ fn refused_characters_are_mr0017_in_every_kind_of_token() {
             [(codes::MR0017, 1, 1 + c.len_utf8())],
             "{text:?}"
         );
-        let kind = if c == '\u{c}' {
+        let kind = if matches!(c, '\u{c}' | '\r') {
             K::Whitespace
         } else {
             K::Unknown
@@ -359,7 +411,7 @@ fn refused_characters_are_mr0017_in_every_kind_of_token() {
 
 #[test]
 fn allowed_hidden_characters_pass_in_every_kind_of_token() {
-    for c in ['\t', '\r', '\u{200c}', '\u{200d}'] {
+    for c in ['\t', '\u{200c}', '\u{200d}'] {
         for (text, kind, _) in inside_tokens(c) {
             assert!(errors(&text).is_empty(), "{text:?}");
             assert!(
@@ -400,7 +452,7 @@ fn the_issue_examples_report_each_refused_character_once() {
             "// \u{1b}[2K\u{1b}[1A hidden\nlet x = 1;",
             &[(3, 4), (7, 8)],
         ),
-        ("// c\r evil();\nlet x = 1;", &[]),
+        ("// c\r evil();\nlet x = 1;", &[(4, 5)]),
     ];
     for &(text, ranges) in cases {
         let expected: Vec<_> = ranges.iter().map(|&(a, b)| (codes::MR0017, a, b)).collect();
@@ -530,7 +582,10 @@ fn comments_and_trivia() {
     );
     assert_eq!(lex("\u{feff}").tokens[0].kind, K::Whitespace);
     assert_eq!(errors("a\u{feff}b"), [(codes::MR0017, "\u{feff}")]);
+    let at = text.rfind('\r').unwrap();
+    assert_eq!(error_ranges(text), [(codes::MR0017, at, at + 1)]);
     assert_eq!(lex("\r").tokens[0].kind, K::Whitespace);
+    assert_eq!(error_ranges("\r"), [(codes::MR0017, 0, 1)]);
     // Block comments do not nest (§3.2).
     assert_eq!(
         tokens("/* a /* b */ c */"),
@@ -586,7 +641,10 @@ fn characters() {
     );
     assert_eq!(tokens("'\n"), [(K::Char, "'"), (K::Newline, "\n")]);
     // A lone carriage return does not end the line (§3.1).
-    assert_eq!(errors("'a\rb'"), [(codes::MR0015, "'a\rb'")]);
+    assert_eq!(
+        error_ranges("'a\rb'"),
+        [(codes::MR0015, 0, 5), (codes::MR0017, 2, 3)]
+    );
     // A quote on the next line does not close the literal.
     for text in ["'ab\n'", "'ab\r\n'"] {
         assert_eq!(
@@ -935,6 +993,7 @@ fn every_refused_character_in_random_input_is_reported_once() {
                     continue;
                 }
                 if !mora_span::is_allowed_in_source(c)
+                    || (c == '\r' && !text[at..].starts_with("\r\n"))
                     || token.kind == K::Unknown
                     || (token.kind == K::Ident && matches!(c, '\u{3164}' | '\u{fe0f}'))
                 {
@@ -1033,7 +1092,7 @@ fn a_string_ends_before_a_crlf_but_not_at_a_lone_cr() {
     );
     assert_eq!(errors("\"ab\r\nc"), [(codes::MR0012, "\"ab")]);
     assert_eq!(tokens("\"a\rb\""), [(K::String, "\"a\rb\"")]);
-    assert!(errors("\"a\rb\"").is_empty());
+    assert_eq!(error_ranges("\"a\rb\""), [(codes::MR0017, 2, 3)]);
 }
 
 #[test]
