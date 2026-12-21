@@ -882,6 +882,15 @@ mod tests {
     use crate::*;
 
     #[test]
+    fn a_top_level_semicolon_is_not_a_statement() {
+        let db = TestDb::new();
+        for text in ["public struct S {}\n;\n", ";\n"] {
+            let file = db.file("src/A.mr", text);
+            assert!(!item_tree(&db, file).has_statements(), "{text}");
+        }
+    }
+
+    #[test]
     fn item_trees_have_no_positions() {
         let db = TestDb::new();
         let a = db.file("src/A.mr", "class A {\n    F() {}\n}\n");

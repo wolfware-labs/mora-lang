@@ -1,0 +1,19 @@
+// expect: 1
+// expect: 1
+// expect: 2
+let a = 1;;
+Console.WriteLine(a);
+Console.WriteLine(F(false));
+Console.WriteLine(G());;
+
+F(c: bool): int {
+    ;;
+    if (c) ; else ;
+    while (c) ;
+    return 1;
+}
+
+G(): int {
+    L(): int { ; return 2; }
+    return L();
+}

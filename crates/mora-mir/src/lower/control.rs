@@ -337,8 +337,8 @@ impl Lowerer<'_> {
         self.builder.switch_to(after);
     }
 
-    /// Where the statement `stmt` ends: the closing brace of a block, or the
-    /// end of its text.
+    /// A block ends at its closing brace or the `;` of an empty statement.
+    /// Any other statement ends at the end of its text.
     fn stmt_end(&self, stmt: StmtId) -> Span {
         if let Some(&brace) = self.owner.map.block_ends.get(&stmt) {
             return self.owner.span_at(brace);
