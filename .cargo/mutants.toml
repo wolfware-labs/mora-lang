@@ -36,7 +36,7 @@ exclude_re = [
     '^xtask/src/sysroot\.rs:331:57: replace == with != in install_llvm_mingw$',
     # Lexer arithmetic that lands on the same result: index 0 of an
     # identifier is always an identifier character.
-    '^crates/mora-syntax/src/lexer/mod\.rs:506:35: replace > with >= in Lexer<.a>::code_token$',
+    '^crates/mora-syntax/src/lexer/mod\.rs:601:35: replace > with >= in Lexer<.a>::code_token$',
     # Popping the last event and leaving a tombstone build the same tree.
     '^crates/mora-syntax/src/parser/mod\.rs:509:21: replace \+ with - in Marker::abandon$',
     '^crates/mora-syntax/src/parser/mod\.rs:509:21: replace \+ with \* in Marker::abandon$',
