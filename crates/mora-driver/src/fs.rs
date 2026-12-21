@@ -510,10 +510,12 @@ mod replace {
         Io(io::Error),
         NonRegular,
         Changed,
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         ReadOnly,
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         Linked,
+        #[cfg(all(windows, test))]
+        Busy,
     }
 
     impl From<io::Error> for ReplaceProblem {

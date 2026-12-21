@@ -590,6 +590,23 @@ impl Iterator for Entries {
 }
 
 #[cfg(test)]
+pub(super) fn editor_save(from: &Path, to: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let from = wide(from);
+    let to = wide(to);
+    // SAFETY: Both paths are terminated and live through the call.
+    let ok = unsafe { ReplaceFileW(to.as_ptr(), from.as_ptr(), null(), 0, null(), null()) };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+}
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
@@ -662,6 +679,64 @@ mod tests {
     }
 
     #[test]
+    fn only_unsupported_extended_operations_allow_the_classic_delete() {
+        use windows_sys::Win32::Foundation::{
+            STATUS_ACCESS_DENIED, STATUS_INVALID_INFO_CLASS, STATUS_SHARING_VIOLATION,
+        };
+
+        for status in [
+            STATUS_INVALID_PARAMETER,
+            STATUS_NOT_SUPPORTED,
+            STATUS_INVALID_DEVICE_REQUEST,
+            STATUS_NOT_IMPLEMENTED,
+            STATUS_INVALID_INFO_CLASS,
+        ] {
+            assert!(ex_form_unsupported(status), "{status:#x}");
+        }
+        for status in [0, STATUS_ACCESS_DENIED, STATUS_SHARING_VIOLATION] {
+            assert!(!ex_form_unsupported(status), "{status:#x}");
+        }
+    }
+
+    #[test]
+    fn a_rename_request_names_one_leaf_under_the_held_folder() {
+        use std::mem::offset_of;
+
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
+        };
+
+        let root = mora_test_support::Scratch::in_temp("windows-rename-request");
+        let dir = Directory::root(&root).unwrap();
+        for name in ["a", "𝄞é.mr", "source-name.mr"] {
+            let wide: Vec<u16> = name.encode_utf16().collect();
+            let bytes = size_of_val(wide.as_slice());
+            let (buffer, length) = dir.rename_request(name.as_ref()).unwrap();
+            assert_eq!(
+                length as usize,
+                size_of::<FILE_RENAME_INFORMATION>() + bytes
+            );
+            assert_eq!(buffer.len(), (length as usize).div_ceil(size_of::<u64>()));
+            let start = offset_of!(FILE_RENAME_INFORMATION, FileName);
+            assert!(start + bytes <= length as usize);
+            let base = buffer.as_ptr().cast::<u8>();
+            // SAFETY: The u64 buffer aligns the header, and the checks above
+            // bound both the header and the UTF-16 name inside the buffer.
+            unsafe {
+                let info = &*base.cast::<FILE_RENAME_INFORMATION>();
+                assert_eq!(info.RootDirectory, dir.held.file.as_raw_handle());
+                assert_eq!(info.FileNameLength as usize, bytes);
+                assert_eq!(
+                    info.Anonymous.Flags,
+                    FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+                );
+                let leaf = std::slice::from_raw_parts(base.add(start).cast::<u16>(), wide.len());
+                assert_eq!(leaf, wide);
+            }
+        }
+    }
+
+    #[test]
     fn a_name_that_is_not_one_plain_component_is_refused() {
         let root = mora_test_support::Scratch::in_temp("windows-plain-names");
         fs::write(root.join("a.mr"), "return 0;").unwrap();
@@ -675,11 +750,18 @@ mod tests {
             "inner/..",
             "a.mr:stream",
             "C:a.mr",
+            "a\0.mr",
+            &"x".repeat(32_768),
         ] {
             let name = OsStr::new(name);
             assert!(dir.open_dir(name).is_err(), "{name:?}");
             assert!(dir.open_file(name).is_err(), "{name:?}");
             assert!(dir.kind(name).is_err(), "{name:?}");
+            assert_eq!(
+                dir.rename_request(name).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{name:?}"
+            );
         }
     }
 
@@ -772,6 +854,11 @@ mod replace {
     use crate::fs::ReplaceProblem;
 
     impl Directory {
+        #[cfg(test)]
+        pub(super) fn rename_request(&self, _: &OsStr) -> io::Result<(Vec<u64>, u32)> {
+            Ok((Vec::new(), 0))
+        }
+
         pub(in crate::fs) fn open_to_replace(
             &self,
             _: &OsStr,

@@ -503,15 +503,16 @@ mod make_unique {
     }
 }
 
-#[cfg(unix)]
 mod replace {
     use std::ffi::OsStr;
     use std::fs;
     use std::io::{self, Read};
+    #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::Path;
 
     use mora_test_support::Scratch;
+    #[cfg(unix)]
     use nix::unistd::{Uid, chown, geteuid, mkfifo};
 
     use crate::fs::replace::{ReplaceProblem, reserve_temp, same_bytes};
@@ -556,6 +557,160 @@ mod replace {
         }
     }
 
+    #[cfg(windows)]
+    mod windows {
+        use std::fs::{File, OpenOptions};
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::process::Command;
+
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        use super::*;
+
+        #[test]
+        fn a_reader_keeps_the_old_bytes_after_the_name_has_been_replaced() {
+            let (root, folder, expected) = source("old-handle");
+            let path = root.join(NAME);
+            let mut reader = File::open(&path).unwrap();
+            folder
+                .replace_unchanged(NAME.as_ref(), &expected, b"new")
+                .unwrap();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, b"old");
+            drop(reader);
+            drop(folder);
+            assert_eq!(fs::read(path).unwrap(), b"new");
+            no_temp(&root);
+        }
+
+        #[test]
+        #[ignore = "runs in a child process"]
+        fn open_source_for_writing() {
+            let opened = OpenOptions::new().write(true).open(NAME);
+            std::process::exit(opened.map_or_else(|e| e.raw_os_error().unwrap_or(-1), |_| 0));
+        }
+
+        #[test]
+        fn the_hold_refuses_writers_in_this_and_another_process() {
+            let (root, folder, expected) = source("held");
+            folder
+                .replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+                    let error = OpenOptions::new()
+                        .write(true)
+                        .open(root.join(NAME))
+                        .unwrap_err();
+                    let sharing = Some(ERROR_SHARING_VIOLATION as i32);
+                    assert_eq!(error.raw_os_error(), sharing);
+                    let child = Command::new(std::env::current_exe().unwrap())
+                        .args([
+                            "--ignored",
+                            "--exact",
+                            "fs::tests::replace::windows::open_source_for_writing",
+                        ])
+                        .current_dir(root.path())
+                        .output()
+                        .unwrap();
+                    assert_eq!(child.status.code(), sharing, "{child:?}");
+                    let editor = Command::new("cmd")
+                        .args(["/D", "/C", &format!("echo edited>{NAME}")])
+                        .current_dir(root.path())
+                        .output()
+                        .unwrap();
+                    assert_eq!(editor.status.code(), Some(1), "{editor:?}");
+                    assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+                })
+                .unwrap();
+            assert_eq!(fs::read(root.join(NAME)).unwrap(), b"new");
+            no_temp(&root);
+        }
+
+        #[test]
+        fn an_edit_in_place_before_the_hold_survives() {
+            let (root, folder, expected) = source("early-edit");
+            fs::write(root.join(NAME), b"edit").unwrap();
+            refused(
+                folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+                    panic!("prepared a temp")
+                }),
+                ReplaceProblem::Changed,
+            );
+            assert_eq!(fs::read(root.join(NAME)).unwrap(), b"edit");
+            no_temp(&root);
+        }
+
+        #[test]
+        fn a_writer_or_a_reader_denying_delete_makes_the_file_busy() {
+            let (root, folder, expected) = source("busy");
+            let path = root.join(NAME);
+            let check = |held: File| {
+                refused(
+                    folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+                        panic!("prepared a temp")
+                    }),
+                    ReplaceProblem::Busy,
+                );
+                drop(held);
+                assert_eq!(fs::read(&path).unwrap(), b"old");
+                no_temp(&root);
+            };
+            check(OpenOptions::new().write(true).open(&path).unwrap());
+            check(
+                OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .open(&path)
+                    .unwrap(),
+            );
+        }
+
+        #[test]
+        fn a_save_with_replace_file_during_the_hold_survives() {
+            let (root, folder, expected) = source("replace-file");
+            let path = root.join(NAME);
+            let save = root.join("save");
+            fs::write(&save, b"edit").unwrap();
+            let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+                crate::fs::platform::editor_save(&save, &path);
+            });
+            refused(result, ReplaceProblem::Changed);
+            assert_eq!(fs::read(path).unwrap(), b"edit");
+            no_temp(&root);
+        }
+
+        #[test]
+        fn a_scanner_reading_the_temp_does_not_block_replacement() {
+            let (root, folder, expected) = source("scanner");
+            let mut scanner = None;
+            folder
+                .replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
+                    scanner = Some(File::open(root.join(temp)).unwrap());
+                })
+                .unwrap();
+            drop(scanner.unwrap());
+            assert_eq!(fs::read(root.join(NAME)).unwrap(), b"new");
+            no_temp(&root);
+        }
+
+        #[test]
+        fn a_read_only_file_keeps_its_bytes_and_attribute() {
+            let (root, folder, expected) = source("readonly");
+            let path = root.join(NAME);
+            let original = fs::metadata(&path).unwrap().permissions();
+            let mut readonly = original.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(&path, readonly).unwrap();
+            let result = folder.replace_unchanged(NAME.as_ref(), &expected, b"new");
+            let current = fs::metadata(&path).unwrap().permissions();
+            fs::set_permissions(&path, original).unwrap();
+            refused(result, ReplaceProblem::ReadOnly);
+            assert!(current.readonly());
+            assert_eq!(fs::read(path).unwrap(), b"old");
+            no_temp(&root);
+        }
+    }
+
     #[test]
     fn an_identical_save_by_rename_before_open_keeps_the_saved_file() {
         let root = Scratch::in_temp("replace-identical");
@@ -566,7 +721,7 @@ mod replace {
         let folder = Directory::root(&src).unwrap();
         let (bytes, identity) = crate::fs::read_source(&folder, name, 3).unwrap();
         fs::write(src.join("save"), &bytes).unwrap();
-        let saved = folder.child_id(OsStr::new("save")).unwrap();
+        let saved = crate::fs::file_identity(&folder, OsStr::new("save")).unwrap();
         assert_ne!(identity, saved);
         fs::rename(src.join("save"), src.join(name)).unwrap();
         refused(
@@ -580,11 +735,12 @@ mod replace {
             ),
             ReplaceProblem::Changed,
         );
-        assert_eq!(folder.child_id(name).unwrap(), saved);
+        assert_eq!(crate::fs::file_identity(&folder, name).unwrap(), saved);
         assert_eq!(fs::read(src.join(name)).unwrap(), bytes);
         no_temp(&src);
     }
 
+    #[cfg(unix)]
     #[test]
     fn replacement_keeps_permissions_and_survives_close() {
         let (root, folder, expected) = source("mode");
@@ -620,6 +776,7 @@ mod replace {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_in_place_edit_after_the_first_comparison_survives() {
         let (root, folder, expected) = source("in-place");
@@ -650,20 +807,28 @@ mod replace {
         let mut taken = None;
         let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
             let path = root.join(temp);
+            #[cfg(unix)]
             fs::remove_file(&path).unwrap();
+            #[cfg(windows)]
+            fs::rename(&path, root.join("moved-temp")).unwrap();
             fs::write(&path, b"other").unwrap();
             taken = Some(path);
         });
         refused(result, ReplaceProblem::Changed);
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
         assert_eq!(fs::read(taken.unwrap()).unwrap(), b"other");
+        #[cfg(windows)]
+        assert!(!root.join("moved-temp").exists());
     }
 
     #[test]
     fn a_missing_name_is_not_recreated() {
         let (root, folder, expected) = source("missing");
         let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+            #[cfg(unix)]
             fs::remove_file(root.join(NAME)).unwrap();
+            #[cfg(windows)]
+            fs::rename(root.join(NAME), root.join("away")).unwrap();
         });
         refused(result, ReplaceProblem::Changed);
         assert!(!root.join(NAME).exists());
@@ -675,11 +840,28 @@ mod replace {
         let (root, folder, expected) = source("link");
         let (outside, _, _) = source("link-out");
         let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-            fs::remove_file(root.join(NAME)).unwrap();
-            symlink(outside.join(NAME), root.join(NAME)).unwrap();
+            #[cfg(unix)]
+            {
+                fs::remove_file(root.join(NAME)).unwrap();
+                symlink(outside.join(NAME), root.join(NAME)).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                fs::rename(root.join(NAME), root.join("away")).unwrap();
+                fs::hard_link(outside.join(NAME), root.join(NAME)).unwrap();
+            }
         });
         refused(result, ReplaceProblem::Changed);
+        #[cfg(unix)]
         assert!(root.join(NAME).is_symlink());
+        #[cfg(windows)]
+        {
+            let other = Directory::root(&outside).unwrap();
+            assert_eq!(
+                crate::fs::file_identity(&folder, NAME.as_ref()).unwrap(),
+                crate::fs::file_identity(&other, NAME.as_ref()).unwrap()
+            );
+        }
         assert_eq!(fs::read(outside.join(NAME)).unwrap(), b"old");
         no_temp(&root);
     }
@@ -692,7 +874,10 @@ mod replace {
         fs::create_dir(&src).unwrap();
         fs::rename(root.join(NAME), src.join(NAME)).unwrap();
         fs::rename(&src, root.join("moved")).unwrap();
+        #[cfg(unix)]
         symlink(outside.path(), &src).unwrap();
+        #[cfg(windows)]
+        mora_test_support::junction(&src, outside.path());
         let result = folder
             .open_dir("src".as_ref())
             .map_err(ReplaceProblem::from)
@@ -707,7 +892,10 @@ mod replace {
     fn a_name_must_be_one_component() {
         let (root, folder, expected) = source("leaf");
         let (outside, _, _) = source("leaf-out");
+        #[cfg(unix)]
         symlink(outside.path(), root.join("link")).unwrap();
+        #[cfg(windows)]
+        mora_test_support::junction(&root.join("link"), outside.path());
         for name in [OsStr::new("link/main.mr"), outside.join(NAME).as_os_str()] {
             refused(
                 folder.replace_unchanged(name, &expected, b"new"),
@@ -718,6 +906,7 @@ mod replace {
         no_temp(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_is_refused_without_waiting_for_a_writer() {
         let (root, folder, expected) = source("fifo");
@@ -729,6 +918,7 @@ mod replace {
         no_temp(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn group_write_does_not_replace_the_owner_write_bit() {
         let (root, folder, expected) = source("write-bit");
@@ -741,6 +931,7 @@ mod replace {
         no_temp(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn another_users_file_is_refused_even_as_root() {
         if !geteuid().is_root() {

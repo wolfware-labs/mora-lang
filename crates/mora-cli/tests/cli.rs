@@ -1182,6 +1182,26 @@ fn fix_refuses_a_source_link_and_keeps_the_outside_file() {
 
 #[cfg(windows)]
 #[test]
+fn fix_reports_a_busy_file_and_leaves_the_source_alone() {
+    let root = project("cli-fix-busy", MANIFEST, BOTH_FIXES);
+    let path = root.join("src/Program.mr");
+    let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    drop(writer);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let output = stderr(&run);
+    let outcome: serde_json::Value = serde_json::from_str(output.lines().next().unwrap()).unwrap();
+    assert_eq!(outcome["schema"], "mora.fix/1");
+    assert_eq!(outcome["applied"], false);
+    assert_eq!(outcome["reason"], "file is open elsewhere");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), BOTH_FIXES);
+}
+
+#[cfg(windows)]
+#[test]
 fn fix_refuses_a_source_junction_and_keeps_the_outside_file() {
     let outside = project("cli-fix-junction-out", MANIFEST, BOTH_FIXES);
     let root = project("cli-fix-junction", MANIFEST, HELLO);
