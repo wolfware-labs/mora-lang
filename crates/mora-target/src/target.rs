@@ -273,9 +273,22 @@ pub struct Align {
 pub struct Linker {
     /// Which linker, by the name of the program.
     pub flavor: LinkerFlavor,
+    /// The ELF executable type. Defaults to a static PIE for `ld.lld`.
+    #[serde(default)]
+    pub executable: Option<Executable>,
     /// Arguments passed before the objects and libraries: only those the
     /// flavor may take from a description (§19.4 rule 1).
     pub args: Vec<String>,
+}
+
+/// How `ld.lld` links an executable against musl (§14.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Executable {
+    /// A static position-independent executable.
+    StaticPie,
+    /// A static executable loaded at a fixed address.
+    Static,
 }
 
 /// A linker, by the name it is run under.
@@ -458,6 +471,12 @@ impl Target {
                 self.linker.flavor.name(),
                 reads.name(),
                 self.object_format.name()
+            ));
+        }
+        if self.linker.executable.is_some() && self.linker.flavor != LinkerFlavor::LdLld {
+            return Err(format!(
+                "`linker.executable` requires ld.lld, but `linker.flavor` is {}",
+                self.linker.flavor.name()
             ));
         }
         linker_args::check(self.linker.flavor, &self.linker.args)

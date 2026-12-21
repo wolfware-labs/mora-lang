@@ -5,6 +5,7 @@
 //!   `x86_64-windows`, `ld64` for `aarch64-macos`), on two objects and the
 //!   libraries each runtime build records: it reads the toolchain's
 //!   `libmora_rt.libs` and builds the line, as every `mora build` does once.
+//!   `command/ld.lld-static` covers the fixed-address `riscv64gc-linux` line.
 //!   The linker run itself is an external process and is not measured.
 //!   `command/ld64-with-dsymutil` adds the `dsymutil` line a macOS link with
 //!   line tables runs after it.
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use mora_link::{Host, LinkJob, MacosSdk, Toolchain, command, dsymutil, recorded_libs};
-use mora_target::{LIBS_FILE, LinkerFlavor, RuntimeBuild, Target};
+use mora_target::{Executable, LIBS_FILE, LinkerFlavor, RuntimeBuild, Target};
 
 /// What the `gnullvm` runtime build records, the fixture of the tests.
 const GNULLVM_LIBS: &str = include_str!("../tests/link/libs/gnullvm.libs");
@@ -62,7 +63,12 @@ fn commands(c: &mut Criterion) {
     let objects = [project.join("main.o"), project.join("util.o")];
     let output = project.join("main");
     let mut group = c.benchmark_group("command");
-    for name in ["x86_64-linux", "x86_64-windows", "aarch64-macos"] {
+    for name in [
+        "x86_64-linux",
+        "riscv64gc-linux",
+        "x86_64-windows",
+        "aarch64-macos",
+    ] {
         let target = Target::builtin(name).unwrap();
         let rt = lib.join("rt").join(name);
         fs::create_dir_all(&rt).unwrap();
@@ -78,6 +84,9 @@ fn commands(c: &mut Criterion) {
         };
         assert!(command(&toolchain, &job, &host).unwrap().args.len() > 10);
         let flavor = match target.linker.flavor {
+            LinkerFlavor::LdLld if target.linker.executable == Some(Executable::Static) => {
+                "ld.lld-static"
+            }
             LinkerFlavor::LdLld => "ld.lld",
             LinkerFlavor::LldLink => "lld-link",
             LinkerFlavor::Ld64 => "ld64",
