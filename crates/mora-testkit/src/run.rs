@@ -168,8 +168,8 @@ fn selected_backends(compiler: &dyn Compiler, text: &str) -> Result<Vec<Backend>
     Ok(selected)
 }
 
-/// Checks one case: builds and runs `text` as `path` with every backend the
-/// case allows, in each profile, and compares each run's output, error
+/// Builds and runs a spec example on every backend in each profile.
+/// Rejects run-case skips and compares each run's output, error
 /// output and exit code with the ones expected in that profile, and those
 /// of the AOT build with the JIT's in the same profile, which must agree
 /// (§20.1). A backtrace after a panic's text is left out of both
@@ -178,17 +178,26 @@ fn selected_backends(compiler: &dyn Compiler, text: &str) -> Result<Vec<Backend>
 /// after a panic that owes one (§11.4).
 /// Returns the problems, empty when the case passes.
 pub fn check(compiler: &dyn Compiler, path: &str, text: &str) -> Vec<String> {
+    for (number, line) in (1usize..).zip(text.lines()) {
+        if line
+            .trim()
+            .strip_prefix(SKIP)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '[']))
+        {
+            return vec![format!(
+                "line {number}: `// skip` applies to run cases only"
+            )];
+        }
+    }
     let expectations = match expectations(text) {
         Ok(expectations) => expectations,
         Err(problem) => return vec![problem],
     };
-    if compiler.backends().is_empty() {
+    let backends = compiler.backends();
+    if backends.is_empty() {
         return vec!["the compiler has no backend to run programs with".to_owned()];
     }
-    match selected_backends(compiler, text) {
-        Ok(backends) => run_backends(compiler, path, text, &backends, &expectations),
-        Err(problem) => vec![problem],
-    }
+    run_backends(compiler, path, text, backends, &expectations)
 }
 
 fn run_backends(
@@ -380,8 +389,8 @@ pub struct Outcome {
 
 /// Checks one case of the run suite: the program must compile without
 /// errors, and its HIR and MIR are returned for the snapshots beside it.
-/// Then it runs through every backend the compiler has, as [`check`] does;
-/// while there are none, compiling is the whole test.
+/// It runs on each backend the case allows. With no backends, the case
+/// still checks the markers and snapshots.
 pub fn check_case(compiler: &dyn Compiler, path: &str, text: &str) -> Outcome {
     let invalid = |problem| Outcome {
         problems: vec![problem],

@@ -348,6 +348,10 @@ F();
             &[Backend::Jit]
         }
 
+        fn arch(&self, _: Backend) -> Option<String> {
+            Some(mora_target::Target::host().unwrap().arch)
+        }
+
         fn run(
             &self,
             _: &str,
@@ -373,6 +377,23 @@ F();
     }
 
     const ALL_PENDING: &str = "# comment\n0#1 M1.15\n2.1#1 M1.15\n\n2.1#2 M2.8\n2.2#1 M2.8\n";
+
+    #[test]
+    fn a_spec_example_cannot_skip_its_backend() {
+        let arch = Obedient.arch(Backend::Jit).unwrap();
+        let example = &mut repo("").examples[0];
+        for marker in [
+            format!("// skip[{arch}]: reason"),
+            "// skip: reason".to_owned(),
+            "// skip".to_owned(),
+        ] {
+            example.text = format!("// expect: Hello\n  {marker}\n");
+            assert_eq!(
+                run_example(example, &Obedient),
+                ["line 2: `// skip` applies to run cases only"]
+            );
+        }
+    }
 
     #[test]
     fn examples_pass_when_the_compiler_does_what_they_say() {
