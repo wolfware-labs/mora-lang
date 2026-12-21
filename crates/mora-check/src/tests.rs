@@ -179,6 +179,22 @@ fn reassigning_a_local_read_by_a_closure_requires_review() {
 }
 
 #[test]
+fn a_capture_two_closures_deep_requires_review() {
+    let found = diagnostics_of(
+        "F() { let w = 1; let outer = () => { let inner = () => w; return 0; }; w = 3; }\n",
+    );
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn capturing_a_local_declared_in_an_outer_closure_requires_review() {
+    let found = diagnostics_of("let h = () => { let q = 1; let g = () => q; q = 2; };\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
 fn a_later_capture_also_requires_review() {
     let found = diagnostics_of("let w = 1;\nw = 3;\nlet k = () => w;\n");
     assert_eq!(codes(&found), ["MR0182"]);
