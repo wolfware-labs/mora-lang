@@ -17,7 +17,8 @@ pub struct Depths {
 /// # Errors
 ///
 /// If a path exceeds [`MAX_DEPTH`] levels or [`MAX_NODE_DEPTH`] nodes,
-/// reports the exceeded bound, the greatest depth and its byte offset.
+/// reports the exceeded bound, the greatest depth and the byte offset
+/// of the first node in tree order at that depth.
 pub fn check_depths(root: SyntaxNode<'_>) -> Result<Depths, String> {
     let levels = usize::from(is_level(root.kind(), None));
     let mut depths = Depths { levels, nodes: 1 };

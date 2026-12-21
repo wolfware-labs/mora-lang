@@ -328,6 +328,76 @@ fn finished_trees_respect_the_level_limit() {
     );
 }
 
+/// Build and drop the tree on a large stack for rowan. The depth check
+/// itself must fit on a 64 KiB stack regardless of the number of nodes.
+fn synthetic_depth(kind: K, count: usize, branches: usize) -> Result<Depths, String> {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut builder = TreeBuilder::new();
+            builder.start_node(K::SourceFile);
+            for _ in 0..branches {
+                for _ in 0..count {
+                    builder.token(K::Whitespace, " ");
+                    builder.start_node(kind);
+                }
+                for _ in 0..count {
+                    builder.finish_node();
+                }
+            }
+            builder.finish_node();
+            let tree = builder.finish();
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(64 << 10)
+                    .spawn_scoped(scope, || check_depths(tree.root()))
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn the_node_check_reports_wrapper_depth_and_its_offset() {
+    assert_eq!(
+        synthetic_depth(K::Path, 2_313, 1),
+        Ok(Depths {
+            levels: 0,
+            nodes: 2_314
+        })
+    );
+    assert_eq!(
+        synthetic_depth(K::Path, 2_314, 1).unwrap_err(),
+        "MAX_NODE_DEPTH (2314): 2315 nodes at byte 2314"
+    );
+}
+
+#[test]
+fn the_level_check_reports_the_deepest_node_and_its_offset() {
+    for levels in [257, 5_000] {
+        assert_eq!(
+            synthetic_depth(K::ParenExpr, levels, 1).unwrap_err(),
+            format!("MAX_DEPTH (256): {levels} levels at byte {levels}")
+        );
+    }
+}
+
+#[test]
+fn tied_depths_report_the_first_branch() {
+    assert_eq!(
+        synthetic_depth(K::ParenExpr, 257, 2).unwrap_err(),
+        "MAX_DEPTH (256): 257 levels at byte 257"
+    );
+    assert_eq!(
+        synthetic_depth(K::Path, 2_314, 2).unwrap_err(),
+        "MAX_NODE_DEPTH (2314): 2315 nodes at byte 2314"
+    );
+}
+
 #[test]
 fn node_and_level_maxima_can_come_from_different_branches() {
     let mut builder = TreeBuilder::new();
