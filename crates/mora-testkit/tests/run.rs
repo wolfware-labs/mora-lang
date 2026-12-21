@@ -8,7 +8,8 @@
 //!
 //! With `MORA_RUN_TARGET` and `MORA_RUN_EMULATOR` set, the suite runs only
 //! the ahead-of-time builds, in both profiles, under the named emulator.
-//! `MORA_RUN_TARGET` names a guest pinned by `cargo xtask sysroot --guest`.
+//! `MORA_RUN_TARGET` names a pinned guest. `cargo xtask sysroot --guest <name>`
+//! rejects unpinned names and lists the guests it pins.
 //! A guest run must run at least one case.
 
 use std::path::{Path, PathBuf};

@@ -53,11 +53,12 @@ pub fn toolchain_at(
     files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
 ) -> Result<PathBuf, String> {
     dev_toolchain_in(lib, name, &files(lib)?, || {
-        format!("rustup target add {triple} && cargo xtask sysroot && cargo xtask runtime")
+        format!("run `rustup target add {triple} && cargo xtask sysroot && cargo xtask runtime`")
     })
 }
 
-/// Checks the development toolchain for a guest pinned by `cargo xtask sysroot --guest`.
+/// Checks the files for a requested guest. `cargo xtask sysroot --guest <name>`
+/// rejects unpinned names and lists the guests it pins.
 ///
 /// # Errors
 ///
@@ -82,7 +83,11 @@ pub fn guest_toolchain_at(
     files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
 ) -> Result<PathBuf, String> {
     dev_toolchain_in(lib, name, &files(lib)?, || {
-        format!("cargo xtask sysroot --guest {name} && cargo xtask runtime {triple}")
+        format!(
+            "for a pinned guest, run `cargo xtask sysroot --guest {name} && \
+             cargo xtask runtime {triple}`. The sysroot command rejects unpinned names \
+             and lists the guests it pins."
+        )
     })
 }
 
@@ -97,7 +102,7 @@ fn dev_toolchain_in(
     lib: &Path,
     name: &str,
     files: &[PathBuf],
-    install: impl FnOnce() -> String,
+    advice: impl FnOnce() -> String,
 ) -> Result<PathBuf, String> {
     let missing: Vec<String> = files
         .iter()
@@ -113,9 +118,9 @@ fn dev_toolchain_in(
         format!("{} and {last}", rest.join(", "))
     };
     Err(format!(
-        "no development toolchain for {name} in {}, which lacks {lacks}; run `{}`",
+        "no development toolchain for {name} in {}, which lacks {lacks}; {}",
         lib.display(),
-        install()
+        advice()
     ))
 }
 
@@ -170,7 +175,7 @@ mod tests {
         assert_eq!(
             problem,
             dev_toolchain_in(lib, "alpha-os", &[PathBuf::from("x")], || {
-                "rustup target add a && cargo xtask sysroot && cargo xtask runtime".to_owned()
+                "run `rustup target add a && cargo xtask sysroot && cargo xtask runtime`".to_owned()
             })
         );
     }
@@ -185,8 +190,9 @@ mod tests {
         assert_eq!(
             problem.unwrap_err(),
             "no development toolchain for alpha-os in /nonexistent/sysroot, which lacks \
-             crt1.o; run `cargo xtask sysroot --guest alpha-os && cargo xtask runtime \
-             alpha-unknown-os`"
+             crt1.o; for a pinned guest, run `cargo xtask sysroot --guest alpha-os && \
+             cargo xtask runtime alpha-unknown-os`. The sysroot command rejects unpinned \
+             names and lists the guests it pins."
         );
         let error = guest_toolchain_at(at, "alpha-os", "a", |_| Err("bad list".to_owned()));
         assert_eq!(error.unwrap_err(), "bad list");
@@ -202,8 +208,9 @@ mod tests {
             problem.unwrap_err(),
             format!(
                 "no development toolchain for alpha-os in {}, which lacks a, b and c; \
-                 run `cargo xtask sysroot --guest alpha-os && cargo xtask runtime \
-                 alpha-unknown-os`",
+                 for a pinned guest, run `cargo xtask sysroot --guest alpha-os && \
+                 cargo xtask runtime alpha-unknown-os`. The sysroot command rejects unpinned \
+                 names and lists the guests it pins.",
                 lib.display()
             )
         );

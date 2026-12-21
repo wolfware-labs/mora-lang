@@ -15,14 +15,15 @@ use mora_test_support::Scratch;
 use crate::Profile;
 use crate::compiler::profile_name;
 
-/// A guest pinned by `cargo xtask sysroot --guest` and its emulator.
+/// A requested guest and its emulator. `cargo xtask sysroot --guest <name>`
+/// rejects unpinned names and lists the guests it pins.
 pub struct Guest {
     target: String,
     emulator: PathBuf,
 }
 
 impl Guest {
-    /// The variable naming the pinned guest.
+    /// The variable naming the requested guest.
     pub const TARGET: &str = "MORA_RUN_TARGET";
     /// The variable naming the emulator executable.
     pub const EMULATOR: &str = "MORA_RUN_EMULATOR";
@@ -122,8 +123,9 @@ impl Aot {
         })
     }
 
-    /// Builds for a guest pinned by `cargo xtask sysroot --guest` and
-    /// runs each executable under its emulator.
+    /// Builds for the requested guest and runs each executable under its
+    /// emulator. Use `cargo xtask sysroot --guest <name>` to install the
+    /// sysroot. It rejects unpinned names and lists the guests it pins.
     ///
     /// # Errors
     ///
@@ -308,8 +310,10 @@ mod tests {
         }
     }
 
+    /// This checks the advice for any built-in target. The error from
+    /// `cargo xtask sysroot --guest` lists the guests it pins.
     #[test]
-    fn a_guest_needs_a_known_target_an_emulator_file_and_its_toolchain() {
+    fn guest_setup_checks_the_target_and_emulator_and_defers_pins_to_xtask() {
         let dir = Scratch::new(std::env::temp_dir(), "guest-tools");
         let name = mora_target::builtin_names().next().unwrap();
         let emulator = dir.join("emulator");
@@ -336,7 +340,8 @@ mod tests {
             .err()
             .unwrap();
         let advice = format!(
-            "cargo xtask sysroot --guest {} && cargo xtask runtime {}",
+            "for a pinned guest, run `cargo xtask sysroot --guest {} && cargo xtask runtime {}`. \
+             The sysroot command rejects unpinned names and lists the guests it pins.",
             target.name, target.triple
         );
         assert!(missing.contains(&advice), "{missing}");
