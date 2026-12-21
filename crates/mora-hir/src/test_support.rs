@@ -267,6 +267,32 @@ pub fn doubling_from(fields: &str, last: usize) -> String {
     text
 }
 
+/// How many structs [`struct_chain`] declares in the tests that a walk
+/// recursing into each field would overflow the stack of a test thread with.
+pub const CHAIN: usize = 2_000;
+
+/// A chain like [`struct_chain`] whose last field has type `last`.
+pub fn struct_chain_ending(count: usize, last: &str) -> String {
+    // Writing to a `String` cannot fail.
+    let mut text = String::new();
+    for n in 0..count {
+        let _ = writeln!(text, "struct S{n} {{\n    public X: S{};\n}}", n + 1);
+    }
+    let _ = writeln!(text, "struct S{count} {{\n    public X: {last};\n}}");
+    text
+}
+
+/// The text of `count` structs `S0` to `S{count - 1}`, each holding the
+/// next in its one field `X`, and a last struct `S{count}` holding an `int`.
+pub fn struct_chain(count: usize) -> String {
+    struct_chain_ending(count, "int")
+}
+
+/// The chain of structs `S0` to `S{count}` with the last holding `S0`.
+pub fn struct_ring(count: usize) -> String {
+    struct_chain_ending(count, "S0")
+}
+
 /// The codes of `diagnostics`.
 pub fn codes(diagnostics: &[Diagnostic]) -> Vec<String> {
     diagnostics.iter().map(|d| d.code.to_string()).collect()
