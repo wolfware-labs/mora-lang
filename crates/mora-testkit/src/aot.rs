@@ -171,11 +171,18 @@ impl Aot {
     }
 
     pub(crate) fn command(&self, executable: &Path) -> Command {
+        self.command_in(executable, || std::env::vars_os().map(|(name, _)| name))
+    }
+
+    fn command_in<I>(&self, executable: &Path, names: impl FnOnce() -> I) -> Command
+    where
+        I: Iterator<Item = OsString>,
+    {
         let Some(emulator) = &self.emulator else {
             return crate::runner::program_command(executable);
         };
         let mut command = crate::runner::program_command(emulator);
-        for name in qemu_settings(std::env::vars_os().map(|(name, _)| name)) {
+        for name in qemu_settings(names()) {
             command.env_remove(name);
         }
         command.arg(executable);
@@ -260,6 +267,24 @@ mod tests {
             let removed = qemu_settings([other, setting.clone()].into_iter());
             assert_eq!(removed.collect::<Vec<_>>(), [setting]);
         }
+    }
+
+    #[test]
+    fn only_the_emulator_command_removes_qemu_settings() {
+        let dir = std::env::temp_dir();
+        let exe = dir.join("program");
+        let emulator = dir.join("emulator");
+        let aot = aot_in(dir);
+        let names = || ["PATH", "QEMU_VERSION"].into_iter().map(OsString::from);
+        let direct = aot.command_in(&exe, names);
+        let emulated = aot.with_emulator(emulator).command_in(&exe, names);
+        let setting = "QEMU_VERSION";
+        assert!(direct.get_envs().all(|(name, _)| name != setting));
+        assert_eq!(
+            emulated.get_envs().find(|(name, _)| *name == setting),
+            Some((setting.as_ref(), None))
+        );
+        assert!(emulated.get_envs().all(|(name, _)| name != "PATH"));
     }
 
     #[test]
