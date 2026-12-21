@@ -1,6 +1,7 @@
 //! Benchmarks of the lexer and the parser on generated source (§3, §14.4).
 //!
-//! - `lex/*` time [`mora_syntax::lex`] alone.
+//! - `lex/*` time [`mora_syntax::lex`] alone. The two `hidden` inputs
+//!   exercise allowed and refused characters in comments and strings.
 //! - `parse/*` time [`mora_syntax::parse`], which lexes, parses and builds
 //!   the lossless tree.
 //!
@@ -22,10 +23,10 @@ use mora_syntax::{lex, parse};
 /// One block of declarations: a doc-commented struct with methods, a class,
 /// a union with a `match` over it, and a function whose body has loops, a
 /// lambda, interpolated and raw strings and a float literal.
-fn block(text: &mut String, n: usize) {
+fn block(text: &mut String, n: usize, doc: &str, literal: &str) {
     writeln!(
         text,
-        "/// A point in the plane.\n\
+        "/// A point in the plane{doc}.\n\
          public struct Point{n} {{\n\
          \x20   public X: int;\n\
          \x20   public Y: int;\n\
@@ -58,7 +59,8 @@ fn block(text: &mut String, n: usize) {
          \x20       return _count;\n\
          \x20   }}\n\
          \n\
-         \x20   public Describe(prefix: string): string => $\"{{prefix}}: {{_count}} points (0x{n:X})\";\n\
+         \x20   public Describe(prefix: string): string => \
+         $\"{literal}{{prefix}}: {{_count}} points (0x{n:X})\";\n\
          }}\n\
          \n\
          public union Shape{n} {{\n\
@@ -80,9 +82,9 @@ fn block(text: &mut String, n: usize) {
          \x20           sum -= 1;\n\
          \x20       }}\n\
          \x20   }}\n\
-         \x20   let label = $\"{{b}} {{sum}}\";\n\
+         \x20   let label = $\"{literal}{{b}} {{sum}}\";\n\
          \x20   let scale = 1_000.5e-3;\n\
-         \x20   let path = `C:\\data\\points{n}.json`;\n\
+         \x20   let path = `{literal}C:\\data\\points{n}.json`;\n\
          \x20   let twice = (x: int) => x * 2;\n\
          \x20   return sum + label.Length + path.Length + twice(a);\n\
          }}\n"
@@ -91,16 +93,16 @@ fn block(text: &mut String, n: usize) {
 }
 
 /// A source file made of `blocks` blocks followed by top-level statements.
-fn source(blocks: usize) -> String {
+fn source(blocks: usize, doc: &str, literal: &str) -> String {
     let mut text = String::new();
     for n in 0..blocks {
-        block(&mut text, n);
+        block(&mut text, n, doc, literal);
     }
     for n in 0..blocks {
         writeln!(
             text,
-            "let p{n} = new Point{n} {{ X = {n}, Y = 4, Name = \"p\" }};\n\
-             Console.WriteLine(Helper{n}(p{n}.Length(), \"x\", true));"
+            "let p{n} = new Point{n} {{ X = {n}, Y = 4, Name = \"{literal}p\" }};\n\
+             Console.WriteLine(Helper{n}(p{n}.Length(), \"{literal}x\", true));"
         )
         .unwrap();
     }
@@ -109,12 +111,25 @@ fn source(blocks: usize) -> String {
 
 /// The benchmark inputs: one block is 64 lines.
 fn inputs() -> [(&'static str, String); 2] {
-    [("small", source(1)), ("large", source(160))]
+    [("small", source(1, "", "")), ("large", source(160, "", ""))]
+}
+
+const ALLOWED: &str = "é𝄞\u{200d}\r";
+
+fn valid_lex_inputs() -> impl Iterator<Item = (&'static str, String)> {
+    inputs()
+        .into_iter()
+        .chain([("hidden-allowed", source(160, ALLOWED, ALLOWED))])
 }
 
 fn lexing(c: &mut Criterion) {
     let mut group = c.benchmark_group("lex");
-    for (name, text) in inputs() {
+    let refused = source(
+        160,
+        &format!("{ALLOWED}\u{202e}"),
+        &format!("{ALLOWED}\x1b"),
+    );
+    for (name, text) in valid_lex_inputs().chain([("hidden-refused", refused)]) {
         group.bench_function(name, |b| {
             b.iter(|| black_box(lex(black_box(&text)).tokens.len()));
         });
@@ -132,10 +147,9 @@ fn parsing(c: &mut Criterion) {
     group.finish();
 }
 
-/// The generated source must parse without errors, or the benchmarks
-/// measure error recovery instead of the common path.
+/// Only the refused input should exercise error recovery.
 fn check_generated(_: &mut Criterion) {
-    for (name, text) in inputs() {
+    for (name, text) in valid_lex_inputs() {
         let parsed = parse(&text);
         let errors = parsed.errors();
         assert!(errors.is_empty(), "{name}: {errors:?}");

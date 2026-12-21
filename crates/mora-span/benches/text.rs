@@ -4,6 +4,7 @@
 //!   valid file: the size check and the UTF-8 scan, with no copy.
 //! - `source-text/invalid-utf8` times the same on a file whose one bad byte
 //!   is near its end, so the scan reads almost all of it before `MR0001`.
+//! - `source-chars/large` times the character check on the large file.
 //! - `line-index/*` time `LineIndex::new` on a text, which checks its size
 //!   and records the line starts and non-ASCII characters.
 //!
@@ -21,7 +22,7 @@ use std::fmt::Write;
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mora_span::{LineIndex, SourceText, TextError};
+use mora_span::{LineIndex, SourceText, TextError, is_allowed_in_source};
 
 /// `blocks` blocks of 20 lines each, with CRLF and non-ASCII characters
 /// on some lines, as the line index records them.
@@ -89,6 +90,18 @@ fn source_text(c: &mut Criterion) {
     group.finish();
 }
 
+fn source_chars(c: &mut Criterion) {
+    let input = text(500);
+    c.bench_function("source-chars/large", |b| {
+        b.iter(|| {
+            black_box(&input)
+                .chars()
+                .filter(|&c| !is_allowed_in_source(c))
+                .count()
+        });
+    });
+}
+
 fn line_index(c: &mut Criterion) {
     let mut group = c.benchmark_group("line-index");
     for (name, text) in inputs() {
@@ -114,5 +127,11 @@ fn check_generated(_: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, check_generated, source_text, line_index);
+criterion_group!(
+    benches,
+    check_generated,
+    source_text,
+    source_chars,
+    line_index
+);
 criterion_main!(benches);
