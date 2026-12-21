@@ -3083,6 +3083,8 @@ The severity is `error` or `warning`. Secondary labels in other files follow the
 
 An edit must start and end on UTF-8 character boundaries within its file, with its start at or before its end. A replacement may contain tabs, line feeds, carriage returns and the joiners U+200C and U+200D. It may contain no other control or format characters (Unicode categories Cc and Cf) and no line or paragraph separators (Zl and Zp). Within one fix, the ranges in each file may touch but must not overlap. Apply them in order of start, then end, keeping insertions at the same position in their given order. A carriage return in a replacement or immediately before an edit must be followed by a line feed after all the edits in the fix (§3.1). If a fix breaks any of these rules, both the terminal and JSON output omit the entire fix. They still show the diagnostic and its other valid fixes. Edit ranges are never clamped.
 
+Within one fix, edits use byte offsets in the original file. They may touch but must not overlap. An insertion can sit at either end of a replacement, but never inside it. Two insertions cannot share an offset. Apply the edits in order of increasing start offset, with an insertion before a replacement at the same offset. The resulting file must still be smaller than 4 GiB (§3.1).
+
 With `--message-format json` each diagnostic is one JSON object on one line. For the example above, in a file whose first eleven lines are not shown:
 
 ```json
