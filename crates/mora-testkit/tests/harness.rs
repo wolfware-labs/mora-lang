@@ -83,9 +83,14 @@ impl Compiler for Fake {
         }
     }
 
-    fn arch(&self, _: Backend) -> Option<String> {
-        let name = mora_target::builtin_names().next().unwrap();
-        Some(mora_target::Target::builtin(name).unwrap().arch)
+    fn arch(&self, backend: Backend) -> Option<String> {
+        let mut arches = mora_target::builtin_names()
+            .map(|name| mora_target::Target::builtin(name).unwrap().arch);
+        let jit = arches.next().unwrap();
+        match backend {
+            Backend::Jit => Some(jit),
+            Backend::Aot => arches.find(|arch| arch != &jit),
+        }
     }
 
     fn backends(&self) -> &[Backend] {
@@ -586,9 +591,42 @@ fn a_skip_needs_an_architecture_even_without_a_backend() {
 }
 
 #[test]
+fn a_spec_example_with_a_skip_never_runs() {
+    assert_eq!(
+        mora_testkit::run::check(&BOTH, "a.mr", "// skip: x\npanic\n"),
+        ["line 1: `// skip` applies to run cases only"]
+    );
+}
+
+#[test]
+fn a_skip_omits_only_the_matching_backend_in_both_profiles() {
+    let arch = BOTH.arch(Backend::Aot).unwrap();
+    let text = format!("// skip[{arch}]: unsupported\nhir tree\nmir body\nexit 2\n");
+    let aot = Fake {
+        backends: &[Backend::Aot],
+    };
+    let skipped = mora_testkit::run::check_case(&aot, "a.mr", &text);
+    assert!(skipped.skipped);
+    assert!(skipped.problems.is_empty());
+    assert_eq!(skipped.hir.as_deref(), Some("tree\n"));
+    assert_eq!(skipped.mir.as_deref(), Some("body\n"));
+
+    let partial = mora_testkit::run::check_case(&BOTH, "a.mr", &text);
+    assert!(!partial.skipped);
+    assert_eq!(
+        partial.problems,
+        [
+            "jit debug: exit code 2, expected 0",
+            "jit release: exit code 2, expected 0",
+        ]
+    );
+}
+
+#[test]
 fn a_skip_counts_separately_and_still_checks_snapshots() {
-    let arch = BOTH.arch(Backend::Jit).unwrap();
-    let skipped = format!("// skip[{arch}]: unsupported\nexit 2\n");
+    let jit = BOTH.arch(Backend::Jit).unwrap();
+    let aot = BOTH.arch(Backend::Aot).unwrap();
+    let skipped = format!("// skip[{jit}]: unsupported\n// skip[{aot}]: unsupported\nexit 2\n");
     let root = suite_dir(
         "run-skip",
         "run",

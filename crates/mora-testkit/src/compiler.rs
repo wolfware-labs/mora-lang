@@ -670,6 +670,12 @@ mod tests {
     }
 
     #[test]
+    fn the_unbuilt_compiler_has_no_architecture() {
+        assert_eq!(Unbuilt.arch(Backend::Jit), None);
+        assert_eq!(Unbuilt.arch(Backend::Aot), None);
+    }
+
+    #[test]
     fn the_default_front_end_has_no_backend() {
         assert_eq!(FrontEnd::default().backends(), []);
     }
