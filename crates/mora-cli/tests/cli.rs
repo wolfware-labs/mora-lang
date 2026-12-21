@@ -1205,7 +1205,7 @@ fn fix_reports_a_busy_file_and_leaves_the_source_alone() {
 fn fix_refuses_a_source_junction_and_keeps_the_outside_file() {
     let outside = project("cli-fix-junction-out", MANIFEST, BOTH_FIXES);
     let root = project("cli-fix-junction", MANIFEST, HELLO);
-    mora_test_support::junction(&root.join("src/lib"), &outside.join("src"));
+    mora_test_support::junction(&root.join("src").join("lib"), &outside.join("src"));
     let run = project_command(&root)
         .args(["fix", "--message-format", "json"])
         .output()
