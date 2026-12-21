@@ -242,7 +242,10 @@ fn hostile_text_diagnostic(files: &mut Files) -> Diagnostic {
     let primary = "let a = 1;\n";
     let secondary = "let b = 2;\n";
     let edited = "let c = 3;\n";
-    let a = files.add("src/\u{1b}[31m\u{c9}vil\u{1b}[0m\u{7}.mr", primary);
+    let a = files.add(
+        "src/\u{1b}[31m\u{c9}vil\u{1b}[0m\u{7}\u{2028}\u{200b}.mr",
+        primary,
+    );
     let b = files.add("lib/\u{1b}]0;pwned\u{7}\r\n\tB.mr", secondary);
     let c = files.add(
         "gen/\u{9b}2J\u{85}\u{7f}\u{202e}\u{2066}\u{2028}\u{2029}\u{200b}\u{200d}\u{feff}C.mr",
@@ -273,7 +276,7 @@ fn hostile_text_diagnostic(files: &mut Files) -> Diagnostic {
 #[test]
 fn a_hostile_path_label_note_and_fix_message_render_escaped() {
     const EXPECTED: &str = r"error[MR0201]: cannot use `\u{1b}[2K\0é\u{2028}\u{200b}`
- --> src/\u{1b}[31mÉvil\u{1b}[0m\u{7}.mr:1:5
+ --> src/\u{1b}[31mÉvil\u{1b}[0m\u{7}\u{2028}\u{200b}.mr:1:5
   |
 1 | let a = 1;
   |     ^ label \u{1b}[5m\u{8}\r\n\u{2028}\u{200b}
