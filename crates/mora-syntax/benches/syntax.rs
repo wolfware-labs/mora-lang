@@ -130,7 +130,7 @@ fn hidden_lex_source(doc: &str, literal: &str) -> String {
 }
 
 fn refused_source() -> String {
-    let mut text = String::from("\u{200d}\u{a0}\u{fe0f}€\n");
+    let mut text = String::from("\u{200d}\u{a0}\u{fe0f}€\u{2800}\u{301}\u{e000}\u{1d11e}\n");
     text.push_str(&hidden_lex_source(
         &format!("{ALLOWED}\r\u{202e}"),
         &format!("{ALLOWED}\x1b"),
@@ -175,7 +175,7 @@ fn check_generated(_: &mut Criterion) {
     let errors = lex(&refused_source()).errors;
     assert_eq!(errors.len(), 101);
     assert!(errors.iter().all(|e| e.code == codes::MR0017));
-    assert!(errors[100].message.starts_with("1024 more characters "));
+    assert!(errors[100].message.starts_with("1028 more characters "));
 }
 
 criterion_group!(benches, check_generated, lexing, parsing);

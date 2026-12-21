@@ -27,7 +27,7 @@ use logos::Logos;
 use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{
     BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_identifier,
-    is_allowed_in_source, is_default_ignorable, is_hidden, to_text_size, without_bom,
+    is_allowed_in_source, to_text_size, without_bom,
 };
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -545,10 +545,8 @@ impl<'a> Lexer<'a> {
                 self.character_error(start, c, || {
                     let message = if c.is_ascii() {
                         format!("`{}` cannot start a token", c.escape_default())
-                    } else if is_hidden(c) || c.is_whitespace() || is_default_ignorable(c) {
-                        format!("U+{:04X} cannot start a token", u32::from(c))
                     } else {
-                        format!("`{c}` (U+{:04X}) cannot start a token", u32::from(c))
+                        format!("U+{:04X} cannot start a token", u32::from(c))
                     };
                     (message, None)
                 });

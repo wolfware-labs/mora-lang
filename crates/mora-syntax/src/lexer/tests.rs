@@ -447,14 +447,18 @@ fn allowed_hidden_characters_pass_in_every_kind_of_token() {
 }
 
 #[test]
-fn unknown_tokens_show_only_visible_characters_beside_the_code_point() {
+fn unknown_non_ascii_tokens_are_named_by_code_point() {
     for (text, message) in [
         ("\u{200d}", "U+200D cannot start a token"),
         ("\u{200c}", "U+200C cannot start a token"),
         ("\u{a0}", "U+00A0 cannot start a token"),
         ("\u{3000}", "U+3000 cannot start a token"),
         ("\u{fe0f}", "U+FE0F cannot start a token"),
-        ("€", "`€` (U+20AC) cannot start a token"),
+        ("€", "U+20AC cannot start a token"),
+        ("\u{2800}", "U+2800 cannot start a token"),
+        ("\u{301}", "U+0301 cannot start a token"),
+        ("\u{e000}", "U+E000 cannot start a token"),
+        ("\u{1d11e}", "U+1D11E cannot start a token"),
     ] {
         let lexed = lex(text);
         let [error] = lexed.errors.as_slice() else {
