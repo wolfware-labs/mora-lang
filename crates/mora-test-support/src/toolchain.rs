@@ -76,7 +76,7 @@ pub fn guest_toolchain(
 /// # Errors
 ///
 /// Returns the same errors as [`guest_toolchain`].
-pub fn guest_toolchain_at(
+fn guest_toolchain_at(
     lib: &Path,
     name: &str,
     triple: &str,
