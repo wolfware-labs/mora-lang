@@ -313,6 +313,28 @@ mod rounds {
     }
 
     #[test]
+    fn an_identical_save_by_rename_before_the_writer_opens_is_changed() {
+        let root = project("fix-same-bytes");
+        let mut checks = 0;
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            checks += 1;
+            if checks != 1 {
+                return Vec::new();
+            }
+            let checked = session.sources().text(first());
+            assert_eq!(checked, "abc");
+            fs::write(root.join("save"), checked).unwrap();
+            fs::rename(root.join("save"), root.join(MAIN)).unwrap();
+            vec![offer(first(), "x")]
+        })
+        .unwrap();
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"abc");
+        assert_eq!(checks, 1);
+    }
+
+    #[test]
     fn a_racing_save_is_kept_and_the_next_round_reads_it() {
         let root = project("fix-racing");
         fs::write(root.join("src/Z.mr"), b"second").unwrap();
