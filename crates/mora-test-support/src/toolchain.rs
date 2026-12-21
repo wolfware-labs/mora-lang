@@ -52,8 +52,38 @@ pub fn toolchain_at(
     triple: &str,
     files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
 ) -> Result<PathBuf, String> {
-    let files = files(lib)?;
-    dev_toolchain_in(lib, name, triple, &files)
+    dev_toolchain_in(lib, name, &files(lib)?, || {
+        format!("rustup target add {triple} && cargo xtask sysroot && cargo xtask runtime")
+    })
+}
+
+/// Checks the development toolchain for an emulated target.
+///
+/// # Errors
+///
+/// Returns the file listing error or the missing files and guest install commands.
+pub fn guest_toolchain(
+    name: &str,
+    triple: &str,
+    files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
+) -> Result<PathBuf, String> {
+    guest_toolchain_at(&target_dir().join("sysroot"), name, triple, files)
+}
+
+/// Checks the guest toolchain rooted at `lib`.
+///
+/// # Errors
+///
+/// Returns the same errors as [`guest_toolchain`].
+pub fn guest_toolchain_at(
+    lib: &Path,
+    name: &str,
+    triple: &str,
+    files: impl FnOnce(&Path) -> Result<Vec<PathBuf>, String>,
+) -> Result<PathBuf, String> {
+    dev_toolchain_in(lib, name, &files(lib)?, || {
+        format!("cargo xtask sysroot --guest {name} && cargo xtask runtime {triple}")
+    })
 }
 
 /// The toolchain folder `lib`, when each of `files`, relative to it, is a
@@ -66,8 +96,8 @@ pub fn toolchain_at(
 fn dev_toolchain_in(
     lib: &Path,
     name: &str,
-    triple: &str,
     files: &[PathBuf],
+    install: impl FnOnce() -> String,
 ) -> Result<PathBuf, String> {
     let missing: Vec<String> = files
         .iter()
@@ -83,9 +113,9 @@ fn dev_toolchain_in(
         format!("{} and {last}", rest.join(", "))
     };
     Err(format!(
-        "no development toolchain for {name} in {}, which lacks {lacks}; run `rustup target add \
-         {triple} && cargo xtask sysroot && cargo xtask runtime`",
-        lib.display()
+        "no development toolchain for {name} in {}, which lacks {lacks}; run `{}`",
+        lib.display(),
+        install()
     ))
 }
 
@@ -124,7 +154,7 @@ mod tests {
         let lib = target_dir().join("sysroot");
         assert_eq!(
             problem,
-            dev_toolchain_in(&lib, "no-such-os", "no-such-triple", &files).unwrap_err()
+            toolchain_at(&lib, "no-such-os", "no-such-triple", |_| Ok(files.to_vec())).unwrap_err()
         );
     }
 
@@ -139,20 +169,57 @@ mod tests {
         let problem = toolchain_at(lib, "alpha-os", "a", |_| Ok(vec![PathBuf::from("x")]));
         assert_eq!(
             problem,
-            dev_toolchain_in(lib, "alpha-os", "a", &[PathBuf::from("x")])
+            dev_toolchain_in(lib, "alpha-os", &[PathBuf::from("x")], || {
+                "rustup target add a && cargo xtask sysroot && cargo xtask runtime".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_guest_file_names_the_guest_install_commands() {
+        let at = Path::new("/nonexistent/sysroot");
+        let problem = guest_toolchain_at(at, "alpha-os", "alpha-unknown-os", |lib| {
+            assert_eq!(lib, at);
+            Ok(vec![PathBuf::from("crt1.o")])
+        });
+        assert_eq!(
+            problem.unwrap_err(),
+            "no development toolchain for alpha-os in /nonexistent/sysroot, which lacks \
+             crt1.o; run `cargo xtask sysroot --guest alpha-os && cargo xtask runtime \
+             alpha-unknown-os`"
+        );
+        let error = guest_toolchain_at(at, "alpha-os", "a", |_| Err("bad list".to_owned()));
+        assert_eq!(error.unwrap_err(), "bad list");
+    }
+
+    #[test]
+    fn a_missing_guest_toolchain_lists_every_missing_file() {
+        let problem = guest_toolchain("alpha-os", "alpha-unknown-os", |_| {
+            Ok(["a", "b", "c"].map(PathBuf::from).to_vec())
+        });
+        let lib = target_dir().join("sysroot");
+        assert_eq!(
+            problem.unwrap_err(),
+            format!(
+                "no development toolchain for alpha-os in {}, which lacks a, b and c; \
+                 run `cargo xtask sysroot --guest alpha-os && cargo xtask runtime alpha-unknown-os`",
+                lib.display()
+            )
         );
     }
 
     #[test]
     fn a_missing_toolchain_names_the_commands_that_install_it() {
-        let problem = dev_toolchain_in(
+        let problem = toolchain_at(
             Path::new("/nonexistent/sysroot"),
             "alpha-os",
             "alpha-unknown-os",
-            &[
-                PathBuf::from("ld/bin/ld.lld"),
-                PathBuf::from("rt/alpha-os/a.libs"),
-            ],
+            |_| {
+                Ok(vec![
+                    PathBuf::from("ld/bin/ld.lld"),
+                    PathBuf::from("rt/alpha-os/a.libs"),
+                ])
+            },
         )
         .unwrap_err();
         assert_eq!(
@@ -165,11 +232,11 @@ mod tests {
 
     #[test]
     fn three_or_more_missing_files_are_listed_with_commas_and_a_last_and() {
-        let problem = dev_toolchain_in(
+        let problem = toolchain_at(
             Path::new("/nonexistent/sysroot"),
             "alpha-os",
             "alpha-unknown-os",
-            &["a", "b", "c", "d"].map(PathBuf::from),
+            |_| Ok(["a", "b", "c", "d"].map(PathBuf::from).to_vec()),
         )
         .unwrap_err();
         assert_eq!(
@@ -194,13 +261,13 @@ mod tests {
             fs::write(lib.join(file), "").unwrap();
         }
         assert_eq!(
-            dev_toolchain_in(&lib, "alpha-os", "a", &files),
+            toolchain_at(&lib, "alpha-os", "a", |_| Ok(files.to_vec())),
             Ok(lib.to_path_buf())
         );
         // A partial install: each file missing in turn is named.
         for file in &files {
             fs::remove_file(lib.join(file)).unwrap();
-            let problem = dev_toolchain_in(&lib, "alpha-os", "a", &files).unwrap_err();
+            let problem = toolchain_at(&lib, "alpha-os", "a", |_| Ok(files.to_vec())).unwrap_err();
             assert!(
                 problem.contains(&format!("which lacks {};", file.display())),
                 "{problem}"
@@ -210,6 +277,6 @@ mod tests {
         // A folder where a file belongs is no file.
         fs::remove_file(lib.join(&files[0])).unwrap();
         fs::create_dir(lib.join(&files[0])).unwrap();
-        assert!(dev_toolchain_in(&lib, "alpha-os", "a", &files).is_err());
+        assert!(toolchain_at(&lib, "alpha-os", "a", |_| Ok(files.to_vec())).is_err());
     }
 }
