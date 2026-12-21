@@ -115,6 +115,7 @@ impl Report {
             self.passed
         );
         if self.skipped != 0 {
+            // Writing to a `String` cannot fail.
             let _ = write!(summary, "; {} skipped", self.skipped);
         }
         summary
@@ -136,7 +137,10 @@ pub fn ui_suite(
         let mut problems = outcome.problems;
         let snapshot_file = file.with_extension("stderr");
         problems.extend(snapshot(&snapshot_file, &outcome.rendered, options.bless));
-        (problems, false)
+        CaseResult {
+            problems,
+            skipped: false,
+        }
     })
 }
 
@@ -237,8 +241,18 @@ pub fn run_suite(
             let snapshot_file = file.with_extension("mir");
             problems.extend(snapshot(&snapshot_file, &mir, options.bless));
         }
-        (problems, outcome.skipped)
+        CaseResult {
+            problems,
+            skipped: outcome.skipped,
+        }
     })
+}
+
+/// The result of checking one UI or run case and its snapshots.
+#[derive(Clone, Default)]
+struct CaseResult {
+    problems: Vec<String>,
+    skipped: bool,
 }
 
 /// Finds the cases and runs `case` on each, on as many threads as there are
@@ -248,7 +262,7 @@ fn suite(
     root: &Path,
     dir: &str,
     options: &Options,
-    case: impl Fn(&str, &Path, &str) -> (Vec<String>, bool) + Sync,
+    case: impl Fn(&str, &Path, &str) -> CaseResult + Sync,
 ) -> io::Result<Report> {
     let mut cases = Vec::new();
     let mut links = Vec::new();
@@ -278,7 +292,10 @@ fn suite(
                         };
                         let result = read_case(path, file)
                             .and_then(|text| catch_case(|| case(path, file, &text)))
-                            .unwrap_or_else(|problem| (vec![problem], false));
+                            .unwrap_or_else(|problem| CaseResult {
+                                problems: vec![problem],
+                                skipped: false,
+                            });
                         done.push((index, result));
                     }
                     done
@@ -294,7 +311,7 @@ fn suite(
 
     let mut report = Report::default();
     for ((path, _), result) in cases.into_iter().zip(results) {
-        let (problems, skipped) = result.unwrap_or_default();
+        let CaseResult { problems, skipped } = result.unwrap_or_default();
         if !problems.is_empty() {
             report.failures.push((path, problems.join("\n")));
         } else if skipped {
@@ -610,7 +627,7 @@ mod tests {
         let ran = Mutex::new(Vec::new());
         let report = suite(root, "tests", &Options::default(), |path, _, _| {
             ran.lock().unwrap().push(path.to_owned());
-            (Vec::new(), false)
+            CaseResult::default()
         })
         .unwrap();
         let mut ran = ran.into_inner().unwrap();
