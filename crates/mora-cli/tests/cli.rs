@@ -1056,7 +1056,11 @@ fn fix_default_applies_only_safe_edits_before_reporting_remaining_errors() {
 
 #[test]
 fn fix_review_includes_safe_edits_and_repeated_code_filters_form_a_set() {
-    let root = project("cli-fix-review", MANIFEST, BOTH_FIXES);
+    let root = project(
+        "cli-fix-review",
+        &format!("{MANIFEST}kind = 'lib'\n"),
+        BOTH_FIXES,
+    );
     let path = root.join("src/Program.mr");
     for (args, expected, exit) in [
         (&[][..], BOTH_FIXED, 0),

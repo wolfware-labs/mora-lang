@@ -9,20 +9,25 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use clap::ValueEnum;
-use mora_diag::{Diagnostic, Sources, render, sort_for_output, terminal_text, to_json_line};
+use mora_diag::{
+    Code, Diagnostic, EditProblem, Sources, render, sort_for_output, terminal_text, to_json_line,
+    to_json_object,
+};
 #[cfg(all(unix, test))]
 use mora_driver::test_support::CacheFixture;
 use mora_driver::{
-    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, ProfileName, Session, TargetChoice,
-    find_project, on_compiler_stack,
+    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, FixOutcome, FixRequest, NotApplied,
+    ProfileName, Session, TargetChoice, find_project, fix, on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_target::Target;
+use serde::Serialize;
 
 /// The project commands supported by the driver.
 #[derive(Debug)]
 pub enum ProjectCommand {
     Check,
+    Fix(FixRequest),
     Build {
         profile: ProfileName,
         target: Option<String>,
@@ -159,23 +164,19 @@ fn compile<'a>(
     cache: BuildCache,
 ) -> Result<Outcome<'a>, CommandError> {
     let root = find_project(current)?;
-    let session = Session::open(&root)?;
-    if output.options.verbose {
-        output.line(format_args!(
-            "checked project inputs: {} source files",
-            session.source_count()
-        ))?;
-    }
     let (profile, target, emit) = match command {
         ProjectCommand::Check => {
-            let diagnostics = session.check();
-            let failed = diagnostics.iter().any(Diagnostic::is_error);
-            output.diagnostics(session.sources(), &diagnostics)?;
-            return Ok(if failed {
-                Outcome::Diagnostics
-            } else {
-                Outcome::Success
-            });
+            let session = output.open(&root)?;
+            return Ok(output.checked(&session, &session.check(), false)?);
+        }
+        ProjectCommand::Fix(request) => {
+            let report = fix(&root, request.clone())?;
+            let mut write_failed = false;
+            for outcome in &report.outcomes {
+                write_failed |= matches!(outcome.result, Err(NotApplied::Io(_)));
+                output.fix_outcome(outcome)?;
+            }
+            return Ok(output.checked(&report.session, &report.diagnostics, write_failed)?);
         }
         ProjectCommand::Build {
             profile,
@@ -184,6 +185,7 @@ fn compile<'a>(
         } => (*profile, target.as_deref(), *emit),
         ProjectCommand::Run { profile, .. } => (*profile, None, None),
     };
+    let session = output.open(&root)?;
     let named = target.map(Target::resolve).transpose()?;
     let host;
     let choice = match &named {
@@ -272,6 +274,37 @@ fn toolchain_from(
     })
 }
 
+#[derive(Serialize)]
+struct FixJson<'a> {
+    schema: &'static str,
+    file: &'a str,
+    code: Code,
+    message: &'a str,
+    applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+fn skip_reason(problem: &NotApplied) -> &str {
+    match problem {
+        NotApplied::NotProjectSource => "outside the project's loaded sources",
+        NotApplied::NonRegular => "expected a regular file without links",
+        NotApplied::ReadOnly => "file is read-only",
+        NotApplied::Linked => "file has multiple hard links",
+        NotApplied::Changed => "file changed since the check",
+        NotApplied::Io(message) => message,
+        NotApplied::SeveralFiles => "fix edits more than one file",
+        NotApplied::Edit(problem) => match problem {
+            EditProblem::OutOfBounds => "edit outside the file",
+            EditProblem::SplitCharacter => "edit splits a character",
+            EditProblem::InvalidCharacter(_) => "replacement contains a disallowed character",
+            EditProblem::OverlappingRanges => "edits overlap or touch",
+            EditProblem::LoneCarriageReturn => "edit leaves a carriage return without a line feed",
+            EditProblem::TooLarge => "resulting file is too large",
+        },
+    }
+}
+
 struct CommandOutput<'a> {
     stderr: Option<&'a mut (dyn Write + Send)>,
     options: OutputOptions,
@@ -288,6 +321,64 @@ impl CommandOutput<'_> {
                 Ok(())
             }
             result => result,
+        }
+    }
+
+    fn open(&mut self, root: &Path) -> Result<Session, CommandError> {
+        let session = Session::open(root)?;
+        if self.options.verbose {
+            self.line(format_args!(
+                "checked project inputs: {} source files",
+                session.source_count()
+            ))?;
+        }
+        Ok(session)
+    }
+
+    fn checked(
+        &mut self,
+        session: &Session,
+        diagnostics: &[Diagnostic],
+        write_failed: bool,
+    ) -> io::Result<Outcome<'static>> {
+        self.diagnostics(session.sources(), diagnostics)?;
+        Ok(
+            if write_failed || diagnostics.iter().any(Diagnostic::is_error) {
+                Outcome::Diagnostics
+            } else {
+                Outcome::Success
+            },
+        )
+    }
+
+    fn fix_outcome(&mut self, outcome: &FixOutcome) -> io::Result<()> {
+        let reason = outcome.result.as_ref().err().map(skip_reason);
+        match self.options.format {
+            MessageFormat::Json => {
+                let line = to_json_object(&FixJson {
+                    schema: "mora.fix/1",
+                    file: &outcome.file,
+                    code: outcome.code,
+                    message: &outcome.message,
+                    applied: reason.is_none(),
+                    reason,
+                })
+                .map_err(io::Error::other)?;
+                self.line(format_args!("{line}"))
+            }
+            MessageFormat::Human => {
+                let file = terminal_text(&outcome.file);
+                let message = terminal_text(&outcome.message);
+                let code = outcome.code;
+                if let Some(reason) = reason {
+                    self.line(format_args!(
+                        "{file}: skipped {code}: {message} ({})",
+                        terminal_text(reason)
+                    ))
+                } else {
+                    self.line(format_args!("{file}: applied {code}: {message}"))
+                }
+            }
         }
     }
 

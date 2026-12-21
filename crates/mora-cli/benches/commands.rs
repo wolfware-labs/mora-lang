@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, demangle, exit_code_of, run_project};
 use mora_test_support::Scratch;
 
@@ -168,5 +168,45 @@ fn build_and_run(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, commands, build_and_run);
+fn fix_safe(c: &mut Criterion) {
+    if cfg!(windows) {
+        return;
+    }
+    let root = Scratch::in_temp("mora-bench-cli-fix");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("mora.toml"),
+        "[project]\nname = 'sample'\nkind = 'lib'\n",
+    )
+    .unwrap();
+    let path = root.join("src/Program.mr");
+    let restore = || fs::write(&path, "struct Q { public public X: int; }\n").unwrap();
+    let apply = || {
+        run_project(
+            root.path(),
+            ProjectCommand::Fix(Default::default()),
+            OutputOptions {
+                format: MessageFormat::Human,
+                color: false,
+                verbose: false,
+            },
+            &mut io::sink(),
+        )
+    };
+    restore();
+    assert_eq!(apply(), 0);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "struct Q { public X: int; }\n"
+    );
+    c.bench_function("commands/fix-safe", |b| {
+        b.iter_batched(
+            restore,
+            |()| assert_eq!(apply(), 0),
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+criterion_group!(benches, commands, build_and_run, fix_safe);
 criterion_main!(benches);

@@ -6,7 +6,7 @@ use std::panic;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, run_project};
-use mora_diag::to_json_object;
+use mora_diag::{Applicability, Code, registry, to_json_object};
 use mora_driver::ProfileName;
 use mora_link::Toolchain;
 use mora_target::{Runtime, RuntimeBuild};
@@ -77,6 +77,22 @@ enum Emit {
     Clif,
 }
 
+/// Which fixes the command may apply.
+#[derive(Clone, Copy, ValueEnum)]
+enum FixLevel {
+    Safe,
+    Review,
+}
+
+fn registered_code(text: &str) -> Result<Code, String> {
+    let code = text.parse::<Code>().map_err(|error| error.to_string())?;
+    if registry::CODES.iter().any(|entry| entry.code == code) {
+        Ok(code)
+    } else {
+        Err(format!("unregistered diagnostic code {code}"))
+    }
+}
+
 #[derive(Subcommand)]
 #[expect(dead_code, reason = "each command reads its arguments once it exists")]
 enum Command {
@@ -114,6 +130,15 @@ enum Command {
     },
     /// Run every analysis and check, without generating code.
     Check,
+    /// Apply eligible fixes to this project's source files.
+    Fix {
+        /// Limit fixes to this diagnostic code. May be repeated.
+        #[arg(long, value_name = "MRnnnn", value_parser = registered_code)]
+        code: Vec<Code>,
+        /// Include fixes up to this level of review.
+        #[arg(long, value_enum, default_value_t = FixLevel::Safe)]
+        applicability: FixLevel,
+    },
     /// Build and run the project's tests.
     Test {
         /// Run only the tests whose name contains this.
@@ -150,6 +175,7 @@ impl Command {
             Self::Build { .. } => "build",
             Self::Run { .. } => "run",
             Self::Check => "check",
+            Self::Fix { .. } => "fix",
             Self::Test { .. } => "test",
             Self::Fmt { .. } => "fmt",
             Self::Repl => "repl",
@@ -192,6 +218,16 @@ fn run() -> i32 {
             return finish(write_stdout_bytes(&name), 0, cli.color);
         }
         Command::Check => ProjectCommand::Check,
+        Command::Fix {
+            code,
+            applicability,
+        } => ProjectCommand::Fix(mora_driver::FixRequest {
+            level: match applicability {
+                FixLevel::Safe => Applicability::Safe,
+                FixLevel::Review => Applicability::Review,
+            },
+            codes: code,
+        }),
         Command::Build {
             release,
             target,
