@@ -1,0 +1,4 @@
+struct A { public X: int; public Next: A = new A { X = 1 }; } //~ ERROR MR0150
+let a = new A { X = 2 };
+const C: A = new A { X = 2 };
+Console.WriteLine(a.X + C.X);

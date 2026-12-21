@@ -1,0 +1,6 @@
+//@ file src/Shapes/B.mr
+public struct B { public C: App.Things.C; }
+//@ file src/Things/C.mr
+public struct C { public B: App.Shapes.B; } //~ ERROR MR0150
+//@ file src/Program.mr
+Console.WriteLine(1);

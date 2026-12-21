@@ -1,0 +1,31 @@
+error[MR0150]: the struct `A` contains itself
+ --> tests/ui/structs/holds_itself_through_tuples.mr:1:34
+  |
+1 | struct A { public X: int; public Pair: (A, int); } //~ ERROR MR0150
+  |                                  ^^^^ this field holds `A`
+  |
+  = note: the cycle is `A.Pair` -> `A`; a struct stores each field inline, so hold one of these values through a class or an array, which a struct stores as a pointer
+
+error[MR0150]: the struct `B` contains itself
+ --> tests/ui/structs/holds_itself_through_tuples.mr:3:19
+  |
+3 | struct C { public B: B; } //~ ERROR MR0150
+  |                   ^ this field holds `B`
+  |
+  = note: the cycle is `B.C` -> `C.B` -> `B`; a struct stores each field inline, so hold one of these values through a class or an array, which a struct stores as a pointer
+
+error[MR0150]: the struct `D` contains itself
+ --> tests/ui/structs/holds_itself_through_tuples.mr:7:19
+  |
+7 | struct D { public Nested: ((D,), int); } //~ ERROR MR0150
+  |                   ^^^^^^ this field holds `D`
+  |
+  = note: the cycle is `D.Nested` -> `D`; a struct stores each field inline, so hold one of these values through a class or an array, which a struct stores as a pointer
+
+error[MR0150]: the struct `E` contains itself
+ --> tests/ui/structs/holds_itself_through_tuples.mr:8:19
+  |
+8 | struct E { public Named: (Next: E, X: int); } //~ ERROR MR0150
+  |                   ^^^^^ this field holds `E`
+  |
+  = note: the cycle is `E.Named` -> `E`; a struct stores each field inline, so hold one of these values through a class or an array, which a struct stores as a pointer

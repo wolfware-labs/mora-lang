@@ -1,0 +1,2 @@
+struct O { public X: int; public Next: O?; } //~ ERROR MR0150
+Console.WriteLine(1);

@@ -1,3 +1,4 @@
+mod containment;
 mod exports;
 mod externs;
 mod modifiers;
@@ -27,6 +28,7 @@ use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_
 use crate::suggest::closest;
 use crate::ty::{FnSignature, Signature};
 use crate::type_ref::type_keywords;
+use containment::containment_diagnostics;
 use exports::export_diagnostics;
 use externs::extern_diagnostics;
 use modifiers::{modifier_diagnostics, std_only};
@@ -45,7 +47,7 @@ pub(crate) use modifiers::remove_keyword;
 /// that passes, outside the standard library),
 /// in the standard library the shape of its `extern` functions (`MR0451`,
 /// `MR0453`, `MR0454`),
-/// the locals of its bodies
+/// structs that hold themselves by value (`MR0150`), the locals of its bodies
 /// (`MR0180`), the types in its bodies (`MR0010`, `MR0203`, `MR0204`) and
 /// its entry point (`MR0124`, `MR0125`). Lexical and syntax errors come
 /// from [`crate::parse`].
@@ -96,6 +98,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
                 .cloned(),
         );
     }
+    out.extend(containment_diagnostics(db, project).iter().cloned());
     entry_point(db, project, map, &mut out);
     out
 }
@@ -1947,6 +1950,275 @@ mod tests {
             assert!(
                 reported.contains(&"MR0120".to_owned()),
                 "{text:?}: {reported:?}"
+            );
+        }
+    }
+
+    mod containment {
+        use super::*;
+        use crate::test_support::{CHAIN, doubling, struct_chain, struct_ring};
+
+        #[test]
+        fn a_struct_that_holds_itself_reports_once_at_its_field() {
+            let db = TestDb::new();
+            let text = "struct A {\n    public X: int;\n    public Next: A;\n}\n\
+                        Eq(a: A, b: A): bool => a == b;\n\
+                        Copy(a: A): A { let b = a; return b; }\nConsole.WriteLine(1);\n";
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0150"]);
+            let d = &reported[0];
+            assert_eq!(primary_text(&db, project, d), "Next");
+            assert_eq!(d.message, "the struct `A` contains itself");
+            assert_eq!(d.primary.message.as_deref(), Some("this field holds `A`"));
+            assert!(
+                d.note
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("the cycle is `A.Next` -> `A`;")
+            );
+            assert!(d.fixes.is_empty());
+        }
+
+        #[test]
+        fn structs_that_hold_each_other_report_at_the_field_that_leads_back_to_the_first() {
+            for with_holder in [false, true] {
+                let db = TestDb::new();
+                let mut files = vec![
+                    ("src/B.mr", "public struct B {\n    public C: C;\n}\n"),
+                    ("src/C.mr", "public struct C {\n    public B: B;\n}\n"),
+                    ("src/Program.mr", "Console.WriteLine(1);\n"),
+                ];
+                if with_holder {
+                    files.insert(0, ("src/A.mr", "public struct X {\n    public C: C;\n}\n"));
+                }
+                let project = app(&db, &files);
+                let reported = diagnostics(&db, project);
+                assert_eq!(codes(reported), ["MR0150"]);
+                let d = &reported[0];
+                assert_eq!(
+                    d.primary.span.file,
+                    file_named(&db, project, "src/C.mr").id(&db)
+                );
+                assert_eq!(primary_text(&db, project, d), "B");
+                assert_eq!(d.message, "the struct `B` contains itself");
+                assert!(
+                    d.note
+                        .as_ref()
+                        .unwrap()
+                        .starts_with("the cycle is `B.C` -> `C.B` -> `B`;")
+                );
+            }
+        }
+
+        #[test]
+        fn a_group_of_structs_reports_once() {
+            let db = TestDb::new();
+            let text = "struct T {\n    public A: T;\n    public B: T;\n}\n";
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0150"]);
+            assert_eq!(primary_text(&db, project, &reported[0]), "A");
+
+            let group = "struct P { public Q: Q; public R: R; }\n\
+                         struct Q { public P: P; public R: R; }\n\
+                         struct R { public P: P; public Q: Q; }\n";
+            let reported = diagnostics_of(group);
+            assert_eq!(codes(&reported), ["MR0150"]);
+            assert_eq!(reported[0].message, "the struct `P` contains itself");
+        }
+
+        #[test]
+        fn the_path_skips_a_cycle_that_does_not_reach_the_first_struct() {
+            let text = "struct A { public B: B; }\n\
+                        struct B { public C: C; public Last: A; }\n\
+                        struct C { public Back: B; }\n";
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0150"]);
+            assert!(
+                reported[0]
+                    .note
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("the cycle is `A.B` -> `B.Last` -> `A`;")
+            );
+        }
+
+        #[test]
+        fn separate_cycles_report_separately() {
+            let db = TestDb::new();
+            let text = "struct A { public X: int; public Pair: (A, int); }\n\
+                        struct B { public C: C; }\nstruct C { public B: B; }\n\
+                        G(b: B, c: B): bool => b == c;\nConsole.WriteLine(1);\n";
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0150", "MR0150"]);
+            assert_eq!(primary_text(&db, project, &reported[0]), "Pair");
+            assert_eq!(primary_text(&db, project, &reported[1]), "B");
+        }
+
+        #[test]
+        fn fields_through_tuples_and_options_hold_their_values() {
+            let text = "struct N { public Pair: (Next: N, X: int); }\n\
+                        struct D { public Deep: ((D,), int); }\n\
+                        struct O { public One: O?; }\n\
+                        struct Q { public Two: (Q?)?; }\n";
+            let db = TestDb::new();
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let file = file_named(&db, project, "src/Program.mr");
+            assert!(parse(&db, file).errors().is_empty());
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0150"; 4]);
+            let fields: Vec<_> = reported
+                .iter()
+                .map(|d| primary_text(&db, project, d))
+                .collect();
+            assert_eq!(fields, ["Pair", "Deep", "One", "Two"]);
+        }
+
+        #[test]
+        fn qualified_and_nested_structs_use_their_own_declarations() {
+            let text = "struct A { private mut Next: UsersApi.A; }\n\
+                        Size(): int => sizeof(A);\n\
+                        struct Outer { public struct Inner { public Next: Inner; } }\n\
+                        struct G<T> { public struct Nested { public Next: Nested; } }\n";
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0150"; 3]);
+            assert_eq!(
+                messages(&reported),
+                [
+                    "the struct `A` contains itself",
+                    "the struct `Inner` contains itself",
+                    "the struct `Nested` contains itself",
+                ]
+            );
+        }
+
+        #[test]
+        fn the_path_follows_tuple_order_and_stays_inside_the_group() {
+            let text = "struct A { public Pair: (Leaf, B?, C); }\n\
+                        struct Leaf { public Value: int; }\n\
+                        struct B { public Child: C; }\n\
+                        struct C { public Back: B; public Last: A; }\n";
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0150"]);
+            let note = reported[0].note.as_ref().unwrap();
+            assert!(
+                note.starts_with("the cycle is `A.Pair` -> `B.Child` -> `C.Last` -> `A`;"),
+                "{note}"
+            );
+        }
+
+        #[test]
+        fn fields_that_store_no_value_or_a_pointer_hold_nothing() {
+            let values = "struct S {\n    public X: int;\n    public static Shared: S;\n\
+                          \x20   public const Zero: S = new S { X = 0 };\n\
+                          \x20   public Self: S => this;\n}\n";
+            assert_eq!(diagnostics_of(values), []);
+            let text = "class C { public Value: S; }\n\
+                        public struct Box<T> { public V: T; }\n\
+                        struct S {\n    public Link: C;\n    public Items: S[];\n\
+                        \x20   public Make: (() => S);\n    public Boxed: Box<S>;\n\
+                        \x20   public Unresolved: Missing;\n}\n\
+                        struct H { public A: A; }\nstruct A { public Next: A; }\n";
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0127", "MR0150"]);
+            assert_eq!(reported[1].message, "the struct `A` contains itself");
+        }
+
+        #[test]
+        fn a_cycle_in_a_dependency_is_reported_by_the_dependency() {
+            let db = TestDb::new();
+            let shapes = db.project(
+                "shapes",
+                ProjectKind::Lib,
+                &[(
+                    "src/Shape.mr",
+                    "public struct Shape {\n    public Inner: Shape;\n}\n",
+                )],
+                vec![],
+            );
+            let project = db.project(
+                "app",
+                ProjectKind::App,
+                &[(
+                    "src/Program.mr",
+                    "struct Holder {\n    public S: Shapes.Shape;\n}\n",
+                )],
+                vec![
+                    Dependency {
+                        name: STD.to_owned(),
+                        project: db.embedded_std(),
+                    },
+                    Dependency {
+                        name: "Shapes".into(),
+                        project: shapes,
+                    },
+                ],
+            );
+            assert_eq!(codes(diagnostics(&db, shapes)), ["MR0150"]);
+            assert_eq!(diagnostics(&db, project), &[]);
+        }
+
+        #[test]
+        fn a_long_chain_of_structs_reports_nothing() {
+            let text = struct_chain(CHAIN) + "Console.WriteLine(1);\n";
+            assert_eq!(diagnostics_of(&text), []);
+        }
+
+        #[test]
+        fn a_long_ring_of_structs_reports_once() {
+            let db = TestDb::new();
+            let text = struct_ring(CHAIN);
+            let project = app(&db, &[("src/Program.mr", &text)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0150"]);
+            let d = &reported[0];
+            assert_eq!(primary_text(&db, project, d), "X");
+            let at = usize::from(d.primary.span.range.start());
+            assert!(text[..at].ends_with(&format!("struct S{CHAIN} {{\n    public ")));
+            assert_eq!(d.note.as_ref().unwrap().matches(" -> ").count(), CHAIN + 1);
+        }
+
+        #[test]
+        fn structs_that_share_their_fields_report_nothing() {
+            assert_eq!(diagnostics_of(&doubling(60)), []);
+        }
+
+        fn after_edit(text: &str, expected: &[&str]) -> usize {
+            let mut db = TestDb::isolated();
+            let project = app(
+                &db,
+                &[(
+                    "src/Program.mr",
+                    "F(): int => 1;\nstruct A { public X: int; }\n",
+                )],
+            );
+            assert_eq!(diagnostics(&db, project), &[]);
+            db.take_executed();
+            file_named(&db, project, "src/Program.mr")
+                .set_text(&mut db)
+                .to(source_text(text));
+            assert_eq!(codes(diagnostics(&db, project)), expected);
+            db.take_executed()
+                .iter()
+                .filter(|key| key.starts_with("containment_diagnostics("))
+                .count()
+        }
+
+        #[test]
+        fn editing_a_body_does_not_check_the_structs_again() {
+            assert_eq!(
+                after_edit("F(): int => 100;\nstruct A { public X: int; }\n", &[]),
+                0
+            );
+        }
+
+        #[test]
+        fn editing_a_field_type_finds_the_new_cycle() {
+            assert_eq!(
+                after_edit("F(): int => 1;\nstruct A { public X: A; }\n", &["MR0150"]),
+                1
             );
         }
     }

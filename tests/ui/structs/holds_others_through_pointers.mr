@@ -1,0 +1,17 @@
+struct S {
+    public X: int;
+    public static Shared: S;
+    public const Zero: S = new S { X = 0 };
+    public Self: S => this;
+}
+
+class Link { public Value: Outer; }
+struct Box<T> { public V: T; }
+struct Outer {
+    public Next: Link;
+    public Items: Outer[];
+    public Make: (() => Outer);
+    public Boxed: Box<Outer>;
+    public struct Inner { public Parent: Link; }
+}
+Console.WriteLine(1);

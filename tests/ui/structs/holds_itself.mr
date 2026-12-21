@@ -1,0 +1,4 @@
+struct A { public X: int; public Next: A; } //~ ERROR MR0150
+Eq(a: A, b: A): bool => a == b;
+Copy(a: A): A { let b = a; return b; }
+Console.WriteLine(1);

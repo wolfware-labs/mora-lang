@@ -124,7 +124,7 @@ registry! {
     MR0147 = 147: "memberwise creation of `T`, or an assignment after its constructor, names something that is not an instance field of `T`",
     MR0148 = 148: "memberwise creation of `T` assigns a field twice",
     MR0149 = 149: "a static member uses `this` or an instance member of its type, or a nested type's member uses one of a type around it",
-    MR0150 = 150: "a union contains itself without `indirect`",
+    MR0150 = 150: "a struct or a union that contains itself without indirection",
     MR0151 = 151: "`@From` on a field of an `indirect` case or of a case of an `indirect union`",
     MR0152 = 152: "the initializer of an instance field uses `this` or an instance member of its type",
     MR0153 = 153: "memberwise creation of a type that declares a constructor or is positional",

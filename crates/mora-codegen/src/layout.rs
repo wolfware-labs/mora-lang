@@ -61,7 +61,8 @@ pub(crate) enum LayoutError {
     /// struct that does, or the tuple when no struct holds it.
     TooLarge(Ty),
     /// Lowering gives the type no layout: `Ty::Unsupported`, `Ty::Error`,
-    /// or a struct that holds itself.
+    /// or a struct that holds itself. The front end rejects such a struct
+    /// with `MR0150` (§6.2), so reaching one here is an internal error.
     NoLayout(Ty),
 }
 
@@ -111,9 +112,9 @@ impl<'db> Layouts<'db> {
     ///
     /// # Panics
     ///
-    /// With an internal error for a type that lowering does not give a
-    /// layout: `Ty::Unsupported` and `Ty::Error`, and a struct that holds
-    /// itself; and for one larger than 2^31 bytes, which code generation
+    /// With an internal error for `Ty::Unsupported`, `Ty::Error` or a struct
+    /// that holds itself, which the front end rejects with `MR0150` (§6.2).
+    /// Also for a value larger than 2^31 bytes, which code generation
     /// rejects before it lays out anything.
     pub fn of(&self, ty: &Ty) -> Layout {
         self.try_of(ty).unwrap_or_else(|error| match error {
@@ -143,7 +144,9 @@ impl<'db> Layouts<'db> {
     /// Computes the layout of `ty` and of every type its fields hold, each
     /// after the types of its own fields, with a stack of its own: a chain
     /// of structs as long as the program writes must not overflow the
-    /// thread's stack.
+    /// thread's stack. The front end rejects a struct that holds itself
+    /// with `MR0150` (§6.2). The walk still detects it so that a missed
+    /// cycle becomes an internal error.
     ///
     /// # Errors
     ///
