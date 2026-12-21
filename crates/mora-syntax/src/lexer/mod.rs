@@ -503,20 +503,17 @@ impl<'a> Lexer<'a> {
         self.pos = end;
     }
 
+    /// Reports at most one error per character. Check §3.1 first, then
+    /// default-ignorable characters other than the joiners in an `Ident`
+    /// (§3.3), then any character in an `Unknown` token.
     fn check_characters(&mut self, kind: SyntaxKind, end: usize) {
         let mut text = &self.text[self.pos..end];
         if self.pos == 0 {
             text = without_bom(text);
         }
-        while let Some(&byte) = text.as_bytes().first() {
-            let c = if byte.is_ascii() {
-                char::from(byte)
-            } else if let Some(c) = text.chars().next() {
-                c
-            } else {
-                break;
-            };
-            let start = end - text.len();
+        let token_start = end - text.len();
+        for (offset, c) in text.char_indices() {
+            let start = token_start + offset;
             if !is_allowed_in_source(c) {
                 self.character_error(start, c, || {
                     let message = format!("U+{:04X} is not allowed in source text", u32::from(c));
@@ -548,10 +545,12 @@ impl<'a> Lexer<'a> {
                     (message, None)
                 });
             }
-            text = &text[c.len_utf8()..];
         }
     }
 
+    /// Counts every character error (§3.6). Only the first
+    /// `MAX_CHARACTER_ERRORS` get individual reports. `lex` adds one
+    /// closing count for the rest.
     fn character_error(
         &mut self,
         start: usize,
