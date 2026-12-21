@@ -214,7 +214,7 @@ pub fn lex(text: &str) -> Lexed {
             format!("{count} more {noun} that {verb} not allowed here {verb} not reported");
         lexer.out.errors.push(
             SyntaxError::new(codes::MR0017, range, message).with_note(format!(
-                "this file holds more than {MAX_CHARACTER_ERRORS} of them. Remove the ones \
+                "this file holds more than {MAX_CHARACTER_ERRORS} of them; remove the ones \
                  reported above, or check that this is a source file and not binary data"
             )),
         );
@@ -526,8 +526,8 @@ impl<'a> Lexer<'a> {
                     } else {
                         format!(
                             "control and format characters, and the line and paragraph \
-                             separators, can make code read differently from how it compiles. \
-                             Delete the character, or in a string or character literal write it as \
+                             separators, can make code read differently from how it compiles; \
+                             delete the character, or in a string or character literal write it as \
                              the escape {}",
                             c.escape_unicode()
                         )
@@ -538,7 +538,7 @@ impl<'a> Lexer<'a> {
                 self.character_error(start, c, || {
                     let message = format!("U+{:04X} is not allowed in an identifier", u32::from(c));
                     let note = "an identifier may hold U+200C and U+200D but no other \
-                                default-ignorable character. Delete this character from the name.";
+                                default-ignorable character; delete this character from the name";
                     (message, Some(note.to_owned()))
                 });
             } else if kind == SyntaxKind::Unknown {

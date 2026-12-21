@@ -387,7 +387,15 @@ fn refused_characters_are_mr0017_in_every_kind_of_token() {
                      delete it, or in a string or character literal write it as the escape \\r"
                 );
             } else {
-                assert!(note.contains(&c.escape_unicode().to_string()));
+                assert_eq!(
+                    note,
+                    format!(
+                        "control and format characters, and the line and paragraph separators, can \
+                         make code read differently from how it compiles; delete the character, \
+                         or in a string or character literal write it as the escape {}",
+                        c.escape_unicode()
+                    )
+                );
             }
             assert!(!note.contains(c));
         }
@@ -544,7 +552,13 @@ fn character_errors_stop_at_the_cap_with_a_closing_count() {
                 last.range,
                 TextRange::new(to_text_size(first), to_text_size(first + 1))
             );
-            assert!(last.note.as_deref().unwrap().contains(&cap.to_string()));
+            assert_eq!(
+                last.note.as_deref(),
+                Some(
+                    "this file holds more than 100 of them; remove the ones reported above, \
+                      or check that this is a source file and not binary data"
+                )
+            );
         }
         lexed
     };
@@ -957,7 +971,13 @@ fn default_ignorable_characters_other_than_the_joiners_are_refused_in_identifier
             error.message,
             format!("U+{:04X} is not allowed in an identifier", u32::from(c))
         );
-        assert!(error.note.as_deref().unwrap().contains("U+200C and U+200D"));
+        assert_eq!(
+            error.note.as_deref(),
+            Some(
+                "an identifier may hold U+200C and U+200D but no other default-ignorable \
+                  character; delete this character from the name"
+            )
+        );
         assert!(errors(&format!("\"{c}\" // {c}")).is_empty());
     }
     for text in ["a\u{200c}b", "a\u{200d}b"] {
