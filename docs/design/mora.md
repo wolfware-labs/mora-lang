@@ -3565,7 +3565,7 @@ Source: **user** means decided by the project owner in the design discussion; **
 | D-171 | On macOS a build with line tables runs `dsymutil` after the link and publishes `<name>.dSYM` beside the executable; a failing `dsymutil` is a link error | user | 14.14, 17.3 |
 | D-172 | `--emit clif` writes the IR from the same pass as the object, before Cranelift optimizes it | user | 17.1 |
 | D-173 | The JIT and Windows objects get no unwind tables and no debug information; the limit is stated in the spec and CodeView/PDB data stays OQ-2 | user | 13.7 |
-| D-174 | Amend D-134 to count tuple designations and union bodies as nesting levels. The 256-level limit bounds a path through the finished syntax tree to 2,314 nodes, including the root and recovery nodes. | user | 3.1, 14.4 |
+| D-174 | Amend D-134 to count tuple designations and union bodies as nesting levels. | user | 3.1, 14.4 |
 | D-178 | Only LF and CRLF end lines. Of Cc, Cf, Zl and Zp, allow only tab, LF, CR before LF, U+200C and U+200D, plus a leading byte order mark. A lone CR is refused. In identifiers refuse all default-ignorable characters except U+200C and U+200D. Count all character errors under one limit of 100 per file and report the remaining count with a final `MR0017`. | user | 3.1, 3.2, 3.3, 3.5, 3.6 |
 
 ## 24. Open questions
