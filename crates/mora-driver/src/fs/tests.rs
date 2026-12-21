@@ -402,3 +402,74 @@ fn refused_entries_count_against_the_limit_and_stop_the_walk() {
             .all(|d| d.code.to_string() == "MR0507")
     );
 }
+
+mod make_unique {
+    use super::super::make_unique;
+    use std::io::{self, ErrorKind};
+
+    #[test]
+    fn only_collisions_retry_and_the_bound_is_exact() {
+        let mut attempts = 0;
+        let result = make_unique(
+            3,
+            || Ok("taken"),
+            |_| {
+                attempts += 1;
+                Err::<(), _>(io::Error::from(ErrorKind::AlreadyExists))
+            },
+        );
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn a_name_error_stops_before_creation() {
+        let mut attempts = 0;
+        let result = make_unique(
+            3,
+            || {
+                attempts += 1;
+                Err::<String, _>(io::Error::from(ErrorKind::AlreadyExists))
+            },
+            |_| -> io::Result<()> { panic!("cannot create without a name") },
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn another_create_error_stops_immediately() {
+        let mut attempts = 0;
+        let result = make_unique(
+            3,
+            || Ok("denied"),
+            |_| {
+                attempts += 1;
+                Err::<(), _>(io::Error::from(ErrorKind::PermissionDenied))
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn a_later_success_returns_the_matching_name_and_value() {
+        let mut next = 0;
+        let made = make_unique(
+            3,
+            || {
+                next += 1;
+                Ok(next.to_string())
+            },
+            |name| {
+                if name == "1" {
+                    Err(io::Error::from(ErrorKind::AlreadyExists))
+                } else {
+                    Ok(42)
+                }
+            },
+        );
+        assert_eq!(made.unwrap(), Some(("2".to_owned(), 42)));
+        assert_eq!(next, 2);
+    }
+}

@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::fs::Directory;
+use crate::fs::{Directory, make_unique};
 
 use super::{entropy, temporary_name};
 
@@ -141,32 +141,29 @@ fn create_key(
     write: impl FnOnce(File, &[u8; KEY_BYTES]) -> io::Result<()>,
 ) -> io::Result<[u8; KEY_BYTES]> {
     const ATTEMPTS: usize = 8;
-    for _ in 0..ATTEMPTS {
-        let temporary = temporary_name("key", &fill)?;
-        let file = match directory.make_file(temporary.as_ref()) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        let temporary = TemporaryKey {
-            name: temporary,
-            parent: directory,
-        };
-        prepare_key(file, &fill, write)?;
-        let installed = directory.install_file(temporary.name.as_ref(), KEY_FILE.as_ref());
-        drop(temporary);
-        match installed {
-            Ok(()) => return read_key(directory),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return read_key(directory);
-            }
-            Err(error) => return Err(error),
-        }
+    let (name, file) = make_unique(
+        ATTEMPTS,
+        || temporary_name("key", &fill),
+        |name| directory.make_file(name),
+    )?
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "cannot reserve a temporary cache key",
+        )
+    })?;
+    let temporary = TemporaryKey {
+        name,
+        parent: directory,
+    };
+    prepare_key(file, &fill, write)?;
+    let installed = directory.install_file(temporary.name.as_ref(), KEY_FILE.as_ref());
+    drop(temporary);
+    match installed {
+        Ok(()) => read_key(directory),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_key(directory),
+        Err(error) => Err(error),
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "cannot reserve a temporary cache key",
-    ))
 }
 
 fn prepare_key(

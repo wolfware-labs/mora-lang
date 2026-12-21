@@ -1,9 +1,10 @@
 //! Bounded project input from regular files (§17.2, §17.3).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_diag::{Diagnostic, Label, codes};
 use mora_pkg::Manifest;
@@ -428,6 +429,33 @@ fn read_bounded(reader: impl Read, len: u64, limit: u64) -> Result<Vec<u8>, Read
         return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
     }
     Ok(bytes)
+}
+
+pub(crate) const COUNTER_TRIES: usize = 256;
+
+pub(crate) fn counter_name(prefix: &str, suffix: &str) -> OsString {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}{}-{index}{suffix}", std::process::id()).into()
+}
+
+/// Reserve a build folder or source temp under a counter name, or a cache
+/// key or workspace under a random name. Only a collision during creation
+/// retries. Each caller supplies its own bound and exhaustion error.
+pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
+    tries: usize,
+    mut name: impl FnMut() -> io::Result<N>,
+    mut create: impl FnMut(&OsStr) -> io::Result<T>,
+) -> io::Result<Option<(N, T)>> {
+    for _ in 0..tries {
+        let candidate = name()?;
+        match create(candidate.as_ref()) {
+            Ok(entry) => return Ok(Some((candidate, entry))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

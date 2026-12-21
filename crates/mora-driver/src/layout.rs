@@ -5,12 +5,11 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_target::{ObjectFormat, Target};
 
 use crate::compile::{Unrestored, check_project_name};
-use crate::fs::{Directory, FolderId, Kind};
+use crate::fs::{COUNTER_TRIES, Directory, FolderId, Kind, counter_name, make_unique};
 use crate::{BuildError, ProfileName};
 
 #[cfg(unix)]
@@ -428,27 +427,27 @@ impl Layout {
         &self,
         mut create: impl FnMut(&Directory, &OsStr) -> io::Result<Directory>,
     ) -> Result<BuildDir, BuildError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        const ATTEMPTS: usize = 256;
-
         let _setup = self.hold_setup()?;
-        for _ in 0..ATTEMPTS {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = OsString::from(format!("{}-{index}", std::process::id()));
-            let path = self.temp.join(&name);
-            match create(&self.tmp, &name) {
-                Ok(work) => return BuildDir::hold(Arc::clone(&self.tmp), name, path, work),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(source) => return Err(write_error(&path, source)),
-            }
-        }
-        Err(write_error(
-            &self.temp,
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "cannot reserve a unique build directory",
-            ),
-        ))
+        let mut path = PathBuf::new();
+        let reserved = make_unique(
+            COUNTER_TRIES,
+            || Ok(counter_name("", "")),
+            |name| {
+                path = self.temp.join(name);
+                create(&self.tmp, name)
+            },
+        )
+        .map_err(|source| write_error(&path, source))?;
+        let Some((name, work)) = reserved else {
+            return Err(write_error(
+                &self.temp,
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "cannot reserve a unique build directory",
+                ),
+            ));
+        };
+        BuildDir::hold(Arc::clone(&self.tmp), name, path, work)
     }
 
     /// Publishes the executable and its sidecars as one writer.
