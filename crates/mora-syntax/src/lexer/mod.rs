@@ -25,7 +25,10 @@ use std::borrow::Cow;
 
 use logos::Logos;
 use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
-use mora_span::{BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, to_text_size};
+use mora_span::{
+    BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_identifier,
+    is_allowed_in_source, to_text_size, without_bom,
+};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::SyntaxKind;
@@ -182,6 +185,8 @@ pub fn lex(text: &str) -> Lexed {
         pos: 0,
         stack: Vec::new(),
         holes: Vec::new(),
+        character_errors: 0,
+        first_unreported: None,
         out: Lexed::default(),
     };
     while lexer.pos < text.len() {
@@ -196,6 +201,22 @@ pub fn lex(text: &str) -> Lexed {
             codes::MR0012,
             s.start..s.start + s.prefix,
             "this interpolated string is not closed",
+        );
+    }
+    if let Some(range) = lexer.first_unreported {
+        let count = lexer.character_errors - MAX_CHARACTER_ERRORS;
+        let (noun, verb) = if count == 1 {
+            ("character", "is")
+        } else {
+            ("characters", "are")
+        };
+        let message =
+            format!("{count} more {noun} that {verb} not allowed here {verb} not reported");
+        lexer.out.errors.push(
+            SyntaxError::new(codes::MR0017, range, message).with_note(format!(
+                "this file holds more than {MAX_CHARACTER_ERRORS} of them; remove the ones \
+                 reported above, or check that this is a source file and not binary data"
+            )),
         );
     }
     lexer.out
@@ -226,6 +247,11 @@ enum Frame {
     Hole(Interp, u32, usize),
 }
 
+/// Report the first 100 character errors (§3.6, D-178). These show
+/// which stray characters to fix. More than 100 may mean binary data
+/// or an attack, so count the rest without allocating a diagnostic each.
+pub(crate) const MAX_CHARACTER_ERRORS: usize = 100;
+
 struct Lexer<'a> {
     /// The whole text.
     text: &'a str,
@@ -235,6 +261,10 @@ struct Lexer<'a> {
     stack: Vec<Frame>,
     /// The byte ranges of holes, for the indentation rules of raw strings.
     holes: Vec<(usize, usize)>,
+    /// Character errors in this file, including those past the limit.
+    character_errors: usize,
+    /// Where to report the number of omitted character errors.
+    first_unreported: Option<TextRange>,
     /// The tokens and errors so far.
     out: Lexed,
 }
@@ -249,10 +279,6 @@ enum Raw {
     #[token("\n")]
     #[token("\r\n")]
     Newline,
-    #[regex(r"//[^\n\r]*", allow_greedy = true)]
-    LineComment,
-    #[regex(r"///([^/\n\r][^\n\r]*)?", priority = 10, allow_greedy = true)]
-    DocComment,
     #[regex(r"[0-9][0-9A-Za-z_]*")]
     #[regex(r"[0-9][0-9_]*\.[0-9][0-9A-Za-z_]*")]
     #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?[eE][+-][0-9A-Za-z_]*")]
@@ -376,8 +402,6 @@ impl Raw {
         match self {
             Raw::Whitespace => SyntaxKind::Whitespace,
             Raw::Newline => SyntaxKind::Newline,
-            Raw::LineComment => SyntaxKind::LineComment,
-            Raw::DocComment => SyntaxKind::DocComment,
             // Classified by `number::check`.
             Raw::Number => SyntaxKind::IntNumber,
             Raw::LBrace => SyntaxKind::LBrace,
@@ -472,11 +496,85 @@ impl<'a> Lexer<'a> {
     fn push(&mut self, kind: SyntaxKind, len: usize) {
         debug_assert!(len > 0, "empty {kind:?} token");
         let end = self.pos + len;
+        self.check_characters(kind, end);
         self.out.tokens.push(Token {
             kind,
             range: TextRange::new(to_text_size(self.pos), to_text_size(end)),
         });
         self.pos = end;
+    }
+
+    /// Reports at most one error per character. Check §3.1 first, then
+    /// default-ignorable characters other than the joiners in an `Ident`
+    /// (§3.3), then any character in an `Unknown` token.
+    fn check_characters(&mut self, kind: SyntaxKind, end: usize) {
+        let mut text = &self.text[self.pos..end];
+        if self.pos == 0 {
+            text = without_bom(text);
+        }
+        let token_start = end - text.len();
+        for (offset, c) in text.char_indices() {
+            let start = token_start + offset;
+            if !is_allowed_in_source(c) || (c == '\r' && newline_len(&self.text[start..]).is_none())
+            {
+                self.character_error(start, c, || {
+                    let message = format!("U+{:04X} is not allowed in source text", u32::from(c));
+                    let note = if c == '\r' {
+                        "a carriage return may only end a line, right before a line feed; \
+                         delete it, or in a string or character literal write it as the escape \\r"
+                            .to_owned()
+                    } else {
+                        format!(
+                            "control and format characters, and the line and paragraph \
+                             separators, can make code read differently from how it compiles; \
+                             delete the character, or in a string or character literal write it as \
+                             the escape {}",
+                            c.escape_unicode()
+                        )
+                    };
+                    (message, Some(note))
+                });
+            } else if kind == SyntaxKind::Ident && !is_allowed_in_identifier(c) {
+                self.character_error(start, c, || {
+                    let message = format!("U+{:04X} is not allowed in an identifier", u32::from(c));
+                    let note = "an identifier may hold U+200C and U+200D but no other \
+                                default-ignorable character; delete this character from the name";
+                    (message, Some(note.to_owned()))
+                });
+            } else if kind == SyntaxKind::Unknown {
+                self.character_error(start, c, || {
+                    let message = if c.is_ascii() {
+                        format!("`{}` cannot start a token", c.escape_default())
+                    } else {
+                        format!("U+{:04X} cannot start a token", u32::from(c))
+                    };
+                    (message, None)
+                });
+            }
+        }
+    }
+
+    /// Counts every character error (§3.6). Only the first
+    /// `MAX_CHARACTER_ERRORS` get individual reports. `lex` adds one
+    /// closing count for the rest.
+    fn character_error(
+        &mut self,
+        start: usize,
+        c: char,
+        details: impl FnOnce() -> (String, Option<String>),
+    ) {
+        self.character_errors += 1;
+        let range = TextRange::new(to_text_size(start), to_text_size(start + c.len_utf8()));
+        if self.character_errors > MAX_CHARACTER_ERRORS {
+            self.first_unreported.get_or_insert(range);
+            return;
+        }
+        let (message, note) = details();
+        let mut error = SyntaxError::new(codes::MR0017, range, message);
+        if let Some(note) = note {
+            error = error.with_note(note);
+        }
+        self.out.errors.push(error);
     }
 
     fn error(&mut self, code: Code, range: std::ops::Range<usize>, message: impl Into<String>) {
@@ -494,6 +592,10 @@ impl<'a> Lexer<'a> {
             return;
         };
         if self.string_or_char() {
+            return;
+        }
+        if rest.starts_with("//") {
+            self.line_comment();
             return;
         }
         if rest.starts_with("/*") {
@@ -515,11 +617,6 @@ impl<'a> Lexer<'a> {
             if c == BYTE_ORDER_MARK && self.pos == 0 {
                 self.push(SyntaxKind::Whitespace, len);
             } else {
-                self.error(
-                    codes::MR0017,
-                    self.pos..self.pos + len,
-                    format!("`{c}` (U+{:04X}) cannot start a token", u32::from(c)),
-                );
                 self.push(SyntaxKind::Unknown, len);
             }
             return;
@@ -539,14 +636,7 @@ impl<'a> Lexer<'a> {
                 };
                 self.push(kind, len);
             }
-            _ => {
-                self.error(
-                    codes::MR0017,
-                    self.pos..self.pos + c.len_utf8(),
-                    format!("`{}` cannot start a token", c.escape_default()),
-                );
-                self.push(SyntaxKind::Unknown, c.len_utf8());
-            }
+            _ => self.push(SyntaxKind::Unknown, c.len_utf8()),
         }
     }
 
@@ -564,8 +654,12 @@ impl<'a> Lexer<'a> {
             }
             if rest.starts_with(':') {
                 let plain = s.delim_len == 0;
-                let stop = |c: char| c == '}' || (plain && (c == '"' || c == '\n'));
-                let len = rest.find(stop).unwrap_or(rest.len());
+                let len = rest
+                    .char_indices()
+                    .find(|&(i, c)| {
+                        c == '}' || (plain && (c == '"' || newline_len(&rest[i..]).is_some()))
+                    })
+                    .map_or(rest.len(), |(i, _)| i);
                 self.push(SyntaxKind::HoleFormat, len);
                 return;
             }
@@ -751,6 +845,18 @@ impl<'a> Lexer<'a> {
                 self.push(SyntaxKind::Char, i);
             }
         }
+    }
+
+    fn line_comment(&mut self) {
+        let rest = self.rest();
+        // `rest` starts with `//`, so `lines()` yields a first line.
+        let line = rest.lines().next().unwrap_or(rest);
+        let kind = if line.starts_with("///") && !line.starts_with("////") {
+            SyntaxKind::DocComment
+        } else {
+            SyntaxKind::LineComment
+        };
+        self.push(kind, line.len());
     }
 
     fn block_comment(&mut self) {

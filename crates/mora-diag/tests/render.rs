@@ -1,7 +1,9 @@
 // Helpers outside `#[test]` functions are not covered by `allow-unwrap-in-tests`.
 #![allow(clippy::unwrap_used)]
 
-use mora_diag::{Code, Diagnostic, Files, Fix, Label, Sources, TextEdit, render, to_json_line};
+use mora_diag::{
+    Code, Diagnostic, Files, Fix, Label, Sources, TextEdit, codes, render, to_json_line,
+};
 use mora_span::{FileId, Span, TextRange, TextSize};
 
 const POOL: &str = "\
@@ -82,24 +84,21 @@ fn color_adds_escape_codes_only() {
     let diagnostic = mr0310(&mut files);
     let colored = render(&diagnostic, &files, true);
     assert!(colored.contains("\x1b["));
-    assert_eq!(strip_ansi(&colored), render(&diagnostic, &files, false));
+    assert_eq!(strip_sgr(&colored), render(&diagnostic, &files, false));
 }
 
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
+fn strip_sgr(mut text: &str) -> String {
+    let mut plain = String::new();
+    while let Some((before, after)) = text.split_once("\x1b[") {
+        plain.push_str(before);
+        let tail = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        let Some(rest) = tail.strip_prefix('m') else {
+            panic!("unexpected escape in {text:?}");
+        };
+        text = rest;
     }
-    out
+    plain.push_str(text);
+    plain
 }
 
 #[test]
@@ -346,6 +345,30 @@ fn source_lines_and_fix_replacements_show_no_hidden_character() {
         assert!(!rendered.contains(SNIPPET_HIDDEN), "{rendered:?}");
         assert!(rendered.contains('\u{fffd}'), "{rendered:?}");
         assert_eq!(rendered.contains("\x1b["), color, "{rendered:?}");
+    }
+}
+
+/// `SnippetText::new` relies on the renderer to show ASCII controls as pictures.
+#[test]
+fn source_controls_appear_as_pictures_with_and_without_color() {
+    let mut files = Files::new();
+    let file = files.add("src/Controls.mr", "a\x1bb\x07c\x7fd\0e\x0cf\rg\n");
+    let span = Span::new(file, TextRange::at(TextSize::new(1), TextSize::new(1)));
+    let diagnostic = Diagnostic::error(codes::MR0017, "control character", Label::unlabeled(span));
+    for color in [false, true] {
+        let output = render(&diagnostic, &files, color);
+        assert_eq!(output.contains("\x1b["), color, "{output:?}");
+        let plain = if color { strip_sgr(&output) } else { output };
+        assert!(
+            plain.bytes().all(|b| b == b'\n' || !b.is_ascii_control()),
+            "{plain:?}"
+        );
+        assert!(
+            plain.lines().any(
+                |line| line.contains("a\u{241b}b\u{2407}c\u{2421}d\u{2400}e\u{240c}f\u{240d}g")
+            ),
+            "{plain:?}"
+        );
     }
 }
 

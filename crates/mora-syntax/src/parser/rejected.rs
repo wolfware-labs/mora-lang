@@ -1,7 +1,8 @@
 //! Rejected text, which the parser does not see.
 //!
-//! The lexer reports each token it rejects (`MR0017`). A quote meant to
-//! open a string or a character (one of [`QUOTES`]) is rejected too, and
+//! The lexer reports the first `MAX_CHARACTER_ERRORS` character errors
+//! and counts the rest in one closing `MR0017` (§3.6). A quote meant
+//! to open a string or a character (one of [`QUOTES`]) is rejected too, and
 //! the text up to the quote that closes it goes with it, when that quote
 //! comes on the same line (a block comment over lines ends it too) before a
 //! `;`, and before any piece of an interpolated string, which a run never

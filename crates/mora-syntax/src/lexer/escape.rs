@@ -22,13 +22,18 @@ pub(crate) fn escape(text: &str) -> Result<(char, usize), EscapeError> {
             message: "a backslash at the end of the file".into(),
         });
     };
-    if c == '\n' || c == '\r' {
+    if super::newline_len(&text[1..]).is_some() {
         // The line break is not part of the escape: the literal ends here.
         return Err(EscapeError {
             code: codes::MR0013,
             len: 1,
             message: "a backslash at the end of a line".into(),
         });
+    }
+    if c == '\r' {
+        // §3.1 refuses the lone CR. check_characters reports MR0017
+        // at the CR itself, so the escape adds no second error.
+        return Ok(('\r', 2));
     }
     let simple = match c {
         '\'' => Some('\''),
@@ -136,6 +141,14 @@ mod tests {
         assert_eq!(escape(r"\u{1D11E}x"), Ok(('𝄞', 9)));
         assert_eq!(escape(r"\u{0}"), Ok(('\0', 5)));
         assert_eq!(escape(r"\u{10FFFF}"), Ok(('\u{10FFFF}', 10)));
+    }
+
+    #[test]
+    fn a_backslash_before_a_lone_cr_leaves_the_error_to_the_character_check() {
+        assert_eq!(escape("\\\rx"), Ok(('\r', 2)));
+        let err = escape("\\\r\n").unwrap_err();
+        assert_eq!((err.code, err.len), (codes::MR0013, 1));
+        assert!(err.message.contains("end of a line"));
     }
 
     #[test]

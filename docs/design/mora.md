@@ -284,19 +284,20 @@ public static Total(csv: string): Result<int, ParseError> {
 - A source file MUST be smaller than 4 GiB (2^32 bytes), because offsets are 32-bit; a larger file is error `MR0003`.
 - Both rules are checked once per text, before any lexing, by one entry point that the driver, the language server (§17.8) and the test kit share, so no later step meets a text that breaks them (D-161). The size is checked first, before the bytes. Both errors point at the start of the file: `MR0001` gives the offset of the first byte that does not start a character, and `MR0003` the file's size.
 - Expressions, statements, types, patterns and member lists MUST NOT nest more than 256 levels deep (D-134). Each one inside another is a level; the fields of a case pattern, `(let r)` in `Circle(let r)`, are part of that pattern. A chain such as `a + b + c`, `x.A().B()` or `if ... else if ...` nests too, one level per link, because each link holds the rest of the chain. Deeper nesting is error `MR0018`, reported once per statement, and no syntax error after it in that statement is reported, since the parser skipped what is too deep. For reporting, each member, union case and enum member is one statement, its `;` included, and the statements and members of a block or member list inside a statement are statements of their own; a member's expression body is not a level of its own. Code a person writes stays far below the limit; generated code that reaches it splits the expression into locals.
-- Line endings may be LF or CRLF. The lexer treats CRLF as one newline. A lone CR is whitespace.
+- Only LF and CRLF end a line, and CRLF is one newline. A CR that no LF follows is error `MR0017` at that CR (D-178).
+- Source text MUST NOT contain Unicode control or format characters (Cc or Cf) or line or paragraph separators (Zl or Zp), except tab, LF, a CR that an LF follows, U+200C and U+200D (D-178). A byte order mark (U+FEFF) is allowed only at the start of the file. The rule covers comments, doc comments and all literal text, including attribute arguments. A forbidden character is error `MR0017` at that character. An escape such as `\u{202e}` in a string or character literal is allowed.
 - Identifiers are normalized to NFC before comparison. Two identifiers that differ only in normalization are the same identifier.
 
 ### 3.2 Comments and doc comments
 
-- `//` to end of line, and `/* ... */`, which does not nest. A block comment that is not closed is error `MR0012`.
+- A `//` comment runs up to the next LF or CRLF, or to the end of the file. A CR that no LF follows does not end it and is refused (§3.1). A `/* ... */` comment does not nest. A block comment that is not closed is error `MR0012`.
 - `///` starts a doc comment. Doc comments are **Markdown** (D-21). A doc comment attaches to the next declaration. Inline code in backticks that names a symbol, for example `` `List<T>.Add` ``, becomes a link in the LSP hover and in generated docs.
 - A `mora` code block in a doc comment whose first line is `// expect:`, `// error:` or `// warning:` is a test that `mora test` runs (§15.9).
 - `#Name(...)` calls an expression macro (§9).
 
 ### 3.3 Identifiers
 
-`identifier = XID_Start_or_underscore XID_Continue*` following Unicode UAX #31. A reserved keyword is never an identifier, and there is no escape that makes one usable as a name (D-94). A name that must match outside text, such as a JSON key or an imported C symbol, is given in an attribute: `@JsonName("class")`, `@Import(Name = "default")`.
+`identifier = XID_Start_or_underscore XID_Continue*` following Unicode UAX #31. An identifier MUST NOT contain a character with the Unicode property `Default_Ignorable_Code_Point` except U+200C and U+200D, which may continue an identifier (D-178). A violation is error `MR0017` at that character. A reserved keyword is never an identifier, and there is no escape that makes one usable as a name (D-94). A name that must match outside text, such as a JSON key or an imported C symbol, is given in an attribute: `@JsonName("class")`, `@Import(Name = "default")`.
 
 Naming conventions (PascalCase types and members, camelCase locals and parameters, `_camelCase` private fields, `I` prefix on interfaces) are the style the standard library uses. The compiler does not enforce them; the formatter does not rename anything; lint `naming` (off by default) reports deviations.
 
@@ -327,7 +328,7 @@ The compiler knows only Mora's syntax (D-59). A word that is not a keyword is an
 
 **Operations on literals.** An expression whose every operand is an unsuffixed literal, combined only with parentheses, unary `-`, `+` and `~`, and binary `+`, `-`, `*`, `/`, `%`, `&`, `|` and `^`, takes the numeric type it is expected to have as one literal would. Its value is computed exactly for integers and as a `double` computes it for reals, and it is error `MR0010` when the value does not fit that type, an integer too large to compute included (a real result fits unless computing it gives an infinity at any step, so `0.0 / 0.0` fits and `(1e308 * 10.0) * 0.0` does not), so `let f: float = 1.5 * 2.0;` and `let b: byte = 1 + 2;` compile and `let b: byte = 200 + 100;` does not. The value of such an expression is that exact result converted to the expected type, and the program uses it as written rather than evaluating the operators in that type: `let f: float = 1 / 3;` is 0 and `let f: float = ~1;` is -2, because the operators act on the exact integers, and `let x: double = 9007199254740993 - 9007199254740992;` is 1 although the two operands are not exact as `double` values. An integer division by zero, a real where an integer type is expected, and an expression without an expected type follow the rules of §7.12 instead.
 
-**Character literals.** `'a'`. A `char` is a Unicode scalar value (§5.2), so `'𝄞'` (U+1D11E, outside the BMP) is one `char`. Escapes: `\'`, `\"`, `\\`, `\0`, `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\uXXXX` (four hex digits, not a surrogate), `\u{X...}` (one to six hex digits). Any other escape, `\u` with the wrong number of digits, or a code point that is not a scalar value is error `MR0013`. A character literal holds exactly one character: `''` and `'ab'` are error `MR0015`.
+**Character literals.** `'a'`. A `char` is a Unicode scalar value (§5.2), so `'𝄞'` (U+1D11E, outside the BMP) is one `char`. Escapes: `\'`, `\"`, `\\`, `\0`, `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\uXXXX` (four hex digits, not a surrogate), `\u{X...}` (one to six hex digits). Any other escape, `\u` with the wrong number of digits, or a code point that is not a scalar value is error `MR0013`. A backslash before a CR without a following LF gives only error `MR0017` at the CR (§3.1), with no escape error. A character literal holds exactly one character: `''` and `'ab'` are error `MR0015`.
 
 **String literals.**
 
@@ -375,7 +376,7 @@ A string, character literal, raw string or interpolated string that is not close
 +% -% *% +%= -%= *%=
 ```
 
-`#` before an identifier calls an expression macro (§9), and `@` before one names an attribute (§6.11). `+%`, `-%` and `*%` are wrapping arithmetic (§7.12). `->` is reserved; where `=>` belongs, it gets a fix to `=>` (§5.8). A character that cannot start any token, such as `\` or a non-breaking space, is error `MR0017`.
+`#` before an identifier calls an expression macro (§9), and `@` before one names an attribute (§6.11). `+%`, `-%` and `*%` are wrapping arithmetic (§7.12). `->` is reserved; where `=>` belongs, it gets a fix to `=>` (§5.8). A character that cannot start any token, such as `\` or a non-breaking space, is error `MR0017`. This code also covers characters forbidden in source text (§3.1) or identifiers (§3.3). For each file the lexer reports the first 100 such errors, then one more `MR0017` at the first omitted character giving the number left out.
 
 ## 4. Program structure
 
@@ -3563,6 +3564,7 @@ Source: **user** means decided by the project owner in the design discussion; **
 | D-171 | On macOS a build with line tables runs `dsymutil` after the link and publishes `<name>.dSYM` beside the executable; a failing `dsymutil` is a link error | user | 14.14, 17.3 |
 | D-172 | `--emit clif` writes the IR from the same pass as the object, before Cranelift optimizes it | user | 17.1 |
 | D-173 | The JIT and Windows objects get no unwind tables and no debug information; the limit is stated in the spec and CodeView/PDB data stays OQ-2 | user | 13.7 |
+| D-178 | Only LF and CRLF end lines. Of Cc, Cf, Zl and Zp, allow only tab, LF, CR before LF, U+200C and U+200D, plus a leading byte order mark. A lone CR is refused. In identifiers refuse all default-ignorable characters except U+200C and U+200D. Count all character errors under one limit of 100 per file and report the remaining count with a final `MR0017`. | user | 3.1, 3.2, 3.3, 3.5, 3.6 |
 
 ## 24. Open questions
 

@@ -108,6 +108,84 @@ pub fn without_bom(text: &str) -> &str {
     text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
 }
 
+/// Whether source may contain this character (§3.1, D-178). The lexer
+/// handles a leading [`BYTE_ORDER_MARK`] separately and checks that an
+/// LF follows each CR, which a single character cannot tell us.
+pub fn is_allowed_in_source(c: char) -> bool {
+    !is_hidden(c) || matches!(c, '\t' | '\n' | '\r') || is_joiner(c)
+}
+
+/// Whether a character of an identifier passes the default-ignorable
+/// check (§3.3, D-178). Only the two joiners are exempt.
+pub fn is_allowed_in_identifier(c: char) -> bool {
+    !is_default_ignorable(c) || is_joiner(c)
+}
+
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Whether `c` is a control, format, line separator or paragraph separator
+/// character (Unicode categories Cc, Cf, Zl and Zp).
+pub fn is_hidden(c: char) -> bool {
+    c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Unicode Default_Ignorable_Code_Point (§3.3) from the Unicode 16.0.0 table in
+/// regex-syntax 0.8.11. Additions to Other_Default_Ignorable_Code_Point
+/// outside its reserved ranges are unverified for Unicode 17 and 18.
+pub fn is_default_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// General category Cf, checked against Unicode 18.0.0. Recheck the list
+/// when the Unicode version changes.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
+}
+
 /// The length of `bytes` as the `u64` [`SourceText::check_len`] takes.
 pub(crate) fn len_of(bytes: &[u8]) -> u64 {
     // A `usize` fits in a `u64` on every target the toolchain supports.
@@ -154,6 +232,45 @@ pub fn with_text_limit<T>(limit: u64, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifiers_allow_the_two_joiners_but_no_other_default_ignorable_character() {
+        for c in ['a', 'é', '\u{200c}', '\u{200d}'] {
+            assert!(is_allowed_in_identifier(c), "U+{:04X}", u32::from(c));
+        }
+        for c in ['\u{3164}', '\u{fe0f}', '\u{34f}', '\u{ad}'] {
+            assert!(!is_allowed_in_identifier(c), "U+{:04X}", u32::from(c));
+        }
+    }
+
+    #[test]
+    fn only_tab_line_breaks_and_the_joiners_are_allowed_among_hidden_characters() {
+        for c in ['a', 'é', '\u{a0}', '\t', '\n', '\r', '\u{200c}', '\u{200d}'] {
+            assert!(is_allowed_in_source(c), "U+{:04X}", u32::from(c));
+        }
+        for c in [
+            '\0',
+            '\u{b}',
+            '\u{c}',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{85}',
+            '\u{9f}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{200b}',
+            '\u{200e}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{feff}',
+            '\u{e0001}',
+        ] {
+            assert!(!is_allowed_in_source(c), "U+{:04X}", u32::from(c));
+        }
+    }
 
     #[test]
     fn valid_bytes_become_the_text_unchanged() {
