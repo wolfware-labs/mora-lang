@@ -1046,7 +1046,13 @@ mod tests {
             assert!(scanned <= 2 * tokens, "{scanned} of {tokens}");
         }
         let errors = parse(&names).errors().to_vec();
-        assert_eq!(errors.len(), 4_000);
+        let cap = crate::lexer::MAX_CHARACTER_ERRORS;
+        assert_eq!(errors.len(), cap + 1);
+        assert!(
+            errors[cap]
+                .message
+                .starts_with(&format!("{} more characters ", 4_000 - cap))
+        );
         assert!(
             errors
                 .iter()

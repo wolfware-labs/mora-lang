@@ -580,9 +580,9 @@ fn misplaced_member(
 /// Whether one of `syntax_errors` lies in the head of `node`, the part
 /// before its body (its block, expression body, accessors or members), or
 /// is an empty one, a missing token, at the head's end. A non-empty error
-/// that starts at the end is about the text after the node. A token the
-/// lexer rejected (`MR0017`) does not count: the parser reads the head as if
-/// it were not there.
+/// that starts at the end is about the text after the node. An `MR0017`
+/// does not count. The parser reads past a rejected token, and a character
+/// inside a token leaves the head's structure unchanged.
 fn head_has_syntax_error(node: SyntaxNode<'_>, syntax_errors: &[SyntaxError]) -> bool {
     use SyntaxKind as K;
     let start = node.text_range().start();
@@ -1726,6 +1726,12 @@ mod tests {
         // So is one that ends where it starts.
         let text = "struct S {\n    )const K: int;\n}\n";
         assert!(!mora_syntax::parse(text).errors().is_empty(), "{text}");
+        assert_eq!(codes(&diagnostics_of(text)), ["MR0114"]);
+    }
+
+    #[test]
+    fn a_refused_character_in_a_head_still_gets_its_own_diagnostics() {
+        let text = "public class P {\n    const /* \u{202e} */ K: int;\n}\n";
         assert_eq!(codes(&diagnostics_of(text)), ["MR0114"]);
     }
 

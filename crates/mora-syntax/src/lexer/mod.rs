@@ -25,7 +25,10 @@ use std::borrow::Cow;
 
 use logos::Logos;
 use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
-use mora_span::{BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, to_text_size};
+use mora_span::{
+    BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_source, to_text_size,
+    without_bom,
+};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::SyntaxKind;
@@ -182,6 +185,8 @@ pub fn lex(text: &str) -> Lexed {
         pos: 0,
         stack: Vec::new(),
         holes: Vec::new(),
+        character_errors: 0,
+        first_unreported: None,
         out: Lexed::default(),
     };
     while lexer.pos < text.len() {
@@ -196,6 +201,22 @@ pub fn lex(text: &str) -> Lexed {
             codes::MR0012,
             s.start..s.start + s.prefix,
             "this interpolated string is not closed",
+        );
+    }
+    if let Some(range) = lexer.first_unreported {
+        let count = lexer.character_errors - MAX_CHARACTER_ERRORS;
+        let (noun, verb) = if count == 1 {
+            ("character", "is")
+        } else {
+            ("characters", "are")
+        };
+        let message =
+            format!("{count} more {noun} that {verb} not allowed here {verb} not reported");
+        lexer.out.errors.push(
+            SyntaxError::new(codes::MR0017, range, message).with_note(format!(
+                "this file holds more than {MAX_CHARACTER_ERRORS} of them. Remove the ones \
+                 reported above, or check that this is a source file and not binary data"
+            )),
         );
     }
     lexer.out
@@ -226,6 +247,10 @@ enum Frame {
     Hole(Interp, u32, usize),
 }
 
+/// Limit individual character diagnostics so a file of control bytes
+/// cannot allocate a diagnostic for every byte.
+pub(super) const MAX_CHARACTER_ERRORS: usize = 100;
+
 struct Lexer<'a> {
     /// The whole text.
     text: &'a str,
@@ -235,6 +260,10 @@ struct Lexer<'a> {
     stack: Vec<Frame>,
     /// The byte ranges of holes, for the indentation rules of raw strings.
     holes: Vec<(usize, usize)>,
+    /// Character errors in this file, including those past the limit.
+    character_errors: usize,
+    /// Where to report the number of omitted character errors.
+    first_unreported: Option<TextRange>,
     /// The tokens and errors so far.
     out: Lexed,
 }
@@ -466,11 +495,69 @@ impl<'a> Lexer<'a> {
     fn push(&mut self, kind: SyntaxKind, len: usize) {
         debug_assert!(len > 0, "empty {kind:?} token");
         let end = self.pos + len;
+        self.check_characters(kind, end);
         self.out.tokens.push(Token {
             kind,
             range: TextRange::new(to_text_size(self.pos), to_text_size(end)),
         });
         self.pos = end;
+    }
+
+    fn check_characters(&mut self, kind: SyntaxKind, end: usize) {
+        let mut text = &self.text[self.pos..end];
+        if self.pos == 0 {
+            text = without_bom(text);
+        }
+        while let Some(&byte) = text.as_bytes().first() {
+            let c = if byte.is_ascii() {
+                char::from(byte)
+            } else if let Some(c) = text.chars().next() {
+                c
+            } else {
+                break;
+            };
+            let start = end - text.len();
+            if !is_allowed_in_source(c) {
+                self.character_error(start, c, || {
+                    let message = format!("U+{:04X} is not allowed in source text", u32::from(c));
+                    let note = format!(
+                        "control and format characters, and the line and paragraph separators, can \
+                         make code read differently from how it compiles. Delete the character, \
+                         or in a string or character literal write it as the escape {}",
+                        c.escape_unicode()
+                    );
+                    (message, Some(note))
+                });
+            } else if kind == SyntaxKind::Unknown {
+                self.character_error(start, c, || {
+                    let message = if c.is_ascii() {
+                        format!("`{}` cannot start a token", c.escape_default())
+                    } else {
+                        format!("`{c}` (U+{:04X}) cannot start a token", u32::from(c))
+                    };
+                    (message, None)
+                });
+            }
+            text = &text[c.len_utf8()..];
+        }
+    }
+
+    fn character_error(
+        &mut self,
+        start: usize,
+        c: char,
+        details: impl FnOnce() -> (String, Option<String>),
+    ) {
+        self.character_errors += 1;
+        let range = TextRange::new(to_text_size(start), to_text_size(start + c.len_utf8()));
+        if self.character_errors > MAX_CHARACTER_ERRORS {
+            self.first_unreported.get_or_insert(range);
+            return;
+        }
+        let (message, note) = details();
+        let mut error = SyntaxError::new(codes::MR0017, range, message);
+        error.note = note;
+        self.out.errors.push(error);
     }
 
     fn error(&mut self, code: Code, range: std::ops::Range<usize>, message: impl Into<String>) {
@@ -513,11 +600,6 @@ impl<'a> Lexer<'a> {
             if c == BYTE_ORDER_MARK && self.pos == 0 {
                 self.push(SyntaxKind::Whitespace, len);
             } else {
-                self.error(
-                    codes::MR0017,
-                    self.pos..self.pos + len,
-                    format!("`{c}` (U+{:04X}) cannot start a token", u32::from(c)),
-                );
                 self.push(SyntaxKind::Unknown, len);
             }
             return;
@@ -537,14 +619,7 @@ impl<'a> Lexer<'a> {
                 };
                 self.push(kind, len);
             }
-            _ => {
-                self.error(
-                    codes::MR0017,
-                    self.pos..self.pos + c.len_utf8(),
-                    format!("`{}` cannot start a token", c.escape_default()),
-                );
-                self.push(SyntaxKind::Unknown, c.len_utf8());
-            }
+            _ => self.push(SyntaxKind::Unknown, c.len_utf8()),
         }
     }
 
