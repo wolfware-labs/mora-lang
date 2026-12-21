@@ -143,7 +143,7 @@ pub fn check(
     not_text: &[Code],
 ) -> Vec<Problem> {
     let mut problems = Vec::new();
-    let registered = |code: Code| codes.iter().any(|entry| entry.code == code);
+    let lookup = |code: Code| codes.iter().find(|entry| entry.code == code).copied();
     let in_range = |code: Code| ranges.iter().any(|range| range.contains(code));
 
     let spec_ranges = range_rows(&repo.spec);
@@ -179,7 +179,7 @@ pub fn check(
                 code: mention.code,
                 at: mention.at.clone(),
             });
-        } else if !registered(mention.code) {
+        } else if lookup(mention.code).is_none() {
             problems.push(Problem::Unregistered {
                 code: mention.code,
                 at: mention.at.clone(),
@@ -204,7 +204,7 @@ pub fn check(
         uses.extend(examples(&format!("{PAGES}/{file}"), text));
     }
     for used in &uses {
-        if !registered(used.code) {
+        if lookup(used.code).is_none() {
             problems.push(Problem::Unregistered {
                 code: used.code,
                 at: used.at.clone(),
@@ -218,16 +218,16 @@ pub fn check(
     }
 
     for (file, text) in repo.code_pages() {
-        match page_code(file) {
-            Some(code) if registered(code) => {
-                if let Err(reason) = check_page(code, text, not_text.contains(&code)) {
+        match page_code(file).and_then(lookup) {
+            Some(entry) => {
+                if let Err(reason) = check_page(entry, text, not_text.contains(&entry.code)) {
                     problems.push(Problem::BadPage {
                         file: file.clone(),
                         reason,
                     });
                 }
             }
-            _ => problems.push(Problem::StrayPage { file: file.clone() }),
+            None => problems.push(Problem::StrayPage { file: file.clone() }),
         }
     }
     for (at, reason) in &repo.bypasses {
@@ -324,19 +324,16 @@ fn examples(path: &str, text: &str) -> Vec<Use> {
 /// The template sections of `docs/errors/README.md`, in order.
 const SECTIONS: &[&str] = &["Failing example", "Fixed example"];
 
-/// A page has a title naming its code, the sections of [`SECTIONS`] in
+/// A page has its code and summary as the title, the [`SECTIONS`] in
 /// order, only fenced code blocks, each closed by its fence, and an
 /// executable example in each example section, except that the failing
 /// example of a code whose input is `not_text` is a `text` block and no
 /// `mora` one. No other page has a `text` block in its failing example.
-fn check_page(code: Code, text: &str, not_text: bool) -> Result<(), String> {
-    let title = format!("# {code}: ");
-    if !text
-        .lines()
-        .next()
-        .is_some_and(|line| line.starts_with(&title))
-    {
-        return Err(format!("the first line must start with `{title}`"));
+fn check_page(entry: Entry, text: &str, not_text: bool) -> Result<(), String> {
+    let Entry { code, summary } = entry;
+    let title = format!("# {code}: {summary}");
+    if text.lines().next() != Some(title.as_str()) {
+        return Err(format!("the first line must be `{title}`"));
     }
     let items: Vec<MarkdownItem<'_>> = expectations::markdown_items(text).collect();
     for item in &items {
@@ -778,6 +775,10 @@ A file that is not UTF-8 is error `MR0001`.
     fn malformed_pages_are_reported() {
         let cases = [
             (PAGE.replace("# MR0001:", "# MR0002:"), "first line"),
+            (
+                PAGE.replace(MR0001.summary, "a different summary"),
+                "first line",
+            ),
             (PAGE.replace("## Failing example", "## Example"), "sections"),
             (
                 PAGE.replace("// error: MR0001", "// note: MR0001"),
@@ -856,7 +857,7 @@ A file that is not UTF-8 is error `MR0001`.
         ] {
             let page = page.replace(BYTES, &example);
             for (not_text, valid) in [(true, valid_for_bytes), (false, valid_for_source)] {
-                let result = check_page(MR0001.code, &page, not_text);
+                let result = check_page(MR0001, &page, not_text);
                 assert_eq!(
                     result.is_ok(),
                     valid,
@@ -890,7 +891,7 @@ A file that is not UTF-8 is error `MR0001`.
         ];
         for page in pages {
             assert_eq!(
-                check_page(MR0001.code, &page, false),
+                check_page(MR0001, &page, false),
                 Err(unclosed_reason(&page, "> ```text")),
                 "{page:?}"
             );
@@ -910,7 +911,7 @@ A file that is not UTF-8 is error `MR0001`.
         for page in pages {
             let line = page[..page.find(indented).unwrap()].lines().count() + 1;
             assert_eq!(
-                check_page(MR0001.code, &page, false),
+                check_page(MR0001, &page, false),
                 Err(format!(
                     "the code block on line {line} is indented; use a fenced block"
                 )),
