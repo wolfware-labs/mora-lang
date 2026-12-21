@@ -84,24 +84,21 @@ fn color_adds_escape_codes_only() {
     let diagnostic = mr0310(&mut files);
     let colored = render(&diagnostic, &files, true);
     assert!(colored.contains("\x1b["));
-    assert_eq!(strip_ansi(&colored), render(&diagnostic, &files, false));
+    assert_eq!(strip_sgr(&colored), render(&diagnostic, &files, false));
 }
 
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
+fn strip_sgr(mut text: &str) -> String {
+    let mut plain = String::new();
+    while let Some((before, after)) = text.split_once("\x1b[") {
+        plain.push_str(before);
+        let tail = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        let Some(rest) = tail.strip_prefix('m') else {
+            panic!("unexpected escape in {text:?}");
+        };
+        text = rest;
     }
-    out
+    plain.push_str(text);
+    plain
 }
 
 #[test]
@@ -349,20 +346,6 @@ fn source_lines_and_fix_replacements_show_no_hidden_character() {
         assert!(rendered.contains('\u{fffd}'), "{rendered:?}");
         assert_eq!(rendered.contains("\x1b["), color, "{rendered:?}");
     }
-}
-
-fn strip_sgr(mut text: &str) -> String {
-    let mut plain = String::new();
-    while let Some((before, after)) = text.split_once("\x1b[") {
-        plain.push_str(before);
-        let tail = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
-        let Some(rest) = tail.strip_prefix('m') else {
-            panic!("unexpected escape in {text:?}");
-        };
-        text = rest;
-    }
-    plain.push_str(text);
-    plain
 }
 
 /// `SnippetText::new` relies on the renderer to show ASCII controls as pictures.
