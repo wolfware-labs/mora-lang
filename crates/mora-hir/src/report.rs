@@ -1955,8 +1955,181 @@ mod tests {
     }
 
     mod containment {
+        use std::fmt::Write;
+
         use super::*;
-        use crate::test_support::{CHAIN, doubling, struct_chain, struct_ring};
+        use crate::test_support::{CHAIN, TestDb, app, doubling, struct_chain, struct_ring};
+
+        /// A struct's inline targets, paired with the fields that hold them
+        /// in declaration and tuple element order.
+        type Targets = Vec<(usize, String)>;
+
+        /// The diagnostic message, the cycle in its note and the closing field.
+        type CycleReport = (String, String, String);
+
+        /// Two source files and the inline targets of each of at most seven structs.
+        fn struct_graph(mut seed: u64) -> ([String; 2], Vec<Targets>) {
+            // SplitMix64 keeps the same sequence for every seed, including zero.
+            let mut below = |bound: usize| {
+                seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut value = seed;
+                value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                ((value ^ (value >> 31)) % bound as u64) as usize
+            };
+            let count = 1 + below(7);
+            let split = below(count + 1);
+            let mut files = [String::new(), String::new()];
+            let mut graph = Vec::new();
+            for s in 0..count {
+                let text = &mut files[usize::from(s >= split)];
+                // Writing to a String cannot fail.
+                let _ = writeln!(text, "struct S{s} {{");
+                let mut targets = Vec::new();
+                for f in 0..below(4) {
+                    let name = format!("F{s}_{f}");
+                    let (j, k, l) = (below(count), below(count), below(count));
+                    let (ty, held) = match below(10) {
+                        0 => ("int".to_owned(), vec![]),
+                        1 => (format!("S{j}"), vec![j]),
+                        2 => (format!("(S{j}, int)"), vec![j]),
+                        3 => (format!("(S{j}, S{k})"), vec![j, k]),
+                        4 => (format!("S{j}?"), vec![j]),
+                        5 => (format!("S{j}[]"), vec![]),
+                        6 => (format!("(int, (S{j},)?)"), vec![j]),
+                        7 => {
+                            let _ = writeln!(text, "    public static {name}: S{j};");
+                            continue;
+                        }
+                        8 => (format!("((S{j}, S{k})?, S{l})"), vec![j, k, l]),
+                        _ => (format!("(Named: S{j}, Other: (S{k}?)?)"), vec![j, k]),
+                    };
+                    let _ = writeln!(text, "    public {name}: {ty};");
+                    targets.extend(held.into_iter().map(|target| (target, name.clone())));
+                }
+                text.push_str("}\n");
+                graph.push(targets);
+            }
+            (files, graph)
+        }
+
+        /// Searches the group's fields in order for a path back to its first struct.
+        fn path_to_first<'a>(
+            graph: &'a [Targets],
+            group: &[usize],
+            node: usize,
+            seen: &mut [bool],
+            path: &mut Vec<(usize, &'a str)>,
+        ) -> bool {
+            seen[node] = true;
+            for (target, field) in &graph[node] {
+                path.push((node, field));
+                if *target == group[0]
+                    || (group.contains(target)
+                        && !seen[*target]
+                        && path_to_first(graph, group, *target, seen, path))
+                {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+
+        /// The reports required by D-187, grouping structs by mutual reachability.
+        fn expected_cycles(graph: &[Targets]) -> Vec<CycleReport> {
+            let n = graph.len();
+            let mut reach = vec![vec![false; n]; n];
+            for (start, reached) in reach.iter_mut().enumerate() {
+                let mut stack = vec![start];
+                while let Some(node) = stack.pop() {
+                    for &(target, _) in &graph[node] {
+                        if !reached[target] {
+                            reached[target] = true;
+                            stack.push(target);
+                        }
+                    }
+                }
+            }
+
+            let mut reports = Vec::new();
+            let mut done = vec![false; n];
+            for first in 0..n {
+                if done[first] || !reach[first][first] {
+                    continue;
+                }
+                let group: Vec<_> = (0..n)
+                    .filter(|&other| reach[first][other] && reach[other][first])
+                    .collect();
+                for &member in &group {
+                    done[member] = true;
+                }
+                let mut path = Vec::new();
+                assert!(path_to_first(
+                    graph,
+                    &group,
+                    first,
+                    &mut vec![false; n],
+                    &mut path
+                ));
+                let mut note = String::from("the cycle is ");
+                for (node, field) in &path {
+                    let _ = write!(note, "`S{node}.{field}` -> ");
+                }
+                let _ = write!(note, "`S{first}`;");
+                reports.push((
+                    format!("the struct `S{first}` contains itself"),
+                    note,
+                    path.last().unwrap().1.to_owned(),
+                ));
+            }
+            reports.sort();
+            reports
+        }
+
+        #[test]
+        fn random_struct_graphs_report_what_the_rule_says() {
+            let db = TestDb::new();
+            let mut cyclic = 0;
+            let mut acyclic = 0;
+            for seed in 0..300 {
+                let (texts, graph) = struct_graph(seed);
+                let files = [
+                    ("src/A.mr", texts[0].as_str()),
+                    ("src/B.mr", texts[1].as_str()),
+                ];
+                let project = app(&db, &files);
+                let reported = diagnostics(&db, project);
+                let mut actual: Vec<CycleReport> = reported
+                    .iter()
+                    .map(|d| {
+                        let note = d.note.as_deref().unwrap_or_default();
+                        let cycle = note.split_inclusive(';').next().unwrap_or_default();
+                        (
+                            d.message.clone(),
+                            cycle.to_owned(),
+                            primary_text(&db, project, d),
+                        )
+                    })
+                    .collect();
+                actual.sort();
+                let expected = expected_cycles(&graph);
+                if expected.is_empty() {
+                    acyclic += 1;
+                } else {
+                    cyclic += 1;
+                }
+                let codes = codes(reported);
+                assert!(
+                    actual == expected && codes.iter().all(|code| code == "MR0150"),
+                    "seed {seed}\n{files:#?}\nexpected {expected:?}\nactual {actual:?}\ncodes {codes:?}"
+                );
+            }
+            assert!(
+                cyclic > 0 && acyclic > 0,
+                "{cyclic} cyclic and {acyclic} acyclic graphs"
+            );
+        }
 
         #[test]
         fn a_struct_that_holds_itself_reports_once_at_its_field() {
