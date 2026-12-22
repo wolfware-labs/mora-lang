@@ -670,6 +670,21 @@ mod tests {
     }
 
     #[test]
+    fn the_front_end_reports_the_target_architecture_of_each_backend() {
+        let host = mora_target::Target::host().unwrap();
+        let target = mora_target::builtin_names()
+            .map(|name| mora_target::Target::builtin(name).unwrap())
+            .find(|target| target.arch != host.arch)
+            .unwrap();
+        let arch = target.arch.clone();
+        let aot = Aot::new(mora_link::Toolchain::at("lib"), target, "run".into());
+        let both = FrontEnd::with_runners(runners()).with_aot(aot);
+        assert_eq!(both.arch(Backend::Jit), Some(host.arch));
+        assert_eq!(both.arch(Backend::Aot), Some(arch));
+        assert_eq!(FrontEnd::new().arch(Backend::Aot), None);
+    }
+
+    #[test]
     fn the_unbuilt_compiler_has_no_architecture() {
         assert_eq!(Unbuilt.arch(Backend::Jit), None);
         assert_eq!(Unbuilt.arch(Backend::Aot), None);
