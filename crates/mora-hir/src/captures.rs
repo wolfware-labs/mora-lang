@@ -70,16 +70,16 @@ pub fn local_functions(
 pub enum CapturedLocals {
     /// The captured locals, once each in declaration order.
     Known(Vec<LocalId>),
-    /// Missing code or an unexpanded macro may capture any local in the
-    /// body, so every reassignment fix requires review.
+    /// Missing code or an unexpanded macro anywhere in the body may
+    /// capture any local, so every reassignment fix requires review.
     Unknown,
 }
 
 /// The outer locals captured by local functions and lambdas (§17.6).
 /// Uses in a body, a capture list or a lambda default count. Local
 /// function defaults and `nameof` operands do not. A missing expression,
-/// statement or pattern, or an unexpanded macro, gives
-/// [`CapturedLocals::Unknown`] for the whole body.
+/// statement or pattern, or an unexpanded macro anywhere in the body,
+/// gives [`CapturedLocals::Unknown`].
 #[salsa::tracked(returns(ref))]
 pub fn captured_locals(
     db: &dyn Db,
@@ -109,7 +109,6 @@ fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -
         functions: Vec::new(),
         lambdas: Vec::new(),
         locals: BTreeSet::new(),
-        unknown: false,
     };
     for root in hir.roots() {
         match root {
@@ -121,7 +120,91 @@ fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -
             Root::Body(expr) => walk.expr(expr),
         }
     }
-    walk.finish()
+    walk.finish(has_opaque_nodes(hir))
+}
+
+fn has_opaque_nodes(hir: &Body) -> bool {
+    hir.exprs.iter().any(|(_, expr)| opaque_expr(expr))
+        || hir.stmts.iter().any(|(_, stmt)| opaque_stmt(stmt))
+        || hir.pats.iter().any(|(_, pat)| opaque_pat(pat))
+}
+
+fn opaque_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Missing | Expr::Macro => true,
+        Expr::Literal(_)
+        | Expr::Interpolated(_)
+        | Expr::Local(_)
+        | Expr::Path(_)
+        | Expr::This
+        | Expr::Type(_)
+        | Expr::Tuple(_)
+        | Expr::Discard
+        | Expr::Collection(_)
+        | Expr::Member { .. }
+        | Expr::Call { .. }
+        | Expr::Index { .. }
+        | Expr::Unary { .. }
+        | Expr::Postfix { .. }
+        | Expr::Binary { .. }
+        | Expr::Assign { .. }
+        | Expr::Propagate(_)
+        | Expr::Cast { .. }
+        | Expr::Await(_)
+        | Expr::Range { .. }
+        | Expr::Match { .. }
+        | Expr::With { .. }
+        | Expr::Is { .. }
+        | Expr::As { .. }
+        | Expr::Conditional { .. }
+        | Expr::Lambda(_)
+        | Expr::New { .. }
+        | Expr::NewArray { .. }
+        | Expr::Default(_)
+        | Expr::Nameof(_)
+        | Expr::Sizeof(_)
+        | Expr::Block(_) => false,
+    }
+}
+
+fn opaque_stmt(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Missing => true,
+        Stmt::Expr(_)
+        | Stmt::Local { .. }
+        | Stmt::Deconstruct { .. }
+        | Stmt::Function(_)
+        | Stmt::Block(_)
+        | Stmt::If { .. }
+        | Stmt::While { .. }
+        | Stmt::DoWhile { .. }
+        | Stmt::For { .. }
+        | Stmt::Foreach { .. }
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Return(_)
+        | Stmt::Match { .. }
+        | Stmt::Unsafe(_) => false,
+    }
+}
+
+fn opaque_pat(pat: &Pat) -> bool {
+    match pat {
+        Pat::Missing => true,
+        Pat::Constant(_)
+        | Pat::Type { .. }
+        | Pat::Bind(_)
+        | Pat::Discard
+        | Pat::Relational { .. }
+        | Pat::Not(_)
+        | Pat::And(..)
+        | Pat::Or(..)
+        | Pat::Case { .. }
+        | Pat::Positional(_)
+        | Pat::Member { .. }
+        | Pat::List(_)
+        | Pat::Slice(_) => false,
+    }
 }
 
 /// A local function while the body is walked.
@@ -151,8 +234,6 @@ struct Walk<'a> {
     lambdas: Vec<FxHashSet<LocalId>>,
     /// Locals captured by lambdas and local functions across all roots.
     locals: BTreeSet<LocalId>,
-    /// Whether any root contains code the walk cannot inspect.
-    unknown: bool,
 }
 
 impl Walk<'_> {
@@ -161,7 +242,7 @@ impl Walk<'_> {
     /// every function a caller's code calls, from the functions nested in
     /// it too, comes before the caller in the text or is the caller itself,
     /// and one pass in that order sees each callee finished.
-    fn finish(mut self) -> Captures {
+    fn finish(mut self, unknown: bool) -> Captures {
         for caller in 0..self.functions.len() {
             for callee in self.functions[caller].calls.clone() {
                 let Some(callee) = self.functions.iter().position(|f| f.local == callee) else {
@@ -196,7 +277,7 @@ impl Walk<'_> {
             .collect();
         Captures {
             functions,
-            locals: if self.unknown {
+            locals: if unknown {
                 CapturedLocals::Unknown
             } else {
                 CapturedLocals::Known(self.locals.into_iter().collect())
@@ -289,8 +370,7 @@ impl Walk<'_> {
     fn stmt(&mut self, stmt: StmtId) {
         let hir = self.hir;
         match &hir.stmts[stmt] {
-            Stmt::Missing => self.unknown = true,
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::Missing | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
             Stmt::Expr(expr) | Stmt::Return(Some(expr)) => self.expr(*expr),
             Stmt::Local { local, init } => {
                 self.declare(*local);
@@ -382,8 +462,7 @@ impl Walk<'_> {
     fn pat(&mut self, pat: PatId) {
         let hir = self.hir;
         match &hir.pats[pat] {
-            Pat::Missing => self.unknown = true,
-            Pat::Discard | Pat::Slice(None) => {}
+            Pat::Missing | Pat::Discard | Pat::Slice(None) => {}
             Pat::Constant(expr) | Pat::Relational { value: expr, .. } => self.expr(*expr),
             Pat::Bind(local) => self.declare(*local),
             Pat::Type { binding, .. } => {
@@ -435,8 +514,9 @@ impl Walk<'_> {
         let hir = self.hir;
         let node = &hir.exprs[expr];
         match node {
-            Expr::Missing | Expr::Macro => self.unknown = true,
-            Expr::Literal(_)
+            Expr::Missing
+            | Expr::Macro
+            | Expr::Literal(_)
             | Expr::Type(_)
             | Expr::Discard
             | Expr::Default(_)
@@ -632,6 +712,34 @@ mod tests {
         assert!(contains(body(&db, file, owner)), "{text}");
         let captured = captured_locals(&db, project, file, owner);
         assert_eq!(captured, &CapturedLocals::Unknown, "{text}");
+    }
+
+    #[test]
+    fn captures_are_known_for_a_clean_reassignment() {
+        assert!(captured_names("F() { let w = 1; w = 2; }\n").is_empty());
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_nameof_operand() {
+        assert_unknown("F() { let w = 1; w = 2; let n = nameof(); }\n", |hir| {
+            hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_macro_in_nameof() {
+        assert_unknown("F() { let w = 1; w = 2; let n = nameof(#M()); }\n", |hir| {
+            hir.exprs
+                .iter()
+                .any(|(_, expr)| matches!(expr, Expr::Macro))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_expression_in_a_local_function_default() {
+        assert_unknown("F() { let w = 1; w = 2; G(x: int = 1 + ) {} }\n", |hir| {
+            hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
+        });
     }
 
     #[test]

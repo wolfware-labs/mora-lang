@@ -191,6 +191,32 @@ fn assert_reassignment_requires_review(text: &str, parse_codes: &[&str]) {
 }
 
 #[test]
+fn reassignment_requires_review_with_a_missing_nameof_operand() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let n = nameof(); }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_macro_in_nameof() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; let n = nameof(#M()); }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_macro_in_a_local_function_default() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; G(x: int = #M()) {} }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_expression_in_a_local_function_default() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; G(x: int = 1 + ) {} }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
 fn reassignment_requires_review_with_a_macro_call() {
     assert_reassignment_requires_review("F() { let w = 1; w = 2; #M(); }\n", &[]);
 }
