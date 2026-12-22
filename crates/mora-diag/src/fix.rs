@@ -1,6 +1,6 @@
+use mora_span::is_hidden;
 use serde::{Deserialize, Serialize};
 
-use crate::render::is_hidden;
 use crate::{Fix, Sources, TextEdit};
 
 /// How much review a suggested fix needs (§17.6).
