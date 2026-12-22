@@ -933,6 +933,24 @@ fn plain_brace_pairs_close() {
 }
 
 #[test]
+fn short_closing_brace_tokens() {
+    for n in 1..=4 {
+        let text = format!("$$$$$`{}{}", "{".repeat(5), "}".repeat(n));
+        let mut expected = vec![(K::InterpStart, "$$$$$`"), (K::HoleOpen, "{{{{{")];
+        expected.extend(std::iter::repeat_n((K::RBrace, "}"), n));
+        assert_eq!(tokens(&text), expected, "{text}");
+        assert_eq!(errors(&text), [(codes::MR0012, "$$$$$`")], "{text}");
+    }
+}
+
+#[test]
+fn short_closing_brace_run() {
+    scan_steps_scale_linearly(|n| {
+        format!("{}`{}{}", "$".repeat(n), "{".repeat(n), "}".repeat(n - 1))
+    });
+}
+
+#[test]
 fn raw_holes() {
     scan_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
 }

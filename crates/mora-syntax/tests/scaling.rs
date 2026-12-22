@@ -68,6 +68,12 @@ measure!(plain_brace_pairs_close, |n| format!(
     "$\"{}\"",
     "}}".repeat(n)
 ));
+measure!(short_closing_brace_run, |n| format!(
+    "{}`{}{}",
+    "$".repeat(n),
+    "{".repeat(n),
+    "}".repeat(n - 1)
+));
 measure!(raw_holes, |n| format!("$`\n{}`", "{a}\n".repeat(n)));
 measure!(nested_raw_shared_line, |n| format!(
     "{}a\n{}{}",

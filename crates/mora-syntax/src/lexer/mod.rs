@@ -665,13 +665,20 @@ impl<'a> Lexer<'a> {
         n
     }
 
-    /// Lexes one token inside a hole: the closing braces, a format, or code.
+    /// Lexes closing braces, a format or one code token inside a hole.
     fn hole_token(&mut self, s: Interp, depth: u32) {
         let rest = self.rest();
         if depth == 0 {
-            if self.interp_run(rest, b'}') >= s.dollars {
+            let n = self.interp_run(rest, b'}');
+            if n >= s.dollars {
                 self.push(SyntaxKind::HoleClose, s.dollars);
                 self.replace_top(Frame::Text(s));
+                return;
+            }
+            if n > 0 {
+                for _ in 0..n {
+                    self.push(SyntaxKind::RBrace, 1);
+                }
                 return;
             }
             if rest.starts_with(':') {
