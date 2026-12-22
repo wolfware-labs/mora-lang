@@ -789,6 +789,44 @@ mod tests {
         });
     }
 
+    #[test]
+    fn opaque_nodes_in_expressions() {
+        for expr in [Expr::Missing, Expr::Macro] {
+            let mut hir = Body::default();
+            let id = hir.exprs.alloc(expr);
+            assert!(super::opaque_expr(&hir.exprs[id]), "{:?}", hir.exprs[id]);
+            assert!(super::has_opaque_nodes(&hir), "{:?}", hir.exprs[id]);
+        }
+    }
+
+    #[test]
+    fn opaque_nodes_in_statements() {
+        let mut hir = Body::default();
+        let id = hir.stmts.alloc(Stmt::Missing);
+        assert!(super::opaque_stmt(&hir.stmts[id]));
+        assert!(super::has_opaque_nodes(&hir));
+    }
+
+    #[test]
+    fn opaque_nodes_in_patterns() {
+        let mut hir = Body::default();
+        let id = hir.pats.alloc(Pat::Missing);
+        assert!(super::opaque_pat(&hir.pats[id]));
+        assert!(super::has_opaque_nodes(&hir));
+    }
+
+    #[test]
+    fn opaque_nodes_are_absent_from_a_clean_body() {
+        let mut hir = Body::default();
+        let expr = hir.exprs.alloc(Expr::Discard);
+        let stmt = hir.stmts.alloc(Stmt::Expr(expr));
+        let pat = hir.pats.alloc(Pat::Discard);
+        assert!(!super::opaque_expr(&hir.exprs[expr]));
+        assert!(!super::opaque_stmt(&hir.stmts[stmt]));
+        assert!(!super::opaque_pat(&hir.pats[pat]));
+        assert!(!super::has_opaque_nodes(&hir));
+    }
+
     fn no_opaque_nodes(hir: &Body) -> bool {
         !super::has_opaque_nodes(hir)
     }
