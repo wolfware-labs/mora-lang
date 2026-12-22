@@ -3579,7 +3579,7 @@ Source: **user** means decided by the project owner in the design discussion; **
 | D-180 | A run case can skip an architecture with `// skip[<arch>]: <reason>`. The harness counts a case that skips every backend separately from passes. | user | 13.10, 20.1 |
 | D-181 | The required `ci-ok` check accepts a skipped build job only when the change filter skipped the build. | author | 20.5 |
 | D-187 | A struct that holds itself by value, directly or through structs, tuples and options, is `MR0150`. The code covers structs and unions. The compiler reports one error per group of structs that hold each other, at the field that closes the cycle from the first struct declared in the group | user | 5.5, 5.6, 6.2, 6.6, 13.5 |
-| D-193 | A source file has one more line than it has line ends, including an empty last line after a final LF or CRLF. A file can have 2^32 lines, and one-based line and column numbers can reach 2^32. | author | 3.1, 17.6 |
+| D-193 | A source file has one more line than it has line ends, including an empty last line after a final LF or CRLF. A file can have 2^32 lines, and one-based line and column numbers can reach 2^32. | user | 3.1, 17.6 |
 
 ## 24. Open questions
 
