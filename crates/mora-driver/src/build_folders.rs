@@ -1,4 +1,6 @@
-//! Project build output and per-build temporary directories (§17.3).
+//! The folders builds use under `target/` (§17.3): one build's output,
+//! work and lock folders ([`BuildFolders`]), and the standard library
+//! cache's folder (§14.15).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -26,9 +28,10 @@ pub(crate) fn cache_directory(
     cache::CacheDirectory::open(root, namespace)
 }
 
-/// Build outputs for one project, profile and optional explicit target.
+/// The folders one build uses: its output folder for one project, profile
+/// and optional explicit target, its work folders and its lock files.
 #[derive(Debug)]
-pub struct Layout {
+pub struct BuildFolders {
     /// The folder the build publishes to.
     output: PathBuf,
     /// The output folder, held open from `prepare` on: a sidecar folder this
@@ -84,7 +87,7 @@ pub struct BuildDir {
     /// The folder's path.
     path: PathBuf,
     /// The folder that holds this one. The handle is the reserving
-    /// [`Layout`]'s own, which `publish` checks.
+    /// [`BuildFolders`]'s own, which `publish` checks.
     parent: Arc<Directory>,
     /// This folder's name in `parent`.
     name: OsString,
@@ -195,7 +198,7 @@ impl Artifact {
 pub struct Sidecars(Vec<Artifact>);
 
 impl Sidecars {
-    /// The sidecars `artifacts`, in order. [`Layout::publish`] refuses the
+    /// The sidecars `artifacts`, in order. [`BuildFolders::publish`] refuses the
     /// executable and one named twice.
     pub fn new(artifacts: impl IntoIterator<Item = Artifact>) -> Self {
         Self(artifacts.into_iter().collect())
@@ -339,7 +342,7 @@ impl Placed {
     }
 }
 
-impl Layout {
+impl BuildFolders {
     /// Prepares the final output and temporary directories beneath `root`.
     /// Every directory component must be a real directory. `target`,
     /// `target/mora`, `target/mora/tmp` and `target/mora/locks` are made or
@@ -389,7 +392,7 @@ impl Layout {
             Some(target) => format!("{target}-{profile}.lock"),
             None => format!("{profile}.lock"),
         };
-        let mut layout = Self {
+        let mut folders = Self {
             output,
             out: held_output,
             temp,
@@ -400,11 +403,11 @@ impl Layout {
             lock_name,
             kept: None,
         };
-        layout.kept = layout.remove_abandoned_work();
-        Ok(layout)
+        folders.kept = folders.remove_abandoned_work();
+        Ok(folders)
     }
 
-    /// The work directories that [`Layout::prepare`] found no build using and
+    /// The work directories that [`BuildFolders::prepare`] found no build using and
     /// kept because they hold the artifact an earlier build replaced: one a
     /// failed restore left, or one a build killed while it published left.
     /// They stay until the user removes them (§17.3). `None` when the
@@ -419,7 +422,7 @@ impl Layout {
         self.work_dir_made_by(|tmp, name| tmp.create_dir(name))
     }
 
-    /// [`Layout::work_dir`], making each candidate folder with `create`, the
+    /// [`BuildFolders::work_dir`], making each candidate folder with `create`, the
     /// tests' seam. A candidate refused with `AlreadyExists`, a name taken
     /// already or a folder swapped in before it was opened, is left as it is
     /// and the next name is tried.
@@ -461,7 +464,7 @@ impl Layout {
         self.publish_as(work, project, format, sidecars, Launch::Published)
     }
 
-    /// Publishes like [`Layout::publish`] and keeps a copy of the executable in
+    /// Publishes like [`BuildFolders::publish`] and keeps a copy of the executable in
     /// the work directory for the run to start, so a run starts its own build
     /// even if another build has since published to the same path. The copy
     /// stays until the returned build is dropped.
@@ -475,7 +478,7 @@ impl Layout {
         self.publish_as(work, project, format, sidecars, Launch::Copy)
     }
 
-    /// Publishes as [`Layout::publish`] or [`Layout::publish_for_run`] do,
+    /// Publishes as [`BuildFolders::publish`] or [`BuildFolders::publish_for_run`] do,
     /// as `launch` says.
     pub(crate) fn publish_as(
         &self,
@@ -486,9 +489,9 @@ impl Layout {
         launch: Launch,
     ) -> Result<BuiltProject, BuildError> {
         check_project_name(project)?;
-        // Layouts of one project for other profiles or targets share its
+        // Builds of one project for other profiles or targets share its
         // `target/mora/tmp`, so a path check would accept their work folders;
-        // the held handle is this layout's own.
+        // the held handle belongs to this build alone.
         if !Arc::ptr_eq(&work.parent, &self.tmp) {
             return Err(write_error(
                 work.path(),
@@ -596,7 +599,7 @@ impl Layout {
     /// folder keeps `.previous` until the build's [`BuildDir`] drops and
     /// removes it; only a build killed before that leaves it for later
     /// builds to name as a kept backup. Every move goes by path and relies on
-    /// the checks [`Layout::prepare`] made; a folder changed since then is
+    /// the checks [`BuildFolders::prepare`] made; a folder changed since then is
     /// outside what it defends against (§17.3).
     fn install(
         &self,
@@ -609,7 +612,7 @@ impl Layout {
         self.install_through(&mut Real, work, project, sidecars, source, output)
     }
 
-    /// [`Layout::install`] on `disk`, the tests' seam.
+    /// [`BuildFolders::install`] on `disk`, the tests' seam.
     fn install_through(
         &self,
         disk: &mut dyn Disk,
@@ -979,7 +982,7 @@ fn work_folders_in(
 }
 
 /// The work folders under `root` that hold a backup no build uses, the ones
-/// [`Layout::prepare`] keeps and names, found without preparing anything: it
+/// [`BuildFolders::prepare`] keeps and names, found without preparing anything: it
 /// creates and removes nothing, takes no setup lock, and stops at a link or a
 /// missing folder on the way to `target/mora/tmp`. A build whose clean-up
 /// did not run, because the build stopped before it or the clean-up could not

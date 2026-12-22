@@ -7,7 +7,7 @@ use mora_test_support::Scratch;
 
 use super::envelope;
 use crate::ProfileName;
-use crate::layout::{Layout, cache_directory};
+use crate::build_folders::{BuildFolders, cache_directory};
 
 fn directory(root: &std::path::Path, format: u32) -> std::path::PathBuf {
     root.join("target")
@@ -168,14 +168,14 @@ fn a_cache_work_folder_is_reserved_under_the_build_work_folder_and_swept_when_ab
     assert!(!root.join("target/mora/std-cache").exists());
 
     // A publication that still runs holds the folder's lock.
-    let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-    assert_eq!(layout.kept_backups(), Some(&[][..]));
+    let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
+    assert_eq!(folders.kept_backups(), Some(&[][..]));
     assert!(path.is_dir(), "a running publication was swept");
 
     // A killed one leaves the folder with its lock free.
     work.abandon();
     assert!(path.is_dir());
-    Layout::prepare(&root, ProfileName::Dev, None).unwrap();
+    BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     assert!(!path.exists(), "an abandoned cache work folder stayed");
 }
 
@@ -396,8 +396,8 @@ fn folder_modes_under_a_group_umask_in_child() {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
 
         // A build's work folder and its lock.
-        let layout = Layout::prepare(&root, ProfileName::Dev, None).unwrap();
-        let work = layout.work_dir().unwrap();
+        let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
+        let work = folders.work_dir().unwrap();
         assert_eq!(mode(work.path()), 0o775, "build work folder");
         assert_eq!(mode(&work.path().join(".lock")), 0o664, "build work lock");
         assert_eq!(

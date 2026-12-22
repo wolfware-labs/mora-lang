@@ -134,7 +134,7 @@ fn a_build_whose_output_folder_cannot_be_made_still_names_the_kept_folders() {
     let (root, session) = session_named("demo", "session-kept-no-output");
     let toolchain = Toolchain::at(root.join("no-toolchain"));
     let kept = keep_a_folder(&root);
-    // A file where the profile's output folder goes stops the layout before
+    // A file where the profile's output folder goes stops the build before
     // its clean-up runs.
     fs::write(root.join("target/dev"), b"not a folder").unwrap();
     let report = session.build(DiskBuild {
@@ -158,14 +158,14 @@ fn a_build_whose_clean_up_did_not_run_still_names_the_kept_folders() {
     let (root, session) = session_named("demo", "session-kept-no-clean-up");
     let toolchain = Toolchain::at(root.join("no-toolchain"));
     let kept = keep_a_folder(&root);
-    // A folder where the setup lock goes: the layout prepares, but its
-    // clean-up cannot take the lock and does not run, so the empty list it
+    // A folder where the setup lock goes lets the build prepare its folders.
+    // Clean-up cannot take the lock and does not run, so the empty list it
     // would have returned must not stand for "nothing kept". Preparing made
     // the profile's output folder, the one folder missing here, and the
     // build removed nothing.
     fs::create_dir_all(
         root.join("target/mora/locks")
-            .join(crate::layout::SETUP_LOCK),
+            .join(crate::build_folders::SETUP_LOCK),
     )
     .unwrap();
     let before = tree(&root);
