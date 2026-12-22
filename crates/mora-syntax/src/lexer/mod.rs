@@ -199,7 +199,8 @@ fn lex_all(text: &str) -> Lexer<'_> {
         text,
         pos: 0,
         stack: Vec::new(),
-        holes: Vec::new(),
+        line_starts: Vec::new(),
+        newlines: None,
         #[cfg(test)]
         raw_steps: 0,
         character_errors: 0,
@@ -209,11 +210,11 @@ fn lex_all(text: &str) -> Lexer<'_> {
     while lexer.pos < text.len() {
         match lexer.stack.last().copied() {
             Some(Frame::Text(s)) => lexer.interp_text(s),
-            Some(Frame::Hole(s, depth, hole)) => lexer.hole_token(s, depth, hole),
+            Some(Frame::Hole(s, depth)) => lexer.hole_token(s, depth),
             None => lexer.code_token(),
         }
     }
-    if let Some(Frame::Text(s) | Frame::Hole(s, _, _)) = lexer.stack.first().copied() {
+    if let Some(Frame::Text(s) | Frame::Hole(s, _)) = lexer.stack.first().copied() {
         lexer.error(
             codes::MR0012,
             s.start..s.start + s.prefix,
@@ -251,17 +252,16 @@ struct Interp {
     /// How many braces open or close a hole: the number of `$` of a raw
     /// string, one otherwise.
     dollars: usize,
-    /// The index in `Lexer::holes` of its first hole.
-    first_hole: usize,
+    /// Index of this string's first entry in `Lexer::line_starts`.
+    first_line: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Frame {
     /// Inside the text of an interpolated string.
     Text(Interp),
-    /// Inside a hole: the depth of open brackets in it and its index in
-    /// `Lexer::holes`.
-    Hole(Interp, u32, usize),
+    /// Inside a hole, with the depth of open brackets in it.
+    Hole(Interp, u32),
 }
 
 /// Report the first 100 character errors (§3.6, D-178). These show
@@ -276,8 +276,10 @@ struct Lexer<'a> {
     pos: usize,
     /// The interpolated strings and holes `pos` is inside, innermost last.
     stack: Vec<Frame>,
-    /// The byte ranges of holes, for the indentation rules of raw strings.
-    holes: Vec<(usize, usize)>,
+    /// Starts of lines in the text of open raw strings, outside holes.
+    line_starts: Vec<usize>,
+    /// Every LF offset, including those in holes, indexed on first use.
+    newlines: Option<Vec<usize>>,
     /// Work done checking the lines of raw strings.
     #[cfg(test)]
     raw_steps: usize,
@@ -655,14 +657,11 @@ impl<'a> Lexer<'a> {
     }
 
     /// Lexes one token inside a hole: the closing braces, a format, or code.
-    fn hole_token(&mut self, s: Interp, depth: u32, hole: usize) {
+    fn hole_token(&mut self, s: Interp, depth: u32) {
         let rest = self.rest();
         if depth == 0 {
             if run(rest, b'}') >= s.dollars {
                 self.push(SyntaxKind::HoleClose, s.dollars);
-                if let Some(range) = self.holes.get_mut(hole) {
-                    range.1 = self.pos;
-                }
                 self.replace_top(Frame::Text(s));
                 return;
             }
@@ -691,7 +690,7 @@ impl<'a> Lexer<'a> {
             }
             _ => depth,
         };
-        self.replace_top(Frame::Hole(s, depth, hole));
+        self.replace_top(Frame::Hole(s, depth));
     }
 
     fn replace_top(&mut self, frame: Frame) {
@@ -722,7 +721,7 @@ impl<'a> Lexer<'a> {
                 prefix,
                 delim_len: ticks,
                 dollars: if raw { dollars } else { 1 },
-                first_hole: self.holes.len(),
+                first_line: self.line_starts.len(),
             };
             self.push(SyntaxKind::InterpStart, prefix);
             self.stack.push(Frame::Text(s));
@@ -792,24 +791,29 @@ impl<'a> Lexer<'a> {
 
     /// Lexes a raw string: between runs of the same number of backticks.
     fn raw_string(&mut self) {
+        let first_line = self.line_starts.len();
         let delim_len = run(self.rest(), b'`');
         let mut i = delim_len;
         loop {
             let rest = &self.text[self.pos + i..];
             let n = run(rest, b'`');
             if n == delim_len {
-                self.check_raw(self.pos, delim_len, self.pos + i, &[]);
+                self.check_raw(self.pos, delim_len, self.pos + i, first_line);
                 i += n;
                 break;
             } else if n > 0 {
                 i += n;
             } else if let Some(c) = rest.chars().next() {
                 i += c.len_utf8();
+                if c == '\n' {
+                    self.line_starts.push(self.pos + i);
+                }
             } else {
                 self.unterminated(i, "this raw string is not closed");
                 break;
             }
         }
+        self.line_starts.truncate(first_line);
         let len = i + self.u8_suffix(i);
         self.push(SyntaxKind::RawString, len);
     }
@@ -925,6 +929,10 @@ impl<'a> Lexer<'a> {
                 '\n' | '\r' if !raw && newline_len(rest).is_some() => {
                     break Stop::Unterminated;
                 }
+                '\n' => {
+                    i += 1;
+                    self.line_starts.push(start + i);
+                }
                 '{' => {
                     let n = run(rest, b'{');
                     if raw {
@@ -980,25 +988,20 @@ impl<'a> Lexer<'a> {
         }
         match stop {
             Stop::Hole(n) => {
-                self.holes.push((self.pos, usize::MAX));
                 self.push(SyntaxKind::HoleOpen, n);
-                self.replace_top(Frame::Hole(s, 0, self.holes.len() - 1));
+                self.replace_top(Frame::Hole(s, 0));
             }
             Stop::End(n) => {
                 if raw {
-                    // Taken out for the check, which reports through `self`,
-                    // and put back: no copy of the ranges.
-                    let holes = std::mem::take(&mut self.holes);
                     self.check_raw(
                         s.start + s.prefix - s.delim_len,
                         s.delim_len,
                         self.pos,
-                        &holes[s.first_hole..],
+                        s.first_line,
                     );
-                    self.holes = holes;
                 }
                 self.push(SyntaxKind::InterpEnd, n);
-                self.leave_interp();
+                self.leave_interp(s);
             }
             Stop::Unterminated => {
                 self.error(
@@ -1006,37 +1009,50 @@ impl<'a> Lexer<'a> {
                     s.start..s.start + s.prefix,
                     "this interpolated string is not closed",
                 );
-                self.leave_interp();
+                self.leave_interp(s);
             }
         }
     }
 
-    /// Leaves the innermost interpolated string; the hole ranges are kept
-    /// until the outermost one ends, since raw strings around it read them.
-    fn leave_interp(&mut self) {
+    fn leave_interp(&mut self, s: Interp) {
         self.stack.pop();
-        if self.stack.is_empty() {
-            self.holes.clear();
-        }
+        self.line_starts.truncate(s.first_line);
+    }
+
+    /// The first and last LF in the content, even inside a hole.
+    fn raw_lines(&mut self, start: usize, close: usize) -> Option<(usize, usize)> {
+        let newlines = self.newlines.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.raw_steps += self.text.len();
+            }
+            self.text.match_indices('\n').map(|(i, _)| i).collect()
+        });
+        let [lo, hi] = [start, close].map(|offset| {
+            newlines.partition_point(|&at| {
+                #[cfg(test)]
+                {
+                    self.raw_steps += 1;
+                }
+                at < offset
+            })
+        });
+        let lines = &newlines[lo..hi];
+        Some((*lines.first()?, *lines.last()?))
     }
 
     /// Checks the line rules of a raw string (§3.5): `open` is where its
     /// opening delimiter starts and `close` where its closing one starts.
     /// Lines that start inside a hole are not checked.
-    fn check_raw(&mut self, open: usize, delim_len: usize, close: usize, holes: &[(usize, usize)]) {
+    fn check_raw(&mut self, open: usize, delim_len: usize, close: usize, first_line: usize) {
         let content_start = open + delim_len;
-        let content = &self.text[content_start..close];
-        let first = content.find('\n');
-        #[cfg(test)]
-        {
-            self.raw_steps += first.map_or(content.len(), |at| at + 1);
-        }
-        let Some(first_newline) = first else {
+        let Some((first, last)) = self.raw_lines(content_start, close) else {
             return;
         };
-        // Multi-line: the opening line holds nothing but whitespace.
-        let first_line = content[..first_newline].trim_end_matches('\r');
-        if !first_line.chars().all(char::is_whitespace) {
+        if !self.text[content_start..first]
+            .chars()
+            .all(char::is_whitespace)
+        {
             self.error(
                 codes::MR0016,
                 open..content_start,
@@ -1044,12 +1060,7 @@ impl<'a> Lexer<'a> {
             );
             return;
         }
-        let last_newline = content.rfind('\n').unwrap_or(first_newline);
-        #[cfg(test)]
-        {
-            self.raw_steps += content.len() - last_newline;
-        }
-        let indent = &content[last_newline + 1..];
+        let indent = &self.text[last + 1..close];
         if !indent.chars().all(char::is_whitespace) {
             self.error(
                 codes::MR0016,
@@ -1058,28 +1069,27 @@ impl<'a> Lexer<'a> {
             );
             return;
         }
-        let mut line_start = content_start + first_newline + 1;
-        for text in content[first_newline + 1..=last_newline].split_inclusive('\n') {
-            let line = text.trim_end_matches(['\n', '\r']);
+        for i in first_line..self.line_starts.len() {
+            let start = self.line_starts[i];
+            if start > last {
+                break;
+            }
+            // Stop at the first nonblank character. The rest of the line
+            // may contain a nested string whose lines were already checked.
+            let tail = &self.text[start..last];
+            let rest = tail.trim_start_matches(|c: char| c != '\n' && c.is_whitespace());
+            let leading = tail.len() - rest.len();
             #[cfg(test)]
             {
-                self.raw_steps += text.len();
+                self.raw_steps += leading + 1;
             }
-            let in_hole = holes.iter().any(|&(a, b)| {
-                #[cfg(test)]
-                {
-                    self.raw_steps += 1;
-                }
-                a < line_start && line_start <= b
-            });
-            if !in_hole && !line.chars().all(char::is_whitespace) && !line.starts_with(indent) {
+            if !rest.is_empty() && !rest.starts_with('\n') && !tail[..leading].starts_with(indent) {
                 self.error(
                     codes::MR0016,
-                    line_start..line_start + (line.len() - line.trim_start().len()).max(1),
+                    start..start + leading.max(1),
                     "this line does not start with the indentation of the closing delimiter",
                 );
             }
-            line_start += text.len();
         }
     }
 }

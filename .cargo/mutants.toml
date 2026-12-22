@@ -33,7 +33,7 @@ exclude_re = [
     '^crates/mora-codegen/src/cranelift/dwarf/unwind\.rs:29:67: replace \| with \^ in eh_frame$',
     # Lexer arithmetic that lands on the same result: index 0 of an
     # identifier is always an identifier character.
-    '^crates/mora-syntax/src/lexer/mod\.rs:623:35: replace > with >= in Lexer<.a>::code_token$',
+    '^crates/mora-syntax/src/lexer/mod\.rs:625:35: replace > with >= in Lexer<.a>::code_token$',
     # Popping the last event and leaving a tombstone build the same tree.
     '^crates/mora-syntax/src/parser/mod\.rs:590:21: replace \+ with - in Marker::abandon$',
     '^crates/mora-syntax/src/parser/mod\.rs:590:21: replace \+ with \* in Marker::abandon$',

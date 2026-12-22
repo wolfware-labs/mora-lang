@@ -851,6 +851,179 @@ fn raw_string_steps_count_the_checks_without_changing_tokens() {
     assert!(steps > 0);
 }
 
+fn raw_steps_scale_linearly(make: impl Fn(usize) -> String) {
+    let small = lex_counted(&make(2_000)).1;
+    let large = lex_counted(&make(8_000)).1;
+    assert!(
+        small > 0 && large <= 5 * small,
+        "{small} then {large} raw string steps"
+    );
+}
+
+fn nested_raw(n: usize, newline: &str) -> String {
+    format!(
+        "{}a{}",
+        format!("$`{newline}{{").repeat(n),
+        format!("}}{newline}`").repeat(n)
+    )
+}
+
+#[test]
+fn raw_holes() {
+    raw_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
+}
+
+#[test]
+fn nested_raw_lines() {
+    raw_steps_scale_linearly(|n| nested_raw(n, "\n"));
+}
+
+#[test]
+fn nested_raw_inline() {
+    raw_steps_scale_linearly(|n| nested_raw(n, ""));
+}
+
+impl Lexer<'_> {
+    fn scanned_raw(
+        &mut self,
+        open: usize,
+        delim_len: usize,
+        close: usize,
+        holes: &[(usize, usize)],
+    ) {
+        let content_start = open + delim_len;
+        let content = &self.text[content_start..close];
+        let Some(first_newline) = content.find('\n') else {
+            return;
+        };
+        // Multi-line: the opening line holds nothing but whitespace.
+        let first_line = content[..first_newline].trim_end_matches('\r');
+        if !first_line.chars().all(char::is_whitespace) {
+            self.error(
+                codes::MR0016,
+                open..content_start,
+                "a multi-line raw string starts its content on the line after the opening delimiter",
+            );
+            return;
+        }
+        let last_newline = content.rfind('\n').unwrap_or(first_newline);
+        let indent = &content[last_newline + 1..];
+        if !indent.chars().all(char::is_whitespace) {
+            self.error(
+                codes::MR0016,
+                close..close + delim_len,
+                "the closing delimiter of a multi-line raw string goes on its own line",
+            );
+            return;
+        }
+        let mut line_start = content_start + first_newline + 1;
+        for text in content[first_newline + 1..=last_newline].split_inclusive('\n') {
+            let line = text.trim_end_matches(['\n', '\r']);
+            let in_hole = holes
+                .iter()
+                .any(|&(a, b)| a < line_start && line_start <= b);
+            if !in_hole && !line.chars().all(char::is_whitespace) && !line.starts_with(indent) {
+                self.error(
+                    codes::MR0016,
+                    line_start..line_start + (line.len() - line.trim_start().len()).max(1),
+                    "this line does not start with the indentation of the closing delimiter",
+                );
+            }
+            line_start += text.len();
+        }
+    }
+}
+
+fn compare_raw_errors(text: &str) {
+    let mut lexer = lex_all(text);
+    let lexed = std::mem::take(&mut lexer.out);
+    let mut strings = Vec::new();
+    let mut holes = Vec::new();
+    let mut open_holes = Vec::new();
+    for token in &lexed.tokens {
+        let piece = &text[token.range];
+        let start = usize::from(token.range.start());
+        let end = usize::from(token.range.end());
+        match token.kind {
+            K::RawString => {
+                let delim = run(piece, b'`');
+                let body = piece.strip_suffix("u8").unwrap_or(piece);
+                let close = body.trim_end_matches('`').len();
+                if close >= delim && body.len() - close == delim {
+                    lexer.scanned_raw(start, delim, start + close, &[]);
+                }
+            }
+            K::InterpStart if piece.ends_with('`') => {
+                let open = start + run(piece, b'$');
+                strings.push((open, end - open, holes.len()));
+            }
+            K::InterpEnd if piece.starts_with('`') => {
+                let (open, delim, first) = strings.pop().unwrap();
+                lexer.scanned_raw(open, delim, start, &holes[first..]);
+            }
+            K::HoleOpen => {
+                open_holes.push(holes.len());
+                holes.push((start, usize::MAX));
+            }
+            K::HoleClose => {
+                let hole = open_holes.pop().unwrap();
+                holes[hole].1 = end;
+            }
+            _ => {}
+        }
+    }
+    let actual: Vec<_> = lexed
+        .errors
+        .into_iter()
+        .filter(|error| {
+            matches!(
+                error.message.as_str(),
+                "a multi-line raw string starts its content on the line after the opening delimiter"
+                    | "the closing delimiter of a multi-line raw string goes on its own line"
+                    | "this line does not start with the indentation of the closing delimiter"
+            )
+        })
+        .collect();
+    assert_eq!(actual, lexer.out.errors, "{text:?}");
+}
+
+#[test]
+fn raw_line_errors_match_the_scan() {
+    let root = mora_test_support::repo_root();
+    let dirs = ["tests", "std", "crates/mora-syntax/tests", "xtask/fixtures"];
+    for (_, text) in crate::test_files::mr_files(dirs.map(|d| root.join(d)).to_vec()) {
+        compare_raw_errors(&text);
+    }
+    for text in [
+        nested_raw(50, "\n"),
+        nested_raw(50, ""),
+        "`\r\n  ok\r\n bad\r\n  `u8".to_owned(),
+        "$$`\n  {{a:\nfmt}}\n bad\n  `".to_owned(),
+        "$`\n  {$`\n bad\n  `}\n bad\n  `".to_owned(),
+    ] {
+        compare_raw_errors(&text);
+    }
+}
+
+#[test]
+fn raw_lines_at_hole_boundaries() {
+    for (text, expected) in [
+        ("$`\n{x}\n  `", vec![(codes::MR0016, "{")]),
+        ("$`\n  {$`\n`\nx}\n  `", vec![]),
+        (
+            "$`\n  {$\"x\n}\nbad\n  `",
+            vec![(codes::MR0012, "$\""), (codes::MR0016, "b")],
+        ),
+        ("$`\r\n  {x}\r\n bad\r\n  `", vec![(codes::MR0016, " ")]),
+        ("$`x\ry`", vec![(codes::MR0017, "\r")]),
+        ("$`{x\n}\n`", vec![(codes::MR0016, "`")]),
+        ("$`\n{x\n}`", vec![(codes::MR0016, "`")]),
+    ] {
+        assert_eq!(errors(text), expected, "{text:?}");
+        compare_raw_errors(text);
+    }
+}
+
 #[test]
 fn raw_interpolated_strings() {
     let text = "$$`\n  {x} {{y}} {{{z}}}\n  `";
