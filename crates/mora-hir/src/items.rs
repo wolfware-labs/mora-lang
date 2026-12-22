@@ -906,6 +906,18 @@ mod tests {
     }
 
     #[test]
+    fn an_attributed_statement_is_a_top_level_statement() {
+        let db = TestDb::new();
+        for text in [
+            "public struct S {}\n@Cfg(Debug = true) Log(1);\n",
+            "public struct S {}\n@Cfg(Debug = true)\n",
+        ] {
+            let file = db.file("src/A.mr", text);
+            assert!(item_tree(&db, file).has_statements(), "{text}");
+        }
+    }
+
+    #[test]
     fn item_trees_have_no_positions() {
         let db = TestDb::new();
         let a = db.file("src/A.mr", "class A {\n    F() {}\n}\n");
