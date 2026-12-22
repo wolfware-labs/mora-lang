@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use mora_span::{FileId, LineIndex, Span, is_hidden, to_text_size, without_bom};
+use mora_span::{FileId, LineIndex, Span, TextSize, is_hidden, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
 use crate::sources::clamp;
@@ -112,10 +112,13 @@ fn one_based(zero_based: u32) -> u64 {
 
 /// The one-based line and the one-based column of a byte offset of `text`,
 /// counted in characters as the terminal shows them, without a leading byte
-/// order mark (§3.1). `None` when the offset is past the end of the text or
-/// inside a character; `lines` is the line index of `text`.
+/// order mark (§3.1). `lines` is the line index of `text`.
+///
+/// Returns `None` for offsets inside a character or past the end of the
+/// text. Offsets above `u32::MAX` always return `None` because even the
+/// largest text has only `u32::MAX` bytes.
 pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u64, u64)> {
-    let pos = lines.line_col(to_text_size(offset))?;
+    let pos = lines.line_col(TextSize::try_from(offset).ok()?)?;
     let line_start = offset - pos.col as usize;
     // A leading byte order mark is accepted and ignored (§3.1): no column.
     let mark = text.len() - without_bom(text).len();
@@ -182,6 +185,9 @@ mod tests {
         // Inside a character, and past the end.
         assert_eq!(line_column(text, &lines, 4), None);
         assert_eq!(line_column(text, &lines, text.len() + 1), None);
+        assert_eq!(line_column(text, &lines, usize::MAX), None);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(line_column(text, &lines, LineIndex::MAX_LEN + 1), None);
     }
 
     #[test]
