@@ -3155,13 +3155,13 @@ This section covers how the toolchain handles a project folder and the files aro
 3. **What a build compiles.** The build compiles the project's sources, from M3.14 the sources of the path dependencies the manifest names, and the standard library embedded in the toolchain. It uses a cache entry only if its keyed hash checks under the key outside the project. A damaged entry never makes the compiler panic (§14.15, M1.16). The same rules apply to cached macro expansions from M4.6.
 4. **What a macro can reach.** From M4 a macro can reach only its inputs. It has no access to files, the network, the environment, the clock or randomness (§9.7, `MR0613`).
 5. **Which project a command finds.** Another account cannot plant a `mora.toml` in an ancestor the search accepts and make the command use it (§17.1).
-6. **The cache key.** Another account cannot substitute a folder on the way to the key to make the build use a key that account knows (§14.15).
+6. **The cache key.** From the home folder (or `$XDG_CACHE_HOME`) down, another account cannot substitute a folder on the way to the key to make the build use a key that account knows (§14.15).
 7. **The editor.** From M7.5 the extension (§17.9) starts no program named by a folder's settings, whether the user trusts the folder or not.
 
 **Adversaries.** The protections cover two sources of interference, subject to the limits below.
 
 1. **Content that arrives with a project.** Everything in the project folder when the command starts counts, including a `target/` folder in a cloned repository or an unpacked archive. From M3.14 it also includes the contents of dependency folders the manifest names.
-2. **Another account on the machine without administrator rights.** This applies only to the ancestors the `mora.toml` search checks above its starting folder (§17.1) and the folders checked on the way to the cache key (§14.15). A folder may allow writes by a group with other members, a user named in an ACL or anyone on the machine.
+2. **Another account on the machine without administrator rights.** This applies only to the ancestors the `mora.toml` search checks above its starting folder (§17.1) and the folders checked on the way to the cache key from the home folder (or `$XDG_CACHE_HOME`) down (§14.15). A folder may allow writes by a group with other members, a user named in an ACL or anyone on the machine.
 
 **Residuals.** The following cases fall outside these protections.
 
@@ -3172,6 +3172,7 @@ This section covers how the toolchain handles a project folder and the files aro
 5. The toolchain follows links and junctions at or above the project folder the user chose (§17.3, D-164). Files supplied inside the project cannot put a link at or above its root. An account with write access there falls under residual 2.
 6. `mora run` and `mora test` start the program they build with the user's rights and do not confine it. The program trusts `extern` functions (§13.9). Macros still run in the sandbox during a build (§9.7).
 7. A project can make a build slow or large. The input limits (`MR0003`, `MR0018`, `MR0509`) keep the toolchain working. They give no security guarantee against resource exhaustion (see `SECURITY.md`, "Out of scope").
+8. Above the home folder (or `$XDG_CACHE_HOME`), a folder on the way to the cache key that is not sticky and that the group or a user named in an ACL can write lets that account rename the user's own folders there onto the key's path (§14.15).
 
 **How to read this section.** Within this scope, a case the list does not cover has no protection. A reviewer who finds such a case asks the user whether to include it. To widen the scope, first amend this section and D-191.
 
@@ -3619,7 +3620,7 @@ Source: **user** means decided by the project owner in the design discussion; **
 | D-180 | A run case can skip an architecture with `// skip[<arch>]: <reason>`. The harness counts a case that skips every backend separately from passes. | user | 13.10, 20.1 |
 | D-181 | The required `ci-ok` check accepts a skipped build job only when the change filter skipped the build. | author | 20.5 |
 | D-187 | A struct that holds itself by value, directly or through structs, tuples and options, is `MR0150`. The code covers structs and unions. The compiler reports one error per group of structs that hold each other, at the field that closes the cycle from the first struct declared in the group | user | 5.5, 5.6, 6.2, 6.6, 13.5 |
-| D-191 | §17.11 sets the scope of the toolchain's protections for the project folder and the files around it. It covers the toolchain's own reads and writes outside the project, what a build runs and compiles, what a macro reaches, which project a command finds, the cache key and, from M7.5, the editor. The two adversaries are content supplied with the project and another account without administrator rights. The latter applies only to folders checked during the project search or on the way to the cache key. It lists the residuals and requires a check to refuse what it cannot read. §14.15, §17.1, §17.3, D-164, D-166, M1.16 and M4.6 cite it | user | 14.15, 17.1, 17.3, 17.11 |
+| D-191 | §17.11 sets the scope of the toolchain's protections for the project folder and the files around it. It covers the toolchain's own reads and writes outside the project, what a build runs and compiles, what a macro reaches, which project a command finds, the cache key and, from M7.5, the editor. The two adversaries are content supplied with the project and another account without administrator rights. The latter applies only to folders checked during the project search or on the way to the cache key from the home folder down. It lists the residuals and requires a check to refuse what it cannot read. §14.15, §17.1, §17.3, D-164, D-166, M1.16 and M4.6 cite it | user | 14.15, 17.1, 17.3, 17.11 |
 | D-193 | A source file has one more line than it has line ends, including an empty last line after a final LF or CRLF. A file can have 2^32 lines, and one-based line and column numbers can reach 2^32. | user | 3.1, 17.6 |
 
 ## 24. Open questions
