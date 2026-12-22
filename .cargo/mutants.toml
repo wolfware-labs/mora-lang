@@ -35,12 +35,8 @@ exclude_re = [
     # identifier is always an identifier character.
     '^crates/mora-syntax/src/lexer/mod\.rs:623:35: replace > with >= in Lexer<.a>::code_token$',
     # Popping the last event and leaving a tombstone build the same tree.
-    '^crates/mora-syntax/src/parser/mod\.rs:539:21: replace \+ with - in Marker::abandon$',
-    '^crates/mora-syntax/src/parser/mod\.rs:539:21: replace \+ with \* in Marker::abandon$',
-    # The scan starting one token early sees the `?` itself, which it skips;
-    # scanning past the end reads the end-of-file kind.
-    '^crates/mora-syntax/src/parser/exprs\.rs:267:20: replace \+ with \* in conditional_follows$',
-    '^crates/mora-syntax/src/parser/exprs\.rs:268:13: replace < with <= in conditional_follows$',
+    '^crates/mora-syntax/src/parser/mod\.rs:550:21: replace \+ with - in Marker::abandon$',
+    '^crates/mora-syntax/src/parser/mod\.rs:550:21: replace \+ with \* in Marker::abandon$',
     # The parser takes rejected text in place only right before a run of it
     # (`Event::Rejected`), so the scan for it reaches the run before any
     # token that is not trivia, and stopping at such a token never happens.

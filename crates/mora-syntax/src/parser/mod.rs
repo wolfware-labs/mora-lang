@@ -27,6 +27,7 @@ mod items;
 mod patterns;
 mod rejected;
 mod stmts;
+mod stops;
 mod types;
 
 pub(crate) use build::is_level;
@@ -153,6 +154,8 @@ pub(crate) struct Input<'t> {
     /// index is never 0, and the text, under 4 GiB (§3.1), has fewer tokens
     /// than a `u32` counts.
     after_parens: Vec<Option<NonZeroU32>>,
+    /// The first separator or closer at the depth of each conditional.
+    conditional_stops: Vec<Option<NonZeroU32>>,
     /// For the first token of each run of rejected text, or of each part of
     /// one a blank line or a comment splits that holds rejected text
     /// ([`rejected::record_run`]), as an index in [`Lexed::tokens`], the
@@ -195,6 +198,9 @@ impl<'t> Input<'t> {
             all
         };
         input.pair_parens();
+        let conditional_stops =
+            stops::table(input.len(), |i| exprs::conditional_step(input.kind(i)));
+        input.conditional_stops = conditional_stops;
         input
     }
 
@@ -210,6 +216,7 @@ impl<'t> Input<'t> {
             line_start: Vec::with_capacity(capacity),
             rejected_before: Vec::new(),
             after_parens: Vec::new(),
+            conditional_stops: Vec::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
             #[cfg(test)]
@@ -352,6 +359,10 @@ impl<'t> Input<'t> {
     fn after_parens(&self, open: usize) -> Option<usize> {
         let after = self.after_parens.get(open).copied().flatten()?;
         usize::try_from(after.get()).ok()
+    }
+
+    fn conditional_stop(&self, at: usize) -> Option<usize> {
+        stops::stop_at(&self.conditional_stops, at)
     }
 
     /// Makes the last token one with token `at` of `all`, which rejected text
@@ -1011,6 +1022,7 @@ mod tests {
         assert_eq!(full.raw_ends.len(), full.len());
         assert_eq!(full.kinds, input.kinds);
         assert_eq!(full.after_parens, input.after_parens);
+        assert_eq!(full.conditional_stops, input.conditional_stops);
         for rejected in ["let a = \\ 1;\n", "let a = \u{201c}x\u{201d};\n"] {
             let lexed = lex(rejected);
             let input = Input::new(rejected, &lexed, Pass::Clean);
