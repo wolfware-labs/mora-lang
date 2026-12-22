@@ -843,6 +843,31 @@ mod tests {
     }
 
     #[test]
+    fn nested_parse_errors_affect_only_their_owner() {
+        let text = "F() { let w = 1; w = 2; }\nH() { let c = 'a\rb'; }\n";
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let errors = parse(&db, file).errors();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(&text[errors[0].range], "'a\rb'");
+        assert_eq!(&text[errors[1].range], "\r");
+        assert_eq!(super::parse_error_ranges(&db, file), &[errors[0].range]);
+
+        let owners = body_owners(&db, file);
+        assert_eq!(owners.len(), 2);
+        assert!(no_opaque_nodes(body(&db, file, owners[1])));
+        assert_eq!(
+            captured_locals(&db, project, file, owners[1]),
+            &CapturedLocals::Unknown
+        );
+        assert_eq!(
+            captured_locals(&db, project, file, owners[0]),
+            &CapturedLocals::Known(vec![])
+        );
+    }
+
+    #[test]
     fn a_parse_error_affects_only_its_owner() {
         for text in [
             "F() { let w = 1; w = 2; }\nH() { let n = sizeof(); }\n",
