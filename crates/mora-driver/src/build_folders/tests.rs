@@ -118,6 +118,7 @@ fn work_reservation_keeps_existing_work_folders_in_a_child() {
         };
         assert_eq!(path, folders.temp);
         assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(source.to_string(), "cannot reserve a unique work folder");
         assert_eq!(fs::read_dir(&folders.temp).unwrap().count(), 257);
 
         let work = folders.work_folder().unwrap();
@@ -157,17 +158,17 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
         (
             other.work_folder().unwrap(),
             Sidecars::default(),
-            "work directory was reserved by another layout",
+            "work folder was reserved for another output folder",
         ),
         (
             release.work_folder().unwrap(),
             Sidecars::default(),
-            "work directory was reserved by another layout",
+            "work folder was reserved for another output folder",
         ),
         (
             targeted.work_folder().unwrap(),
             Sidecars::default(),
-            "work directory was reserved by another layout",
+            "work folder was reserved for another output folder",
         ),
         (
             folders.work_folder().unwrap(),

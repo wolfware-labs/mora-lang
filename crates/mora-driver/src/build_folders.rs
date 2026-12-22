@@ -448,7 +448,7 @@ impl BuildFolders {
             &self.temp,
             io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "cannot reserve a unique build directory",
+                "cannot reserve a unique work folder",
             ),
         ))
     }
@@ -497,7 +497,7 @@ impl BuildFolders {
                 work.path(),
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "work directory was reserved by another layout",
+                    "work folder was reserved for another output folder",
                 ),
             ));
         }
