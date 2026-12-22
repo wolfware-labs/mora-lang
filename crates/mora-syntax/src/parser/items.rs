@@ -757,7 +757,8 @@ fn required_annotation(p: &mut Parser<'_>, annotation: fn(&mut Parser<'_>)) {
 }
 
 /// A dotted name, or zero segments at a token other than an identifier.
-/// Each token takes at least one byte of a file under 4 GiB (§3.1).
+/// Each token takes at least one byte of a file under 4 GiB (§3.1), so
+/// both the segment count and the token indexes fit in a u32.
 #[derive(Clone, Copy, Default)]
 pub(super) struct NameChain {
     /// Number of segments in the name.
@@ -781,11 +782,11 @@ pub(super) fn name_chains(input: &Input<'_>) -> Vec<NameChain> {
                 segments: tail.segments + 1,
                 ..tail
             };
-        } else {
+        } else if let (Ok(last), Ok(end)) = (u32::try_from(i), u32::try_from(j)) {
             chains[i] = NameChain {
                 segments: 1,
-                last: i as u32,
-                end: j as u32,
+                last,
+                end,
             };
         }
     }
@@ -797,14 +798,17 @@ pub(super) fn name_chains(input: &Input<'_>) -> Vec<NameChain> {
 /// index of the last one, the member's own name, and the index after it
 /// and its generic arguments.
 pub(super) fn name_segments(p: &Parser<'_>, at: usize) -> (usize, usize, usize) {
-    match p.input().name_chain(at) {
-        Some(chain) if chain.segments > 0 => (
-            chain.segments as usize,
-            chain.last as usize,
-            chain.end as usize,
-        ),
-        _ => (0, at, at),
-    }
+    p.input()
+        .name_chain(at)
+        .filter(|chain| chain.segments > 0)
+        .and_then(|chain| {
+            Some((
+                usize::try_from(chain.segments).ok()?,
+                usize::try_from(chain.last).ok()?,
+                usize::try_from(chain.end).ok()?,
+            ))
+        })
+        .unwrap_or((0, at, at))
 }
 
 /// `IShape.` before the member name: the first `segments` segments of the
