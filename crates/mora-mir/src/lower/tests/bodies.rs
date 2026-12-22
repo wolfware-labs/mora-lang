@@ -104,6 +104,11 @@ fn empty_statements_lower_as_empty_blocks() {
     );
     assert_in_order(&branches.code("F"), &["_0 = 1;", "return;"]);
 
+    let loops =
+        lowered("F(c: bool) {\n    do ; while (c);\n    for (var i = 0; i < 3; i++) ;\n}\n");
+    let dump = loops.dump("F");
+    assert!(dump.contains("storage_dead(i#1); // 3:33\n"), "{dump}");
+
     lowered("F(): int {\n    L(): int { ; return 2; }\n    return L();\n}\n").mir("F");
 }
 
