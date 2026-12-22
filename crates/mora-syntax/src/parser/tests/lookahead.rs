@@ -1,7 +1,7 @@
 //! Work budgets for parser lookahead.
 
 use super::super::types::{self, PREDEFINED_TYPES, at_any, scan_splice};
-use super::super::{K, MAX_DEPTH, Parser, exprs, patterns};
+use super::super::{K, MAX_DEPTH, Parser, exprs, items, patterns};
 use super::{Input, Pass, counted, lex, sample_texts};
 
 fn reads_scale_linearly(name: &str, input: impl Fn(usize) -> String) {
@@ -67,18 +67,18 @@ fn type_arguments_closed_deep() {
 
 #[test]
 fn only_scans_and_forward_queries_count_as_lookahead() {
-    let text = "T<U>";
+    let text = "() => T";
     let lexed = lex(text);
     let input = Input::new(text, &lexed, Pass::Clean);
     let p = Parser::new(&input);
     let tables = input.lookahead_reads.get();
     assert!(tables > 0);
     let total = input.reads.get();
-    assert!(p.at(K::Ident));
-    assert_eq!(p.current(), K::Ident);
+    assert!(p.at(K::LParen));
+    assert_eq!(p.current(), K::LParen);
     assert_eq!(input.reads.get(), total + 2);
     assert_eq!(input.lookahead_reads.get(), tables);
-    assert_eq!(p.nth(1), K::Lt);
+    assert_eq!(p.nth(1), K::RParen);
     assert_eq!(input.lookahead_reads.get(), tables + 1);
     assert_eq!(types::scan_type(&input, 0), Some(4));
     assert!(input.lookahead_reads.get() > tables + 1);
@@ -101,6 +101,13 @@ fn reads_per_token_stay_small() {
             text
         );
     }
+}
+
+#[test]
+fn member_dots() {
+    reads_scale_linearly("dotted members", |n| {
+        format!("class C {{ {}", "a.".repeat(n))
+    });
 }
 
 #[test]
@@ -204,6 +211,8 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
     texts.push("F<a,a,a,a,a,a,a,a,".repeat(50 / 8));
     texts.push(format!("class C {{ {}", "a<".repeat(50)));
     texts.push("F<$a, $..args, $(a + b), $(>,), $(), $, $(, $..>".to_owned());
+    texts.push(format!("class C {{ {}", "a.".repeat(50)));
+    texts.push("IShape.Area IList<int>.this A<T>.B<>.C<U> a. $f A<.B".to_owned());
     type_inputs(&mut texts);
     for text in texts {
         let lexed = lex(&text);
@@ -291,6 +300,38 @@ fn pattern_answers_match_the_scan() {
                 input.text
             );
         }
+    });
+}
+
+fn scanned_name_segments(p: &Parser<'_>, at: usize) -> (usize, usize, usize) {
+    let input = p.input();
+    let mut i = at;
+    let mut segments = 0;
+    while input.kind(i) == K::Ident {
+        segments += 1;
+        let mut j = i + 1;
+        if let Some(end) = types::scan_generic_args(input, j) {
+            j = end;
+        }
+        if input.kind(j) == K::Dot && input.kind(j + 1) == K::Ident {
+            i = j + 1;
+        } else {
+            return (segments, i, j);
+        }
+    }
+    (segments, i, i)
+}
+
+#[test]
+fn member_names_match_the_scan() {
+    each_input(|input, at| {
+        let p = Parser::new(input);
+        assert_eq!(
+            items::name_segments(&p, at),
+            scanned_name_segments(&p, at),
+            "token {at} in {:?}",
+            input.text
+        );
     });
 }
 

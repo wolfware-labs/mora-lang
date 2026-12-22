@@ -161,6 +161,8 @@ pub(crate) struct Input<'t> {
     conditional_stops: Vec<Option<NonZeroU32>>,
     /// The first comma or closer outside nested patterns.
     pattern_stops: Vec<Option<NonZeroU32>>,
+    /// The dotted name starting at each identifier.
+    name_chains: Vec<items::NameChain>,
     /// Type and generic argument lookahead, built on the first query.
     type_scan: OnceCell<type_scan::TypeScan>,
     /// For the first token of each run of rejected text, or of each part of
@@ -213,6 +215,8 @@ impl<'t> Input<'t> {
         input.conditional_stops = conditional_stops;
         let pattern_stops = stops::table(input.len(), |i| patterns::pattern_step(input.kind(i)));
         input.pattern_stops = pattern_stops;
+        let name_chains = items::name_chains(&input);
+        input.name_chains = name_chains;
         input
     }
 
@@ -230,6 +234,7 @@ impl<'t> Input<'t> {
             after_parens: Vec::new(),
             conditional_stops: Vec::new(),
             pattern_stops: Vec::new(),
+            name_chains: Vec::new(),
             type_scan: OnceCell::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
@@ -389,6 +394,10 @@ impl<'t> Input<'t> {
 
     fn pattern_stop(&self, at: usize) -> Option<usize> {
         stops::stop_at(&self.pattern_stops, at)
+    }
+
+    fn name_chain(&self, at: usize) -> Option<items::NameChain> {
+        self.name_chains.get(at).copied()
     }
 
     fn type_scan(&self) -> &type_scan::TypeScan {
