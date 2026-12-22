@@ -29,6 +29,7 @@ mod rejected;
 mod stmts;
 mod types;
 
+pub(crate) use build::is_level;
 pub use types::PREDEFINED_TYPES;
 
 use std::num::NonZeroU32;
@@ -441,9 +442,38 @@ pub(crate) struct TokenFix {
     replacement: String,
 }
 
-/// How many expressions, statements, types, patterns and member lists can
-/// nest inside each other (§14.4).
-pub(crate) const MAX_DEPTH: usize = 256;
+/// Maximum nesting levels in a finished tree (§14.4). Expressions,
+/// statements, types, patterns, member lists, tuple designations and
+/// union bodies count. A case pattern includes its positional fields.
+pub const MAX_DEPTH: usize = 256;
+
+/// Wrappers before the first level, including the root and recovery.
+const TOP: usize = 9;
+/// Wrappers between adjacent levels, including a recovery node.
+const BETWEEN: usize = 8;
+/// Wrappers below the last level, including recovery and rejected text.
+const BELOW: usize = 9;
+/// One Error node replaces a level that would exceed the limit.
+const CUTOFF: usize = 1;
+
+/// The longest path through all levels and their wrappers.
+///
+/// # Panics
+///
+/// If the wrappers below the last level do not cover the path to a cutoff.
+const fn node_bound(top: usize, between: usize, below: usize, cutoff: usize) -> usize {
+    assert!(
+        below >= between + cutoff,
+        "BELOW must cover BETWEEN and CUTOFF"
+    );
+    top + MAX_DEPTH + (MAX_DEPTH - 1) * between + below
+}
+
+/// Maximum nodes on a path from the root to a leaf, counting both
+/// endpoints (§14.4). When a grammar rule changes, check which nodes
+/// `is_level` counts and how recovery wraps each path.
+/// `the_grammar_fits_the_node_bound` checks all three wrapper runs.
+pub const MAX_NODE_DEPTH: usize = node_bound(TOP, BETWEEN, BELOW, CUTOFF);
 
 /// How many events the parser may emit for each token before it counts as
 /// stuck. Every loop in the parser takes a token or ends, so a parse emits
@@ -900,6 +930,8 @@ pub(crate) const SYNTAX_ERROR: mora_diag::Code = codes::MR0110;
 
 #[cfg(test)]
 mod tests {
+    mod node_depth;
+
     use std::fmt::Write;
 
     use super::{Input, Parser, Pass, STUCK, items, lex, parse, parse_with, parse_within};
@@ -931,6 +963,33 @@ mod tests {
             .map(String::from),
         );
         texts
+    }
+
+    #[test]
+    fn designations_and_union_bodies_stop_before_building_the_tree() {
+        fn assert_skipped(text: &str, parse: impl FnOnce(&mut Parser<'_>)) {
+            let lexed = lex(text);
+            let input = Input::new(text, &lexed, Pass::Clean);
+            let mut parser = Parser::new(&input);
+            parser.depth = super::MAX_DEPTH;
+            parse(&mut parser);
+            assert!(parser.at_end(), "{text}");
+            assert_eq!(
+                parser
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, super::Event::TooDeep))
+                    .count(),
+                1,
+                "{text}"
+            );
+        }
+        for text in ["(a, b)", "(a,"] {
+            assert_skipped(text, |p| super::patterns::tuple_designation(p, false));
+        }
+        for text in ["union U { A }", "union U { A;"] {
+            assert_skipped(text, items::source_file);
+        }
     }
 
     #[test]

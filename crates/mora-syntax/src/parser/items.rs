@@ -429,6 +429,11 @@ fn union_decl(p: &mut Parser<'_>, m: Marker) {
     let owner = p.nth_text(0);
     type_head(p);
     type_tail(p);
+    let _ = p.nested(|p| union_body(p, owner));
+    m.complete(p, K::UnionDecl);
+}
+
+fn union_body(p: &mut Parser<'_>, owner: &str) {
     let body = p.start();
     if p.expect(K::LBrace) {
         while !p.at_any(&[K::RBrace, K::Semicolon]) && !p.at_end() {
@@ -452,7 +457,6 @@ fn union_decl(p: &mut Parser<'_>, m: Marker) {
         p.expect(K::RBrace);
     }
     body.complete(p, K::UnionBody);
-    m.complete(p, K::UnionDecl);
 }
 
 /// `enum Color : byte { Red, Green, Blue = 10 }`.

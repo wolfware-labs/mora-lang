@@ -93,7 +93,7 @@ registry! {
     MR0015 = 15: "a character literal that is empty or holds more than one character",
     MR0016 = 16: "a raw or interpolated string breaks its delimiter, brace or indentation rules",
     MR0017 = 17: "a character that cannot start a token, a control or format character that source text may not hold, or a default-ignorable character in an identifier",
-    MR0018 = 18: "expressions, statements, types, patterns or member lists nested more than 256 levels deep",
+    MR0018 = 18: "expressions, statements, types, patterns, member lists, tuple designations or union bodies nested more than 256 levels deep",
     MR0107 = 107: "an `unsafe` block outside the standard library",
     MR0110 = 110: "a token that the grammar does not allow where it appears",
     MR0111 = 111: "a modifier written twice",

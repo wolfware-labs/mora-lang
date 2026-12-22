@@ -6,7 +6,9 @@
 //! out of stack far past it.
 
 use mora_diag::{Code, codes};
-use mora_syntax::{SyntaxKind as K, parse};
+use mora_syntax::{
+    Depths, MAX_DEPTH, MAX_NODE_DEPTH, SyntaxKind as K, TreeBuilder, check_depths, parse,
+};
 
 mod common;
 
@@ -124,6 +126,16 @@ const SHAPES: &[Shape] = &[
         limit: 252,
     },
     Shape {
+        name: "tuple designations",
+        text: nested_deconstruction,
+        limit: 255,
+    },
+    Shape {
+        name: "union bodies",
+        text: |n| format!("{}{}", "union A{;".repeat(n), "}".repeat(n)),
+        limit: 256,
+    },
+    Shape {
         name: "nested types",
         text: |n| format!("{}{}", "class A { ".repeat(n), "}".repeat(n)),
         limit: 256,
@@ -135,6 +147,7 @@ const SHAPES: &[Shape] = &[
 fn too_deep(text: &str) -> usize {
     let parse = parse(text);
     assert_eq!(parse.syntax().text(), text);
+    check_depths(parse.syntax()).unwrap();
     assert_errors_hold_tokens(text);
     let others: Vec<_> = parse
         .errors()
@@ -154,6 +167,259 @@ fn on_small_stack(test: impl FnOnce() + Send + 'static) {
         .unwrap()
         .join()
         .unwrap();
+}
+
+fn nested_deconstruction(n: usize) -> String {
+    format!("let {}x{} = y;", "(".repeat(n), ")".repeat(n))
+}
+
+const FAR_PAST_LIMIT: usize = 100_000;
+
+fn assert_first_excess(text: String, start: usize) {
+    on_small_stack(move || {
+        let parsed = parse(&text);
+        assert_eq!(parsed.syntax().text(), text.as_str());
+        assert_eq!(check_depths(parsed.syntax()).unwrap().levels, MAX_DEPTH);
+        let ranges: Vec<_> = parsed
+            .errors()
+            .iter()
+            .filter(|error| error.code == codes::MR0018)
+            .map(|error| {
+                (
+                    usize::from(error.range.start()),
+                    usize::from(error.range.end()),
+                )
+            })
+            .collect();
+        assert_eq!(ranges, [(start, start + 1)]);
+        assert_errors_hold_tokens(&text);
+    });
+}
+
+#[test]
+fn standalone_unclosed_deconstruction_reports_the_first_excess_tuple() {
+    let text = format!("let {}", "(".repeat(FAR_PAST_LIMIT));
+    assert_first_excess(text, "let ".len() + MAX_DEPTH - 1);
+}
+
+#[test]
+fn standalone_balanced_deconstruction_reports_the_first_excess_tuple() {
+    assert_first_excess(
+        nested_deconstruction(FAR_PAST_LIMIT),
+        "let ".len() + MAX_DEPTH - 1,
+    );
+}
+
+#[test]
+fn standalone_foreach_reports_the_first_excess_tuple() {
+    let text = format!("foreach ({}", "(".repeat(FAR_PAST_LIMIT));
+    assert_first_excess(text, "foreach (".len() + MAX_DEPTH - 1);
+}
+
+#[test]
+fn standalone_binding_pattern_reports_the_first_excess_tuple() {
+    let text = format!("let b = x is let {};", "(".repeat(FAR_PAST_LIMIT));
+    assert_first_excess(text, "let b = x is let ".len() + MAX_DEPTH - 3);
+}
+
+#[test]
+fn standalone_union_members_report_the_first_excess_body() {
+    let text = "union A{;".repeat(FAR_PAST_LIMIT);
+    assert_first_excess(text, "union A{;".len() * MAX_DEPTH + "union A".len());
+}
+
+#[test]
+fn union_bodies_share_the_enclosing_member_list_budget() {
+    for body in ["{ A }", "{ A; enum E { V } }"] {
+        for classes in [254, 255] {
+            let prefix = format!(
+                "{}union Outer {{ ; union Inner ",
+                "class C { ".repeat(classes)
+            );
+            let source = format!("{prefix}{body} }}{} class After {{}}", "}".repeat(classes));
+            let parsed = parse(&source);
+            assert_eq!(too_deep(&source), classes - 254, "{body}");
+            assert_eq!(
+                check_depths(parsed.syntax()).unwrap().levels,
+                MAX_DEPTH,
+                "{body}"
+            );
+            assert_eq!(count(&source, K::ClassDecl), classes + 1);
+            if classes == 254 {
+                assert_eq!(count(&source, K::UnionBody), 2);
+            } else {
+                let error = &parsed.errors()[0];
+                assert_eq!(usize::from(error.range.start()), prefix.len());
+                let skipped = parsed
+                    .syntax()
+                    .descendants()
+                    .find(|node| node.kind() == K::Error)
+                    .unwrap();
+                assert_eq!(skipped.text().trim(), body);
+            }
+        }
+    }
+}
+
+#[test]
+fn tuple_designations_share_the_enclosing_level_budget() {
+    for (statement, levels) in [
+        ("let ((x, y), z) = e;", 3),
+        ("var ((x, y), z) = e;", 3),
+        ("foreach (let ((x, y), z) in e) {}", 3),
+        ("foreach (var ((x, y), z) in e) {}", 3),
+        ("let b = e is let ((x, y), z);", 5),
+        ("let b = e is var ((x, y), z);", 5),
+        ("let b = e is {} ((x, y), z);", 5),
+        ("let b = e is User {} ((x, y), z);", 5),
+    ] {
+        for extra in [0, 1] {
+            let blocks = MAX_DEPTH - levels + extra;
+            let source = format!("{}{statement}{}", "{ ".repeat(blocks), "}".repeat(blocks));
+            let parsed = parse(&source);
+            assert_eq!(too_deep(&source), extra, "{statement}");
+            assert_eq!(
+                check_depths(parsed.syntax()).unwrap().levels,
+                MAX_DEPTH,
+                "{statement}"
+            );
+            if extra == 0 {
+                assert_eq!(count(&source, K::TupleDesignation), 2, "{statement}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_after_a_type_declares_and_parentheses_after_a_path_match_a_case() {
+    for (source, declared, cases) in [
+        ("let b = e is User u;", 1, 0),
+        ("let b = e is User(let u);", 0, 1),
+    ] {
+        assert_eq!(too_deep(source), 0);
+        assert_eq!(count(source, K::DeclarationPattern), declared);
+        assert_eq!(count(source, K::CasePattern), cases);
+    }
+}
+
+#[test]
+fn finished_trees_respect_the_level_limit() {
+    for shape in SHAPES {
+        for n in [shape.limit, shape.limit + 1] {
+            let parsed = parse(&(shape.text)(n));
+            let depths = check_depths(parsed.syntax()).unwrap();
+            if n == shape.limit {
+                assert_eq!(depths.levels, MAX_DEPTH, "{}", shape.name);
+            }
+            assert!(
+                (depths.levels..=MAX_NODE_DEPTH).contains(&depths.nodes),
+                "{}",
+                shape.name
+            );
+        }
+    }
+    let parsed = parse("");
+    assert_eq!(
+        check_depths(parsed.syntax()),
+        Ok(Depths {
+            levels: 0,
+            nodes: 1
+        })
+    );
+}
+
+/// Build and drop the tree on a large stack for rowan. The depth check
+/// itself must fit on a 64 KiB stack regardless of the number of nodes.
+fn synthetic_depth(kind: K, count: usize, branches: usize) -> Result<Depths, String> {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut builder = TreeBuilder::new();
+            builder.start_node(K::SourceFile);
+            for _ in 0..branches {
+                for _ in 0..count {
+                    builder.token(K::Whitespace, " ");
+                    builder.start_node(kind);
+                }
+                for _ in 0..count {
+                    builder.finish_node();
+                }
+            }
+            builder.finish_node();
+            let tree = builder.finish();
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(64 << 10)
+                    .spawn_scoped(scope, || check_depths(tree.root()))
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn the_node_check_reports_wrapper_depth_and_its_offset() {
+    assert_eq!(
+        synthetic_depth(K::Path, 2_313, 1),
+        Ok(Depths {
+            levels: 0,
+            nodes: 2_314
+        })
+    );
+    assert_eq!(
+        synthetic_depth(K::Path, 2_314, 1).unwrap_err(),
+        "MAX_NODE_DEPTH (2314): 2315 nodes at byte 2314"
+    );
+}
+
+#[test]
+fn the_level_check_reports_the_deepest_node_and_its_offset() {
+    for levels in [257, 5_000] {
+        assert_eq!(
+            synthetic_depth(K::ParenExpr, levels, 1).unwrap_err(),
+            format!("MAX_DEPTH (256): {levels} levels at byte {levels}")
+        );
+    }
+}
+
+#[test]
+fn tied_depths_report_the_first_branch() {
+    assert_eq!(
+        synthetic_depth(K::ParenExpr, 257, 2).unwrap_err(),
+        "MAX_DEPTH (256): 257 levels at byte 257"
+    );
+    assert_eq!(
+        synthetic_depth(K::Path, 2_314, 2).unwrap_err(),
+        "MAX_NODE_DEPTH (2314): 2315 nodes at byte 2314"
+    );
+}
+
+#[test]
+fn node_and_level_maxima_can_come_from_different_branches() {
+    let mut builder = TreeBuilder::new();
+    builder.start_node(K::ParenExpr);
+    for kind in [K::ParenExpr, K::LiteralExpr] {
+        builder.start_node(kind);
+    }
+    builder.finish_node();
+    builder.finish_node();
+    for kind in [K::Path, K::PathSegment, K::NameRef] {
+        builder.start_node(kind);
+    }
+    for _ in 0..4 {
+        builder.finish_node();
+    }
+    assert_eq!(
+        check_depths(builder.finish().root()),
+        Ok(Depths {
+            levels: 3,
+            nodes: 4
+        })
+    );
 }
 
 #[test]

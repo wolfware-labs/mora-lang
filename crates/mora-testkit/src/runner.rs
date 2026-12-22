@@ -853,8 +853,20 @@ mod tests {
             returns: Some(0),
         },
         Nested {
+            name: "tuple designations",
+            text: |n| format!("let {}x{} = y;\nreturn 0;\n", "(".repeat(n), ")".repeat(n)),
+            n: 255,
+            returns: None,
+        },
+        Nested {
             name: "nested types",
             text: |n| format!("{}{}\nreturn 0;\n", "struct A { ".repeat(n), "}".repeat(n)),
+            n: 256,
+            returns: Some(0),
+        },
+        Nested {
+            name: "union bodies",
+            text: |n| format!("{}{}\nreturn 0;\n", "union A{;".repeat(n), "}".repeat(n)),
             n: 256,
             returns: Some(0),
         },
