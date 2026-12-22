@@ -48,8 +48,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_hir::{
-    FolderProblem, ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer,
-    item_tree, parse, signature,
+    FolderProblem, ItemId, body, body_owners, body_resolution, body_source_map, def_map,
+    diagnostics, infer, item_tree, parse, signature,
 };
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
@@ -358,6 +358,7 @@ fn parsed() -> Generated {
     parse_all(generate())
 }
 
+/// [`parsed`] for the project with [`empty_statements_text`] added.
 fn parsed_with_empty_statements() -> Generated {
     parse_all(generate_with_empty_statements())
 }
@@ -685,6 +686,19 @@ fn check_generated(_: &mut Criterion) {
     let g = generate_with_empty_statements();
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
+    for &file in &g.files[1..] {
+        let text = file.text(&g.db);
+        let mut count = 0;
+        for owner in body_owners(&g.db, file) {
+            let map = body_source_map(&g.db, file, owner);
+            count += map
+                .block_ends
+                .values()
+                .filter(|&&end| &text[end] == ";")
+                .count();
+        }
+        assert_eq!(count, 6, "{}", file.path(&g.db));
+    }
 }
 
 fn check_sibling_clashes(_: &mut Criterion) {
