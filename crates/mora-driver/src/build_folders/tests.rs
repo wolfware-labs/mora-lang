@@ -9,7 +9,7 @@ fn an_overlapping_publication_waits_for_the_first_writer() {
     let first = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     let second = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     let stage = |folders: &BuildFolders, value| {
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         fs::write(work.path().join("app"), value).unwrap();
         fs::write(work.path().join("app.o"), value).unwrap();
         work
@@ -65,7 +65,7 @@ fn publishing_refuses_a_linked_lock_file() {
     let outside = root.join("outside");
     fs::write(&outside, b"untouched").unwrap();
     symlink(&outside, &folders.lock).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
 
     assert!(
@@ -81,12 +81,12 @@ fn publishing_refuses_a_linked_lock_file() {
 /// make the folder go missing under the build.
 #[cfg(unix)]
 #[test]
-fn work_reservation_reports_a_missing_temp_directory() {
+fn work_reservation_reports_a_missing_tmp_folder() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-missing-temp");
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     fs::remove_dir(&folders.temp).unwrap();
-    let Err(BuildError::Write { path, source }) = folders.work_dir() else {
-        panic!("a missing temp directory should stop the build");
+    let Err(BuildError::Write { path, source }) = folders.work_folder() else {
+        panic!("a missing tmp folder should stop the build");
     };
     assert!(path.starts_with(&folders.temp));
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
@@ -95,9 +95,9 @@ fn work_reservation_reports_a_missing_temp_directory() {
 const RESERVATION_MARKER: &str = "MORA_TEST_STAGING_COLLISIONS";
 
 #[test]
-fn work_reservation_keeps_existing_build_directories() {
+fn work_reservation_keeps_existing_work_folders() {
     mora_test_support::assert_child_passes(&mut mora_test_support::child_test(
-        "build_folders::tests::work_reservation_keeps_existing_build_directories_in_a_child",
+        "build_folders::tests::work_reservation_keeps_existing_work_folders_in_a_child",
         RESERVATION_MARKER,
     ));
 }
@@ -105,7 +105,7 @@ fn work_reservation_keeps_existing_build_directories() {
 /// Counts reservations from the process's first, so it runs in a child.
 #[test]
 #[ignore = "runs in a child process"]
-fn work_reservation_keeps_existing_build_directories_in_a_child() {
+fn work_reservation_keeps_existing_work_folders_in_a_child() {
     mora_test_support::only_in_child(RESERVATION_MARKER, || {
         let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-reserved");
         let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
@@ -113,14 +113,14 @@ fn work_reservation_keeps_existing_build_directories_in_a_child() {
             let path = folders.temp.join(format!("{}-{index}", std::process::id()));
             fs::create_dir(path).unwrap();
         }
-        let Err(BuildError::Write { path, source }) = folders.work_dir() else {
+        let Err(BuildError::Write { path, source }) = folders.work_folder() else {
             panic!("the occupied sequence should exhaust the retry bound");
         };
         assert_eq!(path, folders.temp);
         assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_dir(&folders.temp).unwrap().count(), 257);
 
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         assert!(work.path().ends_with(format!("{}-257", std::process::id())));
     });
 }
@@ -130,7 +130,7 @@ fn publishing_for_a_run_keeps_its_own_copy_of_the_executable() {
     let root =
         mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-publish-for-run");
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     let name = Artifact::Executable(ObjectFormat::Elf).file_name("app");
     fs::write(work.path().join(&name), b"program").unwrap();
     let build = folders
@@ -155,27 +155,27 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
     let targeted = BuildFolders::prepare(&root, ProfileName::Dev, Some("custom")).unwrap();
     for (work, sidecar, expected) in [
         (
-            other.work_dir().unwrap(),
+            other.work_folder().unwrap(),
             Sidecars::default(),
             "work directory was reserved by another layout",
         ),
         (
-            release.work_dir().unwrap(),
+            release.work_folder().unwrap(),
             Sidecars::default(),
             "work directory was reserved by another layout",
         ),
         (
-            targeted.work_dir().unwrap(),
+            targeted.work_folder().unwrap(),
             Sidecars::default(),
             "work directory was reserved by another layout",
         ),
         (
-            folders.work_dir().unwrap(),
+            folders.work_folder().unwrap(),
             Sidecars::new([Artifact::Executable(ObjectFormat::Elf)]),
             "expected a sidecar, not the executable",
         ),
         (
-            folders.work_dir().unwrap(),
+            folders.work_folder().unwrap(),
             Sidecars::new([Artifact::Object, Artifact::Mir, Artifact::Object]),
             "the same sidecar twice",
         ),
@@ -194,7 +194,7 @@ fn publication_refuses_a_directory_in_place_of_an_object() {
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     let previous = folders.output.join("app.o");
     fs::create_dir(&previous).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app.o"), b"new object").unwrap();
     fs::write(work.path().join("app"), b"new executable").unwrap();
     let error = folders
@@ -225,7 +225,7 @@ fn a_missing_staged_object_leaves_the_previous_artifacts_in_place() {
         if let Some(bytes) = previous {
             fs::write(&object, bytes).unwrap();
         }
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         fs::write(work.path().join("app"), b"new executable").unwrap();
         assert!(
             folders
@@ -248,7 +248,7 @@ fn publishing_removes_a_new_object_if_the_executable_cannot_be_published() {
         mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-remove-new-object");
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     fs::create_dir(folders.output.join("app")).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app.o"), b"new object").unwrap();
     fs::write(work.path().join("app"), b"new executable").unwrap();
     assert!(
@@ -272,7 +272,7 @@ fn a_published_sidecar_leaves_no_backup_while_its_build_is_alive() {
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     let destination = folders.output.join("app.o");
     fs::write(&destination, b"old object").unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     let folder = work.path().to_owned();
     fs::write(folder.join("app.o"), b"new object").unwrap();
     fs::write(folder.join("app"), b"new executable").unwrap();
@@ -300,7 +300,7 @@ fn publication_reports_an_unreadable_destination() {
         mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-output-replaced");
     let mut folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     folders.output.push("invalid\0component");
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app"), b"new executable").unwrap();
     let error = folders
         .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
@@ -335,7 +335,7 @@ fn publishing_does_not_lock_a_fifo() {
         .status()
         .unwrap();
     assert!(status.success());
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
     let error = folders
         .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
@@ -370,7 +370,7 @@ fn preparing_keeps_a_work_folder_that_a_build_holds() {
     // Held as a build holds it, so letting go unlocks before closing and a
     // process another test starts meanwhile cannot keep the lock alive.
     let lock = HeldLock::wait(fs::File::create(held.join(".lock")).unwrap()).unwrap();
-    let running = folders.work_dir().unwrap();
+    let running = folders.work_folder().unwrap();
 
     BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     assert!(held.exists());
@@ -424,12 +424,12 @@ fn preparing_waits_for_a_build_that_is_setting_up_its_folder() {
     });
 }
 
-/// A work directory whose build let go of its lock, with a `.previous`
+/// A work folder whose build let go of its lock, with a `.previous`
 /// backup in it when `backup` holds its bytes, and nothing else written to
 /// mark it.
-fn left_work_dir(root: &Path, backup: Option<&[u8]>) -> PathBuf {
+fn left_work_folder(root: &Path, backup: Option<&[u8]>) -> PathBuf {
     let folders = BuildFolders::prepare(root, ProfileName::Dev, None).unwrap();
-    let mut work = folders.work_dir().unwrap();
+    let mut work = folders.work_folder().unwrap();
     let path = work.path().to_owned();
     if let Some(bytes) = backup {
         fs::write(path.join(BACKUP), bytes).unwrap();
@@ -442,7 +442,7 @@ fn left_work_dir(root: &Path, backup: Option<&[u8]>) -> PathBuf {
 #[test]
 fn a_folder_with_a_backup_and_no_mark_survives_the_next_prepare() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-backup-only");
-    let path = left_work_dir(&root, Some(b"previous object"));
+    let path = left_work_folder(&root, Some(b"previous object"));
     // Nothing but the backup itself protects it: no other file marks the folder.
     let names: Vec<_> = fs::read_dir(&path)
         .unwrap()
@@ -456,7 +456,7 @@ fn a_folder_with_a_backup_and_no_mark_survives_the_next_prepare() {
 #[test]
 fn a_folder_with_a_free_lock_and_no_backup_is_removed_by_the_next_prepare() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-no-backup");
-    let path = left_work_dir(&root, None);
+    let path = left_work_folder(&root, None);
     assert!(path.exists());
     BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     assert!(!path.exists());
@@ -465,11 +465,11 @@ fn a_folder_with_a_free_lock_and_no_backup_is_removed_by_the_next_prepare() {
 #[test]
 fn prepare_names_each_folder_it_keeps_for_a_backup_and_no_other() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-kept-named");
-    let kept = left_work_dir(&root, Some(b"previous object"));
-    let removed = left_work_dir(&root, None);
+    let kept = left_work_folder(&root, Some(b"previous object"));
+    let removed = left_work_folder(&root, None);
     // A build that still runs is not named, even while it holds a backup.
     let running = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let running = running.work_dir().unwrap();
+    let running = running.work_folder().unwrap();
     fs::write(running.path().join(BACKUP), b"replaced").unwrap();
 
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
@@ -480,7 +480,7 @@ fn prepare_names_each_folder_it_keeps_for_a_backup_and_no_other() {
 #[test]
 fn prepare_names_no_folder_when_none_holds_a_backup() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-kept-none");
-    left_work_dir(&root, None);
+    left_work_folder(&root, None);
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     assert_eq!(folders.kept_backups(), Some(&[][..]));
 }
@@ -488,7 +488,7 @@ fn prepare_names_no_folder_when_none_holds_a_backup() {
 #[test]
 fn prepare_says_its_clean_up_did_not_run_when_it_cannot_take_the_setup_lock() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-kept-no-lock");
-    let kept = left_work_dir(&root, Some(b"previous object"));
+    let kept = left_work_folder(&root, Some(b"previous object"));
     let setup = root.join("target/mora/locks").join(SETUP_LOCK);
     fs::remove_file(&setup).unwrap();
     fs::create_dir(&setup).unwrap();
@@ -504,12 +504,12 @@ fn a_scan_for_kept_folders_names_what_prepare_names_and_changes_nothing() {
     assert!(kept_under(&root).is_empty());
     assert!(!root.join("target").exists());
 
-    let kept = left_work_dir(&root, Some(b"previous object"));
+    let kept = left_work_folder(&root, Some(b"previous object"));
     // A build that still runs is not named, even while it holds a backup.
     let running = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let running = running.work_dir().unwrap();
+    let running = running.work_folder().unwrap();
     fs::write(running.path().join(BACKUP), b"replaced").unwrap();
-    let removed = left_work_dir(&root, None);
+    let removed = left_work_folder(&root, None);
 
     assert_eq!(kept_under(&root), std::slice::from_ref(&kept));
     assert!(removed.exists(), "the scan removed an abandoned folder");
@@ -548,7 +548,7 @@ fn a_folder_that_cannot_be_checked_is_left_and_not_named() {
     }
     let root =
         mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-kept-unreadable");
-    let kept = left_work_dir(&root, Some(b"previous object"));
+    let kept = left_work_folder(&root, Some(b"previous object"));
     let temp = root.join("target/mora/tmp");
     for (path, scanned, cleaned) in [
         (kept.clone(), Some(Vec::new()), Some(Vec::new())),
@@ -616,7 +616,7 @@ fn a_work_folder_that_cannot_take_its_lock_is_removed_in_a_child() {
     }
     if let Some(root) = std::env::var_os(NO_LOCK_MARKER) {
         let folders = BuildFolders::prepare(Path::new(&root), ProfileName::Dev, None).unwrap();
-        let Err(BuildError::Write { path, source }) = folders.work_dir() else {
+        let Err(BuildError::Write { path, source }) = folders.work_folder() else {
             panic!("a folder that cannot hold a lock file should stop the build");
         };
         assert_eq!(path.file_name(), Some(WORK_LOCK.as_ref()));
@@ -657,11 +657,11 @@ fn a_clean_up_that_cannot_read_the_work_folders_removes_none() {
     }
     let root =
         mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-clean-up-unread");
-    let abandoned = left_work_dir(&root, None);
+    let abandoned = left_work_folder(&root, None);
     let temp = root.join("target/mora/tmp");
     let mode = mora_test_support::ModeGuard::set(&temp, 0o300);
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let work = folders.work_dir().map(|work| work.path().to_owned());
+    let work = folders.work_folder().map(|work| work.path().to_owned());
     drop(mode);
     assert_eq!(folders.kept_backups(), None);
     assert!(abandoned.exists());
@@ -696,7 +696,7 @@ fn a_work_folder_swapped_for_a_link_after_prepare_is_not_followed() {
     swap_for_link(&folders.temp, &outside);
 
     assert!(folders.remove_abandoned_work().is_some());
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     assert!(work.path().starts_with(&folders.temp));
     drop(work);
     assert_eq!(fs::read(victim.join("inner/file")).unwrap(), b"mine");
@@ -740,7 +740,7 @@ fn a_lock_folder_swapped_for_a_link_is_not_followed() {
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     swap_for_link(&root.join("target/mora/locks"), &outside);
 
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app"), b"completed").unwrap();
     folders
         .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
@@ -805,7 +805,7 @@ fn a_junction_inside_an_abandoned_work_folder_is_removed_and_not_followed() {
 #[test]
 fn a_listing_that_fails_part_way_counts_as_one_that_could_not_be_read() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-listing-error");
-    let kept = left_work_dir(&root, Some(b"previous object"));
+    let kept = left_work_folder(&root, Some(b"previous object"));
     let tmp = Directory::root(&root.join("target/mora/tmp")).unwrap();
     let name = kept.file_name().unwrap().to_owned();
     assert_eq!(
@@ -906,7 +906,7 @@ mod work_folders {
 fn a_folder_renamed_into_a_work_folders_name_survives_its_drop() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-work-renamed");
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     let path = work.path().to_owned();
     fs::rename(&path, path.with_extension("moved")).unwrap();
     fs::create_dir(&path).unwrap();
@@ -928,7 +928,7 @@ fn a_folder_swapped_in_for_a_new_work_folder_is_left_and_another_taken() {
     fs::write(kept.join(BACKUP), b"backup").unwrap();
     let mut swapped = None;
     let work = folders
-        .work_dir_made_by(|tmp, name| {
+        .work_folder_made_by(|tmp, name| {
             if swapped.is_some() {
                 return tmp.create_dir(name);
             }
@@ -1045,11 +1045,11 @@ fn write_artifacts(folder: &Path, tag: &str) {
 
 /// The output folder holds the artifacts of an earlier build and the work
 /// folder holds those of this one.
-fn replacing(name: &str) -> (mora_test_support::Scratch, BuildFolders, BuildDir) {
+fn replacing(name: &str) -> (mora_test_support::Scratch, BuildFolders, WorkFolder) {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), name);
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     write_artifacts(&folders.output, "old");
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     write_artifacts(work.path(), "new");
     (root, folders, work)
 }
@@ -1261,7 +1261,7 @@ fn a_backup_swapped_for_another_folder_is_left() {
 fn install_on(
     disk: &mut dyn Disk,
     folders: &BuildFolders,
-    work: &mut BuildDir,
+    work: &mut WorkFolder,
     sidecars: &[Artifact],
 ) -> Result<(), BuildError> {
     let source = work.path().join("app");
@@ -1332,7 +1332,7 @@ fn a_replaced_sidecar_leaves_no_backup_and_a_publish_that_replaces_nothing_makes
         if replaced {
             write_artifacts(&folders.output, "old");
         }
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         let folder = work.path().to_owned();
         write_artifacts(&folder, "new");
         // The build stays alive, as `mora run` holds it while the program runs.
@@ -1417,7 +1417,7 @@ fn a_file_in_place_of_the_output_folder_refuses_the_publish_before_any_move() {
 fn a_missing_work_folder_reports_the_file_that_could_not_be_published() {
     let root = mora_test_support::Scratch::in_temp("build-folders-missing-work");
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let mut work = folders.work_dir().unwrap();
+    let mut work = folders.work_folder().unwrap();
     write_artifacts(work.path(), "new");
     let moved = root.join("moved-work");
     fs::rename(work.path(), &moved).unwrap();
@@ -1682,7 +1682,7 @@ fn child_publishes_and_waits_to_be_killed() {
         let root = PathBuf::from(std::env::var_os(KILLED_ROOT).unwrap());
         let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
         write_artifacts(&folders.output, "old");
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         write_artifacts(work.path(), "new");
         let _build = folders
             .publish_for_run(work, "app", ObjectFormat::Elf, Sidecars::new(BOTH))
@@ -1720,7 +1720,7 @@ fn a_run_refuses_a_link_file_or_fifo_in_place_of_the_debug_folder() {
     for kind in ["dir-link", "link", "file", "fifo"] {
         let root = mora_test_support::Scratch::in_temp(&format!("build-folders-debug-root-{kind}"));
         let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-        let mut work = folders.work_dir().unwrap();
+        let mut work = folders.work_folder().unwrap();
         work.cleanup = false;
         let staged = work.path().join("app.dSYM");
         let run = work.path().join(".run");
@@ -1765,7 +1765,7 @@ fn a_run_refuses_a_link_file_or_fifo_in_place_of_the_debug_folder() {
 }
 
 /// Makes `levels` folders, one in the other, in the debug folder of `work`.
-fn nest_debug_folders(work: &BuildDir, levels: usize) {
+fn nest_debug_folders(work: &WorkFolder, levels: usize) {
     let mut nested = work.path().join("app.dSYM");
     for _ in 0..levels {
         nested.push("n");

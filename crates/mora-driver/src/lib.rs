@@ -17,7 +17,7 @@ pub mod test_support;
 #[cfg(unix)]
 mod trust;
 
-pub use build_folders::{Artifact, BuildDir, BuildFolders, BuiltProject, Sidecars};
+pub use build_folders::{Artifact, BuildFolders, BuiltProject, Sidecars, WorkFolder};
 pub use cache::{CacheReport, pin_running_executable};
 pub use compile::{BuildError, Unrestored, build, check, jit, object, std_dependency};
 pub use db::Database;

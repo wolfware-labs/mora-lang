@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use mora_driver::{Artifact, BuildFolders, ProfileName, Sidecars};
+use mora_driver::{Artifact, BuildFolders, ProfileName, Sidecars, WorkFolder};
 use mora_target::ObjectFormat;
 use mora_test_support::Scratch;
 
@@ -23,7 +23,7 @@ fn artifact_paths_are_scoped_to_target_and_the_requested_profile() {
         ),
     ] {
         let folders = BuildFolders::prepare(&root, profile, target).unwrap();
-        let work = folders.work_dir().unwrap();
+        let work: WorkFolder = folders.work_folder().unwrap();
         assert!(work.path().starts_with(root.join("target/mora/tmp")));
         let artifact = Artifact::Executable(format);
         fs::write(work.path().join(artifact.file_name("app")), b"program").unwrap();
@@ -47,7 +47,7 @@ fn a_failed_build_leaves_the_previous_executable_and_cleans_its_work() {
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     let original = root.join("target/dev/app");
     fs::write(&original, b"previous").unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     let owned = work.path().to_owned();
     fs::write(owned.join("partial.o"), b"partial").unwrap();
     assert!(
@@ -66,7 +66,7 @@ fn parallel_builds_keep_distinct_work_and_replace_completed_executables() {
     let output = std::thread::scope(|scope| {
         let build = |content| {
             let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-            let work = folders.work_dir().unwrap();
+            let work = folders.work_folder().unwrap();
             let path = work.path().to_owned();
             fs::write(path.join("app"), content).unwrap();
             barrier.wait();
@@ -97,7 +97,7 @@ fn invalid_joined_names_are_refused() {
     }
     assert!(!root.join("target").exists());
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     let error = folders
         .publish(work, "../outside", ObjectFormat::Elf, Sidecars::default())
         .unwrap_err();
@@ -143,7 +143,7 @@ fn publishing_replaces_a_final_symlink_without_following_it() {
     fs::write(&outside, b"outside").unwrap();
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     symlink(&outside, root.join("target/dev/app")).unwrap();
-    let work = folders.work_dir().unwrap();
+    let work = folders.work_folder().unwrap();
     fs::write(work.path().join("app"), b"complete").unwrap();
     let build = folders
         .publish(work, "app", ObjectFormat::Elf, Sidecars::default())
@@ -189,7 +189,7 @@ fn overlapping_emitting_builds_publish_a_pair_from_the_same_build() {
             let staged = &staged;
             scope.spawn(move || {
                 let folders = BuildFolders::prepare(root, ProfileName::Dev, None).unwrap();
-                let work = folders.work_dir().unwrap();
+                let work = folders.work_folder().unwrap();
                 fs::write(work.path().join("app"), content).unwrap();
                 fs::write(work.path().join("app.o"), content).unwrap();
                 staged.wait();

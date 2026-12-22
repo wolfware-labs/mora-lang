@@ -397,7 +397,7 @@ fn folder_modes_under_a_group_umask_in_child() {
 
         // A build's work folder and its lock.
         let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         assert_eq!(mode(work.path()), 0o775, "build work folder");
         assert_eq!(mode(&work.path().join(".lock")), 0o664, "build work lock");
         assert_eq!(

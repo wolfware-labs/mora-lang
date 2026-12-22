@@ -278,7 +278,7 @@ impl Session {
         let name = &loaded.manifest.name;
         let folders = BuildFolders::prepare(&self.root, profile.name, target_name)?;
         *cleaned_up = folders.kept_backups().map(<[PathBuf]>::to_vec);
-        let work = folders.work_dir()?;
+        let work = folders.work_folder()?;
         let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
         link_object(
             name,

@@ -53,7 +53,7 @@ fn sources(c: &mut Criterion) {
 /// `BuildFolders::publish` or `BuildFolders::publish_for_run`.
 type Publish = fn(
     &BuildFolders,
-    mora_driver::BuildDir,
+    mora_driver::WorkFolder,
     &str,
     ObjectFormat,
     Sidecars,
@@ -64,7 +64,7 @@ fn output(c: &mut Criterion) {
     let prepare = || BuildFolders::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
     let folders = prepare();
     let setup = |emitted: &[Artifact]| {
-        let work = folders.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         let executable = Artifact::Executable(ObjectFormat::Elf);
         fs::write(
             work.path().join(executable.file_name("sample")),

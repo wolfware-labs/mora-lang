@@ -57,15 +57,15 @@ pub struct BuildFolders {
     kept: Option<Vec<PathBuf>>,
 }
 
-/// The lock file inside a work directory. A build holds it for as long as it
-/// uses the directory, so a later build can tell a directory whose build was
+/// The lock file inside a work folder. A build holds it for as long as it
+/// uses the folder, so a later build can tell a folder whose build was
 /// killed from one that is still in use.
 const WORK_LOCK: &str = ".lock";
 
-/// The folder in a work directory that holds each artifact a build replaced,
+/// The folder in a work folder that holds each artifact a build replaced,
 /// one entry for each, which a failed restore, or a build killed while it
 /// publishes, leaves for the user (§17.3). It is made when the first entry
-/// moves into it. A work directory that holds it is never removed as
+/// moves into it. A work folder that holds it is never removed as
 /// abandoned.
 const BACKUP: &str = ".previous";
 
@@ -77,13 +77,13 @@ const BACKUP: &str = ".previous";
 const MAX_COPY_DEPTH: usize = crate::fs::MAX_TREE_DEPTH - 2;
 
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a
-/// work directory and takes its lock, and while it removes abandoned ones.
-/// A directory without a held lock is then never one still being set up.
+/// work folder and takes its lock, and while it removes abandoned ones.
+/// A work folder without a held lock is then never one still being set up.
 pub(crate) const SETUP_LOCK: &str = "work.lock";
 
-/// A directory reserved for one build, removed when that build ends.
+/// A work folder reserved for one build, removed when that build ends.
 #[derive(Debug)]
-pub struct BuildDir {
+pub struct WorkFolder {
     /// The folder's path.
     path: PathBuf,
     /// The folder that holds this one. The handle is the reserving
@@ -134,7 +134,7 @@ impl Drop for HeldLock {
 pub struct BuiltProject {
     output: PathBuf,
     executable: PathBuf,
-    _work: BuildDir,
+    _work: WorkFolder,
 }
 
 impl BuiltProject {
@@ -152,7 +152,7 @@ impl BuiltProject {
 pub(crate) enum Launch {
     /// The published executable.
     Published,
-    /// A copy kept in the work directory.
+    /// A copy kept in the work folder.
     Copy,
 }
 
@@ -343,7 +343,7 @@ impl Placed {
 }
 
 impl BuildFolders {
-    /// Prepares the final output and temporary directories beneath `root`.
+    /// Prepares the output folder and work folders beneath `root`.
     /// Every directory component must be a real directory. `target`,
     /// `target/mora`, `target/mora/tmp` and `target/mora/locks` are made or
     /// opened each through the handle of the one above; the last two are then
@@ -407,7 +407,7 @@ impl BuildFolders {
         Ok(folders)
     }
 
-    /// The work directories that [`BuildFolders::prepare`] found no build using and
+    /// The work folders that [`BuildFolders::prepare`] found no build using and
     /// kept because they hold the artifact an earlier build replaced: one a
     /// failed restore left, or one a build killed while it published left.
     /// They stay until the user removes them (§17.3). `None` when the
@@ -417,19 +417,19 @@ impl BuildFolders {
         self.kept.as_deref()
     }
 
-    /// Reserves a work directory using an exclusive create.
-    pub fn work_dir(&self) -> Result<BuildDir, BuildError> {
-        self.work_dir_made_by(|tmp, name| tmp.create_dir(name))
+    /// Reserves a work folder using an exclusive create.
+    pub fn work_folder(&self) -> Result<WorkFolder, BuildError> {
+        self.work_folder_made_by(|tmp, name| tmp.create_dir(name))
     }
 
-    /// [`BuildFolders::work_dir`], making each candidate folder with `create`, the
+    /// [`BuildFolders::work_folder`], making each candidate folder with `create`, the
     /// tests' seam. A candidate refused with `AlreadyExists`, a name taken
     /// already or a folder swapped in before it was opened, is left as it is
     /// and the next name is tried.
-    fn work_dir_made_by(
+    fn work_folder_made_by(
         &self,
         mut create: impl FnMut(&Directory, &OsStr) -> io::Result<Directory>,
-    ) -> Result<BuildDir, BuildError> {
+    ) -> Result<WorkFolder, BuildError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         const ATTEMPTS: usize = 256;
 
@@ -439,7 +439,7 @@ impl BuildFolders {
             let name = OsString::from(format!("{}-{index}", std::process::id()));
             let path = self.temp.join(&name);
             match create(&self.tmp, &name) {
-                Ok(work) => return BuildDir::hold(Arc::clone(&self.tmp), name, path, work),
+                Ok(work) => return WorkFolder::hold(Arc::clone(&self.tmp), name, path, work),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(write_error(&path, source)),
             }
@@ -456,7 +456,7 @@ impl BuildFolders {
     /// Publishes the executable and its sidecars as one writer.
     pub fn publish(
         &self,
-        work: BuildDir,
+        work: WorkFolder,
         project: &str,
         format: ObjectFormat,
         sidecars: Sidecars,
@@ -465,12 +465,12 @@ impl BuildFolders {
     }
 
     /// Publishes like [`BuildFolders::publish`] and keeps a copy of the executable in
-    /// the work directory for the run to start, so a run starts its own build
+    /// the work folder for the run to start, so a run starts its own build
     /// even if another build has since published to the same path. The copy
     /// stays until the returned build is dropped.
     pub fn publish_for_run(
         &self,
-        work: BuildDir,
+        work: WorkFolder,
         project: &str,
         format: ObjectFormat,
         sidecars: Sidecars,
@@ -482,7 +482,7 @@ impl BuildFolders {
     /// as `launch` says.
     pub(crate) fn publish_as(
         &self,
-        mut work: BuildDir,
+        mut work: WorkFolder,
         project: &str,
         format: ObjectFormat,
         sidecars: Sidecars,
@@ -555,10 +555,10 @@ impl BuildFolders {
             .map_err(|error| write_error(path, error))
     }
 
-    /// Removes the work directories of builds that were killed before they
-    /// could clean up, such as by an interrupt: every real directory whose
+    /// Removes the work folders of builds that were killed before they
+    /// could clean up, such as by an interrupt: every real folder whose
     /// lock no build holds, unless it holds a backup, and returns those it
-    /// kept for a backup. It runs under the setup lock, so a directory
+    /// kept for a backup. It runs under the setup lock, so a folder
     /// without its lock file is one whose build stopped before taking it.
     /// Failures are ignored, as the next build tries again, but they are not
     /// reported as a clean-up that found nothing: it returns `None` when it
@@ -596,14 +596,14 @@ impl BuildFolders {
     /// Once every move has succeeded the entries are removed, so a build
     /// that is killed while its [`BuiltProject`] is alive leaves no backup
     /// behind. When that removal fails the publication still succeeded: the
-    /// folder keeps `.previous` until the build's [`BuildDir`] drops and
+    /// folder keeps `.previous` until the build's [`WorkFolder`] drops and
     /// removes it; only a build killed before that leaves it for later
     /// builds to name as a kept backup. Every move goes by path and relies on
     /// the checks [`BuildFolders::prepare`] made; a folder changed since then is
     /// outside what it defends against (§17.3).
     fn install(
         &self,
-        work: &mut BuildDir,
+        work: &mut WorkFolder,
         project: &str,
         sidecars: &Sidecars,
         source: &Path,
@@ -616,7 +616,7 @@ impl BuildFolders {
     fn install_through(
         &self,
         disk: &mut dyn Disk,
-        work: &mut BuildDir,
+        work: &mut WorkFolder,
         project: &str,
         sidecars: &Sidecars,
         source: &Path,
@@ -670,7 +670,7 @@ impl BuildFolders {
     /// whether this build has one to install.
     fn step(
         &self,
-        work: &BuildDir,
+        work: &WorkFolder,
         project: &str,
         artifact: Artifact,
         staged: bool,
@@ -718,7 +718,7 @@ impl BuildFolders {
     fn move_in(
         &self,
         disk: &mut dyn Disk,
-        work: &BuildDir,
+        work: &WorkFolder,
         steps: &[Step],
         (source, output): (&Path, &Path),
         placed: &mut Vec<Placed>,
@@ -727,7 +727,7 @@ impl BuildFolders {
         let staged_folders = steps
             .iter()
             .any(|step| step.folder && step.staged.is_some());
-        let work_dir = if staged_folders {
+        let work_folder = if staged_folders {
             Some(
                 work.open()
                     .map_err(|error| write_error(work.path(), error))?,
@@ -747,7 +747,7 @@ impl BuildFolders {
             } else {
                 None
             };
-            let installed_id = match (&work_dir, &step.staged) {
+            let installed_id = match (&work_folder, &step.staged) {
                 (Some(dir), Some(staged)) if step.folder => {
                     let id = dir
                         .open_dir(name)
@@ -793,7 +793,7 @@ impl BuildFolders {
 fn roll_back(
     disk: &mut dyn Disk,
     out: &Directory,
-    work: &mut BuildDir,
+    work: &mut WorkFolder,
     placed: Vec<Placed>,
     failed: BuildError,
 ) -> BuildError {
@@ -873,7 +873,7 @@ fn copy_folder(from: &Path, to: &Path, depth: usize) -> Result<(), BuildError> {
     Ok(())
 }
 
-impl BuildDir {
+impl WorkFolder {
     /// Opens this folder through its parent's handle, only while the name
     /// still refers to the folder this build made: the handle the publish
     /// reads the staged folders' identities and removes backups through.
@@ -887,7 +887,7 @@ impl BuildDir {
         Ok(folder)
     }
 
-    /// Takes the lock of the directory `work` that was just created, held
+    /// Takes the lock of the folder `work` that was just created, held
     /// through the handle its making gave (on Unix, checked to be the empty
     /// new folder), so its identity is the folder's this build made. When the
     /// lock cannot be taken the folder is removed again, only while its name
@@ -928,14 +928,14 @@ impl BuildDir {
     }
 }
 
-impl Drop for BuildDir {
+impl Drop for WorkFolder {
     fn drop(&mut self) {
         if self.cleanup {
             // Close the lock first: Windows cannot delete a file that is open.
             drop(self.lock.take());
             let _ = self.parent.remove_tree(&self.name, self.id);
         }
-        // Otherwise the directory keeps a backup the error names, and the
+        // Otherwise the work folder keeps a backup the error names, and the
         // backup itself keeps it from the next build's clean-up (`found`).
     }
 }
@@ -954,7 +954,7 @@ fn held_folder(
         .map_err(|problem| write_error(path, problem.into()))
 }
 
-/// The real directories in `tmp`, by name, each with what the clean-up does
+/// The real folders in `tmp`, by name, each with what the clean-up does
 /// with it. Links and files are skipped, and nothing is changed here. `None`
 /// when `tmp` cannot be read, which is not the same as holding no folder.
 fn work_folders(tmp: &Directory) -> Option<Vec<(OsString, Found)>> {
@@ -1005,7 +1005,7 @@ pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What the clean-up does with a work directory it finds.
+/// What the clean-up does with a work folder it finds.
 #[derive(Debug, PartialEq, Eq)]
 enum Found {
     /// No build holds it and it holds no backup: it is removed, as long as
@@ -1020,11 +1020,11 @@ enum Found {
     Left,
 }
 
-/// What to do with the work directory `name` of `tmp`. It belongs to no build
+/// What to do with the work folder `name` of `tmp`. It belongs to no build
 /// when no build holds its lock or it never got a lock file. The clean-up
-/// calls it under the setup lock, so a directory still being set up is never
+/// calls it under the setup lock, so a folder still being set up is never
 /// seen there without its lock. [`kept_under`] does not take that lock: a
-/// directory still being set up holds no backup yet, so it reads as
+/// folder still being set up holds no backup yet, so it reads as
 /// `Abandoned`, which that scan neither removes nor names.
 fn found(tmp: &Directory, name: &OsStr) -> Found {
     let Ok(work) = tmp.open_dir(name) else {
