@@ -851,12 +851,12 @@ fn raw_string_steps_count_the_checks_without_changing_tokens() {
     assert!(steps > 0);
 }
 
-fn raw_steps_scale_linearly(make: impl Fn(usize) -> String) {
+fn scan_steps_scale_linearly(make: impl Fn(usize) -> String) {
     let small = lex_counted(&make(2_000)).1;
     let large = lex_counted(&make(8_000)).1;
     assert!(
         small > 0 && large <= 5 * small,
-        "{small} then {large} raw string steps"
+        "{small} then {large} scan steps"
     );
 }
 
@@ -870,17 +870,17 @@ fn nested_raw(n: usize, newline: &str) -> String {
 
 #[test]
 fn raw_holes() {
-    raw_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
+    scan_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
 }
 
 #[test]
 fn nested_raw_lines() {
-    raw_steps_scale_linearly(|n| nested_raw(n, "\n"));
+    scan_steps_scale_linearly(|n| nested_raw(n, "\n"));
 }
 
 #[test]
 fn nested_raw_inline() {
-    raw_steps_scale_linearly(|n| nested_raw(n, ""));
+    scan_steps_scale_linearly(|n| nested_raw(n, ""));
 }
 
 impl Lexer<'_> {

@@ -191,7 +191,7 @@ pub fn lex(text: &str) -> Lexed {
 #[cfg(test)]
 fn lex_counted(text: &str) -> (Lexed, usize) {
     let lexer = lex_all(text);
-    (lexer.out, lexer.raw_steps)
+    (lexer.out, lexer.scan_steps)
 }
 
 fn lex_all(text: &str) -> Lexer<'_> {
@@ -202,7 +202,7 @@ fn lex_all(text: &str) -> Lexer<'_> {
         line_starts: Vec::new(),
         newlines: None,
         #[cfg(test)]
-        raw_steps: 0,
+        scan_steps: 0,
         character_errors: 0,
         first_unreported: None,
         out: Lexed::default(),
@@ -280,9 +280,9 @@ struct Lexer<'a> {
     line_starts: Vec<usize>,
     /// Every LF offset, including those in holes, indexed on first use.
     newlines: Option<Vec<usize>>,
-    /// Work done checking the lines of raw strings.
+    /// Work checking raw string lines and scanning runs in interpolated strings.
     #[cfg(test)]
-    raw_steps: usize,
+    scan_steps: usize,
     /// Character errors in this file, including those past the limit.
     character_errors: usize,
     /// Where to report the number of omitted character errors.
@@ -656,11 +656,20 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn interp_run(&mut self, text: &str, c: u8) -> usize {
+        let n = run(text, c);
+        #[cfg(test)]
+        {
+            self.scan_steps += n + usize::from(n < text.len());
+        }
+        n
+    }
+
     /// Lexes one token inside a hole: the closing braces, a format, or code.
     fn hole_token(&mut self, s: Interp, depth: u32) {
         let rest = self.rest();
         if depth == 0 {
-            if run(rest, b'}') >= s.dollars {
+            if self.interp_run(rest, b'}') >= s.dollars {
                 self.push(SyntaxKind::HoleClose, s.dollars);
                 self.replace_top(Frame::Text(s));
                 return;
@@ -918,7 +927,7 @@ impl<'a> Lexer<'a> {
             match c {
                 // A plain string has no delimiter run: its backticks are text.
                 '`' => {
-                    let n = run(rest, b'`');
+                    let n = self.interp_run(rest, b'`');
                     if n == s.delim_len {
                         break Stop::End(n);
                     }
@@ -934,7 +943,7 @@ impl<'a> Lexer<'a> {
                     self.line_starts.push(start + i);
                 }
                 '{' => {
-                    let n = run(rest, b'{');
+                    let n = self.interp_run(rest, b'{');
                     if raw {
                         if n < s.dollars {
                             i += n;
@@ -959,7 +968,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 '}' => {
-                    let n = run(rest, b'}');
+                    let n = self.interp_run(rest, b'}');
                     if raw {
                         if n >= s.dollars {
                             self.error(
@@ -1024,7 +1033,7 @@ impl<'a> Lexer<'a> {
         let newlines = self.newlines.get_or_insert_with(|| {
             #[cfg(test)]
             {
-                self.raw_steps += self.text.len();
+                self.scan_steps += self.text.len();
             }
             self.text.match_indices('\n').map(|(i, _)| i).collect()
         });
@@ -1032,7 +1041,7 @@ impl<'a> Lexer<'a> {
             newlines.partition_point(|&at| {
                 #[cfg(test)]
                 {
-                    self.raw_steps += 1;
+                    self.scan_steps += 1;
                 }
                 at < offset
             })
@@ -1049,10 +1058,14 @@ impl<'a> Lexer<'a> {
         let Some((first, last)) = self.raw_lines(content_start, close) else {
             return;
         };
-        if !self.text[content_start..first]
-            .chars()
-            .all(char::is_whitespace)
-        {
+        let mut whitespace = |c: char| {
+            #[cfg(test)]
+            {
+                self.scan_steps += c.len_utf8();
+            }
+            c.is_whitespace()
+        };
+        if !self.text[content_start..first].chars().all(&mut whitespace) {
             self.error(
                 codes::MR0016,
                 open..content_start,
@@ -1061,7 +1074,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         let indent = &self.text[last + 1..close];
-        if !indent.chars().all(char::is_whitespace) {
+        if !indent.chars().all(whitespace) {
             self.error(
                 codes::MR0016,
                 close..close + delim_len,
@@ -1081,7 +1094,7 @@ impl<'a> Lexer<'a> {
             let leading = tail.len() - rest.len();
             #[cfg(test)]
             {
-                self.raw_steps += leading + 1;
+                self.scan_steps += leading + 1;
             }
             if !rest.is_empty() && !rest.starts_with('\n') && !tail[..leading].starts_with(indent) {
                 self.error(
