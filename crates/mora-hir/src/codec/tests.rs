@@ -232,11 +232,30 @@ fn types_keep_every_primitive_and_unsupported_construct() {
     );
 }
 
+fn assert_declaration_order(text: &str, expected: &[(&str, Option<usize>)]) {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/Functions.mr", text)]);
+    let file = project.files(&db)[0];
+    let owner = crate::body_owners(&db, file)[0];
+    let hir = crate::body(&db, file, owner);
+    let declarations = local_declarations(hir);
+    let captures = crate::local_functions(&db, project, file, owner);
+    let declared = |id: crate::LocalId, parent| (hir.locals[id].name.as_str(), parent);
+    let first: Vec<_> = declarations
+        .iter()
+        .map(|entry| declared(entry.function.local, entry.parent))
+        .collect();
+    let second: Vec<_> = captures
+        .iter()
+        .map(|entry| declared(entry.local, entry.outer))
+        .collect();
+    assert_eq!(first, second);
+    assert_eq!(first, expected);
+}
+
 #[test]
 fn declaration_walk_matches_capture_order_and_nesting() {
-    let db = TestDb::isolated();
-    let project = db.std_project(&[(
-        "src/Functions.mr",
+    assert_declaration_order(
         r#"
         public F(value: int): int {
             if (value > 0) {
@@ -252,23 +271,16 @@ fn declaration_walk_matches_capture_order_and_nesting() {
             }
         }
     "#,
-    )]);
-    let file = project.files(&db)[0];
-    let owner = crate::body_owners(&db, file)[0];
-    let hir = crate::body(&db, file, owner);
-    let declarations = local_declarations(hir);
-    let captures = crate::local_functions(&db, project, file, owner);
-    let declared = |id: crate::LocalId, parent| (hir.locals[id].name.as_str(), parent);
-    let first: Vec<_> = declarations
-        .iter()
-        .map(|entry| declared(entry.function.local, entry.parent))
-        .collect();
-    let second: Vec<_> = captures
-        .iter()
-        .map(|entry| declared(entry.local, entry.outer))
-        .collect();
-    assert_eq!(first, [("Pick", None), ("Inner", Some(0)), ("Pick", None)]);
-    assert_eq!(first, second);
+        &[("Pick", None), ("Inner", Some(0)), ("Pick", None)],
+    );
+}
+
+#[test]
+fn declaration_walk_skips_functions_in_local_function_defaults() {
+    assert_declaration_order(
+        "F() { G(x: int = () => { let w = 1; H(): int => w; }) {} }",
+        &[("G", None)],
+    );
 }
 
 #[test]
