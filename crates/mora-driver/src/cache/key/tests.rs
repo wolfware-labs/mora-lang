@@ -776,7 +776,9 @@ fn from_environment_in_child() {
     });
 }
 
-/// The environment names the location: `XDG_CACHE_HOME` first, else `HOME`.
+/// On Linux, an absolute `XDG_CACHE_HOME`, else `~/.cache` under an absolute
+/// home. On macOS, `~/Library/Caches` under an absolute home regardless of
+/// `XDG_CACHE_HOME`.
 #[test]
 fn the_location_comes_from_the_home_and_cache_variables() {
     type Case = (
