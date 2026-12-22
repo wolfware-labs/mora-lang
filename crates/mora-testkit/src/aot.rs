@@ -204,12 +204,17 @@ impl Aot {
     }
 }
 
-/// An AOT backend for the host's target whose builds go under `dir`, for
-/// the tests that never link: its toolchain is a folder `lib` that holds
-/// nothing.
+/// An AOT backend for tests that never link. Builds go under `dir` and
+/// the toolchain is a folder `lib` that holds nothing.
+#[cfg(test)]
+pub(crate) fn aot_for(target: Target, dir: PathBuf) -> Aot {
+    Aot::new(Toolchain::at("lib"), target, dir)
+}
+
+/// [`aot_for`] with the host's target.
 #[cfg(test)]
 pub(crate) fn aot_in(dir: PathBuf) -> Aot {
-    Aot::new(Toolchain::at("lib"), Target::host().unwrap(), dir)
+    aot_for(Target::host().unwrap(), dir)
 }
 
 #[cfg(test)]

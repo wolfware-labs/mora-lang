@@ -503,7 +503,7 @@ pub struct Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aot::aot_in;
+    use crate::aot::{aot_for, aot_in};
 
     fn runners() -> Runners {
         Runners {
@@ -677,7 +677,7 @@ mod tests {
             .find(|target| target.arch != host.arch)
             .unwrap();
         let arch = target.arch.clone();
-        let aot = Aot::new(mora_link::Toolchain::at("lib"), target, "run".into());
+        let aot = aot_for(target, "run".into());
         let both = FrontEnd::with_runners(runners()).with_aot(aot);
         assert_eq!(both.arch(Backend::Jit), Some(host.arch));
         assert_eq!(both.arch(Backend::Aot), Some(arch));
