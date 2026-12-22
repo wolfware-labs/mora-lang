@@ -854,7 +854,7 @@ Done when:
 - Inference tests for calls with lambdas and generic arguments.
 - UI test: a union that holds itself through a generic argument is `MR0150`, one error, and the compiler does not recurse without bound.
 - UI test: a struct that holds itself through a generic argument, as `struct A { public B: Box<A>; }`, is `MR0150`, one error, and the compiler does not recurse without bound.
-- A UI test covers a generic struct that holds its own instance, as in `struct G<T> { public Next: G<T>; public V: T; }`. The compiler reports `MR0150` once and does not recurse without bound.
+- UI test: a generic struct that holds its own instance, as `struct G<T> { public Next: G<T>; public V: T; }`, is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ### M3.9 Monomorphization
 
@@ -867,7 +867,7 @@ Done when:
 - A program using `List<int>` and `List<string>` (stub list in tests) emits two instantiations.
 - UI test for polymorphic recursion.
 - The polymorphic-recursion test includes a function that calls itself with `(T, T)` and one that calls itself with `T[]`: each reports `MR0220` once, in bounded time and memory, and no layout of a type that does not fit the address space is computed (with the checked layout arithmetic of M1.12).
-- A UI test covers a generic struct that holds itself with growing type arguments, as in `struct G<T> { public Next: G<(T, T)>; }`. The compiler stops instantiating it and reports `MR0220` once in bounded time and memory.
+- UI test: a generic struct that holds itself with growing type arguments, as `struct G<T> { public Next: G<(T, T)>; }`, reports `MR0220` once, in bounded time and memory.
 
 ### M3.10 Interfaces and static dispatch
 
