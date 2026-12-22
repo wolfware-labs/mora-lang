@@ -843,8 +843,8 @@ pub struct BodySourceMap {
     /// The closing brace of each function and local function body written
     /// as a block, by the block's expression.
     pub ends: FxHashMap<ExprId, TextRange>,
-    /// Each block statement ends at its closing brace or at the `;` of an
-    /// empty statement, which lowers to an empty block.
+    /// The end of each block statement: its closing brace, or the `;` of
+    /// an empty statement, which lowers to an empty block.
     pub block_ends: FxHashMap<StmtId, TextRange>,
     /// The name of each capture, or its `this`, by its lambda and position.
     pub captures: FxHashMap<(ExprId, usize), TextRange>,
