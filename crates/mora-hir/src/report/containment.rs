@@ -111,6 +111,7 @@ struct Graph {
 }
 
 impl Graph {
+    /// All structs of `project` and which ones they hold by value.
     /// Only structs of `project` are nodes, so a field that holds
     /// another project's struct adds no edge.
     fn new(db: &dyn Db, project: Project) -> Self {
