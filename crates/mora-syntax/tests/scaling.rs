@@ -39,8 +39,7 @@ fn assert_scales_linearly(name: &str, input: impl Fn(usize) -> String) {
 macro_rules! measure {
     ($name:ident, $input:expr) => {
         #[test]
-        #[cfg_attr(coverage, ignore)]
-        #[cfg_attr(not(coverage), ignore = "release measurement on a quiet machine")]
+        #[ignore = "release measurement on a quiet machine"]
         fn $name() {
             assert_scales_linearly(stringify!($name), $input);
         }

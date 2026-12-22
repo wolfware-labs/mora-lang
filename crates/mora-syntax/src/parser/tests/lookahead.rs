@@ -1,4 +1,5 @@
-//! Work budgets for parser lookahead.
+//! Work budgets for parser lookahead and oracles that compare each table
+//! with the scan it replaced.
 
 use super::super::types::{self, PREDEFINED_TYPES, at_any, scan_splice};
 use super::super::{K, MAX_DEPTH, Parser, exprs, items, patterns, stmts};
@@ -82,11 +83,8 @@ fn type_arguments_closed_deep() {
 #[test]
 fn reads_per_token_stay_small() {
     let wide = "F<a,a,a,a,a,a,a,a,".repeat(1_000);
-    for (i, text) in std::iter::once(wide).chain(sample_texts()).enumerate() {
+    for text in std::iter::once(wide).chain(sample_texts()) {
         let (tokens, reads) = counted(&text, |input, _| input.reads.get());
-        if i == 0 {
-            eprintln!("wide type arguments: {reads} reads for {tokens} tokens");
-        }
         assert!(
             reads <= 132 * tokens.max(1),
             "{reads} reads for {tokens} tokens in {:.80}",
@@ -211,7 +209,7 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
         let lexed = lex(&text);
         for pass in [Pass::Clean, Pass::Full] {
             let input = Input::new(&text, &lexed, pass);
-            for at in 0..input.len() {
+            for at in 0..=input.len() + 1 {
                 check(&input, at);
             }
         }
@@ -283,7 +281,7 @@ fn scanned_pattern(p: &Parser<'_>) -> bool {
 #[test]
 fn pattern_answers_match_the_scan() {
     each_input(|input, at| {
-        if matches!(input.kind(at), K::LParen | K::LBracket | K::LBrace) {
+        if at >= input.len() || matches!(input.kind(at), K::LParen | K::LBracket | K::LBrace) {
             let mut p = Parser::new(input);
             p.pos = at;
             assert_eq!(
