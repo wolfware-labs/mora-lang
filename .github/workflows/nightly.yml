@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - name: Install toolchain
         run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-fuzz
       # cargo-fuzz has no --locked flag. Fetching with it fails the job when
@@ -113,7 +113,7 @@ jobs:
           persist-credentials: false
       - name: Install toolchain
         run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-fuzz
       - name: Check the lockfile
@@ -183,7 +183,7 @@ jobs:
           persist-credentials: false
       - name: Install toolchain
         run: rustup toolchain install
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-deny
       - name: cargo deny
