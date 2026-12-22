@@ -7,6 +7,8 @@
 //! the local functions it calls take, unless it declares it itself. A
 //! local is inside a local function when the function's code declares it:
 //! its parameters, its locals and those of the code nested in it.
+//! A local function's default values and the operand of `nameof` take
+//! nothing (§17.6). A lambda's default values still count.
 
 use std::collections::BTreeMap;
 
@@ -228,9 +230,6 @@ impl Walk<'_> {
                 for &param in &function.params {
                     self.declare(param);
                 }
-                for &(_, default) in &function.defaults {
-                    self.expr(default);
-                }
                 if let Some(body) = function.body {
                     self.expr(body);
                 }
@@ -353,6 +352,7 @@ impl Walk<'_> {
             | Expr::Type(_)
             | Expr::Discard
             | Expr::Default(_)
+            | Expr::Nameof(_)
             | Expr::Sizeof(_)
             | Expr::Macro => {}
             Expr::Local(local) => self.local(*local, ParamMode::In),
@@ -372,7 +372,6 @@ impl Walk<'_> {
             | Expr::Cast { .. }
             | Expr::Await(_)
             | Expr::As { .. }
-            | Expr::Nameof(_)
             | Expr::NewArray { .. }
             | Expr::Range { .. }
             | Expr::With { .. }
@@ -617,8 +616,8 @@ mod tests {
                     unsafe { let kk = (long)a; }\n        \
                     return;\n    }\n}\n";
         let all = [
-            "a:in", "b:in", "c:in", "d:in", "p:in", "e:in", "f:in", "g:in", "h:in", "i:in", "j:in",
-            "k:in", "l:in", "m:in", "n:in", "o:in", "q:in", "r:in",
+            "a:in", "b:in", "c:in", "d:in", "p:in", "e:in", "f:in", "g:in", "h:in", "i:in", "k:in",
+            "l:in", "m:in", "n:in", "o:in", "r:in",
         ];
         assert_eq!(summary(text, "F"), [entry("G", None, &all)]);
     }
