@@ -1197,21 +1197,16 @@ mod tests {
 
     #[test]
     fn every_block_statement_records_its_end() {
-        for (text, count) in [
-            ("let a = 1;;\nConsole.WriteLine(a);\n", 1),
-            (
-                "F(c: bool): int {\n    ;;\n    if (c) ; else ;\n    while (c) ;\n    return 1;\n}\n",
-                5,
-            ),
-            (
-                "F(): int {\n    L(): int { ; return 2; }\n    return L();\n}\n",
-                1,
-            ),
-        ] {
-            let db = TestDb::new();
-            let project = app(&db, &[("src/Program.mr", text)]);
-            let file = file_named(&db, project, "src/Program.mr");
-            let mut ends = Vec::new();
+        let db = TestDb::new();
+        let program = |text| db.file("src/Program.mr", text);
+        let top = program("let a = 1;;\nConsole.WriteLine(a);\n");
+        let branches = program(
+            "F(c: bool): int {\n    ;;\n    if (c) ; else ;\n    while (c) ;\n    return 1;\n}\n",
+        );
+        let local = program("F(): int {\n    L(): int { ; return 2; }\n    return L();\n}\n");
+        for (file, expected) in [(top, 1), (branches, 5), (local, 1)] {
+            let text = file.text(&db).as_str();
+            let mut count = 0;
             for owner in body_owners(&db, file) {
                 let body = body(&db, file, owner);
                 let map = body_source_map(&db, file, owner);
@@ -1219,16 +1214,24 @@ mod tests {
                     if let Stmt::Block(_) = stmt {
                         let end = map.block_ends.get(&id).copied();
                         assert_eq!(end.map(|range| &text[range]), Some(";"), "{text}");
-                        let range = std::ops::Range::<usize>::from(end.unwrap());
-                        if owner == BodyOwner::TopLevel {
-                            assert_eq!(range, 10..11);
-                        }
-                        ends.push(&text[range]);
+                        count += 1;
                     }
                 }
             }
-            assert_eq!(ends, vec![";"; count], "{text}");
+            assert_eq!(count, expected, "{text}");
         }
+
+        let body = body(&db, top, BodyOwner::TopLevel);
+        let map = body_source_map(&db, top, BodyOwner::TopLevel);
+        let (block, _) = body
+            .stmts
+            .iter()
+            .find(|(_, stmt)| matches!(stmt, Stmt::Block(_)))
+            .unwrap();
+        assert_eq!(
+            std::ops::Range::<usize>::from(map.block_ends[&block]),
+            10..11
+        );
     }
 
     #[test]
