@@ -217,6 +217,49 @@ fn reassignment_requires_review_with_a_missing_expression_in_a_local_function_de
 }
 
 #[test]
+fn reassignment_requires_review_with_a_missing_sizeof_type() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let n = sizeof(); }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_default_type() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let n = default(); }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_skipped_closure() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let k = 1 2 () => w; }\n",
+        &["MR0110"; 3],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_closure_past_the_nesting_limit() {
+    let text = format!(
+        "F() {{ let w = 1; w = 2; {}let k = () => w; {} }}\n",
+        "G() { ".repeat(300),
+        " }".repeat(300)
+    );
+    assert_reassignment_requires_review(&text, &["MR0018"]);
+}
+
+#[test]
+fn a_parse_error_affects_only_its_owners_reassignment_fix() {
+    let text = "F() { let w = 1; w = 2; }\nH() { let x = 1; x = 2; let n = sizeof(); }\n";
+    let found = diagnostics_of(text);
+    assert_eq!(codes(&found), ["MR0182", "MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+    assert_eq!(found[1].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
 fn reassignment_requires_review_with_a_macro_call() {
     assert_reassignment_requires_review("F() { let w = 1; w = 2; #M(); }\n", &[]);
 }

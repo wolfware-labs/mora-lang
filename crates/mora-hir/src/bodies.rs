@@ -847,6 +847,10 @@ pub enum Pat {
 /// Where the parts of a [`Body`] are, for diagnostics.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BodySourceMap {
+    /// The whole declaration, including parameters, defaults and any
+    /// constructor call. Top-level statements each have their own range.
+    /// Indexer accessors share the header and keep separate bodies.
+    pub owner_ranges: Vec<TextRange>,
     /// Each expression, indexed like [`Body::exprs`].
     pub exprs: Vec<TextRange>,
     /// The name of each local, indexed like [`Body::locals`].

@@ -12,15 +12,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mora_span::{Db, Project, SourceFile};
+use mora_span::{Db, Project, SourceFile, TextRange};
 use rustc_hash::FxHashSet;
 
 use crate::bodies::{
     ArgMode, Body, BodyOwner, BodyResolution, CaptureTarget, Expr, ExprId, LocalId, LocalKind, Pat,
-    PatId, Root, Stmt, StmtId, UnaryOp, body, body_resolution,
+    PatId, Root, Stmt, StmtId, UnaryOp, body, body_resolution, body_source_map,
 };
 use crate::inference::{Callee, Inference, infer};
-use crate::items::ValueMember;
+use crate::items::{ValueMember, parse};
 use crate::signature::signature;
 use crate::ty::ParamMode;
 
@@ -70,16 +70,16 @@ pub fn local_functions(
 pub enum CapturedLocals {
     /// The captured locals, once each in declaration order.
     Known(Vec<LocalId>),
-    /// Missing code or an unexpanded macro anywhere in the body may
-    /// capture any local, so every reassignment fix requires review.
+    /// Missing code, an unexpanded macro or a parse error anywhere in the
+    /// body may hide a capture, so every reassignment fix requires review.
     Unknown,
 }
 
 /// The outer locals captured by local functions and lambdas (§17.6).
 /// Uses in a body, a capture list or a lambda default count. Local
 /// function defaults and `nameof` operands do not. A missing expression,
-/// statement or pattern, or an unexpanded macro anywhere in the body,
-/// gives [`CapturedLocals::Unknown`].
+/// statement or pattern, a macro call or a parse error anywhere in
+/// the owner's code gives [`CapturedLocals::Unknown`].
 #[salsa::tracked(returns(ref))]
 pub fn captured_locals(
     db: &dyn Db,
@@ -120,7 +120,40 @@ fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -
             Root::Body(expr) => walk.expr(expr),
         }
     }
-    walk.finish(has_opaque_nodes(hir))
+    walk.finish(has_opaque_nodes(hir) || owner_has_parse_error(db, file, owner))
+}
+
+/// Merge overlapping errors in text order once per file so that each
+/// owner can search by end position, even for errors inside other errors.
+#[salsa::tracked(returns(ref))]
+fn parse_error_ranges(db: &dyn Db, file: SourceFile) -> Vec<TextRange> {
+    let mut ranges: Vec<TextRange> = Vec::new();
+    for error in parse(db, file).errors() {
+        if let Some(last) = ranges.last_mut()
+            && last.intersect(error.range).is_some()
+        {
+            *last = last.cover(error.range);
+        } else {
+            ranges.push(error.range);
+        }
+    }
+    ranges
+}
+
+fn owner_has_parse_error(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> bool {
+    let errors = parse_error_ranges(db, file);
+    if errors.is_empty() {
+        return false;
+    }
+    body_source_map(db, file, owner)
+        .owner_ranges
+        .iter()
+        .any(|range| {
+            let first = errors.partition_point(|error| error.end() < range.start());
+            errors
+                .get(first)
+                .is_some_and(|error| error.intersect(*range).is_some())
+        })
 }
 
 fn has_opaque_nodes(hir: &Body) -> bool {
@@ -740,6 +773,96 @@ mod tests {
         assert_unknown("F() { let w = 1; w = 2; G(x: int = 1 + ) {} }\n", |hir| {
             hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
         });
+    }
+
+    fn no_opaque_nodes(hir: &Body) -> bool {
+        !super::has_opaque_nodes(hir)
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_sizeof_type() {
+        assert_unknown(
+            "F() { let w = 1; w = 2; let n = sizeof(); }\n",
+            no_opaque_nodes,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_default_type() {
+        assert_unknown(
+            "F() { let w = 1; w = 2; let n = default(); }\n",
+            no_opaque_nodes,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_skipped_closure() {
+        assert_unknown(
+            "F() { let w = 1; w = 2; let k = 1 2 () => w; }\n",
+            no_opaque_nodes,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_closure_past_the_nesting_limit() {
+        let text = format!(
+            "F() {{ let w = 1; w = 2; {}let k = () => w; {} }}\n",
+            "G() { ".repeat(300),
+            " }".repeat(300)
+        );
+        assert_unknown(&text, no_opaque_nodes);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_error_touching_the_start() {
+        assert_unknown("\rF() { let w = 1; w = 2; }", no_opaque_nodes);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_error_touching_the_end() {
+        assert_unknown("F() { let w = 1; w = 2; }\r", no_opaque_nodes);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_empty_error_at_the_end() {
+        assert_unknown("F() { let w = 1; w = 2;", no_opaque_nodes);
+    }
+
+    #[test]
+    fn a_parse_error_affects_only_its_owner() {
+        for text in [
+            "F() { let w = 1; w = 2; }\nH() { let n = sizeof(); }\n",
+            "let w = 1;\nH() { let n = sizeof(); }\nw = 2;\n",
+            "class A { this[i: int]: int { get => i; set { let n = sizeof(); } } }\n",
+            "extension (m: int) { H() { let n = sizeof(); } }\n",
+        ] {
+            let db = TestDb::new();
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let file = file_named(&db, project, "src/Program.mr");
+            let owners = body_owners(&db, file);
+            assert_eq!(owners.len(), 2, "{text}");
+            assert_eq!(
+                captured_locals(&db, project, file, owners[0]),
+                &CapturedLocals::Known(vec![]),
+                "{text}"
+            );
+            assert_eq!(
+                captured_locals(&db, project, file, owners[1]),
+                &CapturedLocals::Unknown,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_parse_error_before_the_block() {
+        for text in [
+            "F(x: int = sizeof()) { let w = 1; w = 2; }\n",
+            "class A { A() : this(sizeof()) { let w = 1; w = 2; } }\n",
+            "class A { this[i: int = sizeof()]: int { get => i; set {} } }\n",
+        ] {
+            assert_unknown(text, no_opaque_nodes);
+        }
     }
 
     #[test]
