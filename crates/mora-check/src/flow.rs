@@ -11,9 +11,9 @@ use std::cell::OnceCell;
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_hir::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Callee, CaptureTarget,
-    Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Stmt, StmtId, Ty,
-    UnaryOp, arena_index, body_resolution, extension_signature, infer, is_literal_bool, item_tree,
-    signature,
+    Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Root, Stmt, StmtId,
+    Ty, UnaryOp, arena_index, body_resolution, extension_signature, infer, is_literal_bool,
+    item_tree, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange};
 
@@ -142,9 +142,9 @@ pub(crate) fn check(
     map: &BodySourceMap,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(root) = body.root else {
+    if body.root.is_none() {
         return;
-    };
+    }
     let len = body.locals.len();
     // A local is assigned where it is declared, unless it is declared
     // without a value: `let x;` and `var x: T;`.
@@ -197,13 +197,12 @@ pub(crate) fn check(
         reported: Locals::empty(len),
         out,
     };
-    for &(_, default) in &body.defaults {
-        flow.expr(default);
+    for root in body.roots() {
+        match root {
+            Root::Default(_, expr) | Root::ThisCall(expr) => flow.expr(expr),
+            Root::Body(expr) => flow.function_body(expr),
+        }
     }
-    if let Some(call) = body.this_call {
-        flow.expr(call);
-    }
-    flow.function_body(root);
     flow.add_reassignment_fixes();
 }
 

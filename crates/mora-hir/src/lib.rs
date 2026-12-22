@@ -50,10 +50,10 @@ pub use arena::arena_index;
 pub use bodies::{
     Arg, ArgMode, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Capture,
     CaptureTarget, Expr, ExprId, InitRanges, InterpPart, Lambda, Literal, Local, LocalFunction,
-    LocalId, LocalKind, MatchArm, Pat, PatId, Path, PathResolution, RefDefaultRanges, ScopeData,
-    ScopeId, Stmt, StmtId, TOP_LEVEL, Target, TypeId, UnaryOp, ValueRef, body, body_owners,
-    body_resolution, body_source_map, escape_char, generic_extension_member, hir_dump, item_text,
-    owner_name,
+    LocalId, LocalKind, MatchArm, Pat, PatId, Path, PathResolution, RefDefaultRanges, Root,
+    ScopeData, ScopeId, Stmt, StmtId, TOP_LEVEL, Target, TypeId, UnaryOp, ValueRef, body,
+    body_owners, body_resolution, body_source_map, escape_char, generic_extension_member, hir_dump,
+    item_text, owner_name,
 };
 pub use captures::{Captured, LocalFunctionCaptures, captured_locals, local_functions};
 pub use codec::{

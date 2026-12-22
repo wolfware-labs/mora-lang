@@ -21,7 +21,7 @@ use super::{
 use crate::arena::arena_index;
 use crate::bodies::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, Expr, ExprId, InterpPart, Literal,
-    LocalId, MatchArm, Pat, PatId, Stmt, StmtId, Target, TypeId, UnaryOp, ValueRef, body,
+    LocalId, MatchArm, Pat, PatId, Root, Stmt, StmtId, Target, TypeId, UnaryOp, ValueRef, body,
     body_resolution, body_scope,
 };
 use crate::defs::ItemId;
@@ -247,16 +247,23 @@ pub(super) fn infer_body(
             _ => {}
         },
     }
-    check.defaults(&body.defaults);
-    if let Some(call) = body.this_call {
-        check.infer(call);
-    }
-    if let Some(root) = body.root {
-        let statement = matches!(
-            body.kind,
-            BodyKind::Function | BodyKind::Constructor | BodyKind::Destructor | BodyKind::Set
-        );
-        check.function_body(root, expected, statement);
+    for root in body.roots() {
+        match root {
+            Root::Default(local, expr) => check.defaults(&[(local, expr)]),
+            Root::ThisCall(call) => {
+                check.infer(call);
+            }
+            Root::Body(expr) => {
+                let statement = matches!(
+                    body.kind,
+                    BodyKind::Function
+                        | BodyKind::Constructor
+                        | BodyKind::Destructor
+                        | BodyKind::Set
+                );
+                check.function_body(expr, expected.take(), statement);
+            }
+        }
     }
     check.entry_return();
     check.instance_uses(owner);

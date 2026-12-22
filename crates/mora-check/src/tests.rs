@@ -172,6 +172,22 @@ fn a_let_is_assigned_exactly_once() {
 }
 
 #[test]
+fn a_capture_in_an_owner_default_requires_review() {
+    let found = diagnostics_of("F(x: int = () => { let w = 1; let k = () => w; w = 2; }) {}\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_capture_in_a_this_call_requires_review() {
+    let found = diagnostics_of(
+        "class C { public C() : this(() => { let w = 1; let k = () => w; w = 2; }) {} }\n",
+    );
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
 fn reassigning_a_local_read_by_a_closure_requires_review() {
     let found = diagnostics_of("F() { let w = 1; let k = () => w; w = 3; }\n");
     assert_eq!(codes(&found), ["MR0182"]);

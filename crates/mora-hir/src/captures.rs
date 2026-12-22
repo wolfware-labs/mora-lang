@@ -17,7 +17,7 @@ use rustc_hash::FxHashSet;
 
 use crate::bodies::{
     ArgMode, Body, BodyOwner, BodyResolution, CaptureTarget, Expr, ExprId, LocalId, LocalKind, Pat,
-    PatId, Stmt, StmtId, UnaryOp, body, body_resolution,
+    PatId, Root, Stmt, StmtId, UnaryOp, body, body_resolution,
 };
 use crate::inference::{Callee, Inference, infer};
 use crate::items::ValueMember;
@@ -99,8 +99,15 @@ fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -
         lambdas: Vec::new(),
         locals: BTreeSet::new(),
     };
-    if let Some(root) = hir.root {
-        walk.expr(root);
+    for root in hir.roots() {
+        match root {
+            Root::Default(_, expr) | Root::ThisCall(expr) => {
+                walk.expr(expr);
+                walk.collect_locals();
+                walk.functions.clear();
+            }
+            Root::Body(expr) => walk.expr(expr),
+        }
     }
     walk.finish()
 }
@@ -130,7 +137,7 @@ struct Walk<'a> {
     functions: Vec<Found>,
     /// Locals declared in each open lambda, outermost first.
     lambdas: Vec<FxHashSet<LocalId>>,
-    /// Locals captured by lambdas, joined with local function captures in `finish`.
+    /// Locals captured by lambdas and local functions across all roots.
     locals: BTreeSet<LocalId>,
 }
 
@@ -162,13 +169,7 @@ impl Walk<'_> {
                 }
             }
         }
-        for function in &self.functions {
-            for &capture in function.captures.keys() {
-                if let Captured::Local(local) = capture {
-                    self.locals.insert(local);
-                }
-            }
-        }
+        self.collect_locals();
         let functions = self
             .functions
             .into_iter()
@@ -182,6 +183,18 @@ impl Walk<'_> {
         Captures {
             functions,
             locals: self.locals.into_iter().collect(),
+        }
+    }
+
+    /// All roots contribute captures, but only the body contributes
+    /// local functions to MIR.
+    fn collect_locals(&mut self) {
+        for function in &self.functions {
+            for &capture in function.captures.keys() {
+                if let Captured::Local(local) = capture {
+                    self.locals.insert(local);
+                }
+            }
         }
     }
 
@@ -513,7 +526,7 @@ fn capture(captures: &mut BTreeMap<Captured, ParamMode>, captured: Captured, mod
 mod tests {
     use mora_span::Project;
 
-    use crate::test_db::{TestDb, app, codes, file_named, item_named};
+    use crate::test_db::{TestDb, app, codes, file_named};
     use crate::*;
 
     /// Each local function of the owner `owner` of `text`, which the front
@@ -581,12 +594,32 @@ mod tests {
             "{text}"
         );
         let file = file_named(&db, project, "src/Program.mr");
-        let owner = BodyOwner::Item(item_named(&db, project, file, "F").item);
+        let owner = body_owners(&db, file)[0];
         let body = body(&db, file, owner);
         captured_locals(&db, project, file, owner)
             .iter()
             .map(|&local| body.locals[local].name.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_local_function_in_a_default_affects_captures_but_not_the_body_function_list() {
+        let text = "F(x: int = () => { let w = 1; G(): int => w; }) { H() {} }\n";
+        assert_eq!(captured_names(text), ["w"]);
+        assert_eq!(summary(text, "F"), [entry("H", None, &[])]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_an_owner_default() {
+        let text = "F(x: int = () => { let w = 1; let k = () => w; w = 2; }) {}\n";
+        assert_eq!(captured_names(text), ["w"]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_a_this_call() {
+        let text =
+            "class C { public C() : this(() => { let w = 1; let k = () => w; w = 2; }) {} }\n";
+        assert_eq!(captured_names(text), ["w"]);
     }
 
     #[test]
