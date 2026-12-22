@@ -16,6 +16,9 @@ use crate::resolve::{Scope, item_data};
 use crate::signature::instance_fields;
 use crate::ty::{Construct, Ty};
 
+/// One `MR0150` for each group of structs of `project` that hold each
+/// other by value (§6.2, D-187).
+///
 /// Cycles of instance fields can cross files, but a dependency cannot
 /// refer back to a struct of this project.
 #[salsa::tracked(returns(ref))]
@@ -66,18 +69,21 @@ fn held_structs(ty: &Ty) -> impl Iterator<Item = ItemId> + '_ {
     })
 }
 
+/// A stored field that leads to a struct of the project.
 /// A field can lead to several structs through a tuple.
 struct Edge {
     to: usize,
     field: u32,
 }
 
+/// Where a node stands in the walk.
 enum Visit {
     New,
     Open(usize),
     Closed,
 }
 
+/// A struct of the project, its edges and the numbers the walk gives it.
 struct Node {
     item: ItemId,
     edges: Vec<Edge>,
@@ -85,8 +91,9 @@ struct Node {
     low: usize,
 }
 
-/// Nodes are numbered by declaration, independently of the order in
-/// which Tarjan's walk reaches them.
+/// The structs of the project and the fields through which they hold
+/// each other. Node numbers follow declaration order, regardless of
+/// the order in which Tarjan's walk reaches the nodes.
 struct Graph {
     nodes: Vec<Node>,
     open: Vec<usize>,
@@ -94,6 +101,7 @@ struct Graph {
 }
 
 impl Graph {
+    /// All structs of `project` and which ones they hold by value.
     fn new(db: &dyn Db, project: Project) -> Self {
         let mut nodes = Vec::new();
         let mut ids = FxHashMap::default();
@@ -131,6 +139,7 @@ impl Graph {
         }
     }
 
+    /// Opens a node and gives it the next number in the walk.
     fn reach(&mut self, id: usize) {
         self.nodes[id].visit = Visit::Open(self.next);
         self.nodes[id].low = self.next;
@@ -138,6 +147,9 @@ impl Graph {
         self.next += 1;
     }
 
+    /// Runs Tarjan's walk from `root`, closing each group it finishes and
+    /// reporting the cyclic ones.
+    ///
     /// Each frame records the next edge to visit. Returning from a
     /// child carries its lowest reachable open number back to the parent.
     fn walk(&mut self, db: &dyn Db, root: usize, out: &mut Vec<Diagnostic>) {
@@ -167,7 +179,8 @@ impl Graph {
         }
     }
 
-    /// The open nodes from `first` on form one component.
+    /// Closes the component of open nodes from `first` on and reports
+    /// its cycle if it has one.
     ///
     /// # Panics
     ///
@@ -188,8 +201,9 @@ impl Graph {
         self.open.truncate(at);
     }
 
-    /// Follow fields in order inside this component. Each frame's last
-    /// edge leads to the next frame or, for the last, back to `start`.
+    /// The path back to `start` found by following fields in order inside
+    /// this component. Each frame's last edge leads to the next frame or,
+    /// for the last, back to `start`.
     ///
     /// # Panics
     ///
