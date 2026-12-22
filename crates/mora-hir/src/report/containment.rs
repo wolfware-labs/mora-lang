@@ -76,10 +76,20 @@ struct Edge {
     field: u32,
 }
 
-/// Where a node stands in the walk.
+/// A cycle in field order, with the field that returns to the first struct.
+struct Witness {
+    /// The fields before the closing one, in order.
+    through: Vec<(ItemId, u32)>,
+    /// The struct and field that lead back to the first struct.
+    closing: (ItemId, u32),
+}
+
+/// Where a node stands in the walk. An open node keeps its discovery
+/// order and its stack position. Only a suffix is ever removed, so the
+/// position stays fixed until the node closes.
 enum Visit {
     New,
-    Open(usize),
+    Open { order: usize, at: usize },
     Closed,
 }
 
@@ -101,13 +111,8 @@ struct Graph {
 }
 
 impl Graph {
-    /// All structs of `project` and which ones they hold by value.
-    ///
-    /// # Panics
-    ///
-    /// With an internal error if a field holds a struct of the project
-    /// that has no node. Every such struct has a node because `def_map`
-    /// lists every file of the project.
+    /// Only structs of `project` are nodes, so a field that holds
+    /// another project's struct adds no edge.
     fn new(db: &dyn Db, project: Project) -> Self {
         let mut nodes = Vec::new();
         let mut ids = FxHashMap::default();
@@ -129,13 +134,7 @@ impl Graph {
         for node in &mut nodes {
             for (field, value) in instance_fields(db, node.item) {
                 for target in held_structs(&value.ty) {
-                    if target.project == project {
-                        let Some(&to) = ids.get(&target) else {
-                            panic!(
-                                "internal error checking struct containment: \
-                                 a struct of the project is not a node"
-                            );
-                        };
+                    if let Some(&to) = ids.get(&target) {
                         node.edges.push(Edge { to, field });
                     }
                 }
@@ -150,7 +149,10 @@ impl Graph {
 
     /// Opens a node and gives it the next number in the walk.
     fn reach(&mut self, id: usize) {
-        self.nodes[id].visit = Visit::Open(self.next);
+        self.nodes[id].visit = Visit::Open {
+            order: self.next,
+            at: self.open.len(),
+        };
         self.nodes[id].low = self.next;
         self.open.push(id);
         self.next += 1;
@@ -172,7 +174,9 @@ impl Graph {
                         self.reach(to);
                         calls.push((to, 0));
                     }
-                    Visit::Open(order) => self.nodes[node].low = self.nodes[node].low.min(order),
+                    Visit::Open { order, .. } => {
+                        self.nodes[node].low = self.nodes[node].low.min(order);
+                    }
                     Visit::Closed => {}
                 }
                 continue;
@@ -182,42 +186,33 @@ impl Graph {
             if let Some(&(parent, _)) = calls.last() {
                 self.nodes[parent].low = self.nodes[parent].low.min(low);
             }
-            if matches!(self.nodes[node].visit, Visit::Open(order) if low == order) {
-                self.close(db, node, out);
+            if let Visit::Open { order, at } = self.nodes[node].visit
+                && low == order
+            {
+                self.close(db, at, out);
             }
         }
     }
 
-    /// Closes the component of open nodes from `first` on and reports
-    /// its cycle if it has one.
-    ///
-    /// # Panics
-    ///
-    /// With an internal error if the walk lost its open component.
-    fn close(&mut self, db: &dyn Db, first: usize, out: &mut Vec<Diagnostic>) {
-        let Some(at) = self.open.iter().rposition(|&id| id == first) else {
-            panic!("internal error checking struct containment: component is not open");
-        };
-        let mut start = first;
-        for &id in &self.open[at..] {
+    /// Closes the group starting at stack position `at` and reports
+    /// a cycle from its first declaration, if there is one.
+    fn close(&mut self, db: &dyn Db, at: usize, out: &mut Vec<Diagnostic>) {
+        let members = &self.open[at..];
+        let mut start = members[0];
+        for &id in members {
             self.nodes[id].visit = Visit::Closed;
             start = start.min(id);
         }
-        if self.open.len() - at > 1 || self.nodes[start].edges.iter().any(|edge| edge.to == start) {
-            let path = self.cycle(start, &self.open[at..]);
-            out.push(holds_itself(db, self.nodes[start].item, &path));
+        if let Some(witness) = self.cycle(start, members) {
+            out.push(holds_itself(db, self.nodes[start].item, &witness));
         }
         self.open.truncate(at);
     }
 
-    /// The path back to `start` found by following fields in order inside
-    /// this component. Each frame's last edge leads to the next frame or,
-    /// for the last, back to `start`.
-    ///
-    /// # Panics
-    ///
-    /// With an internal error if a cyclic component has no such path.
-    fn cycle(&self, start: usize, members: &[usize]) -> Vec<(ItemId, u32)> {
+    /// The first path back to `start` along fields inside the group,
+    /// or `None` if no such path exists. Each frame before the last
+    /// reached the next frame through the edge it just visited.
+    fn cycle(&self, start: usize, members: &[usize]) -> Option<Witness> {
         let mut unseen: FxHashSet<_> = members.iter().copied().collect();
         let mut path = vec![(start, 0)];
         while let Some(&mut (node, ref mut next)) = path.last_mut() {
@@ -227,34 +222,32 @@ impl Graph {
             };
             *next += 1;
             if edge.to == start {
-                return path
+                let through = path[..path.len() - 1]
                     .iter()
                     .map(|&(id, next)| {
                         let node = &self.nodes[id];
                         (node.item, node.edges[next - 1].field)
                     })
                     .collect();
+                return Some(Witness {
+                    through,
+                    closing: (self.nodes[node].item, edge.field),
+                });
             }
             if unseen.remove(&edge.to) {
                 path.push((edge.to, 0));
             }
         }
-        panic!("internal error checking struct containment: no path back to the first struct");
+        None
     }
 }
 
 /// `MR0150` at the field that holds `start`. Only a cycle needs a source range.
-///
-/// # Panics
-///
-/// With an internal error if the cycle has no closing field.
-fn holds_itself(db: &dyn Db, start: ItemId, path: &[(ItemId, u32)]) -> Diagnostic {
-    let Some(&(last, field)) = path.last() else {
-        panic!("internal error checking struct containment: empty cycle");
-    };
+fn holds_itself(db: &dyn Db, start: ItemId, witness: &Witness) -> Diagnostic {
+    let (last, field) = witness.closing;
     let name = ty_name(db, &Ty::Struct(start));
     let mut note = String::from("the cycle is ");
-    for &(item, index) in path {
+    for &(item, index) in witness.through.iter().chain([&witness.closing]) {
         let owner = ty_name(db, &Ty::Struct(item));
         let member = &item_data(db, item).values[index as usize].name;
         let _ = write!(note, "`{owner}.{member}` -> ");
