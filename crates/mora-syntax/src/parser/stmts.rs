@@ -251,12 +251,12 @@ fn statement_inner(p: &mut Parser<'_>) {
 #[derive(Clone, Copy)]
 pub(super) struct ModifierRun {
     /// Index just after the run.
-    end: u32,
+    pub(super) end: u32,
     /// Whether the run contains `extern`.
-    is_extern: bool,
+    pub(super) is_extern: bool,
 }
 
-fn modifier_runs(input: &Input<'_>) -> Vec<Option<ModifierRun>> {
+pub(super) fn modifier_runs(input: &Input<'_>) -> Vec<Option<ModifierRun>> {
     let mut runs = vec![None; input.len()];
     let mut end = input.len();
     let mut is_extern = false;
@@ -277,19 +277,11 @@ fn modifier_runs(input: &Input<'_>) -> Vec<Option<ModifierRun>> {
     runs
 }
 
-pub(super) fn modifiers(input: &Input<'_>, at: usize) -> (usize, bool) {
-    let runs = input.modifier_runs.get_or_init(|| modifier_runs(input));
-    match runs.get(at) {
-        Some(Some(run)) => (usize::try_from(run.end).unwrap_or(at), run.is_extern),
-        _ => (at, false),
-    }
-}
-
 /// `Add(a: int, b: int): int => a + b;`, `static Max<T>(...)` or
 /// `extern Exit(code: int);` in a body.
 fn at_local_function(p: &Parser<'_>) -> bool {
     let input = p.input();
-    let (at, is_extern) = modifiers(input, p.pos());
+    let (at, is_extern) = input.modifier_run(p.pos());
     items::at_function(input, at) || (is_extern && items::at_extern_function(input, at))
 }
 

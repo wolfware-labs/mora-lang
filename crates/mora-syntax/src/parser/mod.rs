@@ -391,6 +391,17 @@ impl<'t> Input<'t> {
         self.name_chains.get(at).copied()
     }
 
+    /// The end of the modifier run at `at` and whether it contains `extern`.
+    fn modifier_run(&self, at: usize) -> (usize, bool) {
+        let runs = self
+            .modifier_runs
+            .get_or_init(|| stmts::modifier_runs(self));
+        match runs.get(at) {
+            Some(Some(run)) => (usize::try_from(run.end).unwrap_or(at), run.is_extern),
+            _ => (at, false),
+        }
+    }
+
     fn type_scan(&self) -> &type_scan::TypeScan {
         self.type_scan
             .get_or_init(|| type_scan::TypeScan::build(self))

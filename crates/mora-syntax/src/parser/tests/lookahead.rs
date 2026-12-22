@@ -2,7 +2,7 @@
 //! with the scan it replaced.
 
 use super::super::types::{self, PREDEFINED_TYPES, at_any, scan_splice};
-use super::super::{K, MAX_DEPTH, Parser, exprs, items, patterns, stmts};
+use super::super::{K, MAX_DEPTH, Parser, exprs, items, patterns};
 use super::{Input, Pass, counted, lex, sample_texts};
 
 fn reads_scale_linearly(name: &str, input: impl Fn(usize) -> String) {
@@ -307,7 +307,7 @@ fn scanned_modifiers(input: &Input<'_>, mut at: usize) -> (usize, bool) {
 fn modifier_runs_match_the_scan() {
     each_input(|input, at| {
         assert_eq!(
-            stmts::modifiers(input, at),
+            input.modifier_run(at),
             scanned_modifiers(input, at),
             "token {at} in {:?}",
             input.text
