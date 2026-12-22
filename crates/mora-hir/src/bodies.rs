@@ -843,7 +843,8 @@ pub struct BodySourceMap {
     /// The closing brace of each function and local function body written
     /// as a block, by the block's expression.
     pub ends: FxHashMap<ExprId, TextRange>,
-    /// The closing brace of each block statement.
+    /// The end of each block statement: its closing brace, or the `;` of
+    /// an empty statement, which lowers to an empty block.
     pub block_ends: FxHashMap<StmtId, TextRange>,
     /// The name of each capture, or its `this`, by its lambda and position.
     pub captures: FxHashMap<(ExprId, usize), TextRange>,
@@ -1192,6 +1193,63 @@ mod tests {
             .map(|(id, _)| id)
             .unwrap();
         assert_eq!(u32::from(map.block_ends[&block].start()), 17);
+    }
+
+    #[test]
+    fn every_block_statement_records_its_end() {
+        let db = TestDb::new();
+        let program = |text| db.file("src/Program.mr", text);
+        let top = program("let a = 1;;\nConsole.WriteLine(a);\n");
+        let branches = program(
+            "F(c: bool): int {\n    ;;\n    if (c) ; else ;\n    while (c) ;\n    return 1;\n}\n",
+        );
+        let local = program("F(): int {\n    L(): int { ; return 2; }\n    return L();\n}\n");
+        for (file, expected) in [(top, 1), (branches, 5), (local, 1)] {
+            let text = file.text(&db).as_str();
+            let mut count = 0;
+            for owner in body_owners(&db, file) {
+                let body = body(&db, file, owner);
+                let map = body_source_map(&db, file, owner);
+                for (id, stmt) in body.stmts.iter() {
+                    if let Stmt::Block(_) = stmt {
+                        let end = map.block_ends.get(&id).copied();
+                        assert_eq!(end.map(|range| &text[range]), Some(";"), "{text}");
+                        count += 1;
+                    }
+                }
+            }
+            assert_eq!(count, expected, "{text}");
+        }
+
+        let body = body(&db, top, BodyOwner::TopLevel);
+        let map = body_source_map(&db, top, BodyOwner::TopLevel);
+        let (block, _) = body
+            .stmts
+            .iter()
+            .find(|(_, stmt)| matches!(stmt, Stmt::Block(_)))
+            .unwrap();
+        assert_eq!(
+            std::ops::Range::<usize>::from(map.block_ends[&block]),
+            10..11
+        );
+    }
+
+    #[test]
+    fn a_recovered_block_records_no_end() {
+        let db = TestDb::new();
+        let text = "F(): int {\n    {\n        return 1;\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        assert!(!parse(&db, file).errors().is_empty());
+        let owner = body_owners(&db, file)[0];
+        let body = body(&db, file, owner);
+        let map = body_source_map(&db, file, owner);
+        let (block, _) = body
+            .stmts
+            .iter()
+            .find(|(_, stmt)| matches!(stmt, Stmt::Block(_)))
+            .unwrap();
+        assert!(!map.block_ends.contains_key(&block));
     }
 
     #[test]

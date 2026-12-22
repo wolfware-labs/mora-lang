@@ -992,6 +992,21 @@ mod tests {
         );
         assert_eq!(def_map(&db, lib).entry_point(), EntryPoint::None);
         assert_eq!(codes(diagnostics(&db, lib)), ["MR0125"]);
+
+        let lib = db.project(
+            "lib-attributed",
+            ProjectKind::Lib,
+            &[("src/Lib.mr", "public struct S {}\n@Cfg(Debug = true) ;\n")],
+            Vec::new(),
+        );
+        let (point, reported) = entry(&[
+            ("src/Program.mr", "@Cfg(Debug = true) ;\n"),
+            ("src/App.mr", "Main() {}\n"),
+        ]);
+        let library = codes(diagnostics(&db, lib));
+        assert!(library.is_empty(), "{library:?}, {point:?}, {reported:?}");
+        assert!(matches!(point, EntryPoint::Main(_)), "{point:?}");
+        assert!(reported.is_empty());
     }
 
     #[test]

@@ -297,10 +297,13 @@ impl Lower {
         };
         let id = self.alloc_stmt(lowered);
         self.map.stmts.insert(id, stmt.syntax().text_range());
-        if let ast::Stmt::Block(block) = stmt
-            && let Some(brace) = block.r_brace_token()
-        {
-            self.map.block_ends.insert(id, brace.text_range());
+        let end = match stmt {
+            ast::Stmt::Block(block) => block.r_brace_token(),
+            ast::Stmt::EmptyStmt(it) => it.semicolon_token(),
+            _ => None,
+        };
+        if let Some(end) = end {
+            self.map.block_ends.insert(id, end.text_range());
         }
         id
     }

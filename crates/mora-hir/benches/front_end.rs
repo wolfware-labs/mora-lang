@@ -14,6 +14,9 @@
 //!   starts from a fresh database and is the whole front end.
 //!   `def_map-sibling-clashes-4096` puts one file in each of 4,096 sibling folders
 //!   that give the same namespace name.
+//!   `bodies-empty-statements` adds one function per file to `bodies`,
+//!   with empty statements in its block, both branches of an `if`, a
+//!   loop body and a local function.
 //! - `cold/export-names` is `diagnostics` on the project with one more part
 //!   per file whose functions carry `@Export` with valid names, which
 //!   report `MR0508`, and with names that are refused, which report
@@ -45,8 +48,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_hir::{
-    FolderProblem, ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer,
-    item_tree, parse, signature,
+    FolderProblem, ItemId, body, body_owners, body_resolution, body_source_map, def_map,
+    diagnostics, infer, item_tree, parse, signature,
 };
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
@@ -235,6 +238,20 @@ fn waits_text(folder: usize, file: usize) -> String {
     )
 }
 
+/// A function per file with empty statements in several scopes.
+fn empty_statements_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "public Semicolons{n}(c: bool): int {{\n\
+         \x20   ;;\n\
+         \x20   if (c) ; else ;\n\
+         \x20   while (c) ;\n\
+         \x20   Inner(): int {{ ; return 2; }}\n\
+         \x20   return Inner();\n\
+         }}\n"
+    )
+}
+
 /// A generated project and its source files.
 struct Generated {
     db: Database,
@@ -265,6 +282,11 @@ fn generate_with_exports() -> Generated {
 /// The generated project with [`waits_text`] added to each file.
 fn generate_with_waits() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &waits_text(folder, file))
+}
+
+/// The generated project with [`empty_statements_text`] added to each file.
+fn generate_with_empty_statements() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &empty_statements_text(folder, file))
 }
 
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
@@ -333,7 +355,15 @@ fn generate_project(sources: impl IntoIterator<Item = (String, String)>) -> Gene
 
 /// Runs `parse` on every file.
 fn parsed() -> Generated {
-    let g = generate();
+    parse_all(generate())
+}
+
+/// [`parsed`] for the project with [`empty_statements_text`] added.
+fn parsed_with_empty_statements() -> Generated {
+    parse_all(generate_with_empty_statements())
+}
+
+fn parse_all(g: Generated) -> Generated {
     for &file in &g.files {
         black_box(parse(&g.db, file));
     }
@@ -477,17 +507,21 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    let measure_bodies = |g: Generated| {
+        for &file in &g.files {
+            for owner in body_owners(&g.db, file) {
+                black_box(body(&g.db, file, owner).exprs.len());
+            }
+        }
+        g
+    };
     group.bench_function("bodies", |b| {
+        b.iter_batched(parsed, measure_bodies, BatchSize::LargeInput);
+    });
+    group.bench_function("bodies-empty-statements", |b| {
         b.iter_batched(
-            parsed,
-            |g| {
-                for &file in &g.files {
-                    for owner in body_owners(&g.db, file) {
-                        black_box(body(&g.db, file, owner).exprs.len());
-                    }
-                }
-                g
-            },
+            parsed_with_empty_statements,
+            measure_bodies,
             BatchSize::LargeInput,
         );
     });
@@ -649,6 +683,22 @@ fn check_generated(_: &mut Criterion) {
     let g = generate_with_features();
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
+    let g = generate_with_empty_statements();
+    let found = diagnostics(&g.db, g.project);
+    assert!(found.is_empty(), "{found:#?}");
+    for &file in &g.files[1..] {
+        let text = file.text(&g.db);
+        let mut count = 0;
+        for owner in body_owners(&g.db, file) {
+            let map = body_source_map(&g.db, file, owner);
+            count += map
+                .block_ends
+                .values()
+                .filter(|&&end| &text[end] == ";")
+                .count();
+        }
+        assert_eq!(count, 6, "{}", file.path(&g.db));
+    }
 }
 
 fn check_sibling_clashes(_: &mut Criterion) {

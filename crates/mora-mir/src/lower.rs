@@ -931,7 +931,7 @@ impl<'a> Lowerer<'a> {
                 self.builder.enter_scope();
                 self.stmts(stmts);
                 let end = self.owner.map.block_ends.get(&stmt).copied();
-                let end = self.expect_in(end, "a block without its closing brace");
+                let end = self.expect_in(end, "a block without its end");
                 self.builder.leave_scope(self.owner.span_at(end));
             }
             Stmt::Return(value) => {
