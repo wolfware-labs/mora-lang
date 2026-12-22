@@ -200,6 +200,13 @@ fn a_lambda_default_requires_review_of_the_reassignment_fix() {
 }
 
 #[test]
+fn a_nameof_operand_in_a_lambda_default_leaves_the_reassignment_fix_safe() {
+    let found = diagnostics_of("F() { let w = 1; let k = (x: string = nameof(w)) => x; w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
 fn a_capture_two_closures_deep_requires_review() {
     let found = diagnostics_of(
         "F() { let w = 1; let outer = () => { let inner = () => w; return 0; }; w = 3; }\n",
