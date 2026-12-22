@@ -104,6 +104,11 @@ fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u32, u32) {
     line_column(sources.text(file), sources.line_index(file), offset).unwrap_or((1, 1))
 }
 
+/// The line or column number shown for a zero-based position.
+fn one_based(zero_based: u32) -> u32 {
+    zero_based.saturating_add(1)
+}
+
 /// The one-based line and the one-based column of a byte offset of `text`,
 /// counted in characters as the terminal shows them, without a leading byte
 /// order mark (§3.1). `None` when the offset is past the end of the text or
@@ -118,7 +123,7 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32,
         .get(line_start_shown..offset)
         .map_or(0, |prefix| prefix.chars().count());
     let column = u32::try_from(chars).unwrap_or(u32::MAX);
-    Some((pos.line.saturating_add(1), column.saturating_add(1)))
+    Some((one_based(pos.line), one_based(column)))
 }
 
 /// One JSON object for `--message-format json`, without a trailing newline.
