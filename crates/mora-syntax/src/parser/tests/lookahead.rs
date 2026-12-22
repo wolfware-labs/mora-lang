@@ -1,7 +1,7 @@
 //! Work budgets for parser lookahead.
 
-use super::super::types::{self, PREDEFINED_TYPES, scan_splice};
-use super::super::{K, Parser, exprs, patterns};
+use super::super::types::{self, PREDEFINED_TYPES, at_any, scan_splice};
+use super::super::{K, MAX_DEPTH, Parser, exprs, patterns};
 use super::{Input, Pass, counted, lex, sample_texts};
 
 fn reads_scale_linearly(name: &str, input: impl Fn(usize) -> String) {
@@ -52,10 +52,131 @@ fn type_arguments() {
 }
 
 #[test]
+fn type_arguments_in_wide_lists() {
+    reads_scale_linearly("wide type arguments", |n| {
+        "F<a,a,a,a,a,a,a,a,".repeat(n / 2)
+    });
+}
+
+#[test]
+fn type_arguments_closed_deep() {
+    reads_scale_linearly("closed type arguments", |n| {
+        format!("{}a b{}", "F<".repeat(n / 2), ">".repeat(n / 2))
+    });
+}
+
+#[test]
+fn only_scans_and_forward_queries_count_as_lookahead() {
+    let text = "T<U>";
+    let lexed = lex(text);
+    let input = Input::new(text, &lexed, Pass::Clean);
+    let p = Parser::new(&input);
+    let tables = input.lookahead_reads.get();
+    assert!(tables > 0);
+    let total = input.reads.get();
+    assert!(p.at(K::Ident));
+    assert_eq!(p.current(), K::Ident);
+    assert_eq!(input.reads.get(), total + 2);
+    assert_eq!(input.lookahead_reads.get(), tables);
+    assert_eq!(p.nth(1), K::Lt);
+    assert_eq!(input.lookahead_reads.get(), tables + 1);
+    assert_eq!(types::scan_type(&input, 0), Some(4));
+    assert!(input.lookahead_reads.get() > tables + 1);
+}
+
+/// Total reads include repeated checks of the current token for binary
+/// operators and recovery. The growth tests count those too. This bound
+/// measures only lookahead, including the cost of building the tables.
+#[test]
+fn reads_per_token_stay_small() {
+    let wide = "F<a,a,a,a,a,a,a,a,".repeat(1_000);
+    for (i, text) in std::iter::once(wide).chain(sample_texts()).enumerate() {
+        let (tokens, reads) = counted(&text, |input, _| input.lookahead_reads.get());
+        if i == 0 {
+            eprintln!("wide type arguments: {reads} lookahead reads for {tokens} tokens");
+        }
+        assert!(
+            reads <= 64 * tokens.max(1),
+            "{reads} reads for {tokens} tokens in {:.80}",
+            text
+        );
+    }
+}
+
+#[test]
 fn type_arguments_in_a_member() {
     reads_scale_linearly("type arguments in a member", |n| {
         format!("class C {{ {}", "a<".repeat(n))
     });
+}
+
+fn type_inputs(texts: &mut Vec<String>) {
+    for depth in [0, 300] {
+        let nested = |inner: &str| format!("{}{inner}{}", "List<".repeat(depth), ">".repeat(depth));
+        for inner in [
+            "(int) => bool uses (a",
+            "(int) -> bool uses none",
+            "() => int uses",
+            "() -> T uses io.read",
+            "(int,)",
+            "List<int,>",
+            "List<>",
+            "()",
+            "()?",
+            "()[]",
+            "(x: int, y: string,)",
+            "any I",
+            "any",
+            "weak weak T",
+            "$t",
+            "$..ts",
+            "$(f(1, 2))",
+            "$(",
+            "T?[]?",
+            "T[",
+            "A.",
+            "(x) => x",
+            "a b",
+            "(int) => bool uses (a, b.c)",
+            "weak T[]?",
+            "A.B<>.C",
+        ] {
+            texts.push(format!("let x = f<{}>(1);", nested(inner)));
+        }
+        for inner in ["() => int", "() -> int"] {
+            let ty = nested(inner);
+            texts.push(format!("f<{ty}>(1)"));
+            texts.push(format!("x is {ty} y"));
+            texts.push(format!("({ty})x"));
+        }
+    }
+    for n in [25, 300] {
+        texts.extend([
+            "F<a,a,a,a,a,a,a,a,".repeat(n),
+            format!("{}a b{}", "F<".repeat(n), ">".repeat(n)),
+            format!("{}a b{}", "any I<".repeat(n), ">".repeat(n)),
+            format!("{}T", "weak ".repeat(n)),
+            format!("{}T", "any ".repeat(n)),
+            format!("{}T", "() => ".repeat(n)),
+            format!("{}T{}", "(x: ".repeat(n), ",)".repeat(n)),
+            format!("T{}", "? ".repeat(n)),
+            format!("T{}", "[]".repeat(n)),
+            format!("{}x{}", "$(".repeat(n), ")".repeat(n)),
+            format!("{}$t{}", "F<$..ts, $(a), ".repeat(n), ">".repeat(n)),
+        ]);
+    }
+    let inner = "Std.Map<(x: int, string), weak T?[]>, (int) => bool uses none, $t, $(f(1, 2))";
+    let ty = format!("{}{inner}{}", "List<".repeat(300), ">".repeat(300));
+    texts.push(format!("let x = f<{ty}>(1);"));
+    texts.push(format!("let x = y is {ty};"));
+    for inner in ["int, , int", "int + 1"] {
+        texts.push(format!(
+            "let x = f<{}{inner}{}>(1);",
+            "List<".repeat(256),
+            ">".repeat(256)
+        ));
+    }
+    texts.push("let ok = s is any IShape u;".to_owned());
 }
 
 fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
@@ -83,6 +204,7 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
     texts.push("F<a,a,a,a,a,a,a,a,".repeat(50 / 8));
     texts.push(format!("class C {{ {}", "a<".repeat(50)));
     texts.push("F<$a, $..args, $(a + b), $(>,), $(), $, $(, $..>".to_owned());
+    type_inputs(&mut texts);
     for text in texts {
         let lexed = lex(&text);
         for pass in [Pass::Clean, Pass::Full] {
@@ -172,7 +294,133 @@ fn pattern_answers_match_the_scan() {
     });
 }
 
-fn scanned_type(input: &Input<'_>, at: usize) -> Option<usize> {
+fn generic_args_at(
+    input: &Input<'_>,
+    at: usize,
+    depth: usize,
+    limit: usize,
+    reached: &mut bool,
+) -> Option<usize> {
+    if input.kind(at) != K::Lt {
+        return None;
+    }
+    let mut i = at + 1;
+    loop {
+        if input.kind(i) == K::Gt {
+            return Some(i + 1);
+        }
+        i = scan(input, i, true, depth, limit, reached)?;
+        match input.kind(i) {
+            K::Comma => i += 1,
+            K::Gt => return Some(i + 1),
+            _ => return None,
+        }
+    }
+}
+
+fn scan_uses(input: &Input<'_>, at: usize) -> usize {
+    if input.text(at) != "uses" {
+        return at;
+    }
+    let mut i = at + 1;
+    if input.kind(i) == K::NoneKw {
+        return i + 1;
+    }
+    let list = input.kind(i) == K::LParen;
+    i += usize::from(list);
+    while matches!(input.kind(i), K::Ident | K::Dot) || (list && input.kind(i) == K::Comma) {
+        i += 1;
+    }
+    if list && input.kind(i) == K::RParen {
+        i += 1;
+    }
+    i
+}
+
+/// The type at `at`, inside `depth` levels of types. At the old limit
+/// the rest of the type is skipped without recursion, so that the parser
+/// takes it as a type and reports `MR0018` there.
+fn scan(
+    input: &Input<'_>,
+    at: usize,
+    functions: bool,
+    depth: usize,
+    limit: usize,
+    reached: &mut bool,
+) -> Option<usize> {
+    if depth == limit {
+        *reached = true;
+        return skip_type(input, at);
+    }
+    let depth = depth + 1;
+    let mut i = match input.kind(at) {
+        kind if PREDEFINED_TYPES.contains(&kind) => at + 1,
+        K::WeakKw => return scan(input, at + 1, functions, depth, limit, reached),
+        K::Ident if at_any(input, at) => {
+            return scan(input, at + 1, functions, depth, limit, reached);
+        }
+        // `$t`, `$..ts`, `$(expr)` (§9.3).
+        K::Dollar => scan_splice(input, at)?,
+        K::LParen => {
+            // `()`, the unit type, or a tuple.
+            let end = if input.kind(at + 1) == K::RParen {
+                at + 2
+            } else {
+                let mut i = at + 1;
+                loop {
+                    // `x: int` or `int`.
+                    if input.kind(i) == K::Ident && input.kind(i + 1) == K::Colon {
+                        i += 2;
+                    }
+                    i = scan(input, i, true, depth, limit, reached)?;
+                    match input.kind(i) {
+                        // A trailing comma, as `tuple_type` takes: `(int, string,)`.
+                        K::Comma if input.kind(i + 1) == K::RParen => break i + 2,
+                        K::Comma => i += 1,
+                        K::RParen => break i + 1,
+                        _ => return None,
+                    }
+                }
+            };
+            // `(int) => bool`: the result type, and a `uses` bound after it,
+            // end the function type.
+            if functions && matches!(input.kind(end), K::FatArrow | K::ThinArrow) {
+                return scan(input, end + 1, true, depth, limit, reached)
+                    .map(|i| scan_uses(input, i));
+            }
+            end
+        }
+        K::Ident => {
+            let mut i = at;
+            loop {
+                if input.kind(i) != K::Ident {
+                    return None;
+                }
+                i += 1;
+                if input.kind(i) == K::Lt {
+                    i = generic_args_at(input, i, depth, limit, reached)?;
+                }
+                if input.kind(i) == K::Dot && input.kind(i + 1) == K::Ident {
+                    i += 1;
+                } else {
+                    break i;
+                }
+            }
+        }
+        _ => return None,
+    };
+    loop {
+        match input.kind(i) {
+            K::Question => i += 1,
+            K::LBracket if input.kind(i + 1) == K::RBracket => i += 2,
+            _ => return Some(i),
+        }
+    }
+}
+
+/// The index after the tokens at `at` that a type can be made of, up to a
+/// `,` or a closing bracket that is not theirs.
+fn skip_type(input: &Input<'_>, at: usize) -> Option<usize> {
     let mut open = 0usize;
     let mut i = at;
     loop {
@@ -196,22 +444,50 @@ fn scanned_type(input: &Input<'_>, at: usize) -> Option<usize> {
     (i > at).then_some(i)
 }
 
-#[test]
-fn type_stops_match_the_scan() {
-    each_input(|input, at| {
-        assert_eq!(
-            types::skip_type(input, at),
-            scanned_type(input, at),
-            "token {at} in {:?}",
-            input.text
-        );
-    });
+fn compare_scan(
+    input: &Input<'_>,
+    at: usize,
+    actual: Option<usize>,
+    previous: impl Fn(usize, &mut bool) -> Option<usize>,
+) {
+    for limit in [MAX_DEPTH, usize::MAX] {
+        let mut reached = false;
+        let expected = previous(limit, &mut reached);
+        if limit == usize::MAX || !reached {
+            assert_eq!(
+                actual, expected,
+                "token {at} with limit {limit} in {:?}",
+                input.text
+            );
+        }
+    }
 }
 
 #[test]
-fn a_shallow_parse_leaves_type_stops_unbuilt() {
-    let (_, built) = counted("let a = b;", |input, _| {
-        usize::from(input.type_stops.get().is_some())
-    });
-    assert_eq!(built, 0);
+fn type_answers_match_the_scan() {
+    // Only the oracle recurses past the nesting limit.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            each_input(|input, at| {
+                compare_scan(input, at, types::scan_type(input, at), |limit, reached| {
+                    scan(input, at, true, 0, limit, reached)
+                });
+                compare_scan(
+                    input,
+                    at,
+                    types::scan_type_no_fn(input, at),
+                    |limit, reached| scan(input, at, false, 0, limit, reached),
+                );
+                compare_scan(
+                    input,
+                    at,
+                    types::scan_generic_args(input, at),
+                    |limit, reached| generic_args_at(input, at, 0, limit, reached),
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

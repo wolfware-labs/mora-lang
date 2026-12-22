@@ -28,6 +28,7 @@ mod patterns;
 mod rejected;
 mod stmts;
 mod stops;
+mod type_scan;
 mod types;
 
 pub(crate) use build::is_level;
@@ -122,7 +123,8 @@ fn parse_with(text: &str, budget: Option<usize>, pass: Pass) -> Parse {
 /// [`rejected::QUOTES`] with everything up to the quote that closes it
 /// ([`rejected::closing_quotes`]); [`build`] puts each run of it back into
 /// the tree as an `Error` node ([`rejected`]).
-/// In tests, `reads` counts token kind lookups and `quotes_scanned`
+/// In tests, `reads` counts all token kind lookups, `lookahead_reads`
+/// counts those in scans and forward queries, and `quotes_scanned`
 /// counts tokens visited while looking for closing quotes.
 pub(crate) struct Input<'t> {
     /// The whole text.
@@ -159,8 +161,8 @@ pub(crate) struct Input<'t> {
     conditional_stops: Vec<Option<NonZeroU32>>,
     /// The first comma or closer outside nested patterns.
     pattern_stops: Vec<Option<NonZeroU32>>,
-    /// The end of each type skip, built only past the nesting limit.
-    type_stops: OnceCell<Vec<Option<NonZeroU32>>>,
+    /// Type and generic argument lookahead, built on the first query.
+    type_scan: OnceCell<type_scan::TypeScan>,
     /// For the first token of each run of rejected text, or of each part of
     /// one a blank line or a comment splits that holds rejected text
     /// ([`rejected::record_run`]), as an index in [`Lexed::tokens`], the
@@ -170,9 +172,12 @@ pub(crate) struct Input<'t> {
     /// and the quote that closes it: a comment there is rejected text, not a
     /// comment. Empty when the lexer rejected nothing.
     quoted: Vec<bool>,
-    /// Calls to `Input::kind`, including those past the end.
+    /// Token kind lookups, including those past the end.
     #[cfg(test)]
     reads: std::cell::Cell<usize>,
+    /// Scans and forward queries, excluding checks of the current token.
+    #[cfg(test)]
+    lookahead_reads: std::cell::Cell<usize>,
     /// How many tokens the scans for a closing quote looked at.
     #[cfg(test)]
     quotes_scanned: usize,
@@ -225,11 +230,13 @@ impl<'t> Input<'t> {
             after_parens: Vec::new(),
             conditional_stops: Vec::new(),
             pattern_stops: Vec::new(),
-            type_stops: OnceCell::new(),
+            type_scan: OnceCell::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
             #[cfg(test)]
             reads: std::cell::Cell::new(0),
+            #[cfg(test)]
+            lookahead_reads: std::cell::Cell::new(0),
             #[cfg(test)]
             quotes_scanned: 0,
         }
@@ -347,6 +354,12 @@ impl<'t> Input<'t> {
     /// matches nothing the grammar expects).
     fn kind(&self, i: usize) -> SyntaxKind {
         #[cfg(test)]
+        self.lookahead_reads.set(self.lookahead_reads.get() + 1);
+        self.token_kind(i)
+    }
+
+    fn token_kind(&self, i: usize) -> SyntaxKind {
+        #[cfg(test)]
         self.reads.set(self.reads.get() + 1);
         self.kinds.get(i).copied().unwrap_or(K::Error)
     }
@@ -378,11 +391,9 @@ impl<'t> Input<'t> {
         stops::stop_at(&self.pattern_stops, at)
     }
 
-    fn type_stop(&self, at: usize) -> Option<usize> {
-        let table = self
-            .type_stops
-            .get_or_init(|| stops::table(self.len(), |i| types::type_step(self, i)));
-        stops::stop_at(table, at)
+    fn type_scan(&self) -> &type_scan::TypeScan {
+        self.type_scan
+            .get_or_init(|| type_scan::TypeScan::build(self))
     }
 
     /// Makes the last token one with token `at` of `all`, which rejected text
@@ -727,9 +738,17 @@ impl<'t> Parser<'t> {
         Marker { pos }
     }
 
+    fn kind_at(&self, at: usize) -> SyntaxKind {
+        #[cfg(test)]
+        if at == self.pos {
+            return self.input.token_kind(at);
+        }
+        self.input.kind(at)
+    }
+
     /// The kind of the `n`th token ahead, without joining.
     pub(crate) fn nth(&self, n: usize) -> SyntaxKind {
-        self.input.kind(self.pos + n)
+        self.kind_at(self.pos + n)
     }
 
     pub(crate) fn current(&self) -> SyntaxKind {
@@ -758,12 +777,12 @@ impl<'t> Parser<'t> {
     fn pieces(&self, at: usize, kind: SyntaxKind) -> Option<usize> {
         if let Some((_, pieces)) = JOINED.iter().find(|(joined, _)| *joined == kind) {
             let matches = pieces.iter().enumerate().all(|(i, piece)| {
-                self.input.kind(at + i) == *piece
+                self.kind_at(at + i) == *piece
                     && (i + 1 == pieces.len() || self.input.is_joined(at + i))
             });
             return matches.then_some(pieces.len());
         }
-        (self.input.kind(at) == kind).then_some(1)
+        (self.kind_at(at) == kind).then_some(1)
     }
 
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {

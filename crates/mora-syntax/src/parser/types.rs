@@ -2,8 +2,7 @@
 
 use mora_diag::Applicability;
 
-use super::stops::Step;
-use super::{Input, MAX_DEPTH, Parser, exprs};
+use super::{Input, Parser, exprs};
 use crate::SyntaxKind;
 
 use SyntaxKind as K;
@@ -309,156 +308,23 @@ pub(crate) fn generic_args_follow(input: &Input<'_>, at: usize) -> bool {
 /// The index after `<...>` at `at`, if it holds a list of types. Like
 /// `generic_arg_list`, it takes an empty list and a trailing comma.
 pub(crate) fn scan_generic_args(input: &Input<'_>, at: usize) -> Option<usize> {
-    generic_args_at(input, at, 0)
-}
-
-/// [`scan_generic_args`] inside `depth` levels of types.
-fn generic_args_at(input: &Input<'_>, at: usize, depth: usize) -> Option<usize> {
     if input.kind(at) != K::Lt {
         return None;
     }
-    let mut i = at + 1;
-    loop {
-        if input.kind(i) == K::Gt {
-            return Some(i + 1);
-        }
-        i = scan(input, i, true, depth)?;
-        match input.kind(i) {
-            K::Comma => i += 1,
-            K::Gt => return Some(i + 1),
-            _ => return None,
-        }
-    }
+    input.type_scan().generic(at + 1)
 }
 
 /// The index after a type that starts at `at`, if one does. Used to decide
 /// between a declaration and an expression before parsing either.
 pub(crate) fn scan_type(input: &Input<'_>, at: usize) -> Option<usize> {
-    scan(input, at, true, 0)
+    input.type_scan().ty(at)
 }
 
 /// Like [`scan_type`], but parentheses followed by `=>` end the type
 /// instead of starting a function type: where a lambda can stand, as in
 /// `((x) => x)(5)`, `(x) => x` is read as a lambda.
 pub(crate) fn scan_type_no_fn(input: &Input<'_>, at: usize) -> Option<usize> {
-    scan(input, at, false, 0)
-}
-
-/// After a `uses` bound at `at`, if there is one, the index after it:
-/// `uses none`, `uses fs.read`, `uses (clock, env)`.
-fn scan_uses(input: &Input<'_>, at: usize) -> usize {
-    if input.text(at) != "uses" {
-        return at;
-    }
-    let mut i = at + 1;
-    if input.kind(i) == K::NoneKw {
-        return i + 1;
-    }
-    let list = input.kind(i) == K::LParen;
-    i += usize::from(list);
-    while matches!(input.kind(i), K::Ident | K::Dot) || (list && input.kind(i) == K::Comma) {
-        i += 1;
-    }
-    if list && input.kind(i) == K::RParen {
-        i += 1;
-    }
-    i
-}
-
-/// The type at `at`, inside `depth` levels of types. Past [`MAX_DEPTH`]
-/// the rest of the type is skipped without recursion, so that the parser
-/// takes it as a type and reports `MR0018` there.
-fn scan(input: &Input<'_>, at: usize, functions: bool, depth: usize) -> Option<usize> {
-    if depth == MAX_DEPTH {
-        return skip_type(input, at);
-    }
-    let depth = depth + 1;
-    let mut i = match input.kind(at) {
-        kind if PREDEFINED_TYPES.contains(&kind) => at + 1,
-        K::WeakKw => return scan(input, at + 1, functions, depth),
-        K::Ident if at_any(input, at) => return scan(input, at + 1, functions, depth),
-        // `$t`, `$..ts`, `$(expr)` (§9.3).
-        K::Dollar => scan_splice(input, at)?,
-        K::LParen => {
-            // `()`, the unit type, or a tuple.
-            let end = if input.kind(at + 1) == K::RParen {
-                at + 2
-            } else {
-                let mut i = at + 1;
-                loop {
-                    // `x: int` or `int`.
-                    if input.kind(i) == K::Ident && input.kind(i + 1) == K::Colon {
-                        i += 2;
-                    }
-                    i = scan(input, i, true, depth)?;
-                    match input.kind(i) {
-                        // A trailing comma, as `tuple_type` takes: `(int, string,)`.
-                        K::Comma if input.kind(i + 1) == K::RParen => break i + 2,
-                        K::Comma => i += 1,
-                        K::RParen => break i + 1,
-                        _ => return None,
-                    }
-                }
-            };
-            // `(int) => bool`: the result type, and a `uses` bound after it,
-            // end the function type.
-            if functions && matches!(input.kind(end), K::FatArrow | K::ThinArrow) {
-                return scan(input, end + 1, true, depth).map(|i| scan_uses(input, i));
-            }
-            end
-        }
-        K::Ident => {
-            let mut i = at;
-            loop {
-                if input.kind(i) != K::Ident {
-                    return None;
-                }
-                i += 1;
-                if input.kind(i) == K::Lt {
-                    i = generic_args_at(input, i, depth)?;
-                }
-                if input.kind(i) == K::Dot && input.kind(i + 1) == K::Ident {
-                    i += 1;
-                } else {
-                    break i;
-                }
-            }
-        }
-        _ => return None,
-    };
-    loop {
-        match input.kind(i) {
-            K::Question => i += 1,
-            K::LBracket if input.kind(i + 1) == K::RBracket => i += 2,
-            _ => return Some(i),
-        }
-    }
-}
-
-/// The index after the tokens at `at` that a type can be made of, up to a
-/// `,` or a closing bracket that is not theirs.
-pub(super) fn skip_type(input: &Input<'_>, at: usize) -> Option<usize> {
-    input.type_stop(at).filter(|&end| end > at)
-}
-
-pub(super) fn type_step(input: &Input<'_>, at: usize) -> Step {
-    match input.kind(at) {
-        K::Lt | K::LParen | K::LBracket => Step::Open,
-        K::Gt | K::RParen | K::RBracket => Step::Close,
-        K::Comma => Step::Stop,
-        // A splice can hold an expression: take it whole.
-        K::Dollar => scan_splice(input, at).map_or(Step::Halt, Step::Jump),
-        K::Ident
-        | K::Dot
-        | K::Question
-        | K::Colon
-        | K::WeakKw
-        | K::FatArrow
-        | K::ThinArrow
-        | K::NoneKw => Step::Skip,
-        kind if PREDEFINED_TYPES.contains(&kind) => Step::Skip,
-        _ => Step::Halt,
-    }
+    input.type_scan().no_fn(at)
 }
 
 /// The index after a splice `$t`, `$..ts` or `$(expr)` at `at` (§9.3).

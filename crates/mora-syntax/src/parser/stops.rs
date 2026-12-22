@@ -13,10 +13,6 @@ pub(super) enum Step {
     Stop,
     /// Continue with the next token.
     Skip,
-    /// Fail the scan even inside a group.
-    Halt,
-    /// Continue after a splice at this later index.
-    Jump(usize),
 }
 
 /// Fill each entry from later ones. Inside a group only the next closer
@@ -29,8 +25,6 @@ pub(super) fn table(len: usize, step: impl Fn(usize) -> Step) -> Vec<Option<NonZ
         let here = || u32::try_from(i + 1).ok().and_then(NonZeroU32::new);
         let next = match step(i) {
             Step::Skip => i + 1,
-            Step::Jump(to) => to,
-            Step::Halt => continue,
             Step::Close => {
                 inner[i] = here();
                 outer[i] = inner[i];
@@ -66,22 +60,15 @@ mod tests {
 
     #[test]
     fn stops_at_depth_zero() {
-        use Step::{Close, Halt, Jump, Open, Skip, Stop};
+        use Step::{Close, Open, Skip, Stop};
 
         for (steps, expected) in [
             (
                 &[Open, Stop, Close, Skip, Stop][..],
                 &[Some(4), Some(1), Some(2), Some(4), Some(4)][..],
             ),
-            (&[Open, Halt, Close, Stop], &[None, None, Some(2), Some(3)]),
-            (&[Jump(2), Stop, Close], &[Some(2), Some(1), Some(2)]),
-            (
-                &[Open, Jump(3), Close, Close, Stop],
-                &[Some(4), Some(3), Some(2), Some(3), Some(4)],
-            ),
             (&[Open, Stop], &[None, Some(1)]),
             (&[Close, Skip], &[Some(0), None]),
-            (&[Jump(1)], &[None]),
             (&[], &[]),
         ] {
             let stops = table(steps.len(), |at| steps[at]);

@@ -51,7 +51,12 @@ measure!(unclosed_calls, |n| "a(;".repeat(n));
 measure!(calls, |n| "a();".repeat(n));
 measure!(patterns, |n| "x is(;".repeat(n));
 measure!(types, |n| "a<".repeat(n));
-measure!(wide_types, |n| "F<a,a,a,a,a,a,a,a,".repeat(n / 8));
+measure!(wide_types, |n| "F<a,a,a,a,a,a,a,a,".repeat(n / 2));
+measure!(closed_types, |n| format!(
+    "{}a b{}",
+    "F<".repeat(n / 2),
+    ">".repeat(n / 2)
+));
 measure!(questions, |n| "a? ".repeat(n));
 measure!(member_dots, |n| format!("class C {{ {}", "a.".repeat(n)));
 measure!(raw_holes, |n| format!("$`\n{}`", "{a}\n".repeat(n)));
