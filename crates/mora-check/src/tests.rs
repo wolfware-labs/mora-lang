@@ -179,6 +179,27 @@ fn reassigning_a_local_read_by_a_closure_requires_review() {
 }
 
 #[test]
+fn a_local_function_default_leaves_the_reassignment_fix_safe() {
+    let found = diagnostics_of("F() { let w = 1; G(x: int = w): int => x; w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_nameof_operand_leaves_the_reassignment_fix_safe() {
+    let found = diagnostics_of("F() { let w = 1; G() { let nm = nameof(w); } w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_lambda_default_requires_review_of_the_reassignment_fix() {
+    let found = diagnostics_of("F() { let w = 1; let k = (x: int = w) => x; w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
 fn a_capture_two_closures_deep_requires_review() {
     let found = diagnostics_of(
         "F() { let w = 1; let outer = () => { let inner = () => w; return 0; }; w = 3; }\n",

@@ -189,7 +189,6 @@ pub(crate) fn check(
         bound,
         no_return,
         depth: vec![0; len],
-        captured: Locals::empty(len),
         reassignments: Vec::new(),
         closure: 0,
         loops: Vec::new(),
@@ -280,8 +279,6 @@ struct Flow<'a> {
     no_return: Locals,
     /// How many closures each local is declared inside.
     depth: Vec<u32>,
-    /// Locals captured by any closure in the body.
-    captured: Locals,
     /// Each reassignment's diagnostic index and local. A closure after the
     /// assignment can still capture the local.
     reassignments: Vec<(usize, LocalId)>,
@@ -828,7 +825,6 @@ impl Flow<'_> {
                 // A capture reads its local where the lambda is declared.
                 for (index, capture) in lambda.captures.iter().enumerate() {
                     if let CaptureTarget::Local(local) = capture.target {
-                        self.captured.insert(local);
                         let at = self.map.captures.get(&(expr, index)).copied();
                         self.read_at(at.unwrap_or_default(), local);
                     }
@@ -868,13 +864,9 @@ impl Flow<'_> {
             .get_or_init(|| infer(self.db, self.project, self.file, self.owner))
     }
 
-    /// Records a capture when a closure uses a local from an outer scope.
-    fn record_capture(&mut self, local: LocalId) -> bool {
-        let captured = self.depth[arena_index(local)] < self.closure;
-        if captured {
-            self.captured.insert(local);
-        }
-        captured
+    /// Whether `local` was declared outside the current closure.
+    fn is_outer(&self, local: LocalId) -> bool {
+        self.depth[arena_index(local)] < self.closure
     }
 
     /// A read of `local` at `expr`: `MR0181` when it may not be assigned.
@@ -884,7 +876,6 @@ impl Flow<'_> {
 
     /// A read of `local` at `at`, an expression or a capture.
     fn read_at(&mut self, at: TextRange, local: LocalId) {
-        let in_closure = self.record_capture(local);
         if self.state.assigned.contains(local) || self.reported.contains(local) {
             return;
         }
@@ -905,7 +896,7 @@ impl Flow<'_> {
                  a closure sees the locals assigned where it is declared",
             )
         };
-        let label = if in_closure {
+        let label = if self.is_outer(local) {
             format!("the closure reads `{name}`, which is not assigned where it is declared")
         } else {
             format!("`{name}` may not be assigned here")
@@ -957,7 +948,7 @@ impl Flow<'_> {
             return;
         };
         let data = &self.body.locals[local];
-        let in_closure = self.record_capture(local);
+        let in_closure = self.is_outer(local);
         let twice = data.kind == LocalKind::Let
             && (in_closure || !self.unassigned.contains(local) || self.state.maybe.contains(local));
         if twice && self.state.reachable && !self.dry {
@@ -994,8 +985,13 @@ impl Flow<'_> {
         self.out.push(diagnostic);
     }
 
-    /// Adds the `let` to `var` fixes once all captures are known.
+    /// Adds the `let` to `var` fixes, asking for captures only for bodies
+    /// with a reassignment.
     fn add_reassignment_fixes(&mut self) {
+        if self.reassignments.is_empty() {
+            return;
+        }
+        let captured = mora_hir::captured_locals(self.db, self.project, self.file, self.owner);
         for &(index, local) in &self.reassignments {
             let Some(&at) = self.map.lets.get(&local) else {
                 continue;
@@ -1004,7 +1000,7 @@ impl Flow<'_> {
             let message = "declare it with `var`";
             self.out[index]
                 .fixes
-                .push(if self.captured.contains(local) {
+                .push(if captured.binary_search(&local).is_ok() {
                     Fix::review(message, edits)
                 } else {
                     Fix::safe(message, edits)
