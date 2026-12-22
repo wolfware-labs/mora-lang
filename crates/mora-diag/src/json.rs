@@ -170,6 +170,15 @@ mod tests {
         assert_eq!(at("b"), Some((1, 2)));
         assert_eq!(at("x"), Some((2, 3)));
         assert_eq!(at("\u{1F600}"), Some((2, 2)));
+        assert_eq!(line_column(text, &lines, text.len()), Some((3, 1)));
+        assert_eq!(
+            line_column("ab", &LineIndex::new("ab").unwrap(), 2),
+            Some((1, 3))
+        );
+        assert_eq!(
+            line_column("", &LineIndex::new("").unwrap(), 0),
+            Some((1, 1))
+        );
         // Inside a character, and past the end.
         assert_eq!(line_column(text, &lines, 4), None);
         assert_eq!(line_column(text, &lines, text.len() + 1), None);
