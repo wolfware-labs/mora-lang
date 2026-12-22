@@ -1,4 +1,4 @@
-//! Local functions and what they take from the bodies around them (§7.10).
+//! What local functions and lambdas take from the bodies around them (§7.10, §17.6).
 //!
 //! A local function is not a value and cannot outlive the body it is
 //! declared in, so what it uses of the bodies around it can be passed to
@@ -10,7 +10,7 @@
 //! A local function's default values and the operand of `nameof` take
 //! nothing (§17.6). A lambda's default values still count.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mora_span::{Db, Project, SourceFile};
 use rustc_hash::FxHashSet;
@@ -62,6 +62,32 @@ pub fn local_functions(
     file: SourceFile,
     owner: BodyOwner,
 ) -> Vec<LocalFunctionCaptures> {
+    captures(db, project, file, owner).functions.clone()
+}
+
+/// The outer locals captured by any local function or lambda in this
+/// body, once each in declaration order. This determines the fix level
+/// for `MR0182` (§17.6). Uses in a body, a capture list or a lambda
+/// default count. Local function defaults and `nameof` operands do not.
+#[salsa::tracked(returns(ref))]
+pub fn captured_locals(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    owner: BodyOwner,
+) -> Vec<LocalId> {
+    captures(db, project, file, owner).locals.clone()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Captures {
+    functions: Vec<LocalFunctionCaptures>,
+    locals: Vec<LocalId>,
+}
+
+/// One walk supplies both [`local_functions`] and [`captured_locals`].
+#[salsa::tracked(returns(ref))]
+fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -> Captures {
     let hir = body(db, file, owner);
     let mut walk = Walk {
         db,
@@ -70,6 +96,8 @@ pub fn local_functions(
         inference: infer(db, project, file, owner),
         open: Vec::new(),
         functions: Vec::new(),
+        lambdas: Vec::new(),
+        locals: BTreeSet::new(),
     };
     if let Some(root) = hir.root {
         walk.expr(root);
@@ -100,6 +128,10 @@ struct Walk<'a> {
     /// by their position in `functions`.
     open: Vec<usize>,
     functions: Vec<Found>,
+    /// Locals declared in each open lambda, outermost first.
+    lambdas: Vec<FxHashSet<LocalId>>,
+    /// Locals captured by lambdas, joined with local function captures in `finish`.
+    locals: BTreeSet<LocalId>,
 }
 
 impl Walk<'_> {
@@ -108,7 +140,7 @@ impl Walk<'_> {
     /// every function a caller's code calls, from the functions nested in
     /// it too, comes before the caller in the text or is the caller itself,
     /// and one pass in that order sees each callee finished.
-    fn finish(mut self) -> Vec<LocalFunctionCaptures> {
+    fn finish(mut self) -> Captures {
         for caller in 0..self.functions.len() {
             for callee in self.functions[caller].calls.clone() {
                 let Some(callee) = self.functions.iter().position(|f| f.local == callee) else {
@@ -130,7 +162,15 @@ impl Walk<'_> {
                 }
             }
         }
-        self.functions
+        for function in &self.functions {
+            for &capture in function.captures.keys() {
+                if let Captured::Local(local) = capture {
+                    self.locals.insert(local);
+                }
+            }
+        }
+        let functions = self
+            .functions
             .into_iter()
             .map(|found| LocalFunctionCaptures {
                 stmt: found.stmt,
@@ -138,11 +178,18 @@ impl Walk<'_> {
                 outer: found.outer,
                 captures: found.captures.into_iter().collect(),
             })
-            .collect()
+            .collect();
+        Captures {
+            functions,
+            locals: self.locals.into_iter().collect(),
+        }
     }
 
     /// Records that `local` is declared in the code being walked.
     fn declare(&mut self, local: LocalId) {
+        if let Some(declared) = self.lambdas.last_mut() {
+            declared.insert(local);
+        }
         for &open in &self.open {
             self.functions[open].declared.insert(local);
         }
@@ -151,6 +198,14 @@ impl Walk<'_> {
     /// Records a use of `local`, by `mode`, in the code being walked.
     fn local(&mut self, local: LocalId, mode: ParamMode) {
         let function = self.hir.locals[local].kind == LocalKind::Function;
+        if !function
+            && self
+                .lambdas
+                .last()
+                .is_some_and(|declared| !declared.contains(&local))
+        {
+            self.locals.insert(local);
+        }
         for &open in &self.open {
             let found = &mut self.functions[open];
             if found.declared.contains(&local) {
@@ -405,6 +460,10 @@ impl Walk<'_> {
                 self.pat(*pat);
             }
             Expr::Lambda(lambda) => {
+                self.lambdas.push(FxHashSet::default());
+                for &param in &lambda.params {
+                    self.declare(param);
+                }
                 for capture in &lambda.captures {
                     match capture.target {
                         CaptureTarget::This => self.this(false),
@@ -412,11 +471,9 @@ impl Walk<'_> {
                         CaptureTarget::Unresolved(_) => {}
                     }
                 }
-                for &param in &lambda.params {
-                    self.declare(param);
-                }
                 self.exprs(lambda.defaults.iter().map(|&(_, default)| default));
                 self.expr(lambda.body);
+                self.lambdas.pop();
             }
             Expr::Block(stmts) => self.stmts(stmts),
         }
@@ -456,7 +513,7 @@ fn capture(captures: &mut BTreeMap<Captured, ParamMode>, captured: Captured, mod
 mod tests {
     use mora_span::Project;
 
-    use crate::test_db::{TestDb, app, codes, file_named};
+    use crate::test_db::{TestDb, app, codes, file_named, item_named};
     use crate::*;
 
     /// Each local function of the owner `owner` of `text`, which the front
@@ -513,6 +570,68 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn captured_names(text: &str) -> Vec<String> {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(
+            codes(diagnostics(&db, project)),
+            Vec::<String>::new(),
+            "{text}"
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = BodyOwner::Item(item_named(&db, project, file, "F").item);
+        let body = body(&db, file, owner);
+        captured_locals(&db, project, file, owner)
+            .iter()
+            .map(|&local| body.locals[local].name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_its_body() {
+        assert_eq!(captured_names("F(w: int) { let k = () => w; }\n"), ["w"]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_its_list_without_a_read() {
+        assert_eq!(
+            captured_names("F(w: int) { let k = [move w] () => 0; }\n"),
+            ["w"]
+        );
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_a_default_value() {
+        assert_eq!(
+            captured_names("F(w: int) { let k = (x: int = w) => x; }\n"),
+            ["w"]
+        );
+    }
+
+    #[test]
+    fn a_nested_lambda_captures_locals_of_both_enclosing_bodies() {
+        let text = "F(w: int) { let k = () => { let q = 1; let g = () => q + w; return 0; }; }\n";
+        assert_eq!(captured_names(text), ["w", "q"]);
+    }
+
+    #[test]
+    fn a_lambda_takes_neither_its_own_locals_and_parameters_nor_a_nameof_operand() {
+        let text =
+            "F(w: int) { let k = (x: int) => { let q = x; let n = nameof(w); return q; }; }\n";
+        assert!(captured_names(text).is_empty());
+    }
+
+    #[test]
+    fn local_functions_and_lambdas_list_each_capture_once_in_declaration_order() {
+        let text = "F(z: int, a: int) { G(): int => a; H(): int => G(); let k = () => z + a; }\n";
+        assert_eq!(captured_names(text), ["z", "a"]);
+    }
+
+    #[test]
+    fn a_local_function_alone_captures_a_local() {
+        assert_eq!(captured_names("F(w: int) { G(): int => w; }\n"), ["w"]);
     }
 
     fn entry(

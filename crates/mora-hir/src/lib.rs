@@ -55,7 +55,7 @@ pub use bodies::{
     body_resolution, body_source_map, escape_char, generic_extension_member, hir_dump, item_text,
     owner_name,
 };
-pub use captures::{Captured, LocalFunctionCaptures, local_functions};
+pub use captures::{Captured, LocalFunctionCaptures, captured_locals, local_functions};
 pub use codec::{
     CodecError, Decoder, Encoder, LocalDeclaration, StdIds, local_declarations, read_primitive,
     write_primitive,
