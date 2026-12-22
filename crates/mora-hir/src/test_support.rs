@@ -432,4 +432,23 @@ mod tests {
             "struct S0 {\n}\nstruct S1 {\n    public A: S0;\n    public B: S0;\n}\n"
         );
     }
+
+    #[test]
+    fn struct_chain_holds_the_next_struct_and_ends_in_an_int() {
+        assert_eq!(
+            struct_chain(2),
+            "struct S0 {\n    public X: S1;\n}\n\
+             struct S1 {\n    public X: S2;\n}\n\
+             struct S2 {\n    public X: int;\n}\n"
+        );
+    }
+
+    #[test]
+    fn struct_ring_closes_on_the_first_struct() {
+        assert_eq!(
+            struct_ring(1),
+            "struct S0 {\n    public X: S1;\n}\n\
+             struct S1 {\n    public X: S0;\n}\n"
+        );
+    }
 }
