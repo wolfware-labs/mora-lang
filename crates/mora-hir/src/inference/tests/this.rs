@@ -253,7 +253,7 @@ fn an_initializer_that_uses_this_says_what_it_uses() {
         ("public Z: int = X;", "X"),
         ("public Z: int = Y;", "Y"),
         ("public Z: int = Get();", "Get"),
-        ("public Z: S = this;", "this"),
+        ("public Z: int = this.X;", "this"),
     ]
     .map(|(member, used)| {
         let d = instance_use(&format!("{head}    {member}\n}}\n"), used);

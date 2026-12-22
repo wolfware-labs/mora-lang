@@ -61,7 +61,8 @@ pub(crate) enum LayoutError {
     /// struct that does, or the tuple when no struct holds it.
     TooLarge(Ty),
     /// Lowering gives the type no layout: `Ty::Unsupported`, `Ty::Error`,
-    /// or a struct that holds itself.
+    /// or a struct that holds itself. The front end rejects such a struct
+    /// with `MR0150` (§6.2), so reaching one here is an internal error.
     NoLayout(Ty),
 }
 
@@ -111,9 +112,9 @@ impl<'db> Layouts<'db> {
     ///
     /// # Panics
     ///
-    /// With an internal error for a type that lowering does not give a
-    /// layout: `Ty::Unsupported` and `Ty::Error`, and a struct that holds
-    /// itself; and for one larger than 2^31 bytes, which code generation
+    /// With an internal error for `Ty::Unsupported`, `Ty::Error` or a struct
+    /// that holds itself, which the front end rejects with `MR0150` (§6.2).
+    /// Also for a value larger than 2^31 bytes, which code generation
     /// rejects before it lays out anything.
     pub fn of(&self, ty: &Ty) -> Layout {
         self.try_of(ty).unwrap_or_else(|error| match error {
@@ -143,7 +144,9 @@ impl<'db> Layouts<'db> {
     /// Computes the layout of `ty` and of every type its fields hold, each
     /// after the types of its own fields, with a stack of its own: a chain
     /// of structs as long as the program writes must not overflow the
-    /// thread's stack.
+    /// thread's stack. The front end rejects a struct that holds itself
+    /// with `MR0150` (§6.2). The walk still detects it so that a missed
+    /// cycle becomes an internal error.
     ///
     /// # Errors
     ///
@@ -356,7 +359,7 @@ fn fits(size: Option<u32>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use mora_hir::Ty;
-    use mora_hir::test_support::{TestDb, file_named, item_named};
+    use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
     use mora_mir::LocalTy;
 
     use super::*;
@@ -711,7 +714,11 @@ mod tests {
     #[should_panic(expected = "internal error computing a layout: Struct")]
     fn a_struct_that_holds_itself_has_no_layout() {
         let db = TestDb::new();
-        let ty = struct_ty(&db, "struct S {\n    public A: (int, S);\n}\n", "S");
+        let text = "struct S {\n    public A: (int, S);\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(mora_hir::diagnostics(&db, project)), ["MR0150"]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let ty = Ty::Struct(item_named(&db, project, file, "S"));
         Layouts::new(&db, &x86_64()).of(&ty);
     }
 

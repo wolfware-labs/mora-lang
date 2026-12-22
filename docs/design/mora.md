@@ -514,7 +514,7 @@ Multi-dimensional (`T[,]`) and jagged arrays work as `T[][]`; `T[,]` is post-MVP
 
 ### 5.5 Tuples
 
-`(int, string)` and named `(Id: int, Name: string)` are value types. Parentheses around one type without a name only group it, so `(int)` is `int`; `(int,)` and `(Id: int)` are tuples of one element. Tuples support deconstruction (`let (id, name) = pair;`), structural equality and hashing when their elements do, and an `IDisplay` implementation. Deconstruction is also an assignment: `(id, name) = pair;` stores each element in the place at the same position on the left, which is a local, a field, an element or a nested tuple of places, and `_` there discards its element, as in a declaration, while still counting toward the number of elements. Each place is assigned (§7.10) and takes the type of its element, so `(a, b) = (1, "x");` checks `1` against `a` and `"x"` against `b` (D-139). `()` is the empty tuple and the unit type.
+`(int, string)` and named `(Id: int, Name: string)` are value types. A tuple stores its elements inline, so a struct that holds itself through a tuple is error `MR0150` (§6.2). Parentheses around one type without a name only group it, so `(int)` is `int`; `(int,)` and `(Id: int)` are tuples of one element. Tuples support deconstruction (`let (id, name) = pair;`), structural equality and hashing when their elements do, and an `IDisplay` implementation. Deconstruction is also an assignment: `(id, name) = pair;` stores each element in the place at the same position on the left, which is a local, a field, an element or a nested tuple of places, and `_` there discards its element, as in a declaration, while still counting toward the number of elements. Each place is assigned (§7.10) and takes the type of its element, so `(a, b) = (1, "x");` checks `1` against `a` and `"x"` against `b` (D-139). `()` is the empty tuple and the unit type.
 
 ### 5.6 Option types and `none`
 
@@ -532,7 +532,7 @@ public union Option<T> {
 - The option operators work on options: `a ?? b`, `a ??= b`, `a?.Member`, `a?[i]`, and the patterns `none`, `not none`, `T x` and `{ } x` (§7.8).
 - Members: `HasValue`, `Value` (panics on `None`, with the message `called Value on none: T?`), `GetValueOrDefault(fallback: T)`, `Expect(message: string)`, `Map`, `AndThen`.
 - `T??` is legal and distinct from `T?`. The compiler warns (`MR2001`) when it appears in source.
-- **Layout.** `T?` of a type with a niche, an invalid bit pattern the compiler can use for `None`, has the same size as `T` and no tag (D-78). §13.5 lists the types that have one: every pointer type, `string`, `bool`, `char`, enums, unions with a spare tag value, and options of these when their payload has a pattern left over. Other `T?` use a tag byte plus `T`.
+- **Layout.** `T?` of a type with a niche, an invalid bit pattern the compiler can use for `None`, has the same size as `T` and no tag (D-78). §13.5 lists the types that have one: every pointer type, `string`, `bool`, `char`, enums, unions with a spare tag value, and options of these when their payload has a pattern left over. Other `T?` use a tag byte plus `T`. An option stores its payload inline, so `struct Node { Next: Node?; }` is error `MR0150` (§6.2).
 
 Flow typing narrows an option after a check, and the narrowing is a real type change: after `if (user is none) return;` the variable `user` has type `User`, not `User?`.
 
@@ -668,6 +668,7 @@ public struct Vector3 {
 - Struct methods receive `this` as an `in` borrow. A method marked `mut` receives `this` as a `ref` borrow and may assign fields; calling it requires a mutable place (`MR0141`).
 - `ref struct` declares a view type (§10.6).
 - A struct that declares no constructor is created memberwise, `new Vector3 { X = 1, Y = 2, Z = 3 }` (§6.9).
+- **Recursion.** A struct stores its instance fields inline. A struct that holds itself by value, directly or through other structs, tuples (§5.5) or options (§5.6), has no finite size and is error `MR0150` (D-187). Static fields, constants and getters take no space in an instance and do not count. A class, an array or a function value is stored as a pointer, so a struct may refer to its own type through any of them. The compiler reports one error for each group of structs that hold each other by value. It starts at the first struct declared in the group, follows fields in declaration order and reports the field that closes the cycle. A note lists the cycle.
 
 ### 6.3 Classes
 
@@ -744,7 +745,7 @@ public union Json {
 - A case has zero or more positional fields. Cases are not types: `Json.Bool` is a constructor, and `Bool(let b)` is a pattern. Within code where the expected type is the union (a `match` on it, an assignment to it, a return from a function that returns it), cases may be named without the union prefix (D-16). Elsewhere, write `Json.Bool(true)`.
 - A union is copyable when every case field is copyable, and move-only otherwise.
 - A union's data lives in its cases, so it has no instance fields besides them: a field among its members, with a value or without, as `Color: string = "black";`, is error `MR0115`, without a fix. Put the value in each case, or wrap the union in a struct, as `struct Drawn { Shape: Shape; Color: string; }`. A union may declare constants and static fields (§6.10), and a constant without a value is error `MR0114` as anywhere (D-157).
-- **Recursion.** A union that contains itself without indirection has infinite size and is error `MR0150`. Mark the case `indirect` (or the whole union `indirect union`): its fields then live in an immutable, reference-counted heap cell. `List<Json>` in the example already gives indirection.
+- **Recursion.** A union that contains itself without indirection has infinite size and is error `MR0150`. As with a struct (§6.2), the cycle can pass through structs, tuples and options. Mark the case `indirect` (or the whole union `indirect union`): its fields then live in an immutable, reference-counted heap cell. `List<Json>` in the example already gives indirection.
 - `@NonExhaustive` requires code in other projects to include a `_` arm when matching, so that adding a case is not a breaking change (§18.4).
 
 ### 6.7 Enums
@@ -2011,7 +2012,7 @@ These are all the paths that free memory: a strong release that brings both coun
 
 ### 13.5 Value layouts
 
-- **Structs and tuples** order fields by decreasing alignment, then by declaration order, unless the struct has `@Layout(C)`, which keeps declaration order with C alignment rules. Size is rounded up to the alignment.
+- **Structs and tuples** order fields by decreasing alignment, then by declaration order, unless the struct has `@Layout(C)`, which keeps declaration order with C alignment rules. Size is rounded up to the alignment. Layout assumes that no struct holds itself by value. The front end rejects such a struct with `MR0150` (§6.2) before code generation.
 - **Size limit.** A value of any type takes at most 2^31 bytes (2,147,483,648), so every offset inside one fits a signed 32-bit number, and the stack frame of one function at most 2^30 bytes. The frame holds the function's locals, the temporaries the compiler makes for it, and what code generation adds: spilled values, saved registers and the arguments of its calls. The locals and temporaries may take 2^30 bytes less 64 KiB, which leaves room for the rest in all but a function with very many values live at once. A type larger than its limit is error `MR0156`, reported at the declaration of the innermost struct that is too large, or at the function whose local is a tuple that large; a function whose locals and temporaries pass theirs, or whose whole frame passes 2^30 bytes, is `MR0156` at the function's name. Sizes depend on the target, so the check uses the target being built.
 - **Unions** are a tag (`u8`, or `u16` beyond 256 cases) followed by the largest case payload. A union whose other cases carry no data puts its tag in a niche of the largest case's payload when that payload has a spare bit pattern for each of those cases; otherwise it keeps a separate tag.
 - **Niches** (D-78). These types have invalid bit patterns that a `T?` or a union tag uses, so `sizeof(T?) == sizeof(T)`: pointers (shared and unique classes, heap strings, arrays, escaping closures; null is `None`); dynamic interface values (a null data pointer); `string` (a spare tag value); `bool` (254 spare values); `char` (surrogates and values above U+10FFFF); enums without `@Flags`, when the backing type has a value no member declares (an enum that declares all 256 values of a `byte` has no niche, so its option is a tag byte plus the enum); unions with a spare tag value; and an option of any of these when its payload still has an unused pattern after `None` takes one. `bool??` keeps a niche; `User??`, whose payload's only spare pattern (null) is taken by the inner `None`, uses a tag. Several `bool` fields are never packed into one byte, because each field must stay addressable for `ref` borrows.
@@ -3576,6 +3577,7 @@ Source: **user** means decided by the project owner in the design discussion; **
 | D-179 | Only `ld.lld` accepts `linker.executable`. The default is `static-pie`. `riscv64gc-linux` uses `static` because its musl `libc.a` needs a fixed load address. | user | 14.14, 19.4 |
 | D-180 | A run case can skip an architecture with `// skip[<arch>]: <reason>`. The harness counts a case that skips every backend separately from passes. | user | 13.10, 20.1 |
 | D-181 | The required `ci-ok` check accepts a skipped build job only when the change filter skipped the build. | author | 20.5 |
+| D-187 | A struct that holds itself by value, directly or through structs, tuples and options, is `MR0150`. The code covers structs and unions. The compiler reports one error per group of structs that hold each other, at the field that closes the cycle from the first struct declared in the group | user | 5.5, 5.6, 6.2, 6.6, 13.5 |
 
 ## 24. Open questions
 

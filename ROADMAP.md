@@ -533,6 +533,7 @@ Positional structs with their generated constructor, public read-only fields and
 Done when:
 
 - Run tests for `with` on plain and positional structs, and for deconstruction.
+- UI test: a positional struct that holds itself through a positional parameter is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ### M2.3 Shared objects and reference counts in the runtime
 
@@ -852,6 +853,8 @@ Done when:
 - UI tests for violating each constraint.
 - Inference tests for calls with lambdas and generic arguments.
 - UI test: a union that holds itself through a generic argument is `MR0150`, one error, and the compiler does not recurse without bound.
+- UI test: a struct that holds itself through a generic argument, as `struct A { public B: Box<A>; }`, is `MR0150`, one error, and the compiler does not recurse without bound.
+- UI test: a generic struct that holds its own instance, as `struct G<T> { public Next: G<T>; public V: T; }`, is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ### M3.9 Monomorphization
 
@@ -864,6 +867,7 @@ Done when:
 - A program using `List<int>` and `List<string>` (stub list in tests) emits two instantiations.
 - UI test for polymorphic recursion.
 - The polymorphic-recursion test includes a function that calls itself with `(T, T)` and one that calls itself with `T[]`: each reports `MR0220` once, in bounded time and memory, and no layout of a type that does not fit the address space is computed (with the checked layout arithmetic of M1.12).
+- UI test: a generic struct that holds itself with growing type arguments, as `struct G<T> { public Next: G<(T, T)>; }`, reports `MR0220` once, in bounded time and memory.
 
 ### M3.10 Interfaces and static dispatch
 
@@ -1045,6 +1049,7 @@ Done when:
 - Run tests for `UserId`, `Port` and `Slug` of §6.12: `From`, `Parse`, the implicit conversion to the underlying type and a member that reads `value`.
 - UI tests: `let port: Port = 70000;` is `MR0260` with the message of §6.12, a `UserId` passed where an `OrderId` is expected is a type mismatch, `default(Port)` is `MR0190`, and the newtype-to-underlying-type row of §5.10.
 - Constant evaluation matches a constant against a refinement pattern (§14.6), and a constant that satisfies it becomes the wrapped value (MIR snapshot).
+- UI test: a newtype whose underlying type holds the newtype by value, directly or through a struct, is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ## M4: Macros
 
