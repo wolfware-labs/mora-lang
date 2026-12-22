@@ -359,7 +359,7 @@ fn fits(size: Option<u32>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use mora_hir::Ty;
-    use mora_hir::test_support::{TestDb, file_named, item_named};
+    use mora_hir::test_support::{TestDb, app, codes, file_named, item_named};
     use mora_mir::LocalTy;
 
     use super::*;
@@ -714,7 +714,11 @@ mod tests {
     #[should_panic(expected = "internal error computing a layout: Struct")]
     fn a_struct_that_holds_itself_has_no_layout() {
         let db = TestDb::new();
-        let ty = struct_ty(&db, "struct S {\n    public A: (int, S);\n}\n", "S");
+        let text = "struct S {\n    public A: (int, S);\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(mora_hir::diagnostics(&db, project)), ["MR0150"]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let ty = Ty::Struct(item_named(&db, project, file, "S"));
         Layouts::new(&db, &x86_64()).of(&ty);
     }
 
