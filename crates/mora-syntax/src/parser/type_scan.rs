@@ -18,6 +18,9 @@ fn index(end: End) -> Option<usize> {
     usize::try_from(end?.get()).ok()
 }
 
+/// At each token, where a type, a type without a function arrow and a
+/// generic argument list end. One reverse pass builds all three tables
+/// once, with no depth limit (D-192).
 pub(super) struct TypeScan {
     /// After the type, including a function result and its uses bound.
     ty: Vec<End>,

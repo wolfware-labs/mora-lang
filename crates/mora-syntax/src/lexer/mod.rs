@@ -1030,6 +1030,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Leaves the innermost interpolated string and drops its line starts,
+    /// whether the string was closed or unterminated.
     fn leave_interp(&mut self, s: Interp) {
         self.stack.pop();
         self.line_starts.truncate(s.first_line);
