@@ -83,6 +83,16 @@ impl Compiler for Fake {
         }
     }
 
+    fn arch(&self, backend: Backend) -> Option<String> {
+        let mut arches = mora_target::builtin_names()
+            .map(|name| mora_target::Target::builtin(name).unwrap().arch);
+        let jit = arches.next().unwrap();
+        match backend {
+            Backend::Jit => Some(jit),
+            Backend::Aot => arches.find(|arch| arch != &jit),
+        }
+    }
+
     fn backends(&self) -> &[Backend] {
         self.backends
     }
@@ -349,6 +359,26 @@ fn a_missing_suite_directory_is_an_error() {
 }
 
 #[test]
+fn require_cases_fails_a_suite_that_ran_nothing() {
+    let root = suite_dir("run-empty", "run", &[]);
+    let mut report = run(&BOTH, &root);
+    report.require_cases("tests/run");
+    assert_eq!(
+        report.failures,
+        [("tests/run".to_owned(), "no case ran".to_owned())]
+    );
+    let root = suite_dir("run-one", "run", &[("a.mr", "// exit: 3\nexit 3\n")]);
+    let mut report = run(&BOTH, &root);
+    report.require_cases("tests/run");
+    assert_eq!((report.passed, report.failures.len()), (1, 0));
+    let root = suite_dir("run-one-failed", "run", &[("a.mr", "// exit: 3\nexit 4\n")]);
+    let mut report = run(&BOTH, &root);
+    report.require_cases("tests/run");
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].0.ends_with("a.mr"));
+}
+
+#[test]
 fn an_empty_suite_passes() {
     let root = suite_dir("ui-empty", "ui", &[]);
     let report = ui(&root, &Options::default());
@@ -548,6 +578,90 @@ fn a_junction_under_a_suite_is_reported_and_its_target_not_run() {
             "it is a link; the harness follows no links".to_owned()
         )]
     );
+}
+
+#[test]
+fn a_skip_needs_an_architecture_even_without_a_backend() {
+    let root = suite_dir("skip-no-backend", "run", &[("bad.mr", "// skip: x\n")]);
+    let report = run(&Fake { backends: &[] }, &root);
+    assert_eq!(
+        failure(&report),
+        "line 1: `// skip` needs an architecture in brackets"
+    );
+}
+
+#[test]
+fn a_spec_example_with_a_skip_never_runs() {
+    assert_eq!(
+        mora_testkit::run::check(&BOTH, "a.mr", "// skip: x\npanic\n"),
+        ["line 1: `// skip` applies to run cases only"]
+    );
+}
+
+#[test]
+fn a_skip_omits_only_the_matching_backend_in_both_profiles() {
+    let arch = BOTH.arch(Backend::Aot).unwrap();
+    let text = format!("// skip[{arch}]: unsupported\nhir tree\nmir body\nexit 2\n");
+    let aot = Fake {
+        backends: &[Backend::Aot],
+    };
+    let skipped = mora_testkit::run::check_case(&aot, "a.mr", &text);
+    assert!(skipped.skipped);
+    assert!(skipped.problems.is_empty());
+    assert_eq!(skipped.hir.as_deref(), Some("tree\n"));
+    assert_eq!(skipped.mir.as_deref(), Some("body\n"));
+
+    let partial = mora_testkit::run::check_case(&BOTH, "a.mr", &text);
+    assert!(!partial.skipped);
+    assert_eq!(
+        partial.problems,
+        [
+            "jit debug: exit code 2, expected 0",
+            "jit release: exit code 2, expected 0",
+        ]
+    );
+}
+
+#[test]
+fn a_skip_counts_separately_and_still_checks_snapshots() {
+    let jit = BOTH.arch(Backend::Jit).unwrap();
+    let aot = BOTH.arch(Backend::Aot).unwrap();
+    let skipped = format!("// skip[{jit}]: unsupported\n// skip[{aot}]: unsupported\nexit 2\n");
+    let root = suite_dir(
+        "run-skip",
+        "run",
+        &[("skip.mr", &skipped), ("pass.mr", "exit 0\n")],
+    );
+    let report = run(&BOTH, &root);
+    assert_eq!((report.passed, report.skipped), (1, 1));
+    assert_eq!(
+        report.summary("run"),
+        "run result: ok. 1 passed; 0 failed; 1 skipped"
+    );
+
+    let one = suite_dir("run-all-skipped", "run", &[("skip.mr", &skipped)]);
+    let mut report = run(&BOTH, &one);
+    assert_eq!((report.passed, report.skipped), (0, 1));
+    report.require_cases("tests/run");
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].1, "no case ran");
+
+    let bad = suite_dir(
+        "skip-snapshot",
+        "run",
+        &[
+            ("skip.mr", &skipped),
+            ("skip.hir", "wrong hir"),
+            ("skip.mir", "wrong mir"),
+        ],
+    );
+    let report = run(&BOTH, &bad);
+    assert_eq!(
+        (report.passed, report.skipped, report.failures.len()),
+        (0, 0, 1)
+    );
+    assert!(failure(&report).contains("hir"));
+    assert!(failure(&report).contains("mir"));
 }
 
 #[test]
@@ -916,12 +1030,14 @@ fn an_unreadable_snapshot_fails_its_case() {
 fn finish_fails_only_when_a_case_failed() {
     let code = |report: &Report| format!("{:?}", report.finish("ui"));
     let passed = Report {
+        skipped: 0,
         passed: 2,
         failures: Vec::new(),
     };
     assert_eq!(code(&passed), format!("{:?}", ExitCode::SUCCESS));
     assert_eq!(passed.summary("ui"), "ui result: ok. 2 passed; 0 failed");
     let failed = Report {
+        skipped: 0,
         passed: 1,
         failures: vec![("tests/ui/a.mr".to_owned(), "broken".to_owned())],
     };

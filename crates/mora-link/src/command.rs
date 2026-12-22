@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use mora_target::{
-    LIBS_FILE, LinkerFlavor, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
+    Executable, LIBS_FILE, LinkerFlavor, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
 };
 
 use crate::error::LinkError;
@@ -416,13 +416,11 @@ fn bundled_program(tool: &str, host: &Host) -> PathBuf {
     Path::new("ld").join("bin").join(format!("{tool}{suffix}"))
 }
 
-/// The `ld.lld` options of a static position-independent executable with a
+/// The common `ld.lld` options for static executables with a
 /// non-executable stack, read-only relocations bound at start, identical
 /// code folded, and the `PT_GNU_EH_FRAME` index the unwinder looks up
 /// frames by, without which a backtrace finds none.
-const ELF_OPTIONS: [&str; 12] = [
-    "-pie",
-    "--no-dynamic-linker",
+const ELF_OPTIONS: [&str; 10] = [
     "-z",
     "text",
     "-z",
@@ -435,18 +433,25 @@ const ELF_OPTIONS: [&str; 12] = [
     "--eh-frame-hdr",
 ];
 
-/// A static position-independent executable against musl (§14.14).
+/// A static executable against musl (§14.14).
 fn elf(lib: &Path, target: &Target, host: &Host, parts: &Parts<'_>) -> Line {
     let sysroot = &parts.sysroot;
     let mut line = bundled(lib, LD_LLD, host, target);
+    let (start, begin, end) = match target.linker.executable.unwrap_or(Executable::StaticPie) {
+        Executable::StaticPie => {
+            line.args(["-pie", "--no-dynamic-linker"]);
+            ("rcrt1.o", "crtbeginS.o", "crtendS.o")
+        }
+        Executable::Static => ("crt1.o", "crtbegin.o", "crtend.o"),
+    };
     line.args(ELF_OPTIONS);
     line.arg("-o");
     line.arg(&parts.output);
-    line.inputs(["rcrt1.o", "crti.o", "crtbeginS.o"].map(|file| sysroot.join(file)));
+    line.inputs([start, "crti.o", begin].map(|file| sysroot.join(file)));
     line.inputs(parts.objects.iter().cloned());
     line.input(parts.runtime.clone());
     line.inputs(parts.libs.iter().map(|name| parts.system_lib(name)));
-    line.inputs(["crtendS.o", "crtn.o"].map(|file| sysroot.join(file)));
+    line.inputs([end, "crtn.o"].map(|file| sysroot.join(file)));
     line
 }
 

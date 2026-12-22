@@ -360,6 +360,40 @@ fn a_tuple_too_large_is_shown_as_its_diagnostic() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_aot_build_runs_under_its_emulator() {
+    let dir = run_dir("aot emulator");
+    let script = dir.join("emulator");
+    mora_test_support::write_script(
+        &script,
+        r#"printf '%s\n' "$@" > "${0%/*}/arguments"
+exec "$@"
+"#,
+    );
+    let aot = Aot::dev(dir.to_path_buf()).unwrap().with_emulator(script);
+    let compiler = FrontEnd::new().with_aot(aot);
+    assert_eq!(compiler.backends(), [Backend::Aot]);
+    let output = compiler
+        .run(
+            "a.mr",
+            "Console.WriteLine(42);\nreturn 7;\n",
+            Backend::Aot,
+            Profile::dev(),
+        )
+        .unwrap();
+    assert_eq!(output.stdout, "42\n");
+    assert_eq!(output.stderr, "");
+    assert_eq!(output.exit, 7);
+    let exe = dir
+        .join(format!("build-0-debug-{}", std::process::id()))
+        .join("app");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("arguments")).unwrap(),
+        format!("{}\n", exe.display())
+    );
+}
+
 #[test]
 fn the_aot_build_runs_a_program_and_leaves_no_files() {
     let dir = run_dir("aot-runs");

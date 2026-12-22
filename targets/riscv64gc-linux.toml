@@ -21,4 +21,5 @@ pointer = 8
 
 [linker]
 flavor = "ld.lld"
+executable = "static"
 args = ["-static"]

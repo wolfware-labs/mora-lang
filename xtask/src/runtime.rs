@@ -6,19 +6,20 @@
 
 use std::collections::HashSet;
 use std::env;
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mora_target::{
-    LIBS_FILE, MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target, builtin_names,
-    is_library_name,
+    LIBS_FILE, LinkerFlavor, MACOS_DEPLOYMENT_TARGET, ObjectFormat, Runtime, RuntimeBuild, Target,
+    builtin_names, is_library_name,
 };
 use object::read::archive::ArchiveFile;
 use object::{Object as _, ObjectSection as _};
 
-use crate::sysroot::BuildTool;
+use crate::sysroot::{self, BuildTool};
 use crate::{paths, tools};
 
 /// A C program `--test` links against each runtime, and how it must end.
@@ -122,10 +123,72 @@ pub fn deployment_target(target: &Target) -> Option<(&'static str, &'static str)
         .then_some(("MACOSX_DEPLOYMENT_TARGET", MACOS_DEPLOYMENT_TARGET))
 }
 
+/// Every `ld.lld` executable links statically (§14.14), whatever rustc
+/// defaults to for the target. The guest's `rust-std` has `crt-static`
+/// off by default. Without `+crt-static`, rustc asks for `-lgcc_s`,
+/// which the musl sysroot lacks.
+fn runtime_rustflags(target: &Target, sysroot: Option<&Path>) -> Vec<OsString> {
+    let mut flags = Vec::new();
+    if let Some(root) = sysroot {
+        flags.push("--sysroot".into());
+        flags.push(root.into());
+    }
+    if target.linker.flavor == LinkerFlavor::LdLld {
+        flags.push("-C".into());
+        flags.push("target-feature=+crt-static".into());
+    }
+    flags
+}
+
+/// Keeps a sysroot path with spaces in one argument. Setting
+/// `CARGO_ENCODED_RUSTFLAGS` overrides `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`,
+/// `build.rustflags` and `target.<triple>.rustflags`. Only the caller's
+/// encoded flags or, failing those, `RUSTFLAGS` carry over.
+fn encoded_rustflags(
+    encoded: Option<OsString>,
+    plain: Option<OsString>,
+    extra: &[OsString],
+) -> Result<OsString, String> {
+    let mut flags = if let Some(encoded) = encoded {
+        encoded
+            .into_string()
+            .map_err(|_| "CARGO_ENCODED_RUSTFLAGS is not UTF-8")?
+    } else {
+        let plain = plain
+            .unwrap_or_default()
+            .into_string()
+            .map_err(|_| "RUSTFLAGS is not UTF-8")?;
+        plain
+            .split(' ')
+            .filter(|flag| !flag.is_empty())
+            .collect::<Vec<_>>()
+            .join("\x1f")
+    };
+    for flag in extra {
+        if !flags.is_empty() {
+            flags.push('\x1f');
+        }
+        flags.push_str(flag.to_str().ok_or("runtime flag is not UTF-8")?);
+    }
+    Ok(flags.into())
+}
+
 /// Builds `variant` for `target` with the release profile.
 pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, String> {
     let triple = &target.triple;
+    // Cargo runs in `root`, so it resolves the target directory as `paths` does.
+    let target_dir = paths::target_dir(root);
+    let sysroot = sysroot::guest_std(&target_dir, triple)?;
+    let extra = runtime_rustflags(target, sysroot.as_deref());
     let mut command = Command::new(tools::cargo());
+    if !extra.is_empty() {
+        let flags = encoded_rustflags(
+            env::var_os("CARGO_ENCODED_RUSTFLAGS"),
+            env::var_os("RUSTFLAGS"),
+            &extra,
+        )?;
+        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
+    }
     if let Some((key, value)) = deployment_target(target) {
         command.env(key, value);
     }
@@ -155,8 +218,6 @@ pub fn build(root: &Path, target: &Target, variant: Variant) -> Result<Built, St
             variant.file
         )
     })?;
-    // Cargo runs in `root`, so it resolves the target directory as `paths` does.
-    let target_dir = paths::target_dir(root);
     let built = target_dir.join(triple).join("release").join("libmora_rt.a");
     let dir = target_dir.join("runtime").join(triple);
     let lib = dir.join(variant.file);
@@ -786,6 +847,61 @@ mod tests {
                 message.contains(&format!("`{token}`")) && message.contains(LIBS_FILE),
                 "{token}: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn an_ld_lld_target_builds_its_runtime_crt_static() {
+        let flags = ["-C", "target-feature=+crt-static"];
+        for name in builtin_names() {
+            let target = Target::builtin(name).unwrap();
+            let extra = runtime_rustflags(&target, None);
+            if target.linker.flavor == LinkerFlavor::LdLld {
+                assert_eq!(extra, flags, "{name}");
+            } else {
+                assert!(extra.is_empty(), "{name}");
+            }
+        }
+        let mut target = Target::builtin("x86_64-linux").unwrap();
+        target.linker.args.retain(|arg| arg != "-static");
+        assert_eq!(runtime_rustflags(&target, None), flags);
+    }
+
+    #[test]
+    fn a_staged_std_is_the_sysroot() {
+        let target = Target::builtin("riscv64gc-linux").unwrap();
+        let root = Path::new("a folder with 100% spaces");
+        let extra = runtime_rustflags(&target, Some(root));
+        assert_eq!(
+            encoded_rustflags(None, None, &extra).unwrap(),
+            "--sysroot\x1fa folder with 100% spaces\x1f-C\x1ftarget-feature=+crt-static"
+        );
+    }
+
+    #[test]
+    fn cargo_s_flags_come_first() {
+        let extra = ["-C".into(), "target-feature=+crt-static".into()];
+        let flags = |encoded, plain| encoded_rustflags(encoded, plain, &extra).unwrap();
+        let plain = Some("-D  warnings ".into());
+        assert_eq!(
+            flags(Some("-A\x1fdead_code".into()), plain.clone()),
+            "-A\x1fdead_code\x1f-C\x1ftarget-feature=+crt-static"
+        );
+        assert_eq!(
+            flags(Some("".into()), plain.clone()),
+            "-C\x1ftarget-feature=+crt-static"
+        );
+        assert_eq!(
+            flags(None, plain),
+            "-D\x1fwarnings\x1f-C\x1ftarget-feature=+crt-static"
+        );
+        assert_eq!(flags(None, None), "-C\x1ftarget-feature=+crt-static");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let invalid = OsString::from_vec(vec![0xff]);
+            assert!(encoded_rustflags(Some(invalid.clone()), None, &extra).is_err());
+            assert!(encoded_rustflags(None, Some(invalid), &extra).is_err());
         }
     }
 

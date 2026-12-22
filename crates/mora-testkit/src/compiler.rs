@@ -24,6 +24,11 @@ pub trait Compiler: Sync {
     /// exists. A run test goes through each of them.
     fn backends(&self) -> &[Backend];
 
+    /// The target architecture of this backend, when known.
+    fn arch(&self, _backend: Backend) -> Option<String> {
+        None
+    }
+
     /// Builds the program in `profile` and runs it with `backend`, or
     /// returns the diagnostics that stopped the build.
     fn run(
@@ -276,6 +281,13 @@ impl Compiler for FrontEnd {
         }
     }
 
+    fn arch(&self, backend: Backend) -> Option<String> {
+        match backend {
+            Backend::Jit => mora_target::Target::host().ok().map(|target| target.arch),
+            Backend::Aot => self.aot.as_ref().map(|aot| aot.target.arch.clone()),
+        }
+    }
+
     /// Runs the program in a process of its profile's runner, or builds it
     /// ahead of time and runs the executable. Panics when the program runs
     /// longer than the limit, when a signal ends it, or when it cannot be
@@ -358,7 +370,7 @@ impl FrontEnd {
         let dir = aot.build_dir(profile);
         match crate::runner::build_executable(path, text, profile, aot, dir.path()) {
             Ok((executable, runtime)) => {
-                let command = crate::runner::program_command(&executable);
+                let command = aot.command(&executable);
                 // The program's standard input is empty, as under the JIT,
                 // where the runner has read the case from it.
                 let ended = crate::runner::spawn(command, "", self.timeout);
@@ -491,7 +503,7 @@ pub struct Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aot::aot_in;
+    use crate::aot::{aot_for, aot_in};
 
     fn runners() -> Runners {
         Runners {
@@ -655,6 +667,27 @@ mod tests {
             format!("{checked:?}"),
             "Checked { sources: [\"a.mr\"], diagnostics: [], .. }"
         );
+    }
+
+    #[test]
+    fn the_front_end_reports_the_target_architecture_of_each_backend() {
+        let host = mora_target::Target::host().unwrap();
+        let target = mora_target::builtin_names()
+            .map(|name| mora_target::Target::builtin(name).unwrap())
+            .find(|target| target.arch != host.arch)
+            .unwrap();
+        let arch = target.arch.clone();
+        let aot = aot_for(target, "run".into());
+        let both = FrontEnd::with_runners(runners()).with_aot(aot);
+        assert_eq!(both.arch(Backend::Jit), Some(host.arch));
+        assert_eq!(both.arch(Backend::Aot), Some(arch));
+        assert_eq!(FrontEnd::new().arch(Backend::Aot), None);
+    }
+
+    #[test]
+    fn the_unbuilt_compiler_has_no_architecture() {
+        assert_eq!(Unbuilt.arch(Backend::Jit), None);
+        assert_eq!(Unbuilt.arch(Backend::Aot), None);
     }
 
     #[test]

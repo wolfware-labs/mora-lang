@@ -79,3 +79,5 @@ public struct L8 {
     public C: L7 = new L7();
     public D: L7 = new L7();
 }
+
+// skip[riscv64]: a frame of four pages or more is probed from the bottom up on riscv64, so its overflow is not reported (§13.10)
