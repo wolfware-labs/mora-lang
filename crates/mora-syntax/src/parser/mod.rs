@@ -163,6 +163,8 @@ pub(crate) struct Input<'t> {
     pattern_stops: Vec<Option<NonZeroU32>>,
     /// The dotted name starting at each identifier.
     name_chains: Vec<items::NameChain>,
+    /// Local function modifiers, built on the first query.
+    modifier_runs: OnceCell<Vec<Option<stmts::ModifierRun>>>,
     /// Type and generic argument lookahead, built on the first query.
     type_scan: OnceCell<type_scan::TypeScan>,
     /// For the first token of each run of rejected text, or of each part of
@@ -235,6 +237,7 @@ impl<'t> Input<'t> {
             conditional_stops: Vec::new(),
             pattern_stops: Vec::new(),
             name_chains: Vec::new(),
+            modifier_runs: OnceCell::new(),
             type_scan: OnceCell::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),

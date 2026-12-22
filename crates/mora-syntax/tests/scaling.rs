@@ -57,6 +57,7 @@ measure!(closed_types, |n| format!(
     "F<".repeat(n / 2),
     ">".repeat(n / 2)
 ));
+measure!(extern_run, |n| format!("F() {{\n{}", "extern ".repeat(n)));
 measure!(questions, |n| "a? ".repeat(n));
 measure!(member_dots, |n| format!("class C {{ {}", "a.".repeat(n)));
 measure!(raw_holes, |n| format!("$`\n{}`", "{a}\n".repeat(n)));

@@ -1,7 +1,7 @@
 //! Work budgets for parser lookahead.
 
 use super::super::types::{self, PREDEFINED_TYPES, at_any, scan_splice};
-use super::super::{K, MAX_DEPTH, Parser, exprs, items, patterns};
+use super::super::{K, MAX_DEPTH, Parser, exprs, items, patterns, stmts};
 use super::{Input, Pass, counted, lex, sample_texts};
 
 fn reads_scale_linearly(name: &str, input: impl Fn(usize) -> String) {
@@ -29,6 +29,18 @@ fn calls_and_open_groups() {
     reads_scale_linearly("do while", |n| {
         format!("F() {{\n{}}}\n", "    { do while (c }\n".repeat(n))
     });
+}
+
+#[test]
+fn modifier_runs_extern() {
+    reads_scale_linearly("extern", |n| format!("F() {{\n{}", "extern ".repeat(n)));
+}
+
+#[test]
+fn modifier_runs_static_and_async() {
+    for modifier in ["static ", "async "] {
+        reads_scale_linearly(modifier, |n| format!("F() {{\n{}", modifier.repeat(n)));
+    }
 }
 
 #[test]
@@ -213,6 +225,7 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
     texts.push("F<$a, $..args, $(a + b), $(>,), $(), $, $(, $..>".to_owned());
     texts.push(format!("class C {{ {}", "a.".repeat(50)));
     texts.push("IShape.Area IList<int>.this A<T>.B<>.C<U> a. $f A<.B".to_owned());
+    texts.push("static extern async F() {} async static G() {} extern extern".to_owned());
     type_inputs(&mut texts);
     for text in texts {
         let lexed = lex(&text);
@@ -300,6 +313,27 @@ fn pattern_answers_match_the_scan() {
                 input.text
             );
         }
+    });
+}
+
+fn scanned_modifiers(input: &Input<'_>, mut at: usize) -> (usize, bool) {
+    let mut is_extern = false;
+    while matches!(input.kind(at), K::StaticKw | K::AsyncKw | K::ExternKw) {
+        is_extern |= input.kind(at) == K::ExternKw;
+        at += 1;
+    }
+    (at, is_extern)
+}
+
+#[test]
+fn modifier_runs_match_the_scan() {
+    each_input(|input, at| {
+        assert_eq!(
+            stmts::modifiers(input, at),
+            scanned_modifiers(input, at),
+            "token {at} in {:?}",
+            input.text
+        );
     });
 }
 
