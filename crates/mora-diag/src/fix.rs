@@ -1,4 +1,4 @@
-use mora_span::is_hidden;
+use mora_span::is_allowed_in_source;
 use serde::{Deserialize, Serialize};
 
 use crate::{Fix, Sources, TextEdit};
@@ -35,7 +35,7 @@ pub fn check_edit(text: &str, edit: &TextEdit) -> Result<(), EditProblem> {
         return Err(EditProblem::SplitCharacter);
     }
     for c in edit.replacement.chars() {
-        if is_hidden(c) && !matches!(c, '\t' | '\n' | '\r' | '\u{200c}' | '\u{200d}') {
+        if !is_allowed_in_source(c) {
             return Err(EditProblem::InvalidCharacter(c));
         }
     }
