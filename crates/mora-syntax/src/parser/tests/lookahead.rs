@@ -1,5 +1,6 @@
 //! Work budgets for parser lookahead.
 
+use super::super::types::{self, PREDEFINED_TYPES, scan_splice};
 use super::super::{K, Parser, exprs, patterns};
 use super::{Input, Pass, counted, lex, sample_texts};
 
@@ -45,6 +46,18 @@ fn unclosed_is_patterns() {
     reads_scale_linearly("x is(;", |n| "x is(;".repeat(n));
 }
 
+#[test]
+fn type_arguments() {
+    reads_scale_linearly("a<", |n| "a<".repeat(n));
+}
+
+#[test]
+fn type_arguments_in_a_member() {
+    reads_scale_linearly("type arguments in a member", |n| {
+        format!("class C {{ {}", "a<".repeat(n))
+    });
+}
+
 fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
     let mut texts = sample_texts();
     texts.extend(
@@ -54,6 +67,7 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
             "(a<",
             "x is (a,",
             "x is(;",
+            "a<",
             "{ x = (c }\n",
             "{ x = match (c }\n",
             "a? ",
@@ -66,6 +80,9 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
         "    { do while (c }\n".repeat(50)
     ));
     texts.push(format!("x is ({}", "a? ".repeat(50)));
+    texts.push("F<a,a,a,a,a,a,a,a,".repeat(50 / 8));
+    texts.push(format!("class C {{ {}", "a<".repeat(50)));
+    texts.push("F<$a, $..args, $(a + b), $(>,), $(), $, $(, $..>".to_owned());
     for text in texts {
         let lexed = lex(&text);
         for pass in [Pass::Clean, Pass::Full] {
@@ -153,4 +170,48 @@ fn pattern_answers_match_the_scan() {
             );
         }
     });
+}
+
+fn scanned_type(input: &Input<'_>, at: usize) -> Option<usize> {
+    let mut open = 0usize;
+    let mut i = at;
+    loop {
+        match input.kind(i) {
+            K::Lt | K::LParen | K::LBracket => open += 1,
+            K::Gt | K::RParen | K::RBracket | K::Comma if open == 0 => break,
+            K::Gt | K::RParen | K::RBracket => open -= 1,
+            // A splice can hold an expression: take it whole.
+            K::Dollar => {
+                i = scan_splice(input, i)?;
+                continue;
+            }
+            K::Ident | K::Dot | K::Question | K::Comma | K::Colon | K::WeakKw => {}
+            // `(int) => bool uses none`.
+            K::FatArrow | K::ThinArrow | K::NoneKw => {}
+            kind if PREDEFINED_TYPES.contains(&kind) => {}
+            _ => return None,
+        }
+        i += 1;
+    }
+    (i > at).then_some(i)
+}
+
+#[test]
+fn type_stops_match_the_scan() {
+    each_input(|input, at| {
+        assert_eq!(
+            types::skip_type(input, at),
+            scanned_type(input, at),
+            "token {at} in {:?}",
+            input.text
+        );
+    });
+}
+
+#[test]
+fn a_shallow_parse_leaves_type_stops_unbuilt() {
+    let (_, built) = counted("let a = b;", |input, _| {
+        usize::from(input.type_stops.get().is_some())
+    });
+    assert_eq!(built, 0);
 }

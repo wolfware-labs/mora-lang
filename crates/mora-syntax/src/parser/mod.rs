@@ -33,6 +33,7 @@ mod types;
 pub(crate) use build::is_level;
 pub use types::PREDEFINED_TYPES;
 
+use std::cell::OnceCell;
 use std::num::NonZeroU32;
 
 use mora_diag::{Applicability, codes};
@@ -158,6 +159,8 @@ pub(crate) struct Input<'t> {
     conditional_stops: Vec<Option<NonZeroU32>>,
     /// The first comma or closer outside nested patterns.
     pattern_stops: Vec<Option<NonZeroU32>>,
+    /// The end of each type skip, built only past the nesting limit.
+    type_stops: OnceCell<Vec<Option<NonZeroU32>>>,
     /// For the first token of each run of rejected text, or of each part of
     /// one a blank line or a comment splits that holds rejected text
     /// ([`rejected::record_run`]), as an index in [`Lexed::tokens`], the
@@ -222,6 +225,7 @@ impl<'t> Input<'t> {
             after_parens: Vec::new(),
             conditional_stops: Vec::new(),
             pattern_stops: Vec::new(),
+            type_stops: OnceCell::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
             #[cfg(test)]
@@ -372,6 +376,13 @@ impl<'t> Input<'t> {
 
     fn pattern_stop(&self, at: usize) -> Option<usize> {
         stops::stop_at(&self.pattern_stops, at)
+    }
+
+    fn type_stop(&self, at: usize) -> Option<usize> {
+        let table = self
+            .type_stops
+            .get_or_init(|| stops::table(self.len(), |i| types::type_step(self, i)));
+        stops::stop_at(table, at)
     }
 
     /// Makes the last token one with token `at` of `all`, which rejected text

@@ -4,10 +4,6 @@ use std::num::NonZeroU32;
 
 /// What the lookahead does at a token.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Halt and Jump are for the type scan")
-)]
 pub(super) enum Step {
     /// Start a nested group.
     Open,

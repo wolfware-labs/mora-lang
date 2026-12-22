@@ -2,6 +2,7 @@
 
 use mora_diag::Applicability;
 
+use super::stops::Step;
 use super::{Input, MAX_DEPTH, Parser, exprs};
 use crate::SyntaxKind;
 
@@ -436,28 +437,28 @@ fn scan(input: &Input<'_>, at: usize, functions: bool, depth: usize) -> Option<u
 
 /// The index after the tokens at `at` that a type can be made of, up to a
 /// `,` or a closing bracket that is not theirs.
-fn skip_type(input: &Input<'_>, at: usize) -> Option<usize> {
-    let mut open = 0usize;
-    let mut i = at;
-    loop {
-        match input.kind(i) {
-            K::Lt | K::LParen | K::LBracket => open += 1,
-            K::Gt | K::RParen | K::RBracket | K::Comma if open == 0 => break,
-            K::Gt | K::RParen | K::RBracket => open -= 1,
-            // A splice can hold an expression: take it whole.
-            K::Dollar => {
-                i = scan_splice(input, i)?;
-                continue;
-            }
-            K::Ident | K::Dot | K::Question | K::Comma | K::Colon | K::WeakKw => {}
-            // `(int) => bool uses none`.
-            K::FatArrow | K::ThinArrow | K::NoneKw => {}
-            kind if PREDEFINED_TYPES.contains(&kind) => {}
-            _ => return None,
-        }
-        i += 1;
+pub(super) fn skip_type(input: &Input<'_>, at: usize) -> Option<usize> {
+    input.type_stop(at).filter(|&end| end > at)
+}
+
+pub(super) fn type_step(input: &Input<'_>, at: usize) -> Step {
+    match input.kind(at) {
+        K::Lt | K::LParen | K::LBracket => Step::Open,
+        K::Gt | K::RParen | K::RBracket => Step::Close,
+        K::Comma => Step::Stop,
+        // A splice can hold an expression: take it whole.
+        K::Dollar => scan_splice(input, at).map_or(Step::Halt, Step::Jump),
+        K::Ident
+        | K::Dot
+        | K::Question
+        | K::Colon
+        | K::WeakKw
+        | K::FatArrow
+        | K::ThinArrow
+        | K::NoneKw => Step::Skip,
+        kind if PREDEFINED_TYPES.contains(&kind) => Step::Skip,
+        _ => Step::Halt,
     }
-    (i > at).then_some(i)
 }
 
 /// The index after a splice `$t`, `$..ts` or `$(expr)` at `at` (§9.3).
