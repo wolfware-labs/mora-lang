@@ -165,7 +165,7 @@ fn parse_inputs() -> impl Iterator<Item = (&'static str, String)> {
     inputs().into_iter().chain([("nested", nested_source())])
 }
 
-fn lookahead_inputs(n: usize) -> [(&'static str, String); 11] {
+fn lookahead_inputs(n: usize) -> [(&'static str, String); 12] {
     [
         ("unclosed-calls", "a(;".repeat(n)),
         ("patterns", "x is(;".repeat(n)),
@@ -179,6 +179,15 @@ fn lookahead_inputs(n: usize) -> [(&'static str, String); 11] {
         ("questions", "a? ".repeat(n)),
         ("member-dots", format!("class C {{ {}", "a.".repeat(n))),
         ("raw-holes", format!("$`\n{}`", "{a}\n".repeat(n))),
+        (
+            "nested-raw-shared-line",
+            format!(
+                "{}a\n{}{}",
+                "$`\n{".repeat(n),
+                " ".repeat(n),
+                "}`".repeat(n)
+            ),
+        ),
         (
             "nested-raw-lines",
             format!("{}a{}", "$`\n{".repeat(n), "}\n`".repeat(n)),

@@ -61,6 +61,12 @@ measure!(extern_run, |n| format!("F() {{\n{}", "extern ".repeat(n)));
 measure!(questions, |n| "a? ".repeat(n));
 measure!(member_dots, |n| format!("class C {{ {}", "a.".repeat(n)));
 measure!(raw_holes, |n| format!("$`\n{}`", "{a}\n".repeat(n)));
+measure!(nested_raw_shared_line, |n| format!(
+    "{}a\n{}{}",
+    "$`\n{".repeat(n),
+    " ".repeat(n),
+    "}`".repeat(n)
+));
 measure!(nested_raw_lines, |n| format!(
     "{}a{}",
     "$`\n{".repeat(n),

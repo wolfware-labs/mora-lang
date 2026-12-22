@@ -868,6 +868,20 @@ fn nested_raw(n: usize, newline: &str) -> String {
     )
 }
 
+fn nested_raw_shared(n: usize) -> String {
+    format!(
+        "{}a\n{}{}",
+        "$`\n{".repeat(n),
+        " ".repeat(n),
+        "}`".repeat(n)
+    )
+}
+
+#[test]
+fn nested_raw_shared_line() {
+    scan_steps_scale_linearly(nested_raw_shared);
+}
+
 #[test]
 fn raw_holes() {
     scan_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
@@ -997,6 +1011,7 @@ fn raw_line_errors_match_the_scan() {
     for text in [
         nested_raw(50, "\n"),
         nested_raw(50, ""),
+        nested_raw_shared(8),
         "`\r\n  ok\r\n bad\r\n  `u8".to_owned(),
         "$$`\n  {{a:\nfmt}}\n bad\n  `".to_owned(),
         "$`\n  {$`\n bad\n  `}\n bad\n  `".to_owned(),

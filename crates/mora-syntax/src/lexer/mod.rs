@@ -1074,7 +1074,7 @@ impl<'a> Lexer<'a> {
             return;
         }
         let indent = &self.text[last + 1..close];
-        if !indent.chars().all(whitespace) {
+        if !indent.trim_end_matches(whitespace).is_empty() {
             self.error(
                 codes::MR0016,
                 close..close + delim_len,
