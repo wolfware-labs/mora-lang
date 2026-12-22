@@ -260,6 +260,11 @@ fn a_parse_error_affects_only_its_owners_reassignment_fix() {
 }
 
 #[test]
+fn a_lambda_in_a_local_function_default_requires_review() {
+    assert_reassignment_requires_review("F() { let w = 1; G(x: int = () => w) {} w = 2; }\n", &[]);
+}
+
+#[test]
 fn reassignment_requires_review_with_a_macro_call() {
     assert_reassignment_requires_review("F() { let w = 1; w = 2; #M(); }\n", &[]);
 }

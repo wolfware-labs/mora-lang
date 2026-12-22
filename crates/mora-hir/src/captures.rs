@@ -7,8 +7,9 @@
 //! the local functions it calls take, unless it declares it itself. A
 //! local is inside a local function when the function's code declares it:
 //! its parameters, its locals and those of the code nested in it.
-//! A local function's default values and the operand of `nameof` take
-//! nothing (§17.6). A lambda's default values still count.
+//! A default gives its local function nothing to capture, but closures
+//! inside it still capture locals (§17.6). Lambda defaults count too.
+//! The operand of `nameof` takes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,10 +77,11 @@ pub enum CapturedLocals {
 }
 
 /// The outer locals captured by local functions and lambdas (§17.6).
-/// Uses in a body, a capture list or a lambda default count. Local
-/// function defaults and `nameof` operands do not. A missing expression,
-/// statement or pattern, a macro call or a parse error anywhere in
-/// the owner's code gives [`CapturedLocals::Unknown`].
+/// Uses in a body, a capture list or a lambda default count, except
+/// inside `nameof`. In a local function's defaults only captures by
+/// closures written there count. A missing expression, statement or
+/// pattern, a macro call or a parse error anywhere in the owner's code
+/// gives [`CapturedLocals::Unknown`].
 #[salsa::tracked(returns(ref))]
 pub fn captured_locals(
     db: &dyn Db,
@@ -112,11 +114,7 @@ fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -
     };
     for root in hir.roots() {
         match root {
-            Root::Default(_, expr) | Root::ThisCall(expr) => {
-                walk.expr(expr);
-                walk.collect_locals();
-                walk.functions.clear();
-            }
+            Root::Default(_, expr) | Root::ThisCall(expr) => walk.captures_only(expr),
             Root::Body(expr) => walk.expr(expr),
         }
     }
@@ -318,8 +316,21 @@ impl Walk<'_> {
         }
     }
 
-    /// All roots contribute captures, but only the body contributes
-    /// local functions to MIR.
+    /// Closures in defaults and constructor calls contribute captured
+    /// locals, but no functions or captures to the enclosing MIR body.
+    fn captures_only(&mut self, expr: ExprId) {
+        let mut nested = Walk {
+            open: Vec::new(),
+            functions: Vec::new(),
+            lambdas: Vec::new(),
+            locals: std::mem::take(&mut self.locals),
+            ..*self
+        };
+        nested.expr(expr);
+        nested.collect_locals();
+        self.locals = nested.locals;
+    }
+
     fn collect_locals(&mut self) {
         for function in &self.functions {
             for &capture in function.captures.keys() {
@@ -417,6 +428,9 @@ impl Walk<'_> {
             }
             Stmt::Function(function) => {
                 self.declare(function.local);
+                for &(_, default) in &function.defaults {
+                    self.captures_only(default);
+                }
                 let index = self.functions.len();
                 self.functions.push(Found {
                     stmt,
@@ -863,6 +877,36 @@ mod tests {
         ] {
             assert_unknown(text, no_opaque_nodes);
         }
+    }
+
+    #[test]
+    fn a_lambda_in_a_local_function_default_captures_an_outer_local() {
+        let text = "F() { let w = 1; G(x: int = () => w) {} w = 2; }\n";
+        assert_eq!(captured_names(text), ["w"]);
+        assert_eq!(summary(text, "F"), [entry("G", None, &[])]);
+    }
+
+    #[test]
+    fn a_lambda_in_a_local_function_default_keeps_the_enclosing_functions_captures() {
+        let text = "F() { let w = 1; let y = 2; A() { G(x: int = () => w) {} let n = y; } }\n";
+        assert_eq!(
+            summary(text, "F"),
+            [entry("A", None, &["y:in"]), entry("G", Some(0), &[])]
+        );
+        assert_eq!(captured_names(text), ["w", "y"]);
+    }
+
+    #[test]
+    fn a_lambda_in_a_local_function_default_keeps_its_functions_out_of_mir() {
+        let text = "F() { G(x: int = () => { let w = 1; H(): int => w; }) {} }\n";
+        assert_eq!(summary(text, "F"), [entry("G", None, &[])]);
+        assert_eq!(captured_names(text), ["w"]);
+    }
+
+    #[test]
+    fn a_local_function_default_does_not_capture_for_an_enclosing_lambda() {
+        let text = "F() { let w = 1; let k = () => { G(x: int = w) {} }; w = 2; }\n";
+        assert!(captured_names(text).is_empty());
     }
 
     #[test]
