@@ -11,9 +11,9 @@ use std::cell::OnceCell;
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_hir::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Callee, CaptureTarget,
-    Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Root, Stmt, StmtId,
-    Ty, UnaryOp, arena_index, body_resolution, extension_signature, infer, is_literal_bool,
-    item_tree, signature,
+    CapturedLocals, Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId,
+    Root, Stmt, StmtId, Ty, UnaryOp, arena_index, body_resolution, extension_signature, infer,
+    is_literal_bool, item_tree, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange};
 
@@ -997,13 +997,15 @@ impl Flow<'_> {
             };
             let edits = vec![TextEdit::replace(self.span(at), "var")];
             let message = "declare it with `var`";
-            self.out[index]
-                .fixes
-                .push(if captured.binary_search(&local).is_ok() {
-                    Fix::review(message, edits)
-                } else {
-                    Fix::safe(message, edits)
-                });
+            let review = match captured {
+                CapturedLocals::Known(locals) => locals.binary_search(&local).is_ok(),
+                CapturedLocals::Unknown => true,
+            };
+            self.out[index].fixes.push(if review {
+                Fix::review(message, edits)
+            } else {
+                Fix::safe(message, edits)
+            });
         }
     }
 

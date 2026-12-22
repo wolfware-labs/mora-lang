@@ -4,6 +4,8 @@
 //!   pass up to the sizes of the types, constant evaluation included.
 //! - `cold/check-reassignments` checks the fixes for a captured local and
 //!   a local declared inside a closure on a fresh database.
+//! - `cold/check-unparsed-reassignment` checks a reassignment in a body
+//!   with an unexpanded macro on a fresh database.
 //! - `cold/jit-debug` runs [`mora_driver::jit`] on a fresh database: the
 //!   same passes, then code generation for this process in the debug
 //!   profile.
@@ -308,28 +310,40 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
-    let reassignments = || {
-        let db = TestDb::isolated();
-        let text =
-            "F() { let w = 1; let k = () => w; w = 3; let h = () => { let q = 1; q = 2; }; }\n";
-        let project = app(&db, &[("src/Program.mr", text)]);
-        (db, project)
-    };
-    let (db, project) = reassignments();
-    let found = mora_check::diagnostics(&db, project);
-    assert_eq!(codes(found), ["MR0182"; 2]);
-    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
-    assert_eq!(found[1].fixes[0].applicability, Applicability::Safe);
-    group.bench_function("check-reassignments", |b| {
-        b.iter_batched(
-            reassignments,
-            |(db, project)| {
-                black_box(mora_check::diagnostics(&db, black_box(project)).len());
-                (db, project)
-            },
-            BatchSize::SmallInput,
-        );
-    });
+    for (case, text, expected) in [
+        (
+            "check-reassignments",
+            "F() { let w = 1; let k = () => w; w = 3; let h = () => { let q = 1; q = 2; }; }\n",
+            &[Applicability::Review, Applicability::Safe][..],
+        ),
+        (
+            "check-unparsed-reassignment",
+            "F() { let w = 1; w = 2; #M(); }\n",
+            &[Applicability::Review],
+        ),
+    ] {
+        let reassignments = || {
+            let db = TestDb::isolated();
+            let project = app(&db, &[("src/Program.mr", text)]);
+            (db, project)
+        };
+        let (db, project) = reassignments();
+        let found = mora_check::diagnostics(&db, project);
+        assert_eq!(codes(found), vec!["MR0182"; expected.len()], "{case}");
+        for (diagnostic, &level) in found.iter().zip(expected) {
+            assert_eq!(diagnostic.fixes[0].applicability, level, "{case}");
+        }
+        group.bench_function(case, |b| {
+            b.iter_batched(
+                reassignments,
+                |(db, project)| {
+                    black_box(mora_check::diagnostics(&db, black_box(project)).len());
+                    (db, project)
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
     group.bench_function("jit-debug", |b| {
         b.iter_batched(
             || generate(Extra::Nothing),

@@ -171,6 +171,45 @@ fn a_let_is_assigned_exactly_once() {
     );
 }
 
+fn assert_reassignment_requires_review(text: &str, parse_codes: &[&str]) {
+    let db = TestDb::new();
+    let project = app(&db, &[("src/Program.mr", text)]);
+    let file = file_named(&db, project, "src/Program.mr");
+    let errors: Vec<_> = mora_hir::parse(&db, file)
+        .errors()
+        .iter()
+        .map(|error| error.code.to_string())
+        .collect();
+    assert_eq!(errors, parse_codes, "{text}");
+    let found = crate::diagnostics(&db, project);
+    assert_eq!(codes(found), ["MR0182"], "{text}");
+    assert_eq!(
+        found[0].fixes[0].applicability,
+        Applicability::Review,
+        "{text}"
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_macro_call() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; #M(); }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_expression() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; let x = 1 + ; }\n", &["MR0110"]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_statement() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; if (true) }\n", &["MR0110"]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_pattern() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; let x = w is ; }\n", &["MR0110"]);
+}
+
 #[test]
 fn a_capture_in_an_owner_default_requires_review() {
     let found = diagnostics_of("F(x: int = () => { let w = 1; let k = () => w; w = 2; }) {}\n");

@@ -65,24 +65,35 @@ pub fn local_functions(
     captures(db, project, file, owner).functions.clone()
 }
 
-/// The outer locals captured by any local function or lambda in this
-/// body, once each in declaration order. This determines the fix level
-/// for `MR0182` (§17.6). Uses in a body, a capture list or a lambda
-/// default count. Local function defaults and `nameof` operands do not.
+/// What the compiler knows about captures for `MR0182` fixes (§17.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapturedLocals {
+    /// The captured locals, once each in declaration order.
+    Known(Vec<LocalId>),
+    /// Missing code or an unexpanded macro may capture any local in the
+    /// body, so every reassignment fix requires review.
+    Unknown,
+}
+
+/// The outer locals captured by local functions and lambdas (§17.6).
+/// Uses in a body, a capture list or a lambda default count. Local
+/// function defaults and `nameof` operands do not. A missing expression,
+/// statement or pattern, or an unexpanded macro, gives
+/// [`CapturedLocals::Unknown`] for the whole body.
 #[salsa::tracked(returns(ref))]
 pub fn captured_locals(
     db: &dyn Db,
     project: Project,
     file: SourceFile,
     owner: BodyOwner,
-) -> Vec<LocalId> {
+) -> CapturedLocals {
     captures(db, project, file, owner).locals.clone()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Captures {
     functions: Vec<LocalFunctionCaptures>,
-    locals: Vec<LocalId>,
+    locals: CapturedLocals,
 }
 
 /// One walk supplies both [`local_functions`] and [`captured_locals`].
@@ -98,6 +109,7 @@ fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -
         functions: Vec::new(),
         lambdas: Vec::new(),
         locals: BTreeSet::new(),
+        unknown: false,
     };
     for root in hir.roots() {
         match root {
@@ -139,6 +151,8 @@ struct Walk<'a> {
     lambdas: Vec<FxHashSet<LocalId>>,
     /// Locals captured by lambdas and local functions across all roots.
     locals: BTreeSet<LocalId>,
+    /// Whether any root contains code the walk cannot inspect.
+    unknown: bool,
 }
 
 impl Walk<'_> {
@@ -182,7 +196,11 @@ impl Walk<'_> {
             .collect();
         Captures {
             functions,
-            locals: self.locals.into_iter().collect(),
+            locals: if self.unknown {
+                CapturedLocals::Unknown
+            } else {
+                CapturedLocals::Known(self.locals.into_iter().collect())
+            },
         }
     }
 
@@ -271,7 +289,8 @@ impl Walk<'_> {
     fn stmt(&mut self, stmt: StmtId) {
         let hir = self.hir;
         match &hir.stmts[stmt] {
-            Stmt::Missing | Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::Missing => self.unknown = true,
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
             Stmt::Expr(expr) | Stmt::Return(Some(expr)) => self.expr(*expr),
             Stmt::Local { local, init } => {
                 self.declare(*local);
@@ -363,7 +382,8 @@ impl Walk<'_> {
     fn pat(&mut self, pat: PatId) {
         let hir = self.hir;
         match &hir.pats[pat] {
-            Pat::Missing | Pat::Discard | Pat::Slice(None) => {}
+            Pat::Missing => self.unknown = true,
+            Pat::Discard | Pat::Slice(None) => {}
             Pat::Constant(expr) | Pat::Relational { value: expr, .. } => self.expr(*expr),
             Pat::Bind(local) => self.declare(*local),
             Pat::Type { binding, .. } => {
@@ -415,14 +435,13 @@ impl Walk<'_> {
         let hir = self.hir;
         let node = &hir.exprs[expr];
         match node {
-            Expr::Missing
-            | Expr::Literal(_)
+            Expr::Missing | Expr::Macro => self.unknown = true,
+            Expr::Literal(_)
             | Expr::Type(_)
             | Expr::Discard
             | Expr::Default(_)
             | Expr::Nameof(_)
-            | Expr::Sizeof(_)
-            | Expr::Macro => {}
+            | Expr::Sizeof(_) => {}
             Expr::Local(local) => self.local(*local, ParamMode::In),
             Expr::This => self.this(false),
             Expr::Path(_) => {
@@ -596,10 +615,55 @@ mod tests {
         let file = file_named(&db, project, "src/Program.mr");
         let owner = body_owners(&db, file)[0];
         let body = body(&db, file, owner);
-        captured_locals(&db, project, file, owner)
+        let CapturedLocals::Known(locals) = captured_locals(&db, project, file, owner) else {
+            panic!("expected known captures for {text}");
+        };
+        locals
             .iter()
             .map(|&local| body.locals[local].name.clone())
             .collect()
+    }
+
+    fn assert_unknown(text: &str, contains: fn(&Body) -> bool) {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = body_owners(&db, file)[0];
+        assert!(contains(body(&db, file, owner)), "{text}");
+        let captured = captured_locals(&db, project, file, owner);
+        assert_eq!(captured, &CapturedLocals::Unknown, "{text}");
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_macro_call() {
+        assert_unknown("F() { let w = 1; w = 2; #M(); }\n", |hir| {
+            hir.exprs
+                .iter()
+                .any(|(_, expr)| matches!(expr, Expr::Macro))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_expression() {
+        assert_unknown("F() { let w = 1; w = 2; let x = 1 + ; }\n", |hir| {
+            hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_statement() {
+        assert_unknown("F() { let w = 1; w = 2; if (true) }\n", |hir| {
+            hir.stmts
+                .iter()
+                .any(|(_, stmt)| matches!(stmt, Stmt::Missing))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_pattern() {
+        assert_unknown("F() { let w = 1; w = 2; let x = w is ; }\n", |hir| {
+            hir.pats.iter().any(|(_, pat)| matches!(pat, Pat::Missing))
+        });
     }
 
     #[test]
