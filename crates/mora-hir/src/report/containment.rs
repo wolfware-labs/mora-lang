@@ -102,6 +102,12 @@ struct Graph {
 
 impl Graph {
     /// All structs of `project` and which ones they hold by value.
+    ///
+    /// # Panics
+    ///
+    /// With an internal error if a field holds a struct of the project
+    /// that has no node. Every such struct has a node because `def_map`
+    /// lists every file of the project.
     fn new(db: &dyn Db, project: Project) -> Self {
         let mut nodes = Vec::new();
         let mut ids = FxHashMap::default();
@@ -124,10 +130,13 @@ impl Graph {
             for (field, value) in instance_fields(db, node.item) {
                 for target in held_structs(&value.ty) {
                     if target.project == project {
-                        node.edges.push(Edge {
-                            to: ids[&target],
-                            field,
-                        });
+                        let Some(&to) = ids.get(&target) else {
+                            panic!(
+                                "internal error checking struct containment: \
+                                 a struct of the project is not a node"
+                            );
+                        };
+                        node.edges.push(Edge { to, field });
                     }
                 }
             }
