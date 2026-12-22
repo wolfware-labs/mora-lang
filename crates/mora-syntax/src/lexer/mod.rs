@@ -962,7 +962,7 @@ impl<'a> Lexer<'a> {
                             break Stop::Hole(s.dollars);
                         }
                     } else if n >= 2 {
-                        i += 2;
+                        i += n - n % 2;
                     } else {
                         break Stop::Hole(1);
                     }
@@ -979,7 +979,7 @@ impl<'a> Lexer<'a> {
                         }
                         i += n;
                     } else if n >= 2 {
-                        i += 2;
+                        i += n - n % 2;
                     } else {
                         self.error(
                             codes::MR0016,

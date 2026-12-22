@@ -883,6 +883,56 @@ fn nested_raw_shared_line() {
 }
 
 #[test]
+fn plain_brace_runs() {
+    for n in 1..=6 {
+        let open = "{".repeat(n);
+        let close = "}".repeat(n);
+        let mut expected = vec![(K::InterpStart, "$\"")];
+        let pairs = &open[..n / 2 * 2];
+        if !pairs.is_empty() {
+            expected.push((K::InterpText, pairs));
+        }
+        let tail = if n % 2 == 1 {
+            expected.extend([(K::HoleOpen, "{"), (K::Ident, "x"), (K::HoleClose, "}")]);
+            "x}"
+        } else {
+            ""
+        };
+        expected.push((K::InterpEnd, "\""));
+        let text = format!("$\"{open}{tail}\"");
+        assert_eq!(tokens(&text), expected, "{text}");
+        assert!(errors(&text).is_empty(), "{text}");
+
+        let text = format!("$\"{close}\"");
+        assert_eq!(
+            tokens(&text),
+            [
+                (K::InterpStart, "$\""),
+                (K::InterpText, close.as_str()),
+                (K::InterpEnd, "\""),
+            ],
+            "{text}"
+        );
+        if n % 2 == 1 {
+            assert_eq!(errors(&text), [(codes::MR0016, "}")], "{text}");
+            assert_eq!(lex(&text).errors[0].range.start(), to_text_size(n + 1));
+        } else {
+            assert!(errors(&text).is_empty(), "{text}");
+        }
+    }
+}
+
+#[test]
+fn plain_brace_pairs_open() {
+    scan_steps_scale_linearly(|n| format!("$\"{}\"", "{{".repeat(n)));
+}
+
+#[test]
+fn plain_brace_pairs_close() {
+    scan_steps_scale_linearly(|n| format!("$\"{}\"", "}}".repeat(n)));
+}
+
+#[test]
 fn raw_holes() {
     scan_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
 }
