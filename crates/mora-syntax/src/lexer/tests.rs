@@ -844,6 +844,14 @@ fn holes_nest() {
 }
 
 #[test]
+fn raw_string_steps_count_the_checks_without_changing_tokens() {
+    let text = "$`\n{a}\n`";
+    let (lexed, steps) = lex_counted(text);
+    assert_eq!(lexed, lex(text));
+    assert!(steps > 0);
+}
+
+#[test]
 fn raw_interpolated_strings() {
     let text = "$$`\n  {x} {{y}} {{{z}}}\n  `";
     assert_eq!(

@@ -185,11 +185,23 @@ pub fn text_diagnostic(file: FileId, error: TextError) -> Diagnostic {
 /// text must be smaller than 4 GiB: a [`mora_span::SourceText`] is, and
 /// [`text_diagnostic`] reports a file that is not (`MR0003`, §3.1).
 pub fn lex(text: &str) -> Lexed {
+    lex_all(text).out
+}
+
+#[cfg(test)]
+fn lex_counted(text: &str) -> (Lexed, usize) {
+    let lexer = lex_all(text);
+    (lexer.out, lexer.raw_steps)
+}
+
+fn lex_all(text: &str) -> Lexer<'_> {
     let mut lexer = Lexer {
         text,
         pos: 0,
         stack: Vec::new(),
         holes: Vec::new(),
+        #[cfg(test)]
+        raw_steps: 0,
         character_errors: 0,
         first_unreported: None,
         out: Lexed::default(),
@@ -224,7 +236,7 @@ pub fn lex(text: &str) -> Lexed {
             )),
         );
     }
-    lexer.out
+    lexer
 }
 
 /// An interpolated string being lexed.
@@ -266,6 +278,9 @@ struct Lexer<'a> {
     stack: Vec<Frame>,
     /// The byte ranges of holes, for the indentation rules of raw strings.
     holes: Vec<(usize, usize)>,
+    /// Work done checking the lines of raw strings.
+    #[cfg(test)]
+    raw_steps: usize,
     /// Character errors in this file, including those past the limit.
     character_errors: usize,
     /// Where to report the number of omitted character errors.
@@ -1011,7 +1026,12 @@ impl<'a> Lexer<'a> {
     fn check_raw(&mut self, open: usize, delim_len: usize, close: usize, holes: &[(usize, usize)]) {
         let content_start = open + delim_len;
         let content = &self.text[content_start..close];
-        let Some(first_newline) = content.find('\n') else {
+        let first = content.find('\n');
+        #[cfg(test)]
+        {
+            self.raw_steps += first.map_or(content.len(), |at| at + 1);
+        }
+        let Some(first_newline) = first else {
             return;
         };
         // Multi-line: the opening line holds nothing but whitespace.
@@ -1025,6 +1045,10 @@ impl<'a> Lexer<'a> {
             return;
         }
         let last_newline = content.rfind('\n').unwrap_or(first_newline);
+        #[cfg(test)]
+        {
+            self.raw_steps += content.len() - last_newline;
+        }
         let indent = &content[last_newline + 1..];
         if !indent.chars().all(char::is_whitespace) {
             self.error(
@@ -1037,9 +1061,17 @@ impl<'a> Lexer<'a> {
         let mut line_start = content_start + first_newline + 1;
         for text in content[first_newline + 1..=last_newline].split_inclusive('\n') {
             let line = text.trim_end_matches(['\n', '\r']);
-            let in_hole = holes
-                .iter()
-                .any(|&(a, b)| a < line_start && line_start <= b);
+            #[cfg(test)]
+            {
+                self.raw_steps += text.len();
+            }
+            let in_hole = holes.iter().any(|&(a, b)| {
+                #[cfg(test)]
+                {
+                    self.raw_steps += 1;
+                }
+                a < line_start && line_start <= b
+            });
             if !in_hole && !line.chars().all(char::is_whitespace) && !line.starts_with(indent) {
                 self.error(
                     codes::MR0016,

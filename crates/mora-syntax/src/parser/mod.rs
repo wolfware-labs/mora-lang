@@ -120,6 +120,8 @@ fn parse_with(text: &str, budget: Option<usize>, pass: Pass) -> Parse {
 /// [`rejected::QUOTES`] with everything up to the quote that closes it
 /// ([`rejected::closing_quotes`]); [`build`] puts each run of it back into
 /// the tree as an `Error` node ([`rejected`]).
+/// In tests, `reads` counts token kind lookups and `quotes_scanned`
+/// counts tokens visited while looking for closing quotes.
 pub(crate) struct Input<'t> {
     /// The whole text.
     text: &'t str,
@@ -160,9 +162,9 @@ pub(crate) struct Input<'t> {
     /// and the quote that closes it: a comment there is rejected text, not a
     /// comment. Empty when the lexer rejected nothing.
     quoted: Vec<bool>,
-    /// Tokens looked at: each once to pair parentheses, one per lookup.
+    /// Calls to `Input::kind`, including those past the end.
     #[cfg(test)]
-    scanned: std::cell::Cell<usize>,
+    reads: std::cell::Cell<usize>,
     /// How many tokens the scans for a closing quote looked at.
     #[cfg(test)]
     quotes_scanned: usize,
@@ -211,7 +213,7 @@ impl<'t> Input<'t> {
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
             #[cfg(test)]
-            scanned: std::cell::Cell::new(0),
+            reads: std::cell::Cell::new(0),
             #[cfg(test)]
             quotes_scanned: 0,
         }
@@ -323,13 +325,13 @@ impl<'t> Input<'t> {
                 _ => {}
             }
         }
-        #[cfg(test)]
-        self.scanned.set(self.kinds.len());
     }
 
     /// The kind of token `i`, or `Error` past the end (an end marker that
     /// matches nothing the grammar expects).
     fn kind(&self, i: usize) -> SyntaxKind {
+        #[cfg(test)]
+        self.reads.set(self.reads.get() + 1);
         self.kinds.get(i).copied().unwrap_or(K::Error)
     }
 
@@ -348,8 +350,6 @@ impl<'t> Input<'t> {
     /// The index after the `)` that closes the `(` at `open`, counting only
     /// parentheses, or `None` when no `(` is there or the text ends first.
     fn after_parens(&self, open: usize) -> Option<usize> {
-        #[cfg(test)]
-        self.scanned.set(self.scanned.get() + 1);
         let after = self.after_parens.get(open).copied().flatten()?;
         usize::try_from(after.get()).ok()
     }
@@ -934,6 +934,7 @@ pub(crate) const SYNTAX_ERROR: mora_diag::Code = codes::MR0110;
 
 #[cfg(test)]
 mod tests {
+    mod lookahead;
     mod node_depth;
 
     use std::fmt::Write;
@@ -1121,21 +1122,6 @@ mod tests {
                 .iter()
                 .all(|error| error.code.to_string() == "MR0017")
         );
-    }
-
-    #[test]
-    fn each_closing_parenthesis_is_looked_for_once() {
-        // Each `(` is never closed, and `do`, `x = (` and `match (` look
-        // past it for its `)`.
-        let lines = |line: &str| line.repeat(10_000);
-        for text in [
-            format!("F() {{\n{}}}\n", lines("    { do while (c }\n")),
-            lines("{ x = (c }\n"),
-            lines("{ x = match (c }\n"),
-        ] {
-            let (tokens, scanned) = counted(&text, |input, _| input.scanned.get());
-            assert!(scanned <= 2 * tokens, "{scanned} of {tokens}");
-        }
     }
 
     #[test]
