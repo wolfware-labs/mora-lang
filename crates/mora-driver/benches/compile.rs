@@ -6,6 +6,8 @@
 //!   a local declared inside a closure on a fresh database.
 //! - `cold/check-unparsed-reassignment` checks a reassignment in a body
 //!   with an unexpanded macro on a fresh database.
+//! - `cold/check-parse-error-reassignment` checks a reassignment in a body
+//!   with a missing type in `sizeof` on a fresh database.
 //! - `cold/check-local-default-reassignment` checks a reassigned local
 //!   captured by a lambda in a local function's default on a fresh database.
 //! - `cold/jit-debug` runs [`mora_driver::jit`] on a fresh database: the
@@ -321,6 +323,11 @@ fn cold(c: &mut Criterion) {
         (
             "check-unparsed-reassignment",
             "F() { let w = 1; w = 2; #M(); }\n",
+            &[Applicability::Review],
+        ),
+        (
+            "check-parse-error-reassignment",
+            "F() { let w = 1; w = 2; let n = sizeof(); }\n",
             &[Applicability::Review],
         ),
         (
