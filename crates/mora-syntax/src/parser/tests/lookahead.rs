@@ -1,6 +1,6 @@
 //! Work budgets for parser lookahead.
 
-use super::super::{K, exprs};
+use super::super::{K, Parser, exprs, patterns};
 use super::{Input, Pass, counted, lex, sample_texts};
 
 fn reads_scale_linearly(name: &str, input: impl Fn(usize) -> String) {
@@ -40,6 +40,11 @@ fn question_marks() {
     });
 }
 
+#[test]
+fn unclosed_is_patterns() {
+    reads_scale_linearly("x is(;", |n| "x is(;".repeat(n));
+}
+
 fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
     let mut texts = sample_texts();
     texts.extend(
@@ -48,6 +53,7 @@ fn each_input(mut check: impl FnMut(&Input<'_>, usize)) {
             "a();",
             "(a<",
             "x is (a,",
+            "x is(;",
             "{ x = (c }\n",
             "{ x = match (c }\n",
             "a? ",
@@ -108,5 +114,43 @@ fn conditional_answers_match_the_scan() {
             "token {at} in {:?}",
             input.text
         );
+    });
+}
+
+fn scanned_pattern(p: &Parser<'_>) -> bool {
+    let input = p.input();
+    let mut depth = 0usize;
+    let mut i = p.pos();
+    loop {
+        match input.kind(i) {
+            K::LParen | K::LBracket | K::LBrace => depth += 1,
+            K::RParen | K::RBracket | K::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    // `()` is an empty positional pattern.
+                    return i > p.pos() + 1;
+                }
+            }
+            K::Comma if depth == 1 => return false,
+            _ if i >= input.len() => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+#[test]
+fn pattern_answers_match_the_scan() {
+    each_input(|input, at| {
+        if matches!(input.kind(at), K::LParen | K::LBracket | K::LBrace) {
+            let mut p = Parser::new(input);
+            p.pos = at;
+            assert_eq!(
+                patterns::single_pattern_in_parens(input, at),
+                scanned_pattern(&p),
+                "token {at} in {:?}",
+                input.text
+            );
+        }
     });
 }

@@ -156,6 +156,8 @@ pub(crate) struct Input<'t> {
     after_parens: Vec<Option<NonZeroU32>>,
     /// The first separator or closer at the depth of each conditional.
     conditional_stops: Vec<Option<NonZeroU32>>,
+    /// The first comma or closer outside nested patterns.
+    pattern_stops: Vec<Option<NonZeroU32>>,
     /// For the first token of each run of rejected text, or of each part of
     /// one a blank line or a comment splits that holds rejected text
     /// ([`rejected::record_run`]), as an index in [`Lexed::tokens`], the
@@ -201,6 +203,8 @@ impl<'t> Input<'t> {
         let conditional_stops =
             stops::table(input.len(), |i| exprs::conditional_step(input.kind(i)));
         input.conditional_stops = conditional_stops;
+        let pattern_stops = stops::table(input.len(), |i| patterns::pattern_step(input.kind(i)));
+        input.pattern_stops = pattern_stops;
         input
     }
 
@@ -217,6 +221,7 @@ impl<'t> Input<'t> {
             rejected_before: Vec::new(),
             after_parens: Vec::new(),
             conditional_stops: Vec::new(),
+            pattern_stops: Vec::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
             #[cfg(test)]
@@ -363,6 +368,10 @@ impl<'t> Input<'t> {
 
     fn conditional_stop(&self, at: usize) -> Option<usize> {
         stops::stop_at(&self.conditional_stops, at)
+    }
+
+    fn pattern_stop(&self, at: usize) -> Option<usize> {
+        stops::stop_at(&self.pattern_stops, at)
     }
 
     /// Makes the last token one with token `at` of `all`, which rejected text
@@ -1023,6 +1032,7 @@ mod tests {
         assert_eq!(full.kinds, input.kinds);
         assert_eq!(full.after_parens, input.after_parens);
         assert_eq!(full.conditional_stops, input.conditional_stops);
+        assert_eq!(full.pattern_stops, input.pattern_stops);
         for rejected in ["let a = \\ 1;\n", "let a = \u{201c}x\u{201d};\n"] {
             let lexed = lex(rejected);
             let input = Input::new(rejected, &lexed, Pass::Clean);
