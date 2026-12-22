@@ -171,3 +171,21 @@ fn a_leading_byte_order_mark_is_not_a_column() {
     let second = &json.secondary[0].span;
     assert_eq!((second.line_start, second.column_start), (2, 5));
 }
+
+#[test]
+fn a_span_past_32_bit_lines_reads_back() {
+    let json = r#"{
+        "file": "src/A.mr",
+        "byte_start": 4294967295,
+        "byte_end": 4294967295,
+        "line_start": 4294967296,
+        "column_start": 4294967296,
+        "line_end": 4294967296,
+        "column_end": 4294967296
+    }"#;
+    let span: JsonSpan = serde_json::from_str(json).unwrap();
+    assert_eq!(span.line_start.to_string(), "4294967296");
+    assert_eq!(span.column_end.to_string(), "4294967296");
+    let encoded = serde_json::to_string(&span).unwrap();
+    assert_eq!(serde_json::from_str::<JsonSpan>(&encoded).unwrap(), span);
+}

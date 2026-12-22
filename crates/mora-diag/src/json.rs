@@ -44,10 +44,10 @@ pub struct JsonSpan {
     pub file: String,
     pub byte_start: u32,
     pub byte_end: u32,
-    pub line_start: u32,
-    pub column_start: u32,
-    pub line_end: u32,
-    pub column_end: u32,
+    pub line_start: u64,
+    pub column_start: u64,
+    pub line_end: u64,
+    pub column_end: u64,
 }
 
 impl JsonDiagnostic {
@@ -100,20 +100,21 @@ impl JsonSpan {
 }
 
 /// One-based line and character column of a byte offset on a char boundary.
-fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u32, u32) {
+fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u64, u64) {
     line_column(sources.text(file), sources.line_index(file), offset).unwrap_or((1, 1))
 }
 
-/// The line or column number shown for a zero-based position.
-fn one_based(zero_based: u32) -> u32 {
-    zero_based.saturating_add(1)
+/// At the end of the largest file, adding one to a zero-based line or
+/// column can give 4294967296 (§3.1).
+fn one_based(zero_based: u32) -> u64 {
+    u64::from(zero_based) + 1
 }
 
 /// The one-based line and the one-based column of a byte offset of `text`,
 /// counted in characters as the terminal shows them, without a leading byte
 /// order mark (§3.1). `None` when the offset is past the end of the text or
 /// inside a character; `lines` is the line index of `text`.
-pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32, u32)> {
+pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u64, u64)> {
     let pos = lines.line_col(to_text_size(offset))?;
     let line_start = offset - pos.col as usize;
     // A leading byte order mark is accepted and ignored (§3.1): no column.
@@ -172,5 +173,11 @@ mod tests {
         // Inside a character, and past the end.
         assert_eq!(line_column(text, &lines, 4), None);
         assert_eq!(line_column(text, &lines, text.len() + 1), None);
+    }
+
+    #[test]
+    fn one_based_counts_past_32_bits() {
+        assert_eq!(one_based(0).to_string(), "1");
+        assert_eq!(one_based(u32::MAX).to_string(), "4294967296");
     }
 }
