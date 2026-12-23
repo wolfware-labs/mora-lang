@@ -31,9 +31,6 @@ exclude_re = [
     '^crates/mora-codegen/src/cranelift/dwarf\.rs:281:9: replace \| with \^ in macho_eh_flags$',
     # PC-relative (0x10) and signed four-byte (0x0b) have disjoint bits.
     '^crates/mora-codegen/src/cranelift/dwarf/unwind\.rs:29:67: replace \| with \^ in eh_frame$',
-    # Only Windows installs ld.lld.exe. Both Windows platforms and runtime
-    # CI jobs install it and link with its lld-link.exe copy.
-    '^xtask/src/sysroot\.rs:395:57: replace == with != in install_llvm_mingw$',
     # Lexer arithmetic that lands on the same result: index 0 of an
     # identifier is always an identifier character.
     '^crates/mora-syntax/src/lexer/mod\.rs:608:35: replace > with >= in Lexer<.a>::code_token$',
@@ -113,6 +110,9 @@ exclude_re = [
     # CI's `cargo xtask runtime --test` links a C program whose `__mora_main`
     # returns 42 and checks the process exits with 42.
     '^crates/mora-rt/src/start\.rs:16:5: replace main -> c_int with Default::default\(\)$',
+    # - Windows hosts only: both the `platforms` and `runtime` CI jobs
+    #   install ld.lld.exe and link with its lld-link.exe copy.
+    '^xtask/src/sysroot\.rs:395:57: replace == with != in install_llvm_mingw$',
     # The release runtime puts no prefix in front of a block, so only the
     # debug runtime's tests, which CI's `linux` and `platforms` jobs run
     # (`test (debug runtime)`), tell a prefix of 0 from the record's.
