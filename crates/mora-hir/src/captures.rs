@@ -865,6 +865,66 @@ mod tests {
         assert_unknown(&text, no_opaque_nodes);
     }
 
+    fn assert_captures_with_lone_crs(text: &str, ranges: &[&str], expected: CapturedLocals) {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = body_owners(&db, file)[0];
+        assert!(no_opaque_nodes(body(&db, file, owner)));
+        let map = body_source_map(&db, file, owner);
+        let parts: Vec<_> = map.owner_ranges.iter().map(|&range| &text[range]).collect();
+        assert_eq!(parts, ranges);
+        let errors: Vec<_> = super::parse_error_ranges(&db, file)
+            .iter()
+            .copied()
+            .map(std::ops::Range::<usize>::from)
+            .collect();
+        let crs: Vec<_> = text.match_indices('\r').map(|(i, _)| i..i + 1).collect();
+        assert_eq!(errors, crs);
+        assert_eq!(captured_locals(&db, project, file, owner), &expected);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_errors_touching_the_start_and_inside() {
+        let function = "F() { let w = 1;\rw = 2; }";
+        assert_captures_with_lone_crs(
+            &format!("\r{function}"),
+            &[function],
+            CapturedLocals::Unknown,
+        );
+    }
+
+    #[test]
+    fn an_error_inside_the_owner_counts_after_an_error_one_byte_before_it() {
+        let function = "F() { let w = 1;\rw = 2; }";
+        assert_captures_with_lone_crs(
+            &format!("\r {function}"),
+            &[function],
+            CapturedLocals::Unknown,
+        );
+    }
+
+    #[test]
+    fn captures_are_known_with_only_an_error_one_byte_before_the_owner() {
+        let function = "F() { let w = 1; w = 2; }";
+        assert_captures_with_lone_crs(
+            &format!("\r {function}"),
+            &[function],
+            CapturedLocals::Known(vec![]),
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_error_only_in_the_second_owner_range() {
+        let first = "let w = 1;";
+        let second = "w =\r2;";
+        assert_captures_with_lone_crs(
+            &format!("{first}\n{second}"),
+            &[first, second],
+            CapturedLocals::Unknown,
+        );
+    }
+
     #[test]
     fn captures_are_unknown_with_an_error_touching_the_start() {
         assert_unknown("\rF() { let w = 1; w = 2; }", no_opaque_nodes);
