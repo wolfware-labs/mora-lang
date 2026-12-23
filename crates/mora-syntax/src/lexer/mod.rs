@@ -1133,12 +1133,9 @@ impl<'a, M: Meter> Lexer<'a, M> {
         }
         for i in first_line..self.line_starts.len() {
             let start = self.line_starts[i];
-            if start > last {
-                break;
-            }
-            // Stop at the first nonblank character. The rest of the line
+            // Stop at the next LF or the first nonblank character. The rest
             // may contain a nested string whose lines were already checked.
-            let tail = &self.text[start..last];
+            let tail = &self.text[start..close];
             let leading: usize = meter
                 .chars(tail)
                 .take_while(|&c| c != '\n' && c.is_whitespace())
