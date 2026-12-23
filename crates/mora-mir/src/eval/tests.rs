@@ -1541,10 +1541,7 @@ fn run_refuses_an_aggregate_over_the_budget_before_building_it() {
     let Err(failure) = run_hand_built(&body) else {
         panic!("the tuple exceeds the budget");
     };
-    assert_eq!(
-        failure.cause,
-        Cause::Value(ValueError::TooManyParts(65_537))
-    );
+    assert_eq!(failure.cause, Cause::Value(ValueError::Parts(65_537)));
 }
 
 #[test]
@@ -1567,10 +1564,7 @@ fn run_refuses_an_aggregate_over_the_string_byte_budget() {
     let Err(failure) = run_hand_built(&body) else {
         panic!("the tuple exceeds the string byte budget");
     };
-    assert_eq!(
-        failure.cause,
-        Cause::Value(ValueError::TooManyBytes(16_777_217))
-    );
+    assert_eq!(failure.cause, Cause::Value(ValueError::Bytes(16_777_217)));
 }
 
 #[test]

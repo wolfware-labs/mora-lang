@@ -34,11 +34,11 @@ pub struct ValueSize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueError {
     /// The number of values the creation would hold, including itself.
-    TooManyParts(u64),
+    Parts(u64),
     /// The number of nested structs and tuples the creation would hold.
-    ExcessiveDepth(u32),
+    Depth(u32),
     /// The total length of the strings the creation would hold.
-    TooManyBytes(u64),
+    Bytes(u64),
 }
 
 /// The most values a constant can hold, counting itself.
@@ -46,6 +46,9 @@ const MAX_VALUE_PARTS: u64 = 1 << 16;
 
 /// The most levels of structs and tuples in a constant.
 const MAX_VALUE_DEPTH: u32 = 256;
+
+/// A constant value must be able to hold one string of the maximum length.
+const MAX_VALUE_STRING_BYTES: u64 = MAX_STRING_BYTES as u64;
 
 impl ConstValue {
     /// The size of this value, including itself.
@@ -97,21 +100,21 @@ impl ConstAggregate {
             depth = depth.max(size.depth() + 1);
             count = count
                 .checked_add(u64::from(size.parts()))
-                .ok_or(ValueError::TooManyParts(u64::MAX))?;
+                .ok_or(ValueError::Parts(u64::MAX))?;
             bytes = bytes
                 .checked_add(size.bytes())
-                .ok_or(ValueError::TooManyBytes(u64::MAX))?;
+                .ok_or(ValueError::Bytes(u64::MAX))?;
         }
         if count > MAX_VALUE_PARTS {
-            return Err(ValueError::TooManyParts(count));
+            return Err(ValueError::Parts(count));
         }
         if depth > MAX_VALUE_DEPTH {
-            return Err(ValueError::ExcessiveDepth(depth));
+            return Err(ValueError::Depth(depth));
         }
-        if bytes > MAX_STRING_BYTES as u64 {
-            return Err(ValueError::TooManyBytes(bytes));
+        if bytes > MAX_VALUE_STRING_BYTES {
+            return Err(ValueError::Bytes(bytes));
         }
-        let parts_count = u32::try_from(count).map_err(|_| ValueError::TooManyParts(count))?;
+        let parts_count = u32::try_from(count).map_err(|_| ValueError::Parts(count))?;
         Ok(Self {
             kind,
             parts: parts.collect(),

@@ -106,17 +106,17 @@ fn render(db: &dyn Db, project: Project, error: &ConstError) -> Diagnostic {
 pub(super) fn failed_message(code: &str, failure: &Failure, ty: &str) -> String {
     let (error, operation) = match &failure.cause {
         Cause::Arith { error, operation } => (error, operation),
-        Cause::Value(ValueError::TooManyParts(count)) => {
+        Cause::Value(ValueError::Parts(count)) => {
             return format!(
                 "`{code}` makes a value of {count} values, more than a constant can hold"
             );
         }
-        Cause::Value(ValueError::ExcessiveDepth(depth)) => {
+        Cause::Value(ValueError::Depth(depth)) => {
             return format!(
                 "`{code}` makes a value nested {depth} levels deep, more than a constant can hold"
             );
         }
-        Cause::Value(ValueError::TooManyBytes(bytes)) => {
+        Cause::Value(ValueError::Bytes(bytes)) => {
             return format!(
                 "`{code}` makes a value of {bytes} string bytes, more than a constant can hold"
             );
