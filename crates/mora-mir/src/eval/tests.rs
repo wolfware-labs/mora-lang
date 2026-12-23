@@ -2910,10 +2910,7 @@ fn each_struct_is_looked_into_once_per_project() {
         assert!(crate::waiting(&source.db, source.project, source.file, owner).is_none());
     }
     let visits = STRUCT_VISITS.replace(0);
-    assert!(
-        (COUNT..=2 * COUNT).contains(&visits),
-        "{visits} visits for {COUNT} structs"
-    );
+    assert_eq!(visits, COUNT);
 }
 
 fn check_initializer_chain(count: usize) -> usize {
@@ -2931,10 +2928,7 @@ fn check_initializer_chain(count: usize) -> usize {
         ));
     }
     let visits = STRUCT_VISITS.replace(0);
-    assert!(
-        (count..=2 * count).contains(&visits),
-        "{count} structs, {visits} visits"
-    );
+    assert_eq!(visits, count);
     visits
 }
 
