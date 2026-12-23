@@ -324,7 +324,7 @@ fn compile(
     {
         return Err(BuildError::Internal(problem));
     }
-    mora_driver::jit(&analysis.db, analysis.project, &profile)
+    mora_driver::jit(&analysis.db, &analysis.loaded, &profile)
         .map_err(|error| from_driver(error, analysis.checked))
 }
 
@@ -344,7 +344,7 @@ pub(crate) fn build_executable(
             let profile = analysis.profile(profile);
             mora_driver::build(
                 &analysis.db,
-                analysis.project,
+                &analysis.loaded,
                 &aot.target,
                 &profile,
                 &aot.toolchain,

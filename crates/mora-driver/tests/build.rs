@@ -10,9 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use mora_driver::{BuildError, Profile};
-use mora_hir::test_support::{TestDb, app};
+use mora_driver::{BuildError, Database, Loaded, Profile, ProjectFile, ProjectInput};
 use mora_link::{Host, Toolchain};
+use mora_span::ProjectKind;
 #[cfg(windows)]
 use mora_target::LIBS_FILE;
 use mora_target::Target;
@@ -92,15 +92,36 @@ fn a_kept_executable_never_writes_through_a_link() {
 
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
+fn load_app(db: &mut Database, name: &str, namespace: Option<&str>, text: &str) -> Loaded {
+    let entry = "src/Program.mr";
+    mora_driver::load(
+        db,
+        ProjectInput {
+            name: name.to_owned(),
+            namespace: namespace.map(str::to_owned),
+            kind: ProjectKind::App,
+            entry: entry.to_owned(),
+            files: vec![ProjectFile {
+                path: entry.to_owned(),
+                shown: entry.to_owned(),
+                bytes: text.as_bytes().to_vec(),
+            }],
+            name_span: None,
+            namespace_span: None,
+        },
+    )
+    .unwrap()
+}
+
 /// Builds `text` as the entry file of an app into `out_dir` for the host in
 /// `profile`.
 fn build(text: &str, profile: Profile, out_dir: &Path) -> Result<PathBuf, BuildError> {
     let target = Target::host().unwrap();
     let toolchain = dev_toolchain(&target);
     mora_driver::on_compiler_stack(|| {
-        let db = TestDb::new();
-        let project = app(&db, &[("src/Program.mr", text)]);
-        mora_driver::build(&db, project, &target, &profile, &toolchain, out_dir)
+        let mut db = Database::shared();
+        let loaded = load_app(&mut db, "users-api", None, text);
+        mora_driver::build(&db, &loaded, &target, &profile, &toolchain, out_dir)
     })
     .unwrap()
 }
@@ -271,30 +292,24 @@ fn an_output_folder_with_a_percent_is_a_link_error() {
 #[test]
 fn a_missing_toolchain_is_a_link_error() {
     let dir = scratch("no-toolchain");
-    let error = build_named("users-api", HELLO, &dir).err();
+    let error = build_named("users-api", Some("UsersApi"), HELLO, &dir).err();
     assert!(matches!(error, Some(BuildError::Link(_))), "{error:?}");
 }
 
 /// Builds the app `name` of `text` into `out_dir` with a toolchain that
 /// does not exist.
-fn build_named(name: &str, text: &str, out_dir: &Path) -> Result<PathBuf, BuildError> {
+fn build_named(
+    name: &str,
+    namespace: Option<&str>,
+    text: &str,
+    out_dir: &Path,
+) -> Result<PathBuf, BuildError> {
     let target = Target::host().unwrap();
     let toolchain = Toolchain::at(out_dir.join("missing"));
     mora_driver::on_compiler_stack(|| {
-        let db = TestDb::new();
-        let file = db.file("src/Program.mr", text);
-        let std = mora_driver::std_dependency(&db, |path, text| db.file(path, text));
-        let project = mora_span::Project::new(
-            &db,
-            name.to_owned(),
-            vec![file],
-            "UsersApi".to_owned(),
-            mora_span::ProjectKind::App,
-            "src/Program.mr".to_owned(),
-            vec![std],
-            false,
-        );
-        mora_driver::build(&db, project, &target, &Profile::dev(), &toolchain, out_dir)
+        let mut db = Database::shared();
+        let loaded = load_app(&mut db, name, namespace, text);
+        mora_driver::build(&db, &loaded, &target, &Profile::dev(), &toolchain, out_dir)
     })
     .unwrap()
 }
@@ -323,7 +338,7 @@ fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
         "-x",
         "-",
     ] {
-        let error = build_named(name, HELLO, &out_dir).err();
+        let error = build_named(name, Some("UsersApi"), HELLO, &out_dir).err();
         assert!(
             matches!(&error, Some(BuildError::ProjectName(refused)) if refused == name),
             "{name}: {error:?}"
@@ -331,7 +346,13 @@ fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
     }
     // The name is checked before the program, so a program with an error
     // is refused for its name too.
-    let error = build_named("../x", "let x: int = \"one\";\n", &out_dir).err();
+    let error = build_named(
+        "../x",
+        Some("UsersApi"),
+        "let x: int = \"one\";\n",
+        &out_dir,
+    )
+    .err();
     assert!(
         matches!(&error, Some(BuildError::ProjectName(refused)) if refused == "../x"),
         "{error:?}"
@@ -344,7 +365,7 @@ fn a_project_name_that_is_not_a_plain_file_name_is_refused() {
 fn an_object_file_that_cannot_be_written_is_reported() {
     let dir = scratch("no-out-dir");
     let out_dir = dir.join("missing");
-    let error = build_named("users-api", HELLO, &out_dir).err();
+    let error = build_named("users-api", Some("UsersApi"), HELLO, &out_dir).err();
     assert!(
         matches!(&error, Some(BuildError::Write { path, .. }) if *path == out_dir.join("users-api.o")),
         "{error:?}"

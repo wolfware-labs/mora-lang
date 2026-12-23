@@ -244,7 +244,7 @@ fn checking_a_loaded_project_reports_its_errors() {
     )
     .unwrap();
     assert!(
-        check_loaded(&db, loaded, None)
+        check_loaded(&db, &loaded, None)
             .iter()
             .any(Diagnostic::is_error)
     );

@@ -21,7 +21,7 @@ use mora_pkg::is_project_name;
 use mora_span::{Db, Dependency, Project, SourceFile, Span};
 use mora_target::{ObjectFormat, RuntimeBuild, Target};
 
-use crate::{Artifact, Profile};
+use crate::{Artifact, Loaded, Profile};
 
 /// The diagnostics of `project` and of the projects it depends on, directly
 /// or not, but the standard library, in the order the passes report them.
@@ -178,8 +178,8 @@ pub(crate) fn bound_as_std(std: Project) -> Dependency {
 /// them is an error, or with those and the error of code generation that
 /// is the program's own, such as a function whose frame is too large;
 /// [`BuildError::Internal`] when code generation fails otherwise.
-pub fn jit(db: &dyn Db, project: Project, profile: &Profile) -> Result<JitProgram, BuildError> {
-    let (diagnostics, program) = collect(db, project)?;
+pub fn jit(db: &dyn Db, loaded: &Loaded, profile: &Profile) -> Result<JitProgram, BuildError> {
+    let (diagnostics, program) = collect(db, loaded)?;
     Cranelift
         .jit(&program, &profile.settings)
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
@@ -196,11 +196,11 @@ pub fn jit(db: &dyn Db, project: Project, profile: &Profile) -> Result<JitProgra
 /// As [`jit`], with the errors of code generation for `target`.
 pub fn object(
     db: &dyn Db,
-    project: Project,
+    loaded: &Loaded,
     target: &Target,
     profile: &Profile,
 ) -> Result<Vec<u8>, BuildError> {
-    let (diagnostics, program) = collect(db, project)?;
+    let (diagnostics, program) = collect(db, loaded)?;
     Cranelift
         .object(&program, target, &profile.settings)
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
@@ -226,15 +226,15 @@ pub fn object(
 /// [`BuildError::Link`] when the link fails.
 pub fn build(
     db: &dyn Db,
-    project: Project,
+    loaded: &Loaded,
     target: &Target,
     profile: &Profile,
     toolchain: &Toolchain,
     out_dir: &Path,
 ) -> Result<PathBuf, BuildError> {
-    let name = project.name(db);
+    let name = loaded.project().name(db);
     check_project_name(name)?;
-    let bytes = object(db, project, target, profile)?;
+    let bytes = object(db, loaded, target, profile)?;
     let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
     link_object(
         name,
@@ -296,8 +296,11 @@ pub(crate) fn link_object(
 
 /// The diagnostics of [`check`] and the program to generate code for, when
 /// none of them is an error.
-fn collect(db: &dyn Db, project: Project) -> Result<(Vec<Diagnostic>, Program<'_>), BuildError> {
-    let (diagnostics, program) = analyze(db, project, &MirSource);
+fn collect<'db>(
+    db: &'db dyn Db,
+    loaded: &Loaded,
+) -> Result<(Vec<Diagnostic>, Program<'db>), BuildError> {
+    let (diagnostics, program) = analyze(db, loaded.project(), &MirSource);
     if diagnostics.iter().any(Diagnostic::is_error) {
         return Err(BuildError::Program(diagnostics));
     }
@@ -749,7 +752,8 @@ mod tests {
     fn a_valid_program_runs_and_gives_its_exit_code() {
         let db = TestDb::new();
         let project = program(&db, "let x = 4;\nreturn x - 1;\n");
-        let jit = jit(&db, project, &Profile::dev()).expect("the program builds");
+        let jit =
+            jit(&db, &Loaded::for_test(project), &Profile::dev()).expect("the program builds");
         assert_eq!(jit.run_main(), 3);
     }
 
@@ -757,7 +761,7 @@ mod tests {
     fn a_program_with_an_error_does_not_build() {
         let db = TestDb::new();
         let project = program(&db, "let x: int = \"one\";\nreturn 0;\n");
-        let error = jit(&db, project, &Profile::release()).err();
+        let error = jit(&db, &Loaded::for_test(project), &Profile::release()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0203"]),
             "{error:?}"
@@ -786,7 +790,7 @@ mod tests {
             ],
         );
         assert_eq!(codes(&check(&db, project)), ["MR0129"]);
-        let error = jit(&db, project, &Profile::dev()).err();
+        let error = jit(&db, &Loaded::for_test(project), &Profile::dev()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0129"]),
             "{error:?}"
@@ -797,7 +801,7 @@ mod tests {
     fn a_frame_too_large_is_the_program_s_error() {
         let db = TestDb::new();
         let project = program(&db, &format!("{}var t: S28;\nreturn 0;\n", doubling(28)));
-        let error = jit(&db, project, &Profile::dev()).err();
+        let error = jit(&db, &Loaded::for_test(project), &Profile::dev()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0156"]),
             "{error:?}"
@@ -838,7 +842,7 @@ mod tests {
         let db = TestDb::new();
         let project = program(&db, ARRAY_PARAMETER);
         let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            jit(&db, project, &Profile::dev()).err()
+            jit(&db, &Loaded::for_test(project), &Profile::dev()).err()
         }));
         assert!(
             matches!(&error, Ok(Some(BuildError::Program(d)))
@@ -888,7 +892,8 @@ mod tests {
         let db = TestDb::new();
         let project = program(&db, "F(xs: int[]): int => 1;\nreturn 3;\n");
         assert_eq!(codes(&check(&db, project)), Vec::<String>::new());
-        let jit = jit(&db, project, &Profile::dev()).expect("the program builds");
+        let jit =
+            jit(&db, &Loaded::for_test(project), &Profile::dev()).expect("the program builds");
         assert_eq!(jit.run_main(), 3);
     }
 
@@ -926,7 +931,8 @@ mod tests {
         let db = TestDb::isolated();
         let project = program(&db, "F(): int => 1;\nreturn F();\n");
         db.take_executed();
-        let jit = jit(&db, project, &Profile::dev()).expect("the program builds");
+        let jit =
+            jit(&db, &Loaded::for_test(project), &Profile::dev()).expect("the program builds");
         assert_eq!(jit.run_main(), 1);
         let lowered: Vec<String> = db
             .take_executed()
@@ -1006,7 +1012,7 @@ mod tests {
         assert_eq!(codes(&found), ["MR0460"]);
         let lib = util.files(&db)[0].id(&db);
         assert_eq!(found[0].primary.span.file, lib, "{found:?}");
-        let error = jit(&db, app, &Profile::dev()).err();
+        let error = jit(&db, &Loaded::for_test(app), &Profile::dev()).err();
         assert!(
             matches!(&error, Some(BuildError::Program(d)) if *d == found),
             "{error:?}"

@@ -62,11 +62,29 @@ pub struct ProjectFile {
 /// not stop the passes after it.
 #[derive(Debug)]
 pub struct Loaded {
+    project: Project,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Loaded {
     /// The project, with its files and its dependency `Std`.
-    pub project: Project,
-    /// `MR0503` when the root namespace is `Std` or under it: an error, but
-    /// the namespace is still one to check the project with.
-    pub diagnostics: Vec<Diagnostic>,
+    pub fn project(&self) -> Project {
+        self.project
+    }
+
+    /// What loading reported, including `MR0503` for a root namespace
+    /// at or under `Std`. The passes still check the project.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(project: Project) -> Self {
+        Self {
+            project,
+            diagnostics: Vec::new(),
+        }
+    }
 }
 
 /// Loads `input` into `db` as a project whose dependency `Std` is the
@@ -367,7 +385,8 @@ mod tests {
     fn loaded(input: ProjectInput) -> Vec<Diagnostic> {
         load(&mut Database::shared(), input)
             .expect("the project did not load")
-            .diagnostics
+            .diagnostics()
+            .to_vec()
     }
 
     /// What loading `input` into a fresh shared database reports when the
@@ -382,8 +401,8 @@ mod tests {
             let text = b"Console.WriteLine(1);\nreturn 0;\n";
             let found = input("users-api", None, &[("src/Program.mr", text)]);
             let loaded = load(&mut db, found).expect("the project loads");
-            assert_eq!(loaded.diagnostics, Vec::new());
-            let project = loaded.project;
+            assert!(loaded.diagnostics().is_empty());
+            let project = loaded.project();
             assert_eq!(project.name(&db), "users-api");
             assert_eq!(project.root_namespace(&db), "UsersApi");
             assert_eq!(project.kind(&db), ProjectKind::App);
@@ -404,7 +423,7 @@ mod tests {
             let mut db = Database::shared();
             let project = load(&mut db, program("users-api", Some(namespace)))
                 .unwrap()
-                .project;
+                .project();
             assert_eq!(project.root_namespace(&db), namespace);
         }
     }
@@ -423,7 +442,7 @@ mod tests {
         ];
         let found = input("users-api", Some("Cafe\u{301}"), files);
         let loaded = load(&mut db, found).expect("the project loads");
-        let project = loaded.project;
+        let project = loaded.project();
         assert_eq!(project.root_namespace(&db), "Caf\u{e9}");
         let found = crate::on_compiler_stack(move || codes(&check(&db, project))).unwrap();
         assert_eq!(found, Vec::<String>::new());
@@ -454,9 +473,9 @@ mod tests {
         for name in ["\u{3b1}\u{345}", "\u{1fb3}"] {
             let mut db = Database::shared();
             let loaded = load(&mut db, program(name, None)).unwrap();
-            assert!(loaded.diagnostics.is_empty());
-            assert_eq!(loaded.project.name(&db), name);
-            assert_eq!(loaded.project.root_namespace(&db), "\u{391}\u{399}");
+            assert!(loaded.diagnostics().is_empty());
+            assert_eq!(loaded.project().name(&db), name);
+            assert_eq!(loaded.project().root_namespace(&db), "\u{391}\u{399}");
         }
     }
 
@@ -584,8 +603,8 @@ mod tests {
         let text = b"let x: int = \"one\";\nreturn 0;\n";
         let found = input("users-api", Some("Std"), &[("src/Program.mr", text)]);
         let loaded = load(&mut db, found).expect("MR0503 does not stop loading");
-        assert_eq!(codes(&loaded.diagnostics), ["MR0503"]);
-        let project = loaded.project;
+        assert_eq!(codes(loaded.diagnostics()), ["MR0503"]);
+        let project = loaded.project();
         let found = crate::on_compiler_stack(move || codes(&check(&db, project))).unwrap();
         assert_eq!(found, ["MR0203"]);
     }
@@ -672,7 +691,7 @@ mod tests {
             &[("src/Program.mr", b"return 0;\n"), ("src/Store/A.mr", b"")],
         );
         found.files[0].shown = "tests/ui/a.mr".to_owned();
-        let project = load(&mut db, found).unwrap().project;
+        let project = load(&mut db, found).unwrap().project();
         let ids: Vec<FileId> = project.files(&db).iter().map(|file| file.id(&db)).collect();
         assert_eq!(ids, [FileId::new(first_id()), FileId::new(first_id() + 1)]);
         let paths: Vec<&str> = project
