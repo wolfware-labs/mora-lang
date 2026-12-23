@@ -93,6 +93,7 @@ fn a_kept_executable_never_writes_through_a_link() {
 
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
+/// Loads `text` as the entry file of the app `name` with the given `namespace`.
 fn load_app(db: &mut Database, name: &str, namespace: Option<&str>, text: &str) -> Loaded {
     let entry = "src/Program.mr";
     mora_driver::load(

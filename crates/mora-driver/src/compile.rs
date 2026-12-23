@@ -21,7 +21,7 @@ use mora_pkg::{Manifest, is_project_name};
 use mora_span::{Db, Dependency, Project, ProjectKind, SourceFile, Span};
 use mora_target::{ObjectFormat, RuntimeBuild, Target};
 
-use crate::{Artifact, Database, Loaded, Profile};
+use crate::{Artifact, Loaded, Profile};
 
 /// The diagnostics of `project` and of the projects it depends on, directly
 /// or not, but the standard library, in the order the passes report them.
@@ -55,16 +55,15 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
 
 /// Reports loading diagnostics followed by those of [`check`]. With a
 /// manifest, also checks that an app has an entry point.
-pub fn check_loaded(
-    db: &Database,
-    loaded: &Loaded,
-    manifest: Option<&Manifest>,
-) -> Vec<Diagnostic> {
+pub fn check_loaded(db: &dyn Db, loaded: &Loaded, manifest: Option<&Manifest>) -> Vec<Diagnostic> {
     analyze_loaded(db, loaded, manifest, &MirSource).0
 }
 
-/// Checks the project even after a loading error. Only an error-free
-/// analysis can return a program for code generation.
+/// Reports loading diagnostics first, then diagnostics from the passes
+/// in the order [`check`] reports them, even after a loading error.
+/// Appends `MR0511` when the manifest describes an application, no
+/// program was found and no earlier diagnostic is an error. Returns a
+/// program only when the full list contains no errors.
 pub(crate) fn analyze_loaded<'db>(
     db: &'db dyn Db,
     loaded: &Loaded,

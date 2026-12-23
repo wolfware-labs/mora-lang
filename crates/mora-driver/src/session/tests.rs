@@ -244,7 +244,7 @@ fn checking_a_loaded_project_reports_its_errors() {
     )
     .unwrap();
     assert!(
-        crate::check_loaded(&db, &loaded, None)
+        crate::check_loaded(&db as &dyn mora_span::Db, &loaded, None)
             .iter()
             .any(Diagnostic::is_error)
     );

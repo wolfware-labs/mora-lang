@@ -105,6 +105,7 @@ use mora_target::Target;
 /// The program of §2.1.
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
+/// The input for an app with [`HELLO`] as its only file.
 fn hello_input() -> ProjectInput {
     input(vec![(
         "src/Program.mr".to_owned(),
@@ -301,7 +302,8 @@ fn siblings() -> (TestDb, Project) {
     (db, project)
 }
 
-/// The project of [`texts`] in a fresh database.
+/// Loads the project of [`texts`] in a fresh database with `namespace`
+/// as its root namespace when supplied.
 fn generate(extra: Extra, namespace: Option<&str>) -> (Database, Loaded) {
     let mut db = Database::new();
     let mut input = generated_input(extra);
