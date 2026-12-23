@@ -24,6 +24,10 @@
 //! [`mir`]: super::mir
 //! [`mir_dump`]: super::mir_dump
 
+mod summaries;
+#[cfg(test)]
+mod tests;
+
 use std::collections::{HashMap, HashSet};
 
 use mora_hir::{
@@ -32,14 +36,15 @@ use mora_hir::{
     LibraryRow, Literal, LocalKind, Milestone, ParamMode, Primitive, Resolved, Signature, Stmt,
     Target, Ty, UnaryOp, ValueKind, ValueMember, body, body_resolution, body_source_map, creation,
     enclosing_types, extension_signature, first_statement_span, generic_extension_member, infer,
-    instance_fields, instance_methods, is_generic_type, item_name_span, item_tree, local_functions,
-    same, signature, struct_field,
+    instance_methods, is_generic_type, item_name_span, item_tree, local_functions, same, signature,
+    struct_field,
 };
 use mora_span::{Db, Project, SourceFile, Span};
 
 use super::calls::{Declared, default_of};
 use super::expr::constant;
 use crate::eval::{ConstKey, Evaluated, const_read, const_target, const_value};
+use summaries::struct_summary;
 
 /// Declares a constant for each roadmap milestone it is given and, for the
 /// tests, `MILESTONES`, the list of them all, which the check against
@@ -137,7 +142,7 @@ fn later(what: impl Into<String>, milestone: Milestone) -> Option<Later> {
 
 /// A kind of type, or of declaration a member is in, that a later
 /// milestone lowers.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Kind {
     /// How a message names it, as `a class type`.
     what: &'static str,
@@ -1484,7 +1489,7 @@ fn extension_call_later(
 
 #[cfg(test)]
 std::thread_local! {
-    /// How many structs the type and equality walks inspect on this thread.
+    /// How many structs the type summaries inspect on this thread.
     pub(crate) static STRUCT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1494,18 +1499,10 @@ std::thread_local! {
 /// the equality of a struct or a tuple compares each field or element with
 /// `==`. It keeps a stack rather than recursing, as [`TypeWalk`] does.
 fn calls_declared_equals(db: &dyn Db, ty: &Ty) -> bool {
-    let mut seen = HashSet::new();
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
         match ty {
-            Ty::Struct(item) if seen.insert(*item) => {
-                if declares_equality(db, *item) {
-                    return true;
-                }
-                #[cfg(test)]
-                STRUCT_VISITS.set(STRUCT_VISITS.get() + 1);
-                stack.extend(instance_fields(db, *item).map(|(_, field)| &field.ty));
-            }
+            Ty::Struct(item) if struct_summary(db, *item).holds_equality => return true,
             Ty::Tuple(elems) => stack.extend(elems.iter().map(|elem| &elem.ty)),
             _ => {}
         }
@@ -2032,8 +2029,8 @@ fn types_later<'a>(db: &'a dyn Db, types: impl IntoIterator<Item = &'a Ty>) -> O
 /// another one decides when its milestone is later, as for `B<int>[]`, an
 /// array of a generic type, and so do the types of a struct's instance
 /// fields, which its layout holds. A struct nested in a generic type is
-/// generic code. It keeps a stack rather than recursing, since a chain of
-/// structs that each hold the next is as long as the program makes it.
+/// generic code. The project summaries cover the fields of each struct,
+/// including cycles through arrays.
 struct TypeWalk<'a> {
     /// The database the fields of structs come from.
     db: &'a dyn Db,
@@ -2066,14 +2063,7 @@ impl<'a> TypeWalk<'a> {
                 Ty::Primitive(_) | Ty::String | Ty::Never | Ty::Error => {}
                 Ty::Struct(item) => {
                     if self.seen.insert(*item) {
-                        if in_generic_type(self.db, *item) {
-                            let generic = type_construct_later(Construct::Generic);
-                            found = latest([found, Some(generic)]);
-                        }
-                        #[cfg(test)]
-                        STRUCT_VISITS.set(STRUCT_VISITS.get() + 1);
-                        let fields = instance_fields(self.db, *item);
-                        self.stack.extend(fields.map(|(_, field)| &field.ty));
+                        found = latest([found, struct_summary(self.db, *item).later]);
                     }
                 }
                 Ty::Tuple(elems) => self.stack.extend(elems.iter().map(|elem| &elem.ty)),

@@ -24,6 +24,7 @@ use super::{
     defaults,
 };
 use crate::lower::consts::eval_mir;
+use crate::lower::later::STRUCT_VISITS;
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
     LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
@@ -2801,20 +2802,103 @@ fn an_empty_struct_and_unit_each_count_once_at_different_depths() {
 }
 
 #[test]
+fn each_struct_is_looked_into_once_per_project() {
+    const COUNT: usize = 200;
+    let mut text = struct_chain_with_initializers(COUNT);
+    let _ = writeln!(text, "const K: P{0} = new P{0} {{}};", COUNT - 1);
+    for n in 0..COUNT {
+        let _ = writeln!(text, "F{n}(x: P{n}, y: P{n}): bool => x == y;");
+    }
+    let source = checked(&text);
+    STRUCT_VISITS.set(0);
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+    for n in 0..COUNT {
+        let owner = BodyOwner::Item(source.item(&format!("F{n}")).item);
+        assert!(crate::waiting(&source.db, source.project, source.file, owner).is_none());
+    }
+    let visits = STRUCT_VISITS.replace(0);
+    assert!(
+        (COUNT..=2 * COUNT).contains(&visits),
+        "{visits} visits for {COUNT} structs"
+    );
+}
+
+fn check_initializer_chain(count: usize) -> usize {
+    let mut text = struct_chain_with_initializers(count);
+    let _ = writeln!(text, "const K: P{0} = new P{0} {{}};", count - 1);
+    STRUCT_VISITS.set(0);
+    let source = checked(&text);
+    if count > 256 {
+        assert_eq!(source.reported(), [depth_error()]);
+    } else {
+        assert_eq!(source.reported(), []);
+        assert!(matches!(
+            source.evaluated(source.constant("K")),
+            Evaluated::Value(_)
+        ));
+    }
+    let visits = STRUCT_VISITS.replace(0);
+    assert!(
+        (count..=2 * count).contains(&visits),
+        "{count} structs, {visits} visits"
+    );
+    visits
+}
+
+fn depth_error() -> Reported {
+    reported(
+        "MR0461",
+        "`new P256 {}` makes a value nested 257 levels deep, more than a constant can hold",
+        "new P256 {}",
+        "evaluated at compile time",
+        FAILED_NOTE,
+    )
+}
+
+#[test]
+fn a_constant_nested_10000_levels_reports_mr0461_without_overflowing() {
+    on_a_small_stack(|| {
+        check_initializer_chain(10_000);
+    });
+}
+
+/// In three debug runs on 2026-12-22 (load averages 58 to 66), checking
+/// 128 and 256 structs took at most 0.33 and 0.95 seconds, and 1,000 and
+/// 2,000 at most 3.0 and 5.9 seconds. The clock allows ten times that on
+/// slow hosts and six times more under coverage. The visit count checks
+/// growth independently of the clock.
+fn check_linear_growth(small: usize, seconds: u64) {
+    let limit = std::time::Duration::from_secs(if cfg!(coverage) { 6 * seconds } else { seconds });
+    let measure = |count| {
+        let started = std::time::Instant::now();
+        let visits = check_initializer_chain(count);
+        let elapsed = started.elapsed();
+        assert!(elapsed < limit, "{count} structs took {elapsed:?}");
+        visits
+    };
+    let visits = measure(small);
+    assert!(measure(2 * small) <= 2 * visits);
+}
+
+#[test]
+fn a_chain_of_structs_is_refused_in_linear_time() {
+    check_linear_growth(1_000, 60);
+}
+
+#[test]
+fn a_chain_at_the_depth_limit_evaluates_in_linear_time() {
+    check_linear_growth(128, 10);
+}
+
+#[test]
 fn a_value_nested_256_levels_is_kept_and_257_is_mr0461() {
     let mut text = struct_chain_with_initializers(257);
     text.push_str("const K: P255 = new P255 {};\nconst L: P256 = new P256 {};\n");
     let source = checked(&text);
-    assert_eq!(
-        source.reported(),
-        [reported(
-            "MR0461",
-            "`new P256 {}` makes a value nested 257 levels deep, more than a constant can hold",
-            "new P256 {}",
-            "evaluated at compile time",
-            FAILED_NOTE,
-        )]
-    );
+    assert_eq!(source.reported(), [depth_error()]);
     assert!(matches!(
         source.evaluated(source.constant("K")),
         Evaluated::Value(_)
