@@ -793,6 +793,30 @@ mod tests {
         );
     }
 
+    /// P14 has 65,535 parts and takes 8 * 2^14 bytes. At one copy per
+    /// call, floor((2^30 - 2^16) / 131,072) + 1 = 8,192 calls exceed
+    /// the space for stack slots after reserving 64 KiB.
+    #[test]
+    fn aggregate_reads_that_overflow_the_frame_report_one_error_at_the_body() {
+        let db = TestDb::new();
+        let mut text = mora_hir::test_support::doubling_constants(14);
+        text.push_str("F(p: P14): int => 1;\nMain(): int {\n");
+        text.push_str(&"    F(C14);\n".repeat(8_192));
+        text.push_str("    return 0;\n}\n");
+        let project = program(&db, &text);
+        assert_eq!(check(&db, project), []);
+        let Some(BuildError::Program(found)) = jit(&db, project, &Profile::dev()).err() else {
+            panic!("expected a frame size diagnostic");
+        };
+        assert_eq!(codes(&found), ["MR0156"]);
+        assert_eq!(
+            found[0].message,
+            "the stack frame of `UsersApi.Main` would take more than 2^30 bytes"
+        );
+        let range = std::ops::Range::<usize>::from(found[0].primary.span.range);
+        assert_eq!(&text[range], "Main");
+    }
+
     #[test]
     fn a_frame_too_large_is_the_program_s_error() {
         let db = TestDb::new();
