@@ -706,6 +706,19 @@ fn key_names_drop_the_root_namespace() {
 }
 
 #[test]
+#[should_panic(expected = "internal error evaluating a default value in F: no parameter has it")]
+fn a_default_key_without_a_parameter_names_its_owner() {
+    let source = checked("F(): int => 0;\n");
+    let owner = BodyOwner::Item(source.item("F").item);
+    let key = ConstKey::Default {
+        file: source.file,
+        owner,
+        default: body(&source.db, source.file, owner).root.unwrap(),
+    };
+    key.name(&source.db, source.project);
+}
+
+#[test]
 fn keys_know_their_file_owner_and_root() {
     let source = checked(
         "struct P {\n    public const K: int = 3;\n    public Y: int;\n    public X: int = 1;\n}\nO(c: int = P.K) {}\n",
