@@ -1482,6 +1482,12 @@ fn extension_call_later(
         .then(|| Later::new("a call of a generic extension member", MONOMORPHIZATION))
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many structs the type and equality walks inspect on this thread.
+    pub(crate) static STRUCT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether `==` on two values of `ty` calls an `Equals` that a struct
 /// declares ([`declares_equality`]): `ty` is such a struct, or a struct or
 /// a tuple that holds one in a field or an element, at any depth, since
@@ -1496,6 +1502,8 @@ fn calls_declared_equals(db: &dyn Db, ty: &Ty) -> bool {
                 if declares_equality(db, *item) {
                     return true;
                 }
+                #[cfg(test)]
+                STRUCT_VISITS.set(STRUCT_VISITS.get() + 1);
                 stack.extend(instance_fields(db, *item).map(|(_, field)| &field.ty));
             }
             Ty::Tuple(elems) => stack.extend(elems.iter().map(|elem| &elem.ty)),
@@ -2062,6 +2070,8 @@ impl<'a> TypeWalk<'a> {
                             let generic = type_construct_later(Construct::Generic);
                             found = latest([found, Some(generic)]);
                         }
+                        #[cfg(test)]
+                        STRUCT_VISITS.set(STRUCT_VISITS.get() + 1);
                         let fields = instance_fields(self.db, *item);
                         self.stack.extend(fields.map(|(_, field)| &field.ty));
                     }
