@@ -7,7 +7,8 @@
 //!   the lossless tree.
 //! - `lookahead/*` time parsing at two sizes, including recovery on
 //!   incomplete calls, patterns, types, conditionals and member names.
-//!   Raw strings exercise both many holes and nested interpolations.
+//!   Function types exercise long capability lists. Raw strings exercise
+//!   both many holes and nested interpolations.
 //!
 //! `small` is one file of a few dozen lines, as an editor sees on most
 //! keystrokes; `large` is one file of about 10,000 lines. `parse/nested`
@@ -165,12 +166,16 @@ fn parse_inputs() -> impl Iterator<Item = (&'static str, String)> {
     inputs().into_iter().chain([("nested", nested_source())])
 }
 
-fn lookahead_inputs(n: usize) -> [(&'static str, String); 12] {
+fn lookahead_inputs(n: usize) -> [(&'static str, String); 13] {
     [
         ("unclosed-calls", "a(;".repeat(n)),
         ("patterns", "x is(;".repeat(n)),
         ("types", "a<".repeat(n)),
         ("wide-types", "F<a,a,a,a,a,a,a,a,".repeat(n / 2)),
+        (
+            "uses-list",
+            format!("f<(int) => bool uses ({}clock)>(1);", "fs.read, ".repeat(n)),
+        ),
         (
             "closed-types",
             format!("{}a b{}", "F<".repeat(n / 2), ">".repeat(n / 2)),
