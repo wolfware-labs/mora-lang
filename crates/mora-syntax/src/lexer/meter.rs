@@ -4,6 +4,9 @@ use std::str::{Bytes, CharIndices, Chars};
 
 /// Counts the items a scan reads so tests can bound the lexer's work.
 pub(super) trait Meter: Sized {
+    /// Records one unit per item a metered scan pulls. For bulk operations,
+    /// building the LF index costs one unit per byte of text and each
+    /// partition search costs one unit.
     fn read(&self, units: usize);
 
     fn chars<'s>(&self, text: &'s str) -> Metered<'_, Self, Chars<'s>> {
@@ -61,6 +64,8 @@ impl Meter for Unmetered {
     fn read(&self, _units: usize) {}
 }
 
+/// Counts the units the lexer reads in one pass. If a scan exceeds the
+/// optional allowance, the counter panics so the test fails before it times out.
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct Counter {
@@ -70,6 +75,11 @@ pub(super) struct Counter {
 
 #[cfg(test)]
 impl Meter for Counter {
+    /// Adds `units` to the count.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the new total exceeds the configured allowance.
     fn read(&self, units: usize) {
         let total = self.units() + units;
         if let Some(limit) = self.allowance {

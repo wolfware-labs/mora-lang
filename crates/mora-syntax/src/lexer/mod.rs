@@ -209,6 +209,7 @@ fn lex_within(text: &str, budget: usize) -> Lexed {
 /// plus one step to see the end is enough.
 const STEPS_PER_BYTE: usize = 2;
 
+/// The number of steps [`lex_all`] may take for `len` bytes of input.
 fn step_budget(len: usize) -> usize {
     STEPS_PER_BYTE * (len + 1)
 }
