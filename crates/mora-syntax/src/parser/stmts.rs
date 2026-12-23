@@ -251,9 +251,15 @@ fn statement_inner(p: &mut Parser<'_>) {
 #[derive(Clone, Copy)]
 pub(super) struct ModifierRun {
     /// Index just after the run.
-    pub(super) end: u32,
+    end: u32,
     /// Whether the run contains `extern`.
-    pub(super) is_extern: bool,
+    is_extern: bool,
+}
+
+impl ModifierRun {
+    pub(super) fn decode(self, at: usize) -> (usize, bool) {
+        (usize::try_from(self.end).unwrap_or(at), self.is_extern)
+    }
 }
 
 pub(super) fn modifier_runs(input: &Input<'_>) -> Vec<Option<ModifierRun>> {

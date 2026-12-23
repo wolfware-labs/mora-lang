@@ -397,7 +397,7 @@ impl<'t> Input<'t> {
             .modifier_runs
             .get_or_init(|| stmts::modifier_runs(self));
         match runs.get(at) {
-            Some(Some(run)) => (usize::try_from(run.end).unwrap_or(at), run.is_extern),
+            Some(Some(run)) => run.decode(at),
             _ => (at, false),
         }
     }
