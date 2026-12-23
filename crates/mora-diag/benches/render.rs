@@ -6,7 +6,8 @@
 //! - `render/human` times `render` of one diagnostic with a secondary
 //!   label, a note and a fix, the terminal layout of §17.6, without color.
 //! - `render/refused-fix` times the same report with an invalid replacement.
-//! - `render/lone-cr` rejects a carriage return before the original text.
+//! - `render/lone-cr` rejects two edits that together leave a lone CR.
+//! - `render/edits` sorts scattered edits and checks them up to the last one.
 //! - `json/line` times `to_json_line` of the same diagnostic, one line of
 //!   `--message-format json`.
 //! - `render/control-chars` and `json/control-chars` time the same two
@@ -143,11 +144,28 @@ fn rendering(c: &mut Criterion) {
     });
 
     let mut lone_cr = diagnostic.clone();
-    lone_cr.fixes[0].edits[0].replacement.push('\r');
+    let lf = span_of(file, &text, "\n");
+    lone_cr.fixes[0].edits = vec![
+        TextEdit::insert(file, lf.range.start(), "\r"),
+        TextEdit::replace(lf, ""),
+    ];
     assert!(!render(&lone_cr, &files, false).contains("help:"));
     c.bench_function("render/lone-cr", |b| {
         b.iter(|| black_box(render(black_box(&lone_cr), &files, false).len()));
     });
+
+    for count in [1_000u32, 10_000] {
+        let mut many = diagnostic.clone();
+        let other = files.add("src/Edits.mr", "x".repeat(count as usize));
+        many.fixes[0].edits = (0..count)
+            .map(|n| TextEdit::insert(other, (n * 7919 % count).into(), "a"))
+            .chain([TextEdit::insert(other, count.into(), "\r")])
+            .collect();
+        assert!(!render(&many, &files, false).contains("help:"));
+        c.bench_function(&format!("render/edits/{count}"), |b| {
+            b.iter(|| black_box(render(black_box(&many), &files, false).len()));
+        });
+    }
 
     let mut refused = diagnostic;
     refused.fixes[0].edits[0].replacement.push('\u{202e}');

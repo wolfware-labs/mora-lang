@@ -200,6 +200,28 @@ fn either_output_omits_a_whole_fix_when_one_edit_is_invalid() {
 }
 
 #[test]
+fn either_output_omits_a_composed_fix_with_a_lone_cr_or_an_overlap() {
+    let mut files = Files::new();
+    let file = files.add("src/C.mr", "x\ny");
+    let span = Span::new(file, TextRange::new(1.into(), 2.into()));
+    let cr = || TextEdit::insert(file, 1.into(), "\r");
+    let lf = |text| TextEdit::replace(span, text);
+    let diagnostic = Diagnostic::error(Code::new(9000), "bad", Label::unlabeled(span))
+        .with_fix(Fix::review("lone CR", vec![cr(), lf("")]))
+        .with_fix(Fix::review("overlap", vec![lf("a"), lf("b")]))
+        .with_fix(Fix::review("keep the pair", vec![cr(), lf("\n")]));
+    let json = JsonDiagnostic::new(&diagnostic, &files);
+    assert_eq!(json.fixes.len(), 1);
+    assert_eq!(json.fixes[0].message, "keep the pair");
+    assert_eq!(json.fixes[0].edits.len(), 2);
+    let shown = render(&diagnostic, &files, false);
+    assert!(shown.contains("error[MR9000]: bad"), "{shown}");
+    assert!(shown.contains("help: keep the pair"), "{shown}");
+    assert!(!shown.contains("lone CR"), "{shown}");
+    assert!(!shown.contains("overlap"), "{shown}");
+}
+
+#[test]
 fn bad_spans_are_clamped_onto_the_text() {
     let mut files = Files::new();
     let file = files.add("src/C.mr", "é\n");
