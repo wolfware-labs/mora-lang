@@ -61,6 +61,7 @@ fn equality_follows_struct_fields_and_tuples_only() {
         struct OptionField {\n    public X: S?;\n}\n\
         struct Direct {\n    public X: S;\n}\n\
         struct Pair {\n    public X: (int, S);\n}\n\
+        struct Repeated {\n    public X: (S, S);\n}\n\
         struct A {\n    public X: B[];\n}\n\
         struct B : IEquatable<B> {\n    public X: A;\n    public Equals(in other: B): bool => true;\n}\n\
         struct C {\n    public X: D;\n}\n\
@@ -75,6 +76,7 @@ fn equality_follows_struct_fields_and_tuples_only() {
         ("OptionField", false),
         ("Direct", true),
         ("Pair", true),
+        ("Repeated", true),
         ("A", false),
         ("B", true),
         ("C", true),
