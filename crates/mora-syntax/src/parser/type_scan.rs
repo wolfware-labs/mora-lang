@@ -151,7 +151,9 @@ fn scan_uses(input: &Input<'_>, at: usize) -> usize {
     let list = input.kind(i) == K::LParen;
     i += usize::from(list);
     while matches!(input.kind(i), K::Ident | K::Dot) || (list && input.kind(i) == K::Comma) {
+        let before = i;
         i += 1;
+        debug_assert!(i > before && i <= input.len());
     }
     if list && input.kind(i) == K::RParen {
         i += 1;
