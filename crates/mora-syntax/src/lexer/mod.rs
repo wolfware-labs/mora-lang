@@ -764,7 +764,7 @@ impl<'a> Lexer<'a> {
                     self.unterminated(i, "this string is not closed before the end of the line");
                     break;
                 }
-                Some(b'\r') if rest.starts_with("\r\n") => {
+                Some(b'\r') if newline_len(rest).is_some() => {
                     self.unterminated(i, "this string is not closed before the end of the line");
                     break;
                 }
