@@ -609,10 +609,10 @@ mod tests {
             let expected = ["MR0503", "MR0203"];
             assert_eq!(codes(&crate::check_loaded(&db, &loaded, None)), expected);
             let error = crate::jit(&db, &loaded, &crate::Profile::dev()).err();
-            let Some(crate::BuildError::Program(diagnostics)) = error else {
-                panic!("{error:?}");
-            };
-            assert_eq!(codes(&diagnostics), expected);
+            assert!(
+                matches!(&error, Some(crate::BuildError::Program(d)) if codes(d) == expected),
+                "{error:?}"
+            );
         })
         .unwrap();
     }
