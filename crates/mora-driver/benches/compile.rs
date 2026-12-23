@@ -8,6 +8,8 @@
 //!   with an unexpanded macro on a fresh database.
 //! - `cold/check-parse-error-reassignment` checks a reassignment in a body
 //!   with a missing type in `sizeof` on a fresh database.
+//! - `cold/check-bodyless-default` checks a reassignment in the default of
+//!   a function without a body.
 //! - `cold/check-local-default-reassignment` checks a reassigned local
 //!   captured by a lambda in a local function's default on a fresh database.
 //! - `cold/jit-debug` runs [`mora_driver::jit`] on a fresh database: the
@@ -328,6 +330,11 @@ fn cold(c: &mut Criterion) {
         (
             "check-parse-error-reassignment",
             "F() { let w = 1; w = 2; let n = sizeof(); }\n",
+            &[Applicability::Review],
+        ),
+        (
+            "check-bodyless-default",
+            "interface I { F(x: int = () => { let w = 1; let k = () => w; w = 2; }): int; }\n",
             &[Applicability::Review],
         ),
         (

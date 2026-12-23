@@ -284,6 +284,130 @@ fn reassignment_requires_review_with_a_missing_pattern() {
     assert_reassignment_requires_review("F() { let w = 1; w = 2; let x = w is ; }\n", &["MR0110"]);
 }
 
+/// Each fixture puts the same captured and uncaptured locals in one root.
+fn check_reassignments_in(template: &str) {
+    let text = template.replace(
+        "LAMBDA",
+        "() => { let w = 1; let k = () => w; w = 2; let v = 1; v = 2; }",
+    );
+    let db = TestDb::isolated();
+    let project = app(&db, &[("src/Program.mr", &text)]);
+    let file = file_named(&db, project, "src/Program.mr");
+    let errors = mora_hir::parse(&db, file).errors();
+    assert!(errors.is_empty(), "{text}: {errors:?}");
+    let found = crate::diagnostics(&db, project);
+    assert_eq!(codes(found), ["MR0182", "MR0182"], "{text}");
+    assert_eq!(
+        found[0].fixes[0].applicability,
+        Applicability::Review,
+        "{text}"
+    );
+    assert_eq!(
+        found[1].fixes[0].applicability,
+        Applicability::Safe,
+        "{text}"
+    );
+    assert!(
+        db.take_executed()
+            .iter()
+            .any(|name| name.starts_with("captures(")),
+        "{text}"
+    );
+    let owner = mora_hir::body_owners(&db, file)
+        .into_iter()
+        .find(|&owner| {
+            mora_hir::body(&db, file, owner)
+                .locals
+                .iter()
+                .any(|(_, local)| local.name == "w")
+        })
+        .expect("owner of w");
+    let body = mora_hir::body(&db, file, owner);
+    let mora_hir::CapturedLocals::Known(locals) =
+        mora_hir::captured_locals(&db, project, file, owner)
+    else {
+        panic!("unknown captures for {text}");
+    };
+    assert_eq!(locals.len(), 1, "{text}");
+    assert_eq!(body.locals[locals[0]].name, "w", "{text}");
+}
+
+#[test]
+fn bodyless_functions_check_reassignments_in_defaults() {
+    for text in [
+        "extern F(x: int = LAMBDA): int;\n",
+        "interface I { static abstract F(x: int = LAMBDA): int; }\n",
+        "interface I { F(x: int = LAMBDA): int; }\n",
+        "F(x: int = LAMBDA);\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn a_bodyless_constructor_checks_reassignments_in_its_this_call() {
+    check_reassignments_in("class C { public C() : this(LAMBDA); }\n");
+}
+
+#[test]
+fn members_check_reassignments_in_defaults_without_a_body() {
+    for text in [
+        "class C { public C(x: int = LAMBDA); }\n",
+        "interface I { this[i: int = LAMBDA]: int { get; set; } }\n",
+        "interface I { this[i: int = LAMBDA]: int { set; get; } }\n",
+        "interface I { static abstract operator +(x: I, y: int = LAMBDA): I; }\n",
+        "class C { I.F(x: int = LAMBDA): int; }\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn a_union_case_checks_reassignments_in_field_defaults() {
+    check_reassignments_in("union U { A(x: int = LAMBDA), B }\n");
+}
+
+#[test]
+fn extension_headers_and_members_check_reassignments_in_defaults() {
+    check_reassignments_in("extension (x: int = LAMBDA) { F() {} }\n");
+    check_reassignments_in("extension (x: int) { F(y: int = LAMBDA); }\n");
+}
+
+#[test]
+fn initializers_check_reassignments_and_captures() {
+    for text in [
+        "const K: int = LAMBDA;\n",
+        "static V: int = LAMBDA;\n",
+        "struct S { X: int = LAMBDA; }\n",
+        "class C { const K: int = LAMBDA; }\n",
+        "enum E { A = LAMBDA }\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn ordinary_bodies_check_reassignments_and_captures() {
+    for text in [
+        "let f = LAMBDA;\n",
+        "F() { let f = LAMBDA; }\n",
+        "F() { G(x: int = LAMBDA) {} }\n",
+        "F() { let f = (x: int = LAMBDA) => x; }\n",
+        "class C { P: int => LAMBDA; }\n",
+        "class C { I.P: int => LAMBDA; }\n",
+        "class C { I.F(): int => LAMBDA; }\n",
+        "class C { public C() { let f = LAMBDA; } }\n",
+        "class C { ~C() { let f = LAMBDA; } }\n",
+        "struct S { operator +(x: S, y: S): S => LAMBDA; }\n",
+        "class C { this[i: int]: int { get => LAMBDA; } }\n",
+        "class C { this[i: int]: int { get => 1; set { let f = LAMBDA; } } }\n",
+        "extension (x: int) { F() { let f = LAMBDA; } }\n",
+        "extension (x: int) { G: int => LAMBDA; }\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
 #[test]
 fn a_capture_in_an_owner_default_requires_review() {
     let found = diagnostics_of("F(x: int = () => { let w = 1; let k = () => w; w = 2; }) {}\n");

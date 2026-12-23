@@ -142,7 +142,7 @@ pub(crate) fn check(
     map: &BodySourceMap,
     out: &mut Vec<Diagnostic>,
 ) {
-    if body.root.is_none() {
+    if body.roots().next().is_none() {
         return;
     }
     let len = body.locals.len();
