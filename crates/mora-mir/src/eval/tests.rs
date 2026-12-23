@@ -2780,6 +2780,40 @@ fn a_value_of_16_mib_of_string_bytes_is_kept_and_one_more_is_mr0461() {
 }
 
 #[test]
+fn a_creation_reports_the_value_limits_in_order() {
+    let chain = struct_chain_with_initializers(256).replace('P', "D");
+    let mut text = doubling_constants(14);
+    text.push_str(&chain);
+    text.push_str(
+        "struct R { public A: D255; public B: P14; }\n\
+         const K: R = new R { A = new D255 {}, B = C14 };\n",
+    );
+    assert_eq!(
+        checked(&text).reported(),
+        [too_many_parts("new R { A = new D255 {}, B = C14 }", 65_793)]
+    );
+
+    let mut text = string_at_half_the_limit();
+    text.push_str(&chain);
+    text.push_str(
+        "struct R { public A: D255; public B: (string, string); public C: string; }\n\
+         const Pair: (string, string) = (S22, S22);\n\
+         const K: R = new R { A = new D255 {}, B = Pair, C = \"x\" };\n",
+    );
+    let at = "new R { A = new D255 {}, B = Pair, C = \"x\" }";
+    assert_eq!(
+        checked(&text).reported(),
+        [reported(
+            "MR0461",
+            &format!("`{at}` makes a value nested 257 levels deep, more than a constant can hold"),
+            at,
+            "evaluated at compile time",
+            FAILED_NOTE,
+        )]
+    );
+}
+
+#[test]
 fn a_value_of_65536_parts_is_kept_and_one_more_is_mr0461() {
     let mut text = doubling_constants(14);
     text.push_str(
