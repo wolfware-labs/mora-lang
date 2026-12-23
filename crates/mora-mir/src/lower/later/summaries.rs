@@ -153,9 +153,11 @@ impl Successors for Graph {
 
     fn close(&mut self, component: &[usize]) {
         // Break ties in declaration order, whichever root reached the component.
-        let mut pending = component.to_vec();
-        pending.sort_unstable();
-        let later = latest(pending.drain(..).map(|id| self.later(id)));
+        let mut ordered = component.to_vec();
+        ordered.sort_unstable();
+        let later = latest(ordered.into_iter().map(|id| self.later(id)));
+
+        let mut pending = Vec::new();
         for &id in component {
             let node = &mut self.nodes[id];
             node.summary.later = later;
