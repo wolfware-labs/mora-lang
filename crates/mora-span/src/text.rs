@@ -108,6 +108,16 @@ pub fn without_bom(text: &str) -> &str {
     text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
 }
 
+/// The length in bytes of a newline at the start of the text (§3.1).
+/// An iterator lets an edit supply characters across a replacement boundary.
+pub fn newline_len(mut text: impl Iterator<Item = char>) -> Option<usize> {
+    match text.next()? {
+        '\n' => Some(1),
+        '\r' if text.next() == Some('\n') => Some(2),
+        _ => None,
+    }
+}
+
 /// Whether source may contain this character (§3.1, D-178). The lexer
 /// handles a leading [`BYTE_ORDER_MARK`] separately and checks that an
 /// LF follows each CR, which a single character cannot tell us.
@@ -232,6 +242,15 @@ pub fn with_text_limit<T>(limit: u64, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lf_and_crlf_start_with_a_newline() {
+        assert_eq!(newline_len("\ntext".chars()), Some(1));
+        assert_eq!(newline_len("\r\ntext".chars()), Some(2));
+        for text in ["", "\r", "\r\r\n", "é\n"] {
+            assert_eq!(newline_len(text.chars()), None, "{text:?}");
+        }
+    }
 
     #[test]
     fn identifiers_allow_the_two_joiners_but_no_other_default_ignorable_character() {

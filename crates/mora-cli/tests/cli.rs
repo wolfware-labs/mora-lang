@@ -223,6 +223,12 @@ fn version_lists_the_runtimes_installed_beside_the_executable() {
             .ends_with(",\"runtime_targets\":[\"alpha-os\",\"beta-os\"]}"),
         "{json}"
     );
+
+    let hidden = root.join("lib/rt/delta\u{85}\u{202e}\u{2028}");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::write(hidden.join("libmora_rt.a"), "").unwrap();
+    let json = stdout(&run(&["version", "--message-format", "json"]));
+    assert!(json.contains(r"delta\u0085\u202e\u2028"), "{json:?}");
 }
 
 /// Command lines that write to stdout: `mora version` in both formats,
@@ -1004,6 +1010,68 @@ fn disk_projects_match_run_fixtures_with_manifest_profiles() {
             "{stderr}"
         );
     }
+}
+
+fn project_with_three_errors(name: &str) -> mora_test_support::Scratch {
+    let root = project(name, MANIFEST, "let z = missing;\n");
+    std::fs::write(root.join("src/B.mr"), "B(): int { return \"bad\"; }\n").unwrap();
+    std::fs::write(root.join("src/A.mr"), "A() { let x = 1; x = 2; }\n").unwrap();
+    root
+}
+
+#[test]
+fn project_check_marks_a_repeated_modifier_fix_safe_in_json() {
+    let root = project(
+        "cli-safe-modifier",
+        MANIFEST,
+        "struct Q { public public X: int; }\n",
+    );
+    let result = project_command(&root)
+        .args(["check", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "MR0111");
+    assert_eq!(diagnostic["fixes"][0]["applicability"], "safe");
+}
+
+#[test]
+fn project_check_orders_json_diagnostics_identically_across_runs() {
+    let root = project_with_three_errors("cli-order-json");
+    let check = || {
+        let result = project_command(&root)
+            .args(["check", "--message-format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+        result
+    };
+    let first = check();
+    assert_eq!(first.stderr, check().stderr);
+    let paths: Vec<_> = stderr(&first)
+        .lines()
+        .map(|line| {
+            let diagnostic: serde_json::Value = serde_json::from_str(line).unwrap();
+            diagnostic["primary"]["span"]["file"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(paths, ["src/A.mr", "src/B.mr", "src/Program.mr"]);
+}
+
+#[test]
+fn project_check_orders_human_diagnostics_by_path() {
+    let root = project_with_three_errors("cli-order-human");
+    let result = project_command(&root).arg("check").output().unwrap();
+    let shown = stderr(&result);
+    assert_eq!(result.status.code(), Some(1), "{shown}");
+    let a = shown.find("src/A.mr:").unwrap();
+    let b = shown.find("src/B.mr:").unwrap();
+    let program = shown.find("src/Program.mr:").unwrap();
+    assert!(a < b && b < program, "{shown}");
 }
 
 #[test]

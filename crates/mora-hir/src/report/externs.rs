@@ -70,7 +70,7 @@ pub(super) fn extern_diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnosti
                     Label::new(Span::new(id, body.shown), "a body here"),
                 )
                 .with_note("its code is the function its `@Import` names in the library (§13.9)")
-                .with_fix(Fix::new(
+                .with_fix(Fix::review(
                     "replace the body with `;`",
                     vec![TextEdit::replace(Span::new(id, body.removed), ";")],
                 )),
@@ -268,6 +268,10 @@ mod tests {
             ["`F` is an `extern` function, which has no body"]
         );
         let fixed = crate::test_support::apply_fixes(text, std_externs);
+        assert_eq!(
+            found[0].fixes[0].applicability,
+            mora_diag::Applicability::Review
+        );
         assert_eq!(
             fixed.text,
             "@Import(Lib = \"c\", Name = \"f\") extern F(): int;\n\

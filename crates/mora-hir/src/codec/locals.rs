@@ -53,9 +53,6 @@ impl Declarations<'_> {
             Stmt::Function(function) => {
                 let parent = self.parent.replace(self.entries.len());
                 self.entries.push(LocalDeclaration { function, parent });
-                for &(_, default) in &function.defaults {
-                    self.expr(default);
-                }
                 self.optional_expr(function.body);
                 self.parent = parent;
             }

@@ -1,5 +1,7 @@
 //! Types (§5), and a lookahead that recognizes a type without parsing it.
 
+use mora_diag::Applicability;
+
 use super::{Input, MAX_DEPTH, Parser, exprs};
 use crate::SyntaxKind;
 
@@ -153,7 +155,7 @@ fn tuple_type(p: &mut Parser<'_>) -> super::CompletedMarker {
 pub(crate) fn arrow(p: &mut Parser<'_>) {
     if p.at(K::ThinArrow) {
         let m = p.start();
-        p.error_with_fix("expected `=>`", "write `=>`", "=>");
+        p.error_with_fix("expected `=>`", "write `=>`", Applicability::Safe, "=>");
         p.bump(K::ThinArrow);
         m.complete(p, K::Error);
     } else {

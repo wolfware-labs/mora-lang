@@ -1,7 +1,7 @@
 use mora_span::{FileId, Span, TextRange, TextSize};
 use serde::{Deserialize, Serialize};
 
-use crate::Code;
+use crate::{Applicability, Code};
 
 /// Whether a diagnostic stops the build (§17.6). It serializes as
 /// `"error"` or `"warning"`.
@@ -59,13 +59,31 @@ impl TextEdit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fix {
     pub message: String,
+    pub applicability: Applicability,
     pub edits: Vec<TextEdit>,
 }
 
 impl Fix {
-    pub fn new(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
+    pub fn safe(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
         Self {
             message: message.into(),
+            applicability: Applicability::Safe,
+            edits,
+        }
+    }
+
+    pub fn review(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
+        Self {
+            message: message.into(),
+            applicability: Applicability::Review,
+            edits,
+        }
+    }
+
+    pub fn placeholder(message: impl Into<String>, edits: Vec<TextEdit>) -> Self {
+        Self {
+            message: message.into(),
+            applicability: Applicability::Placeholder,
             edits,
         }
     }
@@ -135,6 +153,21 @@ impl Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fix_levels_are_ordered_and_serialize_by_name() {
+        let safe = Fix::safe("apply", vec![]).applicability;
+        let review = Fix::review("check", vec![]).applicability;
+        let placeholder = Fix::placeholder("complete", vec![]).applicability;
+        assert!(safe < review && review < placeholder);
+        for (level, name) in [
+            (safe, "safe"),
+            (review, "review"),
+            (placeholder, "placeholder"),
+        ] {
+            assert_eq!(serde_json::to_value(level).unwrap(), name);
+        }
+    }
 
     #[test]
     fn only_an_error_is_an_error() {

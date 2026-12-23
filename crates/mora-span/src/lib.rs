@@ -22,6 +22,6 @@ pub use lines::{LineCol, LineIndex, Utf16LineCol, to_text_size};
 pub use text::with_text_limit;
 pub use text::{
     BYTE_ORDER_MARK, SourceText, TextError, is_allowed_in_identifier, is_allowed_in_source,
-    is_default_ignorable, is_hidden, without_bom,
+    is_default_ignorable, is_hidden, newline_len, without_bom,
 };
 pub use text_size::{TextRange, TextSize};

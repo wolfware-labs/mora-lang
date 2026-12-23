@@ -23,7 +23,6 @@ mora-link.workspace = true
 mora-rt-core.workspace = true
 mora-target.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
@@ -32,6 +31,7 @@ mora-codegen.workspace = true
 # search's group rule from the driver.
 mora-driver = { workspace = true, features = ["std-cache-fixture", "test-support"] }
 mora-test-support.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [[bench]]

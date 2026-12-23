@@ -24,7 +24,7 @@ pub mod number;
 use std::borrow::Cow;
 
 use logos::Logos;
-use mora_diag::{Code, Diagnostic, Fix, Label, TextEdit, codes};
+use mora_diag::{Applicability, Code, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{
     BYTE_ORDER_MARK, FileId, Span, TextError, TextRange, is_allowed_in_identifier,
     is_allowed_in_source, to_text_size, without_bom,
@@ -92,7 +92,11 @@ impl SyntaxError {
                 .iter()
                 .map(|(range, text)| TextEdit::replace(span(*range), text))
                 .collect();
-            diagnostic = diagnostic.with_fix(Fix::new(&fix.message, edits));
+            diagnostic = diagnostic.with_fix(Fix {
+                message: fix.message.clone(),
+                applicability: fix.applicability,
+                edits,
+            });
         }
         diagnostic
     }
@@ -103,6 +107,7 @@ impl SyntaxError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxFix {
     pub message: String,
+    pub applicability: Applicability,
     pub edits: Vec<(TextRange, String)>,
 }
 
@@ -474,13 +479,7 @@ fn is_ident_continue(c: char) -> bool {
 
 /// The length of the newline at the start of `text`, if one is there.
 fn newline_len(text: &str) -> Option<usize> {
-    if text.starts_with('\n') {
-        Some(1)
-    } else if text.starts_with("\r\n") {
-        Some(2)
-    } else {
-        None
-    }
+    mora_span::newline_len(text.chars())
 }
 
 /// The number of times `c` repeats at the start of `text`.
@@ -765,7 +764,7 @@ impl<'a> Lexer<'a> {
                     self.unterminated(i, "this string is not closed before the end of the line");
                     break;
                 }
-                Some(b'\r') if rest.starts_with("\r\n") => {
+                Some(b'\r') if newline_len(rest).is_some() => {
                     self.unterminated(i, "this string is not closed before the end of the line");
                     break;
                 }

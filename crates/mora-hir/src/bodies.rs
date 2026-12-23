@@ -100,7 +100,21 @@ pub type ScopeId = Idx<ScopeData>;
 /// An index into [`Body::types`].
 pub type TypeId = Idx<TypeRef>;
 
+/// Where a walk over a body's code starts, in evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    /// A parameter and its default value.
+    Default(LocalId, ExprId),
+    /// A constructor's call to another constructor.
+    ThisCall(ExprId),
+    /// The block or expression that implements the owner.
+    Body(ExprId),
+}
+
 /// The statements and expressions of one owner.
+///
+/// A new field holding code the owner runs needs a [`Root`] variant
+/// and a place in [`Body::roots`], or the walks will miss it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Body {
     /// What kind of declaration it comes from.
@@ -203,6 +217,15 @@ pub struct ScopeData {
 }
 
 impl Body {
+    /// The parameter defaults in order, then the constructor call and the body.
+    pub fn roots(&self) -> impl Iterator<Item = Root> {
+        self.defaults
+            .iter()
+            .map(|&(local, expr)| Root::Default(local, expr))
+            .chain(self.this_call.map(Root::ThisCall))
+            .chain(self.root.map(Root::Body))
+    }
+
     /// The local function `stmt` declares; `None` for another statement.
     pub fn local_function(&self, stmt: StmtId) -> Option<&LocalFunction> {
         match &self.stmts[stmt] {
@@ -824,6 +847,10 @@ pub enum Pat {
 /// Where the parts of a [`Body`] are, for diagnostics.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BodySourceMap {
+    /// The whole declaration, including parameters, defaults and any
+    /// constructor call. Top-level statements each have their own range.
+    /// Indexer accessors share the header and keep separate bodies.
+    pub owner_ranges: Vec<TextRange>,
     /// Each expression, indexed like [`Body::exprs`].
     pub exprs: Vec<TextRange>,
     /// The name of each local, indexed like [`Body::locals`].
