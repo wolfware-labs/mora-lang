@@ -45,7 +45,9 @@
 //! - `const-budget/*` checks how constant evaluation handles the size
 //!   and depth limits, repeated reads, omitted defaults and equality.
 //!   `type-chain` checks nested parameter types without computing a value.
-//!   `mir_dump` writes the values and the reads. The codec cases encode
+//!   `string-equal` compares two 16 MiB values. `object-strings` writes
+//!   1,024 references to one long string. `mir_dump` writes values and
+//!   reads. `dependency-dump` includes a library name. The codec cases encode
 //!   and decode a standard library fixture with both kinds of read.
 //! - `project-name/<case>` runs [`mora_pkg::is_project_name`], the check
 //!   `mora_driver::build` makes before it names any file after the project:
@@ -105,8 +107,8 @@ use mora_diag::{Applicability, Sources};
 use mora_driver::Profile;
 use mora_driver::{BuildError, Database, ProjectFile, ProjectInput};
 use mora_hir::test_support::{
-    TestDb, app, codes, doubling, doubling_constants, doubling_initializers, struct_chain,
-    struct_chain_with_initializers,
+    TestDb, app, codes, doubling, doubling_constants, doubling_from, doubling_initializers,
+    struct_chain, struct_chain_with_initializers,
 };
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceText};
 use mora_target::Target;
@@ -414,12 +416,7 @@ fn cold(c: &mut Criterion) {
     group.bench_function("object-readers", |b| {
         b.iter_batched(
             || single_file(&text),
-            |(db, project)| {
-                let bytes = mora_driver::object(&db, black_box(project), &target, &Profile::dev())
-                    .expect("the readers build");
-                black_box(bytes.len());
-                (db, project)
-            },
+            |input| emit_object(&target, input),
             BatchSize::LargeInput,
         );
     });
@@ -466,6 +463,39 @@ fn cold(c: &mut Criterion) {
     group.finish();
 }
 
+fn emit_object(target: &Target, (db, project): (TestDb, Project)) -> (TestDb, Project) {
+    let bytes = mora_driver::object(&db, black_box(project), target, &Profile::dev())
+        .expect("the constant readers build");
+    black_box(bytes.len());
+    (db, project)
+}
+
+fn dump_reads((db, project): (TestDb, Project)) -> (TestDb, Project) {
+    let dump = mora_mir::mir_dump(&db, project, project.files(&db)[0]);
+    black_box(dump.len());
+    (db, project)
+}
+
+fn library_reader() -> (TestDb, Project) {
+    let db = TestDb::isolated();
+    let util = db.project(
+        "util",
+        ProjectKind::Lib,
+        &[("src/Lib.mr", "public const C: (int, int) = (1, 2);\n")],
+        Vec::new(),
+    );
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", "F(): (int, int) => Util.C;\nF();\n")],
+        vec![Dependency {
+            name: "Util".into(),
+            project: util,
+        }],
+    );
+    (db, project)
+}
+
 fn readers(function: &str, call: &str) -> String {
     let mut text = doubling_constants(14);
     let _ = writeln!(text, "{function}");
@@ -481,10 +511,30 @@ fn deep_chain(count: usize) -> String {
     text
 }
 
+/// Each S10 holds 1,024 copies of a 16 KiB string, exactly 16 MiB.
+/// Use separate allocations for the two sides of the comparison.
+fn string_constants(names: &[&str]) -> String {
+    let mut text = doubling_from("    public A: string;\n", 10);
+    let literal = "a".repeat(1 << 14);
+    for name in names {
+        let _ = writeln!(text, "const {name}0: S0 = new S0 {{ A = \"{literal}\" }};");
+        for i in 1..=10 {
+            let prev = i - 1;
+            let _ = writeln!(
+                text,
+                "const {name}{i}: S{i} = new S{i} {{ A = {name}{prev}, B = {name}{prev} }};"
+            );
+        }
+    }
+    text
+}
+
 fn const_budgets(c: &mut Criterion) {
     let mut group = c.benchmark_group("const-budget");
     let mut initializers = doubling_initializers(30);
     initializers.push_str("const C: P30 = new P30 {};\n");
+    let mut string_equal = string_constants(&["L", "R"]);
+    string_equal.push_str("const Same: bool = L10 == R10;\n");
     let mut equal = doubling_constants(14);
     for i in 0..100 {
         let _ = writeln!(equal, "const E{i}: bool = C14 == C14;");
@@ -510,6 +560,7 @@ fn const_budgets(c: &mut Criterion) {
             0,
         ),
         ("equal", equal, 0),
+        ("string-equal", string_equal, 0),
         ("type-chain", types, 0),
     ] {
         let (db, project) = single_file(&text);
@@ -526,16 +577,21 @@ fn const_budgets(c: &mut Criterion) {
             );
         });
     }
-    group.bench_function("mir_dump", |b| {
+    let mut strings = string_constants(&["K"]);
+    strings.push_str("Get(): S10 => K10;\nGet();\n");
+    let target = Target::host().unwrap();
+    group.bench_function("object-strings", |b| {
         b.iter_batched(
-            || single_file(&reads),
-            |(db, project)| {
-                let dump = mora_mir::mir_dump(&db, project, project.files(&db)[0]);
-                black_box(dump.len());
-                (db, project)
-            },
+            || single_file(&strings),
+            |input| emit_object(&target, input),
             BatchSize::LargeInput,
         );
+    });
+    group.bench_function("dependency-dump", |b| {
+        b.iter_batched(library_reader, dump_reads, BatchSize::LargeInput);
+    });
+    group.bench_function("mir_dump", |b| {
+        b.iter_batched(|| single_file(&reads), dump_reads, BatchSize::LargeInput);
     });
 
     // The embedded library has no aggregate constants or defaults yet.
