@@ -208,11 +208,13 @@ fn lex_all(text: &str) -> Lexer<'_> {
         out: Lexed::default(),
     };
     while lexer.pos < text.len() {
+        let (pos, frames) = (lexer.pos, lexer.stack.len());
         match lexer.stack.last().copied() {
             Some(Frame::Text(s)) => lexer.interp_text(s),
             Some(Frame::Hole(s, depth)) => lexer.hole_token(s, depth),
             None => lexer.code_token(),
         }
+        debug_assert!(lexer.pos > pos || lexer.stack.len() < frames);
     }
     if let Some(Frame::Text(s) | Frame::Hole(s, _)) = lexer.stack.first().copied() {
         lexer.error(
@@ -927,6 +929,7 @@ impl<'a> Lexer<'a> {
             Unterminated,
         }
         let stop = loop {
+            let before = i;
             let rest = &self.text[start + i..];
             let Some(c) = rest.chars().next() else {
                 break Stop::Unterminated;
@@ -998,6 +1001,7 @@ impl<'a> Lexer<'a> {
                 }
                 c => i += c.len_utf8(),
             }
+            debug_assert!(i > before);
         };
         if i > 0 {
             self.push(SyntaxKind::InterpText, i);
