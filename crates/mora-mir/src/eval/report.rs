@@ -111,7 +111,7 @@ pub(super) fn failed_message(code: &str, failure: &Failure, ty: &str) -> String 
                 "`{code}` makes a value of {count} values, more than a constant can hold"
             );
         }
-        Cause::Value(ValueError::TooDeep(depth)) => {
+        Cause::Value(ValueError::ExcessiveDepth(depth)) => {
             return format!(
                 "`{code}` makes a value nested {depth} levels deep, more than a constant can hold"
             );

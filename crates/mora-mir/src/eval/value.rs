@@ -36,7 +36,7 @@ pub(crate) enum ValueError {
     /// The number of values the creation would hold, including itself.
     TooManyParts(u64),
     /// The number of nested structs and tuples the creation would hold.
-    TooDeep(u32),
+    ExcessiveDepth(u32),
     /// The total length of the strings the creation would hold.
     TooManyBytes(u64),
 }
@@ -106,7 +106,7 @@ impl ConstAggregate {
             return Err(ValueError::TooManyParts(count));
         }
         if depth > MAX_VALUE_DEPTH {
-            return Err(ValueError::TooDeep(depth));
+            return Err(ValueError::ExcessiveDepth(depth));
         }
         if bytes > MAX_STRING_BYTES as u64 {
             return Err(ValueError::TooManyBytes(bytes));
