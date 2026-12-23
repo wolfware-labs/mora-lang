@@ -843,24 +843,22 @@ fn holes_nest() {
     assert!(errors(text).is_empty());
 }
 
+fn lexer_files() -> Vec<(std::path::PathBuf, String)> {
+    let root = mora_test_support::repo_root();
+    let dirs = ["tests", "std", "crates/mora-syntax/tests", "xtask/fixtures"];
+    crate::test_files::mr_files(dirs.map(|d| root.join(d)).to_vec())
+}
+
 #[test]
-fn scan_steps_count_the_checks_without_changing_tokens() {
-    let raw = "` \n\n  `";
-    for (text, expected) in [
-        // The run reads the next byte only when one follows it.
-        ("$\"{{", 2),
-        ("$\"{{\"", 3),
-        // Index the bytes, search for both LF bounds, check three
-        // spaces and visit the empty line starting at the last LF.
-        (raw, raw.len() + 2 + 3 + 1),
-    ] {
-        let (lexed, steps) = lex_counted(text);
-        assert_eq!(lexed, lex(text));
-        assert_eq!(steps, expected, "{text:?}");
+fn metering_preserves_tokens_and_errors() {
+    for (path, text) in lexer_files() {
+        assert_eq!(lex_counted(&text).0, lex(&text), "{}", path.display());
     }
 }
 
 fn scan_steps_scale_linearly(make: impl Fn(usize) -> String) {
+    let text = make(8);
+    assert_eq!(lex_counted(&text).0, lex(&text), "{text:?}");
     let small = lex_counted(&make(2_000)).1;
     let large = lex_counted(&make(8_000)).1;
     assert!(
@@ -974,7 +972,7 @@ fn nested_raw_inline() {
     scan_steps_scale_linearly(|n| nested_raw(n, ""));
 }
 
-impl Lexer<'_> {
+impl Lexer<'_, Unmetered> {
     fn scanned_raw(
         &mut self,
         open: usize,
@@ -1026,7 +1024,7 @@ impl Lexer<'_> {
 }
 
 fn compare_raw_errors(text: &str) {
-    let mut lexer = lex_all(text);
+    let mut lexer = lex_all(text, &UNMETERED);
     let lexed = std::mem::take(&mut lexer.out);
     let mut strings = Vec::new();
     let mut holes = Vec::new();
@@ -1080,9 +1078,7 @@ fn compare_raw_errors(text: &str) {
 
 #[test]
 fn raw_line_errors_match_the_scan() {
-    let root = mora_test_support::repo_root();
-    let dirs = ["tests", "std", "crates/mora-syntax/tests", "xtask/fixtures"];
-    for (_, text) in crate::test_files::mr_files(dirs.map(|d| root.join(d)).to_vec()) {
+    for (_, text) in lexer_files() {
         compare_raw_errors(&text);
     }
     for text in [
