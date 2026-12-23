@@ -844,11 +844,20 @@ fn holes_nest() {
 }
 
 #[test]
-fn raw_string_steps_count_the_checks_without_changing_tokens() {
-    let text = "$`\n{a}\n`";
-    let (lexed, steps) = lex_counted(text);
-    assert_eq!(lexed, lex(text));
-    assert!(steps > 0);
+fn scan_steps_count_the_checks_without_changing_tokens() {
+    let raw = "` \n\n  `";
+    for (text, expected) in [
+        // The run reads the next byte only when one follows it.
+        ("$\"{{", 2),
+        ("$\"{{\"", 3),
+        // Index the bytes, make four probes for the LF bounds, check
+        // three spaces and visit the empty line starting at the last LF.
+        (raw, raw.len() + 4 + 3 + 1),
+    ] {
+        let (lexed, steps) = lex_counted(text);
+        assert_eq!(lexed, lex(text));
+        assert_eq!(steps, expected, "{text:?}");
+    }
 }
 
 fn scan_steps_scale_linearly(make: impl Fn(usize) -> String) {
