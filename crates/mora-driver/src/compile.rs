@@ -805,16 +805,15 @@ mod tests {
         text.push_str("    return 0;\n}\n");
         let project = program(&db, &text);
         assert_eq!(check(&db, project), []);
-        let Some(BuildError::Program(found)) = jit(&db, project, &Profile::dev()).err() else {
-            panic!("expected a frame size diagnostic");
-        };
-        assert_eq!(codes(&found), ["MR0156"]);
-        assert_eq!(
-            found[0].message,
-            "the stack frame of `UsersApi.Main` would take more than 2^30 bytes"
+        let error = jit(&db, project, &Profile::dev()).err();
+        let message = "the stack frame of `UsersApi.Main` would take more than 2^30 bytes";
+        assert!(
+            matches!(&error, Some(BuildError::Program(found))
+                if codes(found) == ["MR0156"]
+                    && found[0].message == message
+                    && &text[std::ops::Range::<usize>::from(found[0].primary.span.range)] == "Main"),
+            "{error:?}"
         );
-        let range = std::ops::Range::<usize>::from(found[0].primary.span.range);
-        assert_eq!(&text[range], "Main");
     }
 
     #[test]
