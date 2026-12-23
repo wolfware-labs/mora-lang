@@ -267,6 +267,36 @@ pub fn doubling_from(fields: &str, last: usize) -> String {
     text
 }
 
+/// Each struct after P0 holds two copies of the preceding constant.
+pub fn doubling_constants(last: usize) -> String {
+    let mut text = String::from(
+        "struct P0 {\n    public A: int;\n    public B: int;\n}\n\
+         const C0: P0 = new P0 { A = 1, B = 2 };\n",
+    );
+    for n in 1..=last {
+        let prev = n - 1;
+        let _ = writeln!(
+            text,
+            "struct P{n} {{\n    public A: P{prev};\n    public B: P{prev};\n}}\n\
+             const C{n}: P{n} = new P{n} {{ A = C{prev}, B = C{prev} }};"
+        );
+    }
+    text
+}
+
+/// The same values as [`doubling_constants`], built by leaving out fields.
+pub fn doubling_initializers(last: usize) -> String {
+    let mut text = String::from("struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n");
+    for n in 1..=last {
+        let prev = n - 1;
+        let _ = writeln!(
+            text,
+            "struct P{n} {{\n    public A: P{prev} = new P{prev} {{}};\n    public B: P{prev} = new P{prev} {{}};\n}}"
+        );
+    }
+    text
+}
+
 /// How many structs [`struct_chain`] declares in the tests that a walk
 /// recursing into each field would overflow the stack of a test thread with.
 pub const CHAIN: usize = 2_000;

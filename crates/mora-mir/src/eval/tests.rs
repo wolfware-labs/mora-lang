@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use mora_hir::test_support::{
-    CHAIN, TestDb, app, codes, file_named, item_named, on_a_small_stack, source_text,
-    struct_chain_with_initializers,
+    CHAIN, TestDb, app, codes, doubling_constants, doubling_initializers, file_named, item_named,
+    on_a_small_stack, source_text, struct_chain_with_initializers,
 };
 use mora_hir::{
     BodyOwner, Expr, ExprId, ItemId, Primitive, Ty, body, body_resolution, body_source_map,
@@ -2683,23 +2683,6 @@ fn a_waiting_key_names_the_milestone_of_its_own_text() {
     );
 }
 
-/// Each struct after P0 holds two copies of the preceding constant.
-fn doubling_constants(last: usize) -> String {
-    let mut text = String::from(
-        "struct P0 {\n    public A: int;\n    public B: int;\n}\n\
-         const C0: P0 = new P0 { A = 1, B = 2 };\n",
-    );
-    for n in 1..=last {
-        let prev = n - 1;
-        let _ = writeln!(
-            text,
-            "struct P{n} {{\n    public A: P{prev};\n    public B: P{prev};\n}}\n\
-             const C{n}: P{n} = new P{n} {{ A = C{prev}, B = C{prev} }};"
-        );
-    }
-    text
-}
-
 #[test]
 fn a_read_of_a_struct_constant_is_one_operand() {
     let mut text = doubling_constants(14);
@@ -2724,19 +2707,6 @@ fn a_left_out_struct_default_is_one_operand_per_call() {
     assert_eq!(count("{struct "), 0);
     assert_eq!(count(" = read the default value of p in F;"), 3);
     assert_eq!(count(" = &in _"), 3);
-}
-
-/// The same values as [`doubling_constants`], built by leaving out fields.
-fn doubling_initializers(last: usize) -> String {
-    let mut text = String::from("struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n");
-    for n in 1..=last {
-        let prev = n - 1;
-        let _ = writeln!(
-            text,
-            "struct P{n} {{\n    public A: P{prev} = new P{prev} {{}};\n    public B: P{prev} = new P{prev} {{}};\n}}"
-        );
-    }
-    text
 }
 
 fn too_many_parts(at: &str, count: usize) -> Reported {
