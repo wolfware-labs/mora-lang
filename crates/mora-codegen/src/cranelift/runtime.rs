@@ -145,11 +145,20 @@ impl Files {
     /// The file `span` is in and the line and column, counting from 1, where
     /// it starts; `None` when the file is not one of the program's or the
     /// span starts outside it.
+    ///
+    /// Code starts before the end of the file, at offset 4294967294 at
+    /// most (§3.1). Neither number can exceed the offset plus one. Only
+    /// a span at the end of the largest file can need the clamp to
+    /// 4294967295 for the runtime and debug information.
     pub(super) fn location(&self, db: &dyn Db, span: Span) -> Option<(SourceFile, u32, u32)> {
         let file = *self.by_id.get(&span.file)?;
         let start = usize::from(span.range.start());
         let (line, column) = mora_diag::line_column(file.text(db), line_index(db, file), start)?;
-        Some((file, line, column))
+        Some((
+            file,
+            u32::try_from(line).unwrap_or(u32::MAX),
+            u32::try_from(column).unwrap_or(u32::MAX),
+        ))
     }
 }
 

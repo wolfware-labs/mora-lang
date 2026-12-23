@@ -367,6 +367,28 @@ mod tests {
         });
     }
 
+    /// At the real limit, 4294967295 LF bytes give a `usize` line count
+    /// of 4294967296. The last zero-based `LineCol.line` still fits in
+    /// a `u32` at 4294967295.
+    #[test]
+    fn a_text_of_newlines_at_the_limit_ends_on_an_empty_last_line() {
+        crate::text::with_text_limit(3, || {
+            let end = TextSize::new(3);
+            let lines = LineIndex::new("\n\n\n").unwrap();
+            assert_eq!(lines.line_count(), 4);
+            assert_eq!(lines.line_col(end), Some(lc(3, 0)));
+            assert_eq!(lines.line_range(3), Some(TextRange::empty(end)));
+            assert_eq!(
+                LineIndex::new("\n\n\n\n"),
+                Err(TextError::TooLarge { len: 4 })
+            );
+
+            let single = LineIndex::new("abc").unwrap();
+            assert_eq!(single.line_count(), 1);
+            assert_eq!(single.line_col(end), Some(lc(0, 3)));
+        });
+    }
+
     #[test]
     fn an_index_of_a_checked_text_cannot_fail() {
         let text = SourceText::new("ab\ncd\r\né".to_owned()).unwrap();

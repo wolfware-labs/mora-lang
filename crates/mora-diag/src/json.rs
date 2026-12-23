@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use mora_span::{FileId, LineIndex, Span, is_hidden, to_text_size, without_bom};
+use mora_span::{FileId, LineIndex, Span, TextSize, is_hidden, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
 use crate::sources::clamp;
@@ -44,10 +44,10 @@ pub struct JsonSpan {
     pub file: String,
     pub byte_start: u32,
     pub byte_end: u32,
-    pub line_start: u32,
-    pub column_start: u32,
-    pub line_end: u32,
-    pub column_end: u32,
+    pub line_start: u64,
+    pub column_start: u64,
+    pub line_end: u64,
+    pub column_end: u64,
 }
 
 impl JsonDiagnostic {
@@ -100,16 +100,25 @@ impl JsonSpan {
 }
 
 /// One-based line and character column of a byte offset on a char boundary.
-fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u32, u32) {
+fn position(sources: &dyn Sources, file: FileId, offset: usize) -> (u64, u64) {
     line_column(sources.text(file), sources.line_index(file), offset).unwrap_or((1, 1))
+}
+
+/// At the end of the largest file, adding one to a zero-based line or
+/// column can give 4294967296 (§3.1).
+fn one_based(zero_based: u32) -> u64 {
+    u64::from(zero_based) + 1
 }
 
 /// The one-based line and the one-based column of a byte offset of `text`,
 /// counted in characters as the terminal shows them, without a leading byte
-/// order mark (§3.1). `None` when the offset is past the end of the text or
-/// inside a character; `lines` is the line index of `text`.
-pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32, u32)> {
-    let pos = lines.line_col(to_text_size(offset))?;
+/// order mark (§3.1). `lines` is the line index of `text`.
+///
+/// Returns `None` for offsets inside a character or past the end of the
+/// text. Offsets above `u32::MAX` always return `None` because even the
+/// largest text has only `u32::MAX` bytes.
+pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u64, u64)> {
+    let pos = lines.line_col(TextSize::try_from(offset).ok()?)?;
     let line_start = offset - pos.col as usize;
     // A leading byte order mark is accepted and ignored (§3.1): no column.
     let mark = text.len() - without_bom(text).len();
@@ -118,7 +127,7 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u32,
         .get(line_start_shown..offset)
         .map_or(0, |prefix| prefix.chars().count());
     let column = u32::try_from(chars).unwrap_or(u32::MAX);
-    Some((pos.line.saturating_add(1), column.saturating_add(1)))
+    Some((one_based(pos.line), one_based(column)))
 }
 
 /// One JSON object for `--message-format json`, without a trailing newline.
@@ -164,8 +173,26 @@ mod tests {
         assert_eq!(at("b"), Some((1, 2)));
         assert_eq!(at("x"), Some((2, 3)));
         assert_eq!(at("\u{1F600}"), Some((2, 2)));
+        assert_eq!(line_column(text, &lines, text.len()), Some((3, 1)));
+        assert_eq!(
+            line_column("ab", &LineIndex::new("ab").unwrap(), 2),
+            Some((1, 3))
+        );
+        assert_eq!(
+            line_column("", &LineIndex::new("").unwrap(), 0),
+            Some((1, 1))
+        );
         // Inside a character, and past the end.
         assert_eq!(line_column(text, &lines, 4), None);
         assert_eq!(line_column(text, &lines, text.len() + 1), None);
+        assert_eq!(line_column(text, &lines, usize::MAX), None);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(line_column(text, &lines, LineIndex::MAX_LEN + 1), None);
+    }
+
+    #[test]
+    fn one_based_counts_past_32_bits() {
+        assert_eq!(one_based(0).to_string(), "1");
+        assert_eq!(one_based(u32::MAX).to_string(), "4294967296");
     }
 }
