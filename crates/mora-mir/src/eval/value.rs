@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::arith::MAX_STRING_BYTES;
 use crate::{AggregateKind, Const};
 
 /// A value that constant evaluation computes.
@@ -26,6 +27,7 @@ pub struct ConstAggregate {
 pub struct ValueSize {
     parts: u32,
     depth: u32,
+    bytes: u64,
 }
 
 /// Why a creation exceeds a limit of §14.6.
@@ -35,6 +37,8 @@ pub(crate) enum ValueError {
     TooManyParts(u64),
     /// The number of nested structs and tuples the creation would hold.
     TooDeep(u32),
+    /// The total length of the strings the creation would hold.
+    TooManyBytes(u64),
 }
 
 /// The most values a constant can hold, counting itself.
@@ -47,7 +51,14 @@ impl ConstValue {
     /// The size of this value, including itself.
     pub fn size(&self) -> ValueSize {
         match self {
-            Self::Scalar(_) => ValueSize { parts: 1, depth: 0 },
+            Self::Scalar(value) => ValueSize {
+                parts: 1,
+                depth: 0,
+                bytes: match value {
+                    Const::String(text) => text.len() as u64,
+                    _ => 0,
+                },
+            },
             Self::Aggregate(value) => value.size(),
         }
     }
@@ -64,6 +75,11 @@ impl ValueSize {
     pub fn depth(self) -> u32 {
         self.depth
     }
+
+    /// The string bytes in this value, counting each copy.
+    pub fn bytes(self) -> u64 {
+        self.bytes
+    }
 }
 
 impl ConstAggregate {
@@ -75,18 +91,25 @@ impl ConstAggregate {
     ) -> Result<Self, ValueError> {
         let mut count = 1_u64;
         let mut depth = 1;
+        let mut bytes = 0_u64;
         for part in parts.clone() {
             let size = part.size();
             depth = depth.max(size.depth() + 1);
             count = count
                 .checked_add(u64::from(size.parts()))
                 .ok_or(ValueError::TooManyParts(u64::MAX))?;
+            bytes = bytes
+                .checked_add(size.bytes())
+                .ok_or(ValueError::TooManyBytes(u64::MAX))?;
         }
         if count > MAX_VALUE_PARTS {
             return Err(ValueError::TooManyParts(count));
         }
         if depth > MAX_VALUE_DEPTH {
             return Err(ValueError::TooDeep(depth));
+        }
+        if bytes > MAX_STRING_BYTES as u64 {
+            return Err(ValueError::TooManyBytes(bytes));
         }
         let parts_count = u32::try_from(count).map_err(|_| ValueError::TooManyParts(count))?;
         Ok(Self {
@@ -95,6 +118,7 @@ impl ConstAggregate {
             size: ValueSize {
                 parts: parts_count,
                 depth,
+                bytes,
             },
         })
     }

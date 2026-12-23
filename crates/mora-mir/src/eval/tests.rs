@@ -1531,6 +1531,32 @@ fn run_refuses_an_aggregate_over_the_budget_before_building_it() {
 }
 
 #[test]
+fn run_refuses_an_aggregate_over_the_string_byte_budget() {
+    let half = Operand::Const(Const::String("a".repeat(MAX_STRING_BYTES / 2).into()));
+    let body = hand_built(
+        1,
+        vec![block(
+            vec![to_return(Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![
+                    half.clone(),
+                    half,
+                    Operand::Const(Const::String("x".into())),
+                ],
+            ))],
+            TerminatorKind::Return,
+        )],
+    );
+    let Err(failure) = run_hand_built(&body) else {
+        panic!("the tuple exceeds the string byte budget");
+    };
+    assert_eq!(
+        failure.cause,
+        Cause::Value(ValueError::TooManyBytes(16_777_217))
+    );
+}
+
+#[test]
 fn copies_of_a_string_constant_share_its_text() {
     let mut text = String::from("const A0: string = \"a\";\n");
     // Writing to a String cannot fail.
@@ -2717,6 +2743,40 @@ fn too_many_parts(at: &str, count: usize) -> Reported {
         "evaluated at compile time",
         FAILED_NOTE,
     )
+}
+
+fn string_at_half_the_limit() -> String {
+    let mut text = String::from("const S0: string = \"é\";\n");
+    for n in 1..=22 {
+        let m = n - 1;
+        let _ = writeln!(text, "const S{n}: string = S{m} + S{m};");
+    }
+    text
+}
+
+#[test]
+fn a_value_of_16_mib_of_string_bytes_is_kept_and_one_more_is_mr0461() {
+    let mut text = string_at_half_the_limit();
+    text.push_str(
+        "const Pair: (string, string) = (S22, S22);\n\
+         struct R { public A: (string, string); public B: string; }\n\
+         const K: R = new R { A = Pair, B = \"x\" };\n",
+    );
+    let source = checked(&text);
+    assert!(matches!(
+        source.evaluated(source.constant("Pair")),
+        Evaluated::Value(_)
+    ));
+    assert_eq!(
+        source.reported(),
+        [reported(
+            "MR0461",
+            "`new R { A = Pair, B = \"x\" }` makes a value of 16777217 string bytes, more than a constant can hold",
+            "new R { A = Pair, B = \"x\" }",
+            "evaluated at compile time",
+            FAILED_NOTE,
+        )]
+    );
 }
 
 #[test]
