@@ -288,6 +288,24 @@ pub fn struct_chain(count: usize) -> String {
     struct_chain_ending(count, "int")
 }
 
+/// The text of `count` nested structs. Each omitted field constructs the
+/// preceding struct, down to the unit value in `P0`.
+pub fn struct_chain_with_initializers(count: usize) -> String {
+    let mut text = String::new();
+    for n in 0..count {
+        if n == 0 {
+            text.push_str("struct P0 {\n    public A: () = ();\n}\n");
+        } else {
+            let prev = n - 1;
+            let _ = writeln!(
+                text,
+                "struct P{n} {{\n    public A: P{prev} = new P{prev} {{}};\n}}"
+            );
+        }
+    }
+    text
+}
+
 /// The chain of structs `S0` to `S{count}` with the last holding `S0`.
 pub fn struct_ring(count: usize) -> String {
     struct_chain_ending(count, "S0")

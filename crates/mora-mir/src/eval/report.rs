@@ -111,6 +111,11 @@ pub(super) fn failed_message(code: &str, failure: &Failure, ty: &str) -> String 
                 "`{code}` makes a value of {count} values, more than a constant can hold"
             );
         }
+        Cause::Value(ValueError::TooDeep(depth)) => {
+            return format!(
+                "`{code}` makes a value nested {depth} levels deep, more than a constant can hold"
+            );
+        }
     };
     match error {
         ArithError::Overflow => format!("`{code}` overflows `{ty}`: {operation}"),

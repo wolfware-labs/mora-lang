@@ -3,7 +3,9 @@
 
 use std::fmt::Write;
 
-use mora_hir::test_support::{TestDb, app, codes, file_named, item_named, source_text};
+use mora_hir::test_support::{
+    TestDb, app, codes, file_named, item_named, source_text, struct_chain_with_initializers,
+};
 use mora_hir::{
     BodyOwner, Expr, ExprId, ItemId, Primitive, Ty, body, body_resolution, body_source_map,
     diagnostics,
@@ -2783,6 +2785,64 @@ fn doubling_initializers_stop_at_the_budget() {
             source.range_in("B: P15 = new P15 {}", "new P15 {}"),
         ]
     );
+}
+
+#[test]
+fn an_empty_struct_and_unit_each_count_once_at_different_depths() {
+    let source = checked("struct S {}\nconst K: S = new S {};\nconst U: () = ();\n");
+    for (name, depth) in [("K", 1), ("U", 0)] {
+        let Evaluated::Value(value) = source.evaluated(source.constant(name)) else {
+            panic!("no value for {name}");
+        };
+        assert_eq!(value.size().parts(), 1);
+        assert_eq!(value.size().depth(), depth);
+    }
+}
+
+#[test]
+fn a_value_nested_256_levels_is_kept_and_257_is_mr0461() {
+    let mut text = struct_chain_with_initializers(257);
+    text.push_str("const K: P255 = new P255 {};\nconst L: P256 = new P256 {};\n");
+    let source = checked(&text);
+    assert_eq!(
+        source.reported(),
+        [reported(
+            "MR0461",
+            "`new P256 {}` makes a value nested 257 levels deep, more than a constant can hold",
+            "new P256 {}",
+            "evaluated at compile time",
+            FAILED_NOTE,
+        )]
+    );
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+}
+
+#[test]
+fn a_value_at_the_depth_limit_is_read_compared_dumped_and_dropped_on_a_bounded_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let mut text = struct_chain_with_initializers(256);
+            text.push_str(
+                "const K: P255 = new P255 {};\nconst E: bool = K == K;\nF(): P255 => K;\n",
+            );
+            let source = checked_in(TestDb::isolated(), &text);
+            assert_eq!(source.reported(), []);
+            assert_eq!(
+                source.evaluated(source.constant("E")),
+                &Evaluated::Value(boolean(true))
+            );
+            assert!(source.code("F").iter().any(|line| line == "return;"));
+            let dump = crate::mir_dump(&source.db, source.project, source.file);
+            assert!(dump.contains("const UsersApi.K: P255 = UsersApi.P255"));
+            assert!(dump.contains("UsersApi.P0{struct UsersApi.P0}(())"));
+        })
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
 }
 
 #[test]
