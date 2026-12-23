@@ -25,7 +25,7 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use mora_diag::codes;
-use mora_syntax::{lex, parse};
+use mora_syntax::{SyntaxKind, lex, parse};
 
 /// One block of declarations: a doc-commented struct with methods, a class,
 /// a union with a `match` over it, and a function whose body has loops, a
@@ -166,16 +166,17 @@ fn parse_inputs() -> impl Iterator<Item = (&'static str, String)> {
     inputs().into_iter().chain([("nested", nested_source())])
 }
 
+fn uses_list(n: usize) -> String {
+    format!("f<(int) => bool uses ({}clock)>(1);", "fs.read, ".repeat(n))
+}
+
 fn lookahead_inputs(n: usize) -> [(&'static str, String); 13] {
     [
         ("unclosed-calls", "a(;".repeat(n)),
         ("patterns", "x is(;".repeat(n)),
         ("types", "a<".repeat(n)),
         ("wide-types", "F<a,a,a,a,a,a,a,a,".repeat(n / 2)),
-        (
-            "uses-list",
-            format!("f<(int) => bool uses ({}clock)>(1);", "fs.read, ".repeat(n)),
-        ),
+        ("uses-list", uses_list(n)),
         (
             "closed-types",
             format!("{}a b{}", "F<".repeat(n / 2), ">".repeat(n / 2)),
@@ -244,6 +245,17 @@ fn check_generated(_: &mut Criterion) {
         let errors = parsed.errors();
         assert!(errors.is_empty(), "{name}: {errors:?}");
     }
+
+    let parsed = parse(&uses_list(2));
+    let errors = parsed.errors();
+    assert!(errors.is_empty(), "uses-list: {errors:?}");
+    let lists = parsed
+        .syntax()
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::GenericArgList)
+        .count();
+    assert_eq!(lists, 1, "uses-list: expected one generic argument list");
+
     let errors = lex(&refused_source()).errors;
     assert_eq!(errors.len(), 101);
     assert!(errors.iter().all(|e| e.code == codes::MR0017));
