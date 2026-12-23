@@ -76,6 +76,16 @@ impl<'db> Walker<'_, 'db> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static AGGREGATE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEXT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Long literals by the address of their text. The MIR and evaluated
+/// constants keep every allocation alive until code generation ends.
+pub(super) type Strings = HashMap<*const u8, DataId>;
+
 /// An aggregate and the first body that reads it.
 pub(super) struct Aggregate<'db> {
     body: &'db Body,
@@ -86,7 +96,8 @@ pub(super) struct Aggregate<'db> {
 /// Objects in order of first use, including strings inside aggregates.
 #[derive(Default)]
 pub(super) struct Literals<'db> {
-    pub(super) strings: Vec<Arc<str>>,
+    pub(super) strings: Vec<&'db str>,
+    pub(super) aliases: HashMap<*const u8, usize>,
     pub(super) aggregates: Vec<Aggregate<'db>>,
 }
 
@@ -96,12 +107,22 @@ pub(super) struct Literals<'db> {
 /// appear at the first read of that aggregate.
 pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
     let mut found = Literals::default();
-    let mut texts = HashSet::new();
+    let mut texts = HashMap::new();
     let mut keys = HashSet::new();
-    let mut string = |text: &Arc<str>| {
-        if text.len() > INLINE_MAX && texts.insert(Arc::clone(text)) {
-            found.strings.push(Arc::clone(text));
+    let mut visited = HashSet::new();
+    let mut string = |text: &'db Arc<str>| {
+        if text.len() <= INLINE_MAX {
+            return;
         }
+        found.aliases.entry(text.as_ptr()).or_insert_with(|| {
+            #[cfg(test)]
+            TEXT_HASHES.set(TEXT_HASHES.get() + 1);
+            *texts.entry(text.as_ref()).or_insert_with(|| {
+                let index = found.strings.len();
+                found.strings.push(text);
+                index
+            })
+        });
     };
     for function in program.functions() {
         Walker {
@@ -121,6 +142,11 @@ pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
                         match part {
                             ConstValue::Scalar(Const::String(text)) => string(text),
                             ConstValue::Aggregate(value) => {
+                                if !visited.insert(Arc::as_ptr(value)) {
+                                    continue;
+                                }
+                                #[cfg(test)]
+                                AGGREGATE_VISITS.set(AGGREGATE_VISITS.get() + 1);
                                 stack.extend(value.parts().iter().rev())
                             }
                             ConstValue::Scalar(_) => {}
@@ -141,7 +167,7 @@ pub(super) fn constant_data<M: Module>(
     module: &mut M,
     layouts: &Layouts<'_>,
     aggregates: &[Aggregate<'_>],
-    strings: &HashMap<Arc<str>, DataId>,
+    strings: &Strings,
     big_endian: bool,
 ) -> Result<Constants, CodegenError> {
     let mut ids = Constants::new();
@@ -172,7 +198,8 @@ pub(super) fn constant_data<M: Module>(
                             field.copy_from_slice(&inline.raw());
                         } else {
                             field.copy_from_slice(&heap_template(text.len() as u32, big_endian));
-                            let symbol = module.declare_data_in_data(strings[text], &mut data);
+                            let symbol =
+                                module.declare_data_in_data(strings[&text.as_ptr()], &mut data);
                             data.write_data_addr(offset, symbol, 0);
                         }
                     } else {
@@ -233,6 +260,46 @@ mod tests {
     use mora_mir::Const;
 
     use super::write_scalar;
+
+    #[test]
+    fn constant_strings_keep_both_addresses_of_equal_text() {
+        use mora_hir::test_support::TestDb;
+
+        use super::{Program, literals};
+        use crate::test_util::app_of;
+
+        let db = TestDb::default();
+        let text = "const Pair: (string, string) = (\"a long string in a pair\", \"a long string in a pair\");\n\
+                    let x = Pair;\n";
+        let project = app_of(&db, text);
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let found = literals(&program);
+        assert_eq!(found.strings.len(), 1);
+        assert_eq!(found.aliases.len(), 2);
+        assert!(found.aliases.values().all(|&index| index == 0));
+    }
+
+    #[test]
+    fn constant_strings_are_collected_once_per_allocation() {
+        use mora_hir::test_support::TestDb;
+
+        use super::{AGGREGATE_VISITS, Program, TEXT_HASHES, literals};
+        use crate::test_util::app_of;
+
+        let db = TestDb::default();
+        let text = "const S: string = \"a long string with many copies\";\n\
+                    const Pair: (string, string) = (S, S);\n\
+                    const Both: ((string, string), (string, string)) = (Pair, Pair);\n\
+                    let x = Both;\nlet y = Pair;\nlet s = S;\n";
+        let project = app_of(&db, text);
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        AGGREGATE_VISITS.set(0);
+        TEXT_HASHES.set(0);
+        let found = literals(&program);
+        assert_eq!(found.aggregates.len(), 2);
+        assert_eq!(found.strings.len(), 1);
+        assert_eq!((AGGREGATE_VISITS.get(), TEXT_HASHES.get()), (2, 1));
+    }
 
     #[test]
     #[should_panic(expected = "a constant value whose shape is not its type's")]

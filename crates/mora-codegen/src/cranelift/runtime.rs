@@ -3,7 +3,6 @@
 //! message with.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use cranelift_codegen::ir::Endianness;
 use cranelift_codegen::ir::{
@@ -14,7 +13,7 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use mora_span::{Db, FileId, Project, SourceFile, Span, line_index};
 
-use super::constants::{Constants, constant_data, literals};
+use super::constants::{Constants, Strings, constant_data, literals};
 use super::cranelift_error;
 use super::function::export_signature;
 use super::strings::define_literal;
@@ -172,7 +171,7 @@ pub(super) struct Runtime<'f> {
     /// The files of the program, built once by the caller.
     all_files: &'f Files,
     // The object of each string literal longer than an inline string holds.
-    strings: HashMap<Arc<str>, DataId>,
+    strings: Strings,
     constants: Constants,
     big_endian: bool,
 }
@@ -220,13 +219,16 @@ impl<'f> Runtime<'f> {
             files.insert(file, data);
         }
         let big_endian = module.isa().endianness() == Endianness::Big;
-        let mut strings = HashMap::new();
-        // In the order the literals first appear in, as the files are.
         let literals = literals(program);
+        let mut objects = Vec::with_capacity(literals.strings.len());
         for text in literals.strings {
-            let id = define_literal(module, &text, big_endian)?;
-            strings.insert(text, id);
+            objects.push(define_literal(module, text, big_endian)?);
         }
+        let strings = literals
+            .aliases
+            .into_iter()
+            .map(|(address, index)| (address, objects[index]))
+            .collect();
         let constants = constant_data(module, layouts, &literals.aggregates, &strings, big_endian)?;
         Ok(Runtime {
             constants,
@@ -355,8 +357,8 @@ pub(super) struct Env<'a> {
     /// The length of the file's path.
     pub(super) path_len: usize,
     /// The object of each string literal that does not fit in a string
-    /// value, by its text.
-    pub(super) strings: &'a HashMap<Arc<str>, DataId>,
+    /// value, by its text's address.
+    pub(super) strings: &'a Strings,
     /// The read-only data of each aggregate constant and default.
     pub(super) constants: &'a Constants,
     /// Whether the data symbols of the module are colocated (see

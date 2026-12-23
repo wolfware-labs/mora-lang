@@ -3,6 +3,8 @@
 //! memory, never in a variable, and crosses every call to the runtime by
 //! address; its encoding is `mora_rt_core::string`'s alone.
 
+use std::sync::Arc;
+
 use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
 use mora_mir::{Operand, Place};
@@ -91,12 +93,12 @@ impl Lowering<'_, '_> {
     /// Writes the string literal `text` at `address`: an inline value as
     /// words of immediates, built in the byte order of the target, and a
     /// longer one as the address of its object, its length and its tag.
-    pub(super) fn store_literal(&mut self, address: Value, text: &str) {
+    pub(super) fn store_literal(&mut self, address: Value, text: &Arc<str>) {
         let big_endian = self.env.big_endian;
         let (bytes, object) = match MoraString::inline(text.as_bytes()) {
             Some(inline) => (inline.raw(), None),
             None => {
-                let id = *self.env.strings.get(text).unwrap_or_else(|| {
+                let id = *self.env.strings.get(&text.as_ptr()).unwrap_or_else(|| {
                     broken(
                         self.body,
                         &format!("a string literal `{text}` the scan missed"),
@@ -421,6 +423,63 @@ mod tests {
         assert!(!built(&new_string(long), &new_string(b"Ada")));
     }
 
+    /// The only long text in the program has one immortal object and
+    /// each copy of it in constant data points to that object.
+    fn one_literal(text: &str, literal: &str, copies: usize) {
+        use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionKind};
+
+        let bytes = object_of(text, &x86_64(), CHECKED_SETTINGS);
+        let file = object::File::parse(&*bytes).unwrap();
+        let mut object = object_header(IMMORTAL, 0, literal.len() as u32, false).to_vec();
+        object.extend_from_slice(literal.as_bytes());
+        let mut objects = Vec::new();
+        let mut references = Vec::new();
+        for section in file.sections() {
+            if section.kind() == SectionKind::ReadOnlyData {
+                for (at, bytes) in section.data().unwrap().windows(object.len()).enumerate() {
+                    if bytes == object {
+                        objects.push((section.index(), at as u64));
+                    }
+                }
+            }
+            if section
+                .name()
+                .is_ok_and(|name| name.starts_with(".data.rel.ro"))
+            {
+                for (_, relocation) in section.relocations() {
+                    let (index, base) = match relocation.target() {
+                        RelocationTarget::Symbol(index) => {
+                            let symbol = file.symbol_by_index(index).unwrap();
+                            (symbol.section_index().unwrap(), symbol.address())
+                        }
+                        RelocationTarget::Section(index) => (index, 0),
+                        other => panic!("unexpected data relocation to {other:?}"),
+                    };
+                    references.push((index, base.checked_add_signed(relocation.addend()).unwrap()));
+                }
+            }
+        }
+        assert_eq!(objects.len(), 1);
+        assert_eq!(references, vec![objects[0]; copies]);
+    }
+
+    #[test]
+    fn constant_strings_share_one_object_across_copies_and_distinct_allocations() {
+        let literal = "a long string with many copies";
+        let shared = format!(
+            "const S: string = \"{literal}\";\n\
+             const Pair: (string, string) = (S, S);\n\
+             const Q: ((string, string), (string, string)) = (Pair, Pair);\n\
+             const Both: (((string, string), (string, string)), ((string, string), (string, string))) = (Q, Q);\n\
+             let x = Both;\n"
+        );
+        one_literal(&shared, literal, 8);
+        let distinct = format!(
+            "const Pair: (string, string) = (\"{literal}\", \"{literal}\");\nlet x = Pair;\n"
+        );
+        one_literal(&distinct, literal, 2);
+    }
+
     #[test]
     fn constant_data_is_shared_across_reads_and_with_long_literals() {
         use object::{Object, ObjectSection};
@@ -544,8 +603,7 @@ mod tests {
              F(\"\");\nG(\"\");\nH(\"\");\nvar t = \"\";\nI(ref t);\nJ(ref t);\n",
         );
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-        let literals = literals(&program).strings;
-        let found: Vec<&str> = literals.iter().map(|text| &**text).collect();
+        let found = literals(&program).strings;
         let mut sorted = found.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -658,12 +716,7 @@ mod tests {
         );
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let found = literals(&program).strings;
-        assert!(
-            found
-                .iter()
-                .any(|text| &**text == "a hole of more than 15 bytes"),
-            "{found:?}"
-        );
+        assert!(found.contains(&"a hole of more than 15 bytes"), "{found:?}");
     }
 
     /// The function the lowering of `F` makes, as text.
