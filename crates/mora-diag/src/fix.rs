@@ -139,13 +139,57 @@ mod tests {
         assert_eq!(replace("\rx", 2, 2, "x"), Ok(()));
     }
 
+    fn edit(file: FileId, start: u32, end: u32, text: &str) -> TextEdit {
+        TextEdit::replace(
+            Span::new(file, TextRange::new(start.into(), end.into())),
+            text,
+        )
+    }
+
+    #[test]
+    fn a_composed_fix_reports_the_problem_in_the_final_text() {
+        let file = FileId::new(0);
+        let text = "x\ny";
+        let replacement = edit(file, 0, 2, "a");
+        for overlap in [
+            edit(file, 1, 1, "z"),
+            edit(file, 1, 3, ""),
+            edit(file, 0, 2, "b"),
+        ] {
+            assert_eq!(
+                check_edits(text, &[&replacement, &overlap]),
+                Err(EditProblem::OverlappingRanges)
+            );
+        }
+
+        let cr = edit(file, 1, 1, "\r");
+        assert_eq!(
+            check_edits(text, &[&cr, &edit(file, 1, 2, "")]),
+            Err(EditProblem::LoneCarriageReturn)
+        );
+        assert_eq!(check_edits(text, &[&cr, &edit(file, 1, 2, "\n")]), Ok(()));
+    }
+
+    #[test]
+    fn untouched_text_separates_the_edits_of_a_composed_fix() {
+        let mut files = crate::Files::new();
+        let file = files.add("A.mr", "x\ny");
+        let edits = vec![edit(file, 0, 0, "\r"), edit(file, 2, 3, "\n")];
+        assert!(!Fix::review("change", edits).is_displayable(&files));
+    }
+
+    #[test]
+    fn a_line_feed_can_complete_a_carriage_return_at_end_of_file() {
+        let mut files = crate::Files::new();
+        let file = files.add("A.mr", "x\r");
+        assert!(Fix::review("change", vec![edit(file, 2, 2, "\n")]).is_displayable(&files));
+    }
+
     #[test]
     fn a_composed_fix_checks_the_final_neighbors() {
         let mut files = crate::Files::new();
         let file = files.add("A.mr", "x\nyz\r\n");
-        let edit = |a: u32, b: u32, text: &str| {
-            TextEdit::replace(Span::new(file, TextRange::new(a.into(), b.into())), text)
-        };
+        let edit = |start, end, text| edit(file, start, end, text);
         let shown = |edits| Fix::review("change", edits).is_displayable(&files);
         assert!(shown(vec![edit(1, 1, "\r")]));
         assert!(shown(vec![edit(1, 2, "")]));
@@ -173,18 +217,17 @@ mod tests {
         let mut files = crate::Files::new();
         let a = files.add("A.mr", "xyz");
         let b = files.add("B.mr", "x\ny");
-        let edit = |file, start: u32, end: u32, text: &str| {
-            TextEdit::replace(
-                Span::new(file, TextRange::new(start.into(), end.into())),
-                text,
-            )
-        };
         let shown = |edits| Fix::review("change", edits).is_displayable(&files);
         assert!(!shown(vec![edit(a, 1, 3, ""), edit(a, 0, 2, "")]));
         assert!(!shown(vec![edit(a, 0, 2, ""), edit(a, 1, 1, "z")]));
         assert!(shown(vec![edit(a, 1, 3, ""), edit(b, 0, 2, "")]));
         assert!(shown(vec![edit(b, 1, 1, "\r"), edit(a, 1, 2, "")]));
         assert!(!shown(vec![edit(a, 0, 1, "\r"), edit(b, 1, 2, "\n")]));
+        assert!(!shown(vec![
+            edit(b, 1, 1, "\r"),
+            edit(a, 1, 1, "q"),
+            edit(b, 1, 2, ""),
+        ]));
         assert!(!shown(vec![
             edit(b, 1, 2, ""),
             edit(a, 1, 2, "x"),
