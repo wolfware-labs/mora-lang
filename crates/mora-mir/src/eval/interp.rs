@@ -9,7 +9,8 @@ use mora_hir::{Ty, ty_name};
 use mora_span::{Db, Project, TextRange};
 
 use super::arith::{self, Arith, ArithError};
-use super::{ConstKey, ConstValue, fail_evaluating};
+use super::value::ValueError;
+use super::{ConstAggregate, ConstKey, ConstValue, fail_evaluating};
 use crate::dump::constant;
 use crate::{
     AggregateKind, BinOp, BlockId, Body, Callee, Const, LocalId, Operand, Place, Projection,
@@ -23,13 +24,22 @@ pub(crate) struct Failure {
     /// The range of the statement that holds the operation.
     pub(crate) range: TextRange,
     /// Why it has no value.
-    pub(crate) error: ArithError,
+    pub(crate) cause: Cause,
     /// The type of its result.
     pub(crate) ty: Ty,
-    /// The operation with its operands' values, as code writes it; a
-    /// concatenation too long to keep ([`ArithError::TooLong`]) gives the
-    /// length of each operand instead, as in `<16777215 bytes> + <2 bytes>`.
-    pub(crate) operation: String,
+}
+
+/// Why evaluation stopped at an operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// A failed operation with its operands' values, or their lengths for
+    /// a concatenation too long to keep.
+    Arith {
+        error: ArithError,
+        operation: String,
+    },
+    /// A creation beyond the limits of a constant value.
+    Value(ValueError),
 }
 
 /// Runs `body` from its entry block to `return` and gives the value of
@@ -40,7 +50,7 @@ pub(crate) struct Failure {
 /// # Panics
 ///
 /// On a form that a body constant evaluation runs never holds: a borrow, a
-/// dereference, a call of anything but a field initializer, an
+/// dereference, a write into a field, a call of anything but a field initializer, an
 /// unreachable block, a read of a local without a value, or a read of a
 /// constant or a call of an initializer without one.
 pub(crate) fn run(
@@ -60,14 +70,11 @@ pub(crate) fn run(
         for statement in &data.statements {
             match &statement.kind {
                 StatementKind::Assign(place, rvalue) => {
-                    let value = machine
-                        .rvalue(rvalue)
-                        .map_err(|(error, operation)| Failure {
-                            range: statement.span.range,
-                            error,
-                            ty: body.place_ty(place, db),
-                            operation,
-                        })?;
+                    let value = machine.rvalue(rvalue).map_err(|cause| Failure {
+                        range: statement.span.range,
+                        cause,
+                        ty: body.place_ty(place, db),
+                    })?;
                     machine.write(place, value);
                 }
                 StatementKind::StorageDead(local) => *machine.slot(*local) = None,
@@ -122,12 +129,9 @@ struct Machine<'a> {
     locals: Vec<Option<ConstValue>>,
 }
 
-/// Why an operation has no value, and the operation as text.
-type Failed = (ArithError, String);
-
 impl Machine<'_> {
     /// The value of `rvalue`.
-    fn rvalue(&self, rvalue: &Rvalue) -> Result<ConstValue, Failed> {
+    fn rvalue(&self, rvalue: &Rvalue) -> Result<ConstValue, Cause> {
         let value = match rvalue {
             Rvalue::Use(operand) => return Ok(self.operand(operand)),
             Rvalue::Binary(op, left, right) => {
@@ -138,7 +142,10 @@ impl Machine<'_> {
                 let value = self.scalar(operand);
                 self.arith()
                     .unary(*op, &value)
-                    .map_err(|error| (error, format!("{}({})", op.text(), constant(&value))))?
+                    .map_err(|error| Cause::Arith {
+                        error,
+                        operation: format!("{}({})", op.text(), constant(&value)),
+                    })?
             }
             Rvalue::Cast(_, operand, ty) => {
                 let value = self.scalar(operand);
@@ -147,15 +154,19 @@ impl Machine<'_> {
                 };
                 self.arith().cast(&value, *to).map_err(|error| {
                     let text = format!("({}){}", ty_name(self.db, ty), constant(&value));
-                    (error, text)
+                    Cause::Arith {
+                        error,
+                        operation: text,
+                    }
                 })?
             }
             // `()` has one value, whether lowering wrote it as an empty
             // tuple or as the constant a body that returns `()` gives.
             Rvalue::Aggregate(AggregateKind::Tuple, parts) if parts.is_empty() => Const::Unit,
             Rvalue::Aggregate(kind, parts) => {
-                let parts = parts.iter().map(|part| self.operand(part)).collect();
-                return Ok(ConstValue::Aggregate(*kind, parts));
+                let parts = parts.iter().map(|part| self.operand(part));
+                let value = ConstAggregate::new(*kind, parts).map_err(Cause::Value)?;
+                return Ok(ConstValue::Aggregate(value.into()));
             }
             Rvalue::Borrow(..) => self.internal("a borrow"),
             Rvalue::Concat(_) => self.internal("a concatenation"),
@@ -170,7 +181,7 @@ impl Machine<'_> {
         op: BinOp,
         left: &ConstValue,
         right: &ConstValue,
-    ) -> Result<ConstValue, Failed> {
+    ) -> Result<ConstValue, Cause> {
         match (left, right) {
             (ConstValue::Scalar(left), ConstValue::Scalar(right)) => self
                 .arith()
@@ -183,7 +194,10 @@ impl Machine<'_> {
                         }
                         _ => format!("{} {} {}", constant(left), op.text(), constant(right)),
                     };
-                    (error, text)
+                    Cause::Arith {
+                        error,
+                        operation: text,
+                    }
                 }),
             _ => {
                 let equal = match op {
@@ -202,11 +216,12 @@ impl Machine<'_> {
     fn equal(&self, left: &ConstValue, right: &ConstValue) -> bool {
         match (left, right) {
             (ConstValue::Scalar(left), ConstValue::Scalar(right)) => arith::equal(left, right),
-            (ConstValue::Aggregate(_, left), ConstValue::Aggregate(_, right))
-                if left.len() == right.len() =>
+            (ConstValue::Aggregate(left), ConstValue::Aggregate(right))
+                if left.parts().len() == right.parts().len() =>
             {
-                left.iter()
-                    .zip(right)
+                left.parts()
+                    .iter()
+                    .zip(right.parts())
                     .all(|(left, right)| self.equal(left, right))
             }
             _ => self.internal("`==` on values of different shapes"),
@@ -241,7 +256,9 @@ impl Machine<'_> {
         };
         for &projection in &place.projections {
             value = match (value, projection) {
-                (ConstValue::Aggregate(_, fields), Projection::Field(n)) => field(name, fields, n),
+                (ConstValue::Aggregate(value), Projection::Field(n)) => {
+                    field(name, value.parts(), n)
+                }
                 (ConstValue::Scalar(_), Projection::Field(n)) => {
                     fail_evaluating(name, &format!("field {n} of a scalar"))
                 }
@@ -251,31 +268,14 @@ impl Machine<'_> {
         value.clone()
     }
 
-    /// Stores `value` at `place`.
+    /// Stores a whole local. Evaluation MIR builds aggregates in one step
+    /// and never assigns to fields (§14.6). Updating a shared part would
+    /// bypass the size check and invalidate the cached size.
     fn write(&mut self, place: &Place, value: ConstValue) {
-        let name = &self.body.name;
-        let Some(slot) = self.locals.get_mut(place.local.index()) else {
-            no_local(name, place.local)
-        };
-        if place.projections.is_empty() {
-            *slot = Some(value);
-            return;
+        if !place.projections.is_empty() {
+            self.internal("a write into a field");
         }
-        let Some(mut target) = slot.as_mut() else {
-            no_value(name, place.local)
-        };
-        for &projection in &place.projections {
-            target = match (target, projection) {
-                (ConstValue::Aggregate(_, fields), Projection::Field(n)) => {
-                    field_mut(name, fields, n)
-                }
-                (ConstValue::Scalar(_), Projection::Field(n)) => {
-                    fail_evaluating(name, &format!("field {n} of a scalar"))
-                }
-                (_, Projection::Deref) => fail_evaluating(name, "a dereference"),
-            };
-        }
-        *target = value;
+        *self.slot(place.local) = Some(value);
     }
 
     /// Where the value of `local` is kept.
@@ -302,14 +302,6 @@ impl Machine<'_> {
 /// The field `n` of an aggregate of `fields` in the body `name`.
 fn field<'v>(name: &str, fields: &'v [ConstValue], n: u32) -> &'v ConstValue {
     match fields.get(n as usize) {
-        Some(field) => field,
-        None => fail_evaluating(name, &format!("no field {n}")),
-    }
-}
-
-/// The field `n`, to write, of an aggregate of `fields` in the body `name`.
-fn field_mut<'v>(name: &str, fields: &'v mut [ConstValue], n: u32) -> &'v mut ConstValue {
-    match fields.get_mut(n as usize) {
         Some(field) => field,
         None => fail_evaluating(name, &format!("no field {n}")),
     }

@@ -470,13 +470,13 @@ pub fn write_const(out: &mut String, db: &dyn Db, name: &str, ty: &Ty, value: &C
 fn const_value_text(db: &dyn Db, value: &ConstValue) -> String {
     let (kind, parts) = match value {
         ConstValue::Scalar(scalar) => return constant(scalar),
-        ConstValue::Aggregate(kind, parts) => (kind, parts),
+        ConstValue::Aggregate(value) => (value.kind(), value.parts()),
     };
     let parts: Vec<String> = parts
         .iter()
         .map(|part| const_value_text(db, part))
         .collect();
-    aggregate_text(db, *kind, &parts)
+    aggregate_text(db, kind, &parts)
 }
 
 /// An `Aggregate` of `kind` with the parts `parts`, written.

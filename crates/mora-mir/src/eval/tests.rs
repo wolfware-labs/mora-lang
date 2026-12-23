@@ -12,9 +12,10 @@ use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, Span, Text
 
 use super::arith::{ArithError, MAX_STRING_BYTES};
 use super::graph::{ConstGraph, const_graph};
-use super::interp::{Failure, run};
+use super::interp::{Cause, Failure, run};
 use super::report::failed_message;
 use super::scan::{children, const_scan};
+use super::value::{ConstAggregate, ValueError};
 use super::{
     ConstError, ConstKey, ConstValue, ErrorKind, Evaluated, const_read, const_value, constants,
     defaults,
@@ -248,6 +249,11 @@ impl Source {
     fn range_of(&self, text: &str) -> TextRange {
         self.range_in(text, text)
     }
+}
+
+fn aggregate(kind: AggregateKind, parts: Vec<ConstValue>) -> ConstValue {
+    let value = ConstAggregate::new(kind, parts.iter().cloned()).expect("a small aggregate");
+    ConstValue::Aggregate(value.into())
 }
 
 /// A scalar integer of type `ty`.
@@ -991,14 +997,14 @@ fn run_builds_structs_and_tuples() {
     assert_eq!(calls, [(p, 0)]);
     assert_eq!(
         value,
-        Ok(ConstValue::Aggregate(
+        Ok(aggregate(
             AggregateKind::Struct(p),
             vec![int(7, Primitive::Int), int(2, Primitive::Int)]
         ))
     );
     assert_eq!(
         source.run("T"),
-        Ok(ConstValue::Aggregate(
+        Ok(aggregate(
             AggregateKind::Tuple,
             vec![
                 int(1, Primitive::Int),
@@ -1028,45 +1034,55 @@ fn run_stops_at_a_failed_operation() {
                 "(9223372036854775806L + 2L) * 2L",
                 "9223372036854775806L + 2L"
             ),
-            error: ArithError::Overflow,
             ty: Ty::Primitive(Primitive::Long),
-            operation: "9223372036854775806 + 2".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::Overflow,
+                operation: "9223372036854775806 + 2".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("F"),
         Failure {
             range: source.range_of("9223372036854775807L + 1L"),
-            error: ArithError::Overflow,
             ty: Ty::Primitive(Primitive::Long),
-            operation: "9223372036854775807 + 1".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::Overflow,
+                operation: "9223372036854775807 + 1".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("G"),
         Failure {
             range: source.range_of("1L % (2L - 2L)"),
-            error: ArithError::RemainderByZero,
             ty: Ty::Primitive(Primitive::Long),
-            operation: "1 % 0".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::RemainderByZero,
+                operation: "1 % 0".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("H"),
         Failure {
             range: source.range_of("-((int)(-2147483648L))"),
-            error: ArithError::Overflow,
             ty: Ty::Primitive(Primitive::Int),
-            operation: "-(-2147483648)".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::Overflow,
+                operation: "-(-2147483648)".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("N"),
         Failure {
             range: source.range_of("(nint)1099511627776L"),
-            error: ArithError::TargetDependent,
             ty: Ty::Primitive(Primitive::NInt),
-            operation: "(nint)1099511627776".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::TargetDependent,
+                operation: "(nint)1099511627776".to_owned(),
+            },
         }
     );
 }
@@ -1098,30 +1114,48 @@ fn run_compares_tuples_field_by_field() {
 }
 
 #[test]
-fn run_writes_through_a_field_and_clears_a_dead_local() {
+#[should_panic(expected = "internal error evaluating Hand: a write into a field")]
+fn run_refuses_a_write_into_a_field() {
+    let body = hand_built(
+        2,
+        vec![block(
+            vec![
+                assign(
+                    local(1),
+                    Rvalue::Aggregate(AggregateKind::Tuple, vec![int_operand(1)]),
+                ),
+                assign(
+                    projected(1, &[Projection::Field(0)]),
+                    Rvalue::Use(int_operand(5)),
+                ),
+            ],
+            TerminatorKind::Return,
+        )],
+    );
+    let _ = run_hand_built(&body);
+}
+
+#[test]
+fn run_clears_a_dead_local() {
     let tuple = Rvalue::Aggregate(AggregateKind::Tuple, vec![int_operand(1), int_operand(2)]);
-    let field = Place {
-        local: LocalId(1),
-        projections: vec![Projection::Field(1)],
-    };
     let body = hand_built(
         2,
         vec![block(
             vec![
                 StatementKind::StorageLive(LocalId(1)),
                 assign(local(1), tuple),
-                assign(field.clone(), Rvalue::Use(int_operand(5))),
                 StatementKind::Nop,
                 assign(local(0), Rvalue::Use(Operand::Move(local(1)))),
+                StatementKind::StorageDead(LocalId(1)),
             ],
             TerminatorKind::Return,
         )],
     );
     assert_eq!(
         run_hand_built(&body),
-        Ok(ConstValue::Aggregate(
+        Ok(aggregate(
             AggregateKind::Tuple,
-            vec![int(1, Primitive::Int), int(5, Primitive::Int)]
+            vec![int(1, Primitive::Int), int(2, Primitive::Int)]
         ))
     );
 }
@@ -1269,21 +1303,30 @@ fn unsupported_forms() -> Vec<(StatementKind, TerminatorKind, &'static str)> {
             "a borrow",
         ),
         (copy_to_return(projected(1, &[Deref])), "a dereference"),
-        (assign(projected(1, &[Deref]), one()), "a dereference"),
+        (
+            assign(projected(1, &[Deref]), one()),
+            "a write into a field",
+        ),
         (
             copy_to_return(projected(1, &[Field(0), Field(0)])),
             "field 0 of a scalar",
         ),
         (
             assign(projected(1, &[Field(0), Field(0)]), one()),
-            "field 0 of a scalar",
+            "a write into a field",
         ),
         (copy_to_return(projected(1, &[Field(3)])), "no field 3"),
-        (assign(projected(1, &[Field(3)]), one()), "no field 3"),
+        (
+            assign(projected(1, &[Field(3)]), one()),
+            "a write into a field",
+        ),
         (copy_to_return(local(5)), "no local _5"),
         (assign(local(5), one()), "no local _5"),
         (StatementKind::StorageDead(LocalId(5)), "no local _5"),
-        (assign(projected(0, &[Field(0)]), one()), "_0 has no value"),
+        (
+            assign(projected(0, &[Field(0)]), one()),
+            "a write into a field",
+        ),
         (
             to_return(Rvalue::Concat(vec![int_operand(1), int_operand(2)])),
             "a concatenation",
@@ -1443,10 +1486,43 @@ fn the_unit_value_is_one_scalar() {
     );
     assert_eq!(
         source.evaluated(source.constant("T")),
-        &Evaluated::Value(ConstValue::Aggregate(
+        &Evaluated::Value(aggregate(
             AggregateKind::Tuple,
             vec![unit, int(1, Primitive::Int)]
         ))
+    );
+}
+
+#[test]
+fn reading_a_constant_shares_its_parts() {
+    let source = checked(
+        "const A: (int, int) = (1, 2);\nconst B: (int, int) = A;\nconst C: (int, int) = A;\n",
+    );
+    let parts = |name: &str| match source.evaluated(source.constant(name)) {
+        Evaluated::Value(ConstValue::Aggregate(value)) => value,
+        other => panic!("{name} gives {other:?}"),
+    };
+    assert!(std::sync::Arc::ptr_eq(parts("B"), parts("C")));
+}
+
+#[test]
+fn run_refuses_an_aggregate_over_the_budget_before_building_it() {
+    let body = hand_built(
+        1,
+        vec![block(
+            vec![to_return(Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![int_operand(0); 65_536],
+            ))],
+            TerminatorKind::Return,
+        )],
+    );
+    let Err(failure) = run_hand_built(&body) else {
+        panic!("the tuple exceeds the budget");
+    };
+    assert_eq!(
+        failure.cause,
+        Cause::Value(ValueError::TooManyParts(65_537))
     );
 }
 
@@ -1493,8 +1569,13 @@ fn run_gives_the_lengths_of_a_concatenation_too_long_to_keep() {
     let Err(failure) = run_hand_built(&body) else {
         panic!("the concatenation fails");
     };
-    assert_eq!(failure.error, ArithError::TooLong(MAX_STRING_BYTES + 1));
-    assert_eq!(failure.operation, "<16777215 bytes> + <2 bytes>");
+    assert_eq!(
+        failure.cause,
+        Cause::Arith {
+            error: ArithError::TooLong(MAX_STRING_BYTES + 1),
+            operation: "<16777215 bytes> + <2 bytes>".to_owned(),
+        }
+    );
 }
 
 impl Source {
@@ -1571,9 +1652,11 @@ fn a_failed_operation_is_its_own_error() {
     let at = source.range_of("A * 2");
     let failure = Failure {
         range: at,
-        error: ArithError::Overflow,
         ty: Ty::Primitive(Primitive::Int),
-        operation: "2000000000 * 2".to_owned(),
+        cause: Cause::Arith {
+            error: ArithError::Overflow,
+            operation: "2000000000 * 2".to_owned(),
+        },
     };
     assert_eq!(
         source.evaluated(b),
@@ -1671,7 +1754,7 @@ fn a_struct_constant_takes_its_initializers() {
     let p = source.item("P");
     assert_eq!(
         source.evaluated(source.constant("C")),
-        &Evaluated::Value(ConstValue::Aggregate(
+        &Evaluated::Value(aggregate(
             AggregateKind::Struct(p),
             vec![int(3, Primitive::Int), int(4, Primitive::Int)]
         ))
@@ -2596,6 +2679,112 @@ fn a_waiting_key_names_the_milestone_of_its_own_text() {
     );
 }
 
+/// Each struct after P0 holds two copies of the preceding constant.
+fn doubling_constants(last: usize) -> String {
+    let mut text = String::from(
+        "struct P0 {\n    public A: int;\n    public B: int;\n}\n\
+         const C0: P0 = new P0 { A = 1, B = 2 };\n",
+    );
+    for n in 1..=last {
+        let prev = n - 1;
+        let _ = writeln!(
+            text,
+            "struct P{n} {{\n    public A: P{prev};\n    public B: P{prev};\n}}\n\
+             const C{n}: P{n} = new P{n} {{ A = C{prev}, B = C{prev} }};"
+        );
+    }
+    text
+}
+
+/// The same values as [`doubling_constants`], built by leaving out fields.
+fn doubling_initializers(last: usize) -> String {
+    let mut text = String::from("struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n");
+    for n in 1..=last {
+        let prev = n - 1;
+        let _ = writeln!(
+            text,
+            "struct P{n} {{\n    public A: P{prev} = new P{prev} {{}};\n    public B: P{prev} = new P{prev} {{}};\n}}"
+        );
+    }
+    text
+}
+
+fn too_many_parts(at: &str, count: usize) -> Reported {
+    reported(
+        "MR0461",
+        &format!("`{at}` makes a value of {count} values, more than a constant can hold"),
+        at,
+        "evaluated at compile time",
+        FAILED_NOTE,
+    )
+}
+
+#[test]
+fn a_value_of_65536_parts_is_kept_and_one_more_is_mr0461() {
+    let mut text = doubling_constants(14);
+    text.push_str(
+        "struct Q {\n    public A: P14;\n}\n\
+         struct R {\n    public A: P14;\n    public B: int;\n}\n\
+         const K: Q = new Q { A = C14 };\n\
+         const L: R = new R { A = C14, B = 1 };\n",
+    );
+    let source = checked(&text);
+    assert_eq!(
+        source.reported(),
+        [too_many_parts("new R { A = C14, B = 1 }", 65_537)]
+    );
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+}
+
+#[test]
+fn a_value_of_field_initializers_over_the_budget_is_mr0461() {
+    let mut text = doubling_initializers(14);
+    text.push_str(
+        "struct Q {\n    public A: P14 = new P14 {};\n}\n\
+         struct R {\n    public A: P14 = new P14 {};\n    public B: int = 1;\n}\n\
+         const K: Q = new Q {};\n\
+         const L: R = new R {};\n",
+    );
+    let source = checked(&text);
+    assert_eq!(source.reported(), [too_many_parts("new R {}", 65_537)]);
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+}
+
+#[test]
+fn doubling_constants_stop_at_the_budget() {
+    let source = checked(&doubling_constants(30));
+    assert_eq!(
+        source.reported(),
+        [too_many_parts("new P15 { A = C14, B = C14 }", 131_071)]
+    );
+}
+
+#[test]
+fn doubling_initializers_stop_at_the_budget() {
+    let mut text = doubling_initializers(30);
+    text.push_str("const C: P30 = new P30 {};\n");
+    let source = checked(&text);
+    let error = || too_many_parts("new P15 {}", 131_071);
+    assert_eq!(source.reported(), [error(), error()]);
+    let ranges: Vec<_> = crate::diagnostics(&source.db, source.project)
+        .iter()
+        .map(|error| error.primary.span.range)
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            source.range_in("A: P15 = new P15 {}", "new P15 {}"),
+            source.range_in("B: P15 = new P15 {}", "new P15 {}"),
+        ]
+    );
+}
+
 #[test]
 fn a_failed_constant_is_reported_once() {
     let source = checked(
@@ -2803,9 +2992,11 @@ fn an_initializer_error_names_the_creation_that_leaves_its_field_out() {
 fn each_failed_operation_has_its_message() {
     let failure = |error| Failure {
         range: TextRange::empty(TextSize::new(0)),
-        error,
         ty: Ty::Primitive(Primitive::Int),
-        operation: "1 / 0".to_owned(),
+        cause: Cause::Arith {
+            error,
+            operation: "1 / 0".to_owned(),
+        },
     };
     let messages: Vec<String> = [
         ArithError::Overflow,

@@ -135,7 +135,7 @@ impl Lowerer<'_> {
     pub(super) fn value_operand(&mut self, value: &ConstValue, ty: &Ty, span: Span) -> Operand {
         let (kind, parts) = match value {
             ConstValue::Scalar(constant) => return Operand::Const(constant.clone()),
-            ConstValue::Aggregate(kind, parts) => (*kind, parts),
+            ConstValue::Aggregate(value) => (value.kind(), value.parts()),
         };
         let what = "a constant value whose shape is not its type's";
         let types: Vec<Ty> = match ty {

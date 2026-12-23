@@ -12,11 +12,13 @@ pub(crate) mod graph;
 pub(crate) mod interp;
 mod report;
 pub(crate) mod scan;
+mod value;
 
 use std::collections::HashMap;
 use std::fmt::Display;
 
 pub use self::report::diagnostics;
+pub use self::value::{ConstAggregate, ConstValue, ValueSize};
 
 use mora_hir::{
     BodyOwner, BodyResolution, ExprId, ItemId, LocalId, Resolved, Target, ValueKind, body,
@@ -30,7 +32,6 @@ use self::scan::const_scan;
 use crate::lower::consts::eval_mir;
 use crate::lower::expr::constant;
 use crate::lower::later::{Later, evaluation_later, exprs_later};
-use crate::{AggregateKind, Const};
 
 /// A body that constant evaluation runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,16 +49,6 @@ pub(crate) enum ConstKey {
         owner: BodyOwner,
         default: ExprId,
     },
-}
-
-/// A value that constant evaluation computes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConstValue {
-    /// A scalar.
-    Scalar(Const),
-    /// A struct or a tuple, with the value of each field or element in
-    /// order.
-    Aggregate(AggregateKind, Vec<ConstValue>),
 }
 
 impl ConstKey {

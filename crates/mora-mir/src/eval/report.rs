@@ -8,7 +8,8 @@ use mora_span::{Db, Project, Span};
 
 use super::arith::ArithError;
 use super::graph::const_graph;
-use super::interp::Failure;
+use super::interp::{Cause, Failure};
+use super::value::ValueError;
 use super::{ConstError, ConstKey, ErrorKind, Evaluated, const_values, expect_evaluating};
 
 /// The label of `MR0460` and `MR0461`.
@@ -103,8 +104,15 @@ fn render(db: &dyn Db, project: Project, error: &ConstError) -> Diagnostic {
 /// The message of `MR0461` for `failure` of the code `code`, whose result
 /// has the type named `ty`.
 pub(super) fn failed_message(code: &str, failure: &Failure, ty: &str) -> String {
-    let operation = &failure.operation;
-    match failure.error {
+    let (error, operation) = match &failure.cause {
+        Cause::Arith { error, operation } => (error, operation),
+        Cause::Value(ValueError::TooManyParts(count)) => {
+            return format!(
+                "`{code}` makes a value of {count} values, more than a constant can hold"
+            );
+        }
+    };
+    match error {
         ArithError::Overflow => format!("`{code}` overflows `{ty}`: {operation}"),
         ArithError::DivisionByZero => format!("`{code}` divides by zero: {operation}"),
         ArithError::RemainderByZero => {
