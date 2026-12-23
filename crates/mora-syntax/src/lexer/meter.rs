@@ -63,19 +63,36 @@ impl Meter for Unmetered {
 
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct Counter(std::cell::Cell<usize>);
+pub(super) struct Counter {
+    units: std::cell::Cell<usize>,
+    allowance: Option<usize>,
+}
 
 #[cfg(test)]
 impl Meter for Counter {
     fn read(&self, units: usize) {
-        self.0.set(self.units() + units);
+        let total = self.units() + units;
+        if let Some(limit) = self.allowance {
+            assert!(
+                total <= limit,
+                "lexer scan exceeded its allowance of {limit} units after reading {total}"
+            );
+        }
+        self.units.set(total);
     }
 }
 
 #[cfg(test)]
 impl Counter {
+    pub(super) fn new(allowance: Option<usize>) -> Self {
+        Self {
+            allowance,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn units(&self) -> usize {
-        self.0.get()
+        self.units.get()
     }
 }
 
@@ -114,6 +131,22 @@ mod tests {
         let meter = Counter::default();
         meter.read(5);
         assert_eq!(meter.units(), 5);
+    }
+
+    #[test]
+    fn a_scan_may_use_its_whole_allowance() {
+        let meter = Counter::new(Some(3));
+        meter.read(1);
+        assert_eq!(meter.chars("éa").count(), 2);
+        assert_eq!(meter.units(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "lexer scan exceeded its allowance of 3 units after reading 4")]
+    fn a_scan_stops_on_the_first_item_over_its_allowance() {
+        let meter = Counter::new(Some(3));
+        meter.read(2);
+        meter.chars("abc").for_each(drop);
     }
 
     #[test]

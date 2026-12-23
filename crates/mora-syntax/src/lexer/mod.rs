@@ -193,8 +193,8 @@ pub fn lex(text: &str) -> Lexed {
 }
 
 #[cfg(test)]
-fn lex_counted(text: &str) -> (Lexed, usize) {
-    let counter = meter::Counter::default();
+fn lex_counted(text: &str, allowance: Option<usize>) -> (Lexed, usize) {
+    let counter = meter::Counter::new(allowance);
     let lexer = lex_all(text, &counter, None);
     (lexer.out, counter.units())
 }

@@ -886,19 +886,19 @@ fn a_lexer_within_its_budget_reports_nothing_more() {
 #[test]
 fn metering_preserves_tokens_and_errors() {
     for (path, text) in lexer_files() {
-        assert_eq!(lex_counted(&text).0, lex(&text), "{}", path.display());
+        assert_eq!(lex_counted(&text, None).0, lex(&text), "{}", path.display());
     }
 }
 
 fn scan_steps_scale_linearly(make: impl Fn(usize) -> String) {
     let text = make(8);
-    assert_eq!(lex_counted(&text).0, lex(&text), "{text:?}");
-    let small = lex_counted(&make(2_000)).1;
-    let large = lex_counted(&make(8_000)).1;
-    assert!(
-        small > 0 && large <= 5 * small,
-        "{small} then {large} scan steps"
-    );
+    let (lexed, mut steps) = lex_counted(&text, None);
+    assert_eq!(lexed, lex(&text), "{text:?}");
+    // Limit each scan as it runs, including the first large input.
+    for n in [32, 128, 512, 2_000, 8_000] {
+        assert!(steps > 0, "no scan steps before size {n}");
+        steps = lex_counted(&make(n), Some(5 * steps)).1;
+    }
 }
 
 fn nested_raw(n: usize, newline: &str) -> String {
