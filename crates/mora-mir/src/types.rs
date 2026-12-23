@@ -213,11 +213,22 @@ pub enum Operand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstRead {
     /// The project of the constant.
-    pub project: Project,
+    pub(crate) project: Project,
     /// The constant.
-    pub key: ConstKey,
+    pub(crate) key: ConstKey,
     /// The type of its value.
     pub ty: Ty,
+}
+
+/// The identity of the value a constant read names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstReadId(Project, ConstKey);
+
+impl ConstRead {
+    /// The identity shared by every read of the same value.
+    pub fn id(&self) -> ConstReadId {
+        ConstReadId(self.project, self.key)
+    }
 }
 
 /// A constant value.

@@ -7,11 +7,10 @@ use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
 use mora_hir::Primitive;
 use mora_mir::{
-    Body, Const, ConstKey, ConstRead, ConstValue, Operand, Rvalue, StatementKind, TerminatorKind,
-    constant_value,
+    Body, Const, ConstRead, ConstReadId, ConstValue, Operand, Rvalue, StatementKind,
+    TerminatorKind, constant_value,
 };
 use mora_rt_core::string::{INLINE_MAX, MoraString, heap_template};
-use mora_span::Project;
 
 use super::cranelift_error;
 use super::function::{Lowering, broken};
@@ -20,7 +19,7 @@ use crate::error::CodegenError;
 use crate::layout::Layouts;
 use crate::program::Program;
 
-pub(super) type Constants = HashMap<(Project, ConstKey), DataId>;
+pub(super) type Constants = HashMap<ConstReadId, DataId>;
 
 /// What a walk of a body reports to.
 struct Walker<'f, 'db> {
@@ -96,11 +95,10 @@ pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
         Walker {
             operand: &mut |operand| match operand {
                 Operand::Const(Const::String(text)) => string(text),
-                Operand::ConstRead(read) if keys.insert((read.project, read.key)) => {
-                    let value = constant_value(program.db(), read.project, read.key)
-                        .unwrap_or_else(|| {
-                            broken(function.body, "a read without a constant value")
-                        });
+                Operand::ConstRead(read) if keys.insert(read.id()) => {
+                    let value = constant_value(program.db(), read).unwrap_or_else(|| {
+                        broken(function.body, "a read without a constant value")
+                    });
                     found.aggregates.push((read, value));
                     let mut stack = vec![value];
                     while let Some(part) = stack.pop() {
@@ -171,7 +169,7 @@ pub(super) fn constant_data<M: Module>(
             .declare_anonymous_data(false, false)
             .map_err(cranelift_error)?;
         module.define_data(id, &data).map_err(cranelift_error)?;
-        ids.insert((read.project, read.key), id);
+        ids.insert(read.id(), id);
     }
     Ok(ids)
 }
@@ -203,7 +201,7 @@ fn write_scalar(bytes: &mut [u8], value: &Const, big_endian: bool) {
 
 impl Lowering<'_, '_> {
     pub(super) fn constant_address(&mut self, read: &ConstRead) -> Value {
-        let id = self.env.constants[&(read.project, read.key)];
+        let id = self.env.constants[&read.id()];
         let symbol = data_symbol(self.builder.func, id, self.env.colocated);
         self.builder.ins().symbol_value(self.pointer, symbol)
     }

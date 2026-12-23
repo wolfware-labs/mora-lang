@@ -29,13 +29,14 @@ use mora_span::{Db, Project, SourceFile, TextRange, TextSize, transitive_depende
 use self::graph::const_graph;
 use self::interp::Failure;
 use self::scan::const_scan;
+use crate::ConstRead;
 use crate::lower::consts::eval_mir;
 use crate::lower::expr::constant;
 use crate::lower::later::{Later, evaluation_later, exprs_later};
 
 /// A body that constant evaluation runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ConstKey {
+pub(crate) enum ConstKey {
     /// A constant: at namespace level (`BodyOwner::Item`) or a member of a
     /// type (`BodyOwner::Value`, kind `Const`).
     Constant { file: SourceFile, owner: BodyOwner },
@@ -357,8 +358,8 @@ pub(crate) fn const_value(db: &dyn Db, project: Project, key: ConstKey) -> &Eval
 }
 
 /// The value of a constant or default that evaluation computed for a program read.
-pub fn constant_value(db: &dyn Db, project: Project, key: ConstKey) -> Option<&ConstValue> {
-    match const_values(db, project).get(key)? {
+pub fn constant_value<'db>(db: &'db dyn Db, read: &ConstRead) -> Option<&'db ConstValue> {
+    match const_values(db, read.project).get(read.key)? {
         Evaluated::Value(value) => Some(value),
         Evaluated::Later(_) | Evaluated::Failed(_) => None,
     }

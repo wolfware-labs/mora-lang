@@ -113,8 +113,9 @@ impl Lowerer<'_> {
         key: ConstKey,
         ty: Ty,
     ) -> Operand {
+        let read = ConstRead { project, key, ty };
         if !self.owner.evaluation {
-            match constant_value(self.owner.db, project, key) {
+            match constant_value(self.owner.db, &read) {
                 Some(ConstValue::Scalar(value)) => return Operand::Const(value.clone()),
                 Some(ConstValue::Aggregate(_)) => {}
                 None => {
@@ -126,6 +127,6 @@ impl Lowerer<'_> {
                 }
             }
         }
-        Operand::ConstRead(Box::new(ConstRead { project, key, ty }))
+        Operand::ConstRead(Box::new(read))
     }
 }
