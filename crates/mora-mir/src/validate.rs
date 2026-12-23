@@ -1283,6 +1283,31 @@ mod tests {
     }
 
     #[test]
+    fn a_program_cannot_read_an_aggregate_initializer() {
+        let db = TestDb::new();
+        let text = "struct S { public Pair: (int, int) = (1, 2); }\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let key = ConstKey::Initializer {
+            item: item_named(&db, project, file, "S"),
+            field: 0,
+        };
+        let ty = super::key_ty(&db, project, key).unwrap();
+        let read = Operand::ConstRead(Box::new(ConstRead {
+            project,
+            key,
+            ty: ty.clone(),
+        }));
+        let mut mir = with_stmt(assign(place(2), Rvalue::Use(read)));
+        mir.bodies[0].locals[2] = val(ty);
+        assert_eq!(check(&db, &mir, LoweredFor::Evaluation), Ok(()));
+        assert_eq!(
+            validate(&db, &mir).unwrap_err(),
+            ["fn F bb0[0]: a program may read only aggregate constants and defaults by key"]
+        );
+    }
+
+    #[test]
     fn rejects_a_read_of_a_constant_of_the_wrong_type() {
         let fx = fx();
         let read = Operand::ConstRead(Box::new(ConstRead {
