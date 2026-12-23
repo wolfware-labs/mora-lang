@@ -126,4 +126,21 @@ fn a_ring_names_the_first_declaration_even_when_the_walk_enters_elsewhere() {
             "{name}"
         );
     }
+
+    for entry in ["", "struct Entry { public X: C; }\n"] {
+        let text = format!(
+            "{entry}struct A {{ public Y: B[]; }}\n\
+             struct B {{ public X: Option<int>; public Y: C; }}\n\
+             struct C {{ public X: int?; public Y: A; }}\n"
+        );
+        let ty = structs(&db, &text);
+        for name in ["A", "B", "C"] {
+            let kind = TypeWalk::new(&db).later(&ty(name)).expect("a later type");
+            assert_eq!(
+                (kind.what, kind.milestone),
+                ("a type of the standard library", OPTIONS),
+                "{name} with entry {entry:?}"
+            );
+        }
+    }
 }
