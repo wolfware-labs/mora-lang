@@ -244,10 +244,36 @@ fn checking_a_loaded_project_reports_its_errors() {
     )
     .unwrap();
     assert!(
-        check_loaded(&db, &loaded, None)
+        crate::check_loaded(&db, &loaded, None)
             .iter()
             .any(Diagnostic::is_error)
     );
+}
+
+#[test]
+fn a_build_under_std_is_refused_before_any_output() {
+    let root = Scratch::new(std::env::temp_dir(), "session-under-std");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("mora.toml"),
+        "[project]\nname = 'demo'\nnamespace = 'Std'\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/Program.mr"), "return 0;\n").unwrap();
+    let session = Session::open(&root).unwrap();
+    let target = Target::host().unwrap();
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &Toolchain::at(root.join("no-toolchain")),
+        keep_for_run: false,
+    });
+    let Err(BuildError::Program(diagnostics)) = report.result else {
+        panic!("{report:?}");
+    };
+    assert_eq!(mora_hir::test_support::codes(&diagnostics), ["MR0503"]);
+    assert!(!root.join("target").exists());
 }
 
 #[test]

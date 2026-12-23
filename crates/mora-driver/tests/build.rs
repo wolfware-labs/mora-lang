@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use mora_driver::{BuildError, Database, Loaded, Profile, ProjectFile, ProjectInput};
+use mora_hir::test_support::codes;
 use mora_link::{Host, Toolchain};
 use mora_span::ProjectKind;
 #[cfg(windows)]
@@ -287,6 +288,64 @@ fn an_output_folder_with_a_percent_is_a_link_error() {
         message.contains("use a folder whose path holds no `%`"),
         "{message}"
     );
+}
+
+const RETURN_THREE: &str = "let x = 4;\nreturn x - 1;\n";
+
+#[test]
+fn a_project_under_std_is_refused_before_code_generation() {
+    let target = Target::host().unwrap();
+    for (name, namespace) in [
+        ("users-api", Some("Std")),
+        ("users-api", Some("Std.Tools")),
+        ("std", None),
+    ] {
+        let refused = |builder: &str, error: Option<BuildError>| {
+            assert!(
+                matches!(&error, Some(BuildError::Program(d)) if codes(d) == ["MR0503"]),
+                "{builder} for {name} with namespace {namespace:?}: {error:?}"
+            );
+        };
+        mora_driver::on_compiler_stack(|| {
+            let mut db = Database::shared();
+            let loaded = load_app(&mut db, name, namespace, RETURN_THREE);
+            for profile in [Profile::dev(), Profile::release()] {
+                refused("jit", mora_driver::jit(&db, &loaded, &profile).err());
+                refused(
+                    "object",
+                    mora_driver::object(&db, &loaded, &target, &profile).err(),
+                );
+            }
+        })
+        .unwrap();
+        let dir = scratch("under-std");
+        refused(
+            "build",
+            build_named(name, namespace, RETURN_THREE, &dir).err(),
+        );
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_std_like_namespace_still_builds() {
+    let target = Target::host().unwrap();
+    for namespace in [Some("StdLib"), None] {
+        mora_driver::on_compiler_stack(|| {
+            let mut db = Database::shared();
+            let loaded = load_app(&mut db, "users-api", namespace, RETURN_THREE);
+            let profile = Profile::dev();
+            let jit = mora_driver::jit(&db, &loaded, &profile).unwrap();
+            assert_eq!(jit.run_main(), 3);
+            let bytes = mora_driver::object(&db, &loaded, &target, &profile).unwrap();
+            assert!(!bytes.is_empty());
+        })
+        .unwrap();
+        let dir = scratch("std-like");
+        let error = build_named("users-api", namespace, RETURN_THREE, &dir).unwrap_err();
+        assert!(matches!(error, BuildError::Link(_)), "{error:?}");
+        assert!(dir.join("users-api.o").is_file());
+    }
 }
 
 #[test]

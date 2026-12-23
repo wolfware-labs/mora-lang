@@ -17,11 +17,11 @@ use mora_codegen::{
 use mora_diag::{Code, Diagnostic, Label, codes};
 use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_mir::Waiting;
-use mora_pkg::is_project_name;
-use mora_span::{Db, Dependency, Project, SourceFile, Span};
+use mora_pkg::{Manifest, is_project_name};
+use mora_span::{Db, Dependency, Project, ProjectKind, SourceFile, Span};
 use mora_target::{ObjectFormat, RuntimeBuild, Target};
 
-use crate::{Artifact, Loaded, Profile};
+use crate::{Artifact, Database, Loaded, Profile};
 
 /// The diagnostics of `project` and of the projects it depends on, directly
 /// or not, but the standard library, in the order the passes report them.
@@ -45,6 +45,7 @@ use crate::{Artifact, Loaded, Profile};
 ///
 /// The project's root namespace and the text of its files are checked
 /// when it is loaded ([`crate::load()`]), before any of these passes.
+/// Use [`check_loaded`] to include loading diagnostics.
 ///
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
@@ -52,11 +53,50 @@ pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     analyze(db, project, &MirSource).0
 }
 
+/// Reports loading diagnostics followed by those of [`check`]. With a
+/// manifest, also checks that an app has an entry point.
+pub fn check_loaded(
+    db: &Database,
+    loaded: &Loaded,
+    manifest: Option<&Manifest>,
+) -> Vec<Diagnostic> {
+    analyze_loaded(db, loaded, manifest, &MirSource).0
+}
+
+/// Checks the project even after a loading error. Only an error-free
+/// analysis can return a program for code generation.
+pub(crate) fn analyze_loaded<'db>(
+    db: &'db dyn Db,
+    loaded: &Loaded,
+    manifest: Option<&Manifest>,
+    source: &'db dyn BodySource,
+) -> (Vec<Diagnostic>, Option<Program<'db>>) {
+    let (mut diagnostics, program) = analyze(db, loaded.project(), source);
+    diagnostics.splice(0..0, loaded.diagnostics().iter().cloned());
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return (diagnostics, None);
+    }
+    if let Some(manifest) = manifest
+        && program.is_none()
+        && manifest.kind == ProjectKind::App
+    {
+        diagnostics.push(
+            Diagnostic::error(
+                codes::MR0511,
+                "the application has no entry point",
+                Label::unlabeled(manifest.entry_span.unwrap_or(manifest.name_span)),
+            )
+            .with_note("add a `Main` function or top-level statements in the entry file"),
+        );
+    }
+    (diagnostics, program)
+}
+
 /// The diagnostics of [`check`], and the program the entry point of
 /// `project` reaches, with the MIR `source` gives, when none of them is an
 /// error and the project has an entry point. The program is collected
 /// once, and [`check`] drops it.
-pub(crate) fn analyze<'db>(
+fn analyze<'db>(
     db: &'db dyn Db,
     project: Project,
     source: &'db dyn BodySource,
@@ -163,21 +203,16 @@ pub(crate) fn bound_as_std(std: Project) -> Dependency {
     }
 }
 
-/// `project` compiled for this process in `profile`, ready to run, when
-/// [`check`] reports no error. Run it on the compiler's stack, as
-/// [`check`].
-///
-/// The errors [`load()`](crate::load()) reported in
-/// [`Loaded::diagnostics`](crate::Loaded::diagnostics), such as a root
-/// namespace under `Std`, are the caller's to refuse before it calls this:
-/// it does not see them.
+/// Compiles `loaded` for this process in `profile`, ready to run.
+/// Run it on the compiler's stack, as [`check`].
 ///
 /// # Errors
 ///
-/// [`BuildError::Program`] with every diagnostic of [`check`] when one of
-/// them is an error, or with those and the error of code generation that
-/// is the program's own, such as a function whose frame is too large;
-/// [`BuildError::Internal`] when code generation fails otherwise.
+/// [`BuildError::Program`] with loading diagnostics followed by those
+/// of [`check`] when any is an error. A code generation error caused by
+/// the program, such as a function whose frame is too large, follows
+/// those diagnostics. Other code generation failures return
+/// [`BuildError::Internal`].
 pub fn jit(db: &dyn Db, loaded: &Loaded, profile: &Profile) -> Result<JitProgram, BuildError> {
     let (diagnostics, program) = collect(db, loaded)?;
     Cranelift
@@ -185,15 +220,13 @@ pub fn jit(db: &dyn Db, loaded: &Loaded, profile: &Profile) -> Result<JitProgram
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
 }
 
-/// The object file of `project` for `target` in `profile`, when [`check`]
-/// reports no error. Run it on the compiler's stack, as [`check`].
-///
-/// The errors in [`Loaded::diagnostics`](crate::Loaded::diagnostics) are
-/// the caller's to refuse, as for [`jit`]: this does not see them.
+/// The object file of `loaded` for `target` in `profile`.
+/// Run it on the compiler's stack, as [`check`].
 ///
 /// # Errors
 ///
-/// As [`jit`], with the errors of code generation for `target`.
+/// As [`jit`], including loading diagnostics before those of [`check`]
+/// and any code generation error for `target`.
 pub fn object(
     db: &dyn Db,
     loaded: &Loaded,
@@ -206,7 +239,7 @@ pub fn object(
         .map_err(|error| BuildError::from_codegen(diagnostics, error))
 }
 
-/// Builds `project` for `target` in `profile` into an executable in
+/// Builds `loaded` for `target` in `profile` into an executable in
 /// `out_dir`, which must exist, and returns its path: writes the
 /// [`object`] file as `<out_dir>/<name>.o`, `<name>` being the project's
 /// name, and links it with `toolchain` into `<out_dir>/<name>`, with `.exe`
@@ -214,16 +247,13 @@ pub fn object(
 /// release profile the release runtime (§13.2). Run it on the compiler's
 /// stack, as [`check`].
 ///
-/// The errors in [`Loaded::diagnostics`](crate::Loaded::diagnostics) are
-/// the caller's to refuse, as for [`jit`]: this does not see them.
-///
 /// # Errors
 ///
-/// [`BuildError::ProjectName`], before anything else, when the project's
-/// name is not a project name ([`is_project_name`], §17.2), so that the
-/// files the build writes stay in `out_dir`; as [`object`];
-/// [`BuildError::Write`] when the object file cannot be written;
-/// [`BuildError::Link`] when the link fails.
+/// Before anything else, an invalid project name ([`is_project_name`],
+/// §17.2) returns [`BuildError::ProjectName`] so the files stay in
+/// `out_dir`. Errors from [`object`] include loading diagnostics before
+/// those of [`check`]. Writing the object file can fail with
+/// [`BuildError::Write`] and linking with [`BuildError::Link`].
 pub fn build(
     db: &dyn Db,
     loaded: &Loaded,
@@ -294,18 +324,19 @@ pub(crate) fn link_object(
     Ok(executable)
 }
 
-/// The diagnostics of [`check`] and the program to generate code for, when
-/// none of them is an error.
+/// The diagnostics of [`check_loaded`] and the program to generate code for.
 fn collect<'db>(
     db: &'db dyn Db,
     loaded: &Loaded,
 ) -> Result<(Vec<Diagnostic>, Program<'db>), BuildError> {
-    let (diagnostics, program) = analyze(db, loaded.project(), &MirSource);
-    if diagnostics.iter().any(Diagnostic::is_error) {
-        return Err(BuildError::Program(diagnostics));
+    let (diagnostics, program) = analyze_loaded(db, loaded, None, &MirSource);
+    match program {
+        Some(program) => Ok((diagnostics, program)),
+        None if diagnostics.iter().any(Diagnostic::is_error) => {
+            Err(BuildError::Program(diagnostics))
+        }
+        None => Err(BuildError::Internal(CodegenError::NoEntryPoint)),
     }
-    let program = program.ok_or(BuildError::Internal(CodegenError::NoEntryPoint))?;
-    Ok((diagnostics, program))
 }
 
 /// An artifact a failed publication could not put back, beyond the first
@@ -420,7 +451,6 @@ impl BuildError {
 #[cfg(test)]
 mod tests {
     use mora_hir::test_support::{TestDb, app, codes, doubling, messages};
-    use mora_span::ProjectKind;
 
     use super::*;
 

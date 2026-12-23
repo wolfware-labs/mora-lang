@@ -159,12 +159,14 @@ pub mod test_support;
 mod trust;
 
 pub use cache::{CacheReport, pin_running_executable};
-pub use compile::{BuildError, Unrestored, build, check, jit, object, std_dependency};
+pub use compile::{
+    BuildError, Unrestored, build, check, check_loaded, jit, object, std_dependency,
+};
 pub use db::Database;
 pub use fs::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};
 pub use layout::{Artifact, BuildDir, BuiltProject, Layout, Sidecars};
 pub use load::{Loaded, ProjectFile, ProjectInput, load};
 pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;
-pub use session::{BuildReport, DiskBuild, Emit, Session, TargetChoice, check_loaded};
+pub use session::{BuildReport, DiskBuild, Emit, Session, TargetChoice};
 pub use stack::{COMPILER_STACK_SIZE, on_compiler_stack};

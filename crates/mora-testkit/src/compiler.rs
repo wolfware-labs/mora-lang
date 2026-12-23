@@ -406,11 +406,9 @@ impl FrontEnd {
     }
 }
 
-/// The analysis, when neither loading nor checking the case reported an
-/// error, or what they reported. Loading's errors, such as a root namespace
-/// under `Std` (MR0503), are in [`Analysis::checked`] only: the driver's
-/// [`mora_driver::jit`], [`mora_driver::object`] and [`mora_driver::build`]
-/// never see them, so every build refuses through here first.
+/// The driver refuses loading errors before generating code. The test
+/// kit checks first so it can also report a missing entry point from
+/// the manifest (`MR0511`) and keep the case's files for the report.
 pub(crate) fn error_free(analysis: Result<Analysis, Checked>) -> Result<Analysis, Checked> {
     let analysis = analysis?;
     if analysis

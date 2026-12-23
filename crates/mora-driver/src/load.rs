@@ -604,9 +604,17 @@ mod tests {
         let found = input("users-api", Some("Std"), &[("src/Program.mr", text)]);
         let loaded = load(&mut db, found).expect("MR0503 does not stop loading");
         assert_eq!(codes(loaded.diagnostics()), ["MR0503"]);
-        let project = loaded.project();
-        let found = crate::on_compiler_stack(move || codes(&check(&db, project))).unwrap();
-        assert_eq!(found, ["MR0203"]);
+        crate::on_compiler_stack(move || {
+            assert_eq!(codes(&check(&db, loaded.project())), ["MR0203"]);
+            let expected = ["MR0503", "MR0203"];
+            assert_eq!(codes(&crate::check_loaded(&db, &loaded, None)), expected);
+            let error = crate::jit(&db, &loaded, &crate::Profile::dev()).err();
+            let Some(crate::BuildError::Program(diagnostics)) = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(codes(&diagnostics), expected);
+        })
+        .unwrap();
     }
 
     #[test]

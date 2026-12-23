@@ -11,7 +11,7 @@ use mora_span::ProjectKind;
 use mora_target::Target;
 
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
-use crate::compile::{analyze, check_project_name, debug_bundle, link_object};
+use crate::compile::{analyze_loaded, check_project_name, debug_bundle, link_object};
 use crate::layout::{Launch, kept_under};
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, Loaded, ProfileName, ProjectInput,
@@ -316,51 +316,11 @@ impl Session {
         loaded: &LoadedProject,
         source: &'a dyn BodySource,
     ) -> (Vec<Diagnostic>, Option<Program<'a>>) {
-        analyze_loaded(
-            &self.db,
-            &loaded.loaded,
-            self.diagnostics.clone(),
-            Some(&loaded.manifest),
-            source,
-        )
+        let (mut diagnostics, program) =
+            analyze_loaded(&self.db, &loaded.loaded, Some(&loaded.manifest), source);
+        diagnostics.splice(0..0, self.diagnostics.iter().cloned());
+        (diagnostics, program)
     }
-}
-
-/// Checks an already loaded project, including the entry point for an
-/// explicit manifest. An undirected case may describe a partial source file.
-pub fn check_loaded(
-    db: &Database,
-    loaded: &Loaded,
-    manifest: Option<&Manifest>,
-) -> Vec<Diagnostic> {
-    analyze_loaded(db, loaded, Vec::new(), manifest, &MirSource).0
-}
-
-fn analyze_loaded<'db>(
-    db: &'db Database,
-    loaded: &Loaded,
-    mut diagnostics: Vec<Diagnostic>,
-    manifest: Option<&Manifest>,
-    source: &'db dyn BodySource,
-) -> (Vec<Diagnostic>, Option<Program<'db>>) {
-    diagnostics.extend_from_slice(loaded.diagnostics());
-    let (checked, program) = analyze(db, loaded.project(), source);
-    diagnostics.extend(checked);
-    if let Some(manifest) = manifest
-        && program.is_none()
-        && manifest.kind == ProjectKind::App
-        && !diagnostics.iter().any(Diagnostic::is_error)
-    {
-        diagnostics.push(
-            Diagnostic::error(
-                codes::MR0511,
-                "the application has no entry point",
-                Label::unlabeled(manifest.entry_span.unwrap_or(manifest.name_span)),
-            )
-            .with_note("add a `Main` function or top-level statements in the entry file"),
-        );
-    }
-    (diagnostics, program)
 }
 
 #[cfg(test)]
