@@ -64,7 +64,10 @@ fn equality_follows_struct_fields_and_tuples_only() {
         struct A {\n    public X: B[];\n}\n\
         struct B : IEquatable<B> {\n    public X: A;\n    public Equals(in other: B): bool => true;\n}\n\
         struct C {\n    public X: D;\n}\n\
-        struct D : IEquatable<D> {\n    public X: C[];\n    public Equals(in other: D): bool => true;\n}\n",
+        struct D : IEquatable<D> {\n    public X: C[];\n    public Equals(in other: D): bool => true;\n}\n\
+        struct X { public Y: Y; }\n\
+        struct Y { public Z: Z; }\n\
+        struct Z : IEquatable<Z> { public X: X[]; public Equals(in other: Z): bool => true; }\n",
     );
     for (name, expected) in [
         ("S", true),
@@ -76,6 +79,9 @@ fn equality_follows_struct_fields_and_tuples_only() {
         ("B", true),
         ("C", true),
         ("D", true),
+        ("X", true),
+        ("Y", true),
+        ("Z", true),
     ] {
         assert_eq!(calls_declared_equals(&db, &ty(name)), expected, "{name}");
     }
