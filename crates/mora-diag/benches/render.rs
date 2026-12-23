@@ -6,6 +6,7 @@
 //! - `render/human` times `render` of one diagnostic with a secondary
 //!   label, a note and a fix, the terminal layout of §17.6, without color.
 //! - `render/refused-fix` times the same report with an invalid replacement.
+//! - `render/lone-cr` rejects a carriage return before the original text.
 //! - `json/line` times `to_json_line` of the same diagnostic, one line of
 //!   `--message-format json`.
 //! - `render/control-chars` and `json/control-chars` time the same two
@@ -139,6 +140,13 @@ fn rendering(c: &mut Criterion) {
     });
     c.bench_function("json/line", |b| {
         b.iter(|| black_box(to_json_line(black_box(&diagnostic), &files).len()));
+    });
+
+    let mut lone_cr = diagnostic.clone();
+    lone_cr.fixes[0].edits[0].replacement.push('\r');
+    assert!(!render(&lone_cr, &files, false).contains("help:"));
+    c.bench_function("render/lone-cr", |b| {
+        b.iter(|| black_box(render(black_box(&lone_cr), &files, false).len()));
     });
 
     let mut refused = diagnostic;

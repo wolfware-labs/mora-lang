@@ -479,13 +479,7 @@ fn is_ident_continue(c: char) -> bool {
 
 /// The length of the newline at the start of `text`, if one is there.
 fn newline_len(text: &str) -> Option<usize> {
-    if text.starts_with('\n') {
-        Some(1)
-    } else if text.starts_with("\r\n") {
-        Some(2)
-    } else {
-        None
-    }
+    mora_span::newline_len(text.chars())
 }
 
 /// The number of times `c` repeats at the start of `text`.

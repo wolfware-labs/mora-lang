@@ -179,6 +179,7 @@ fn either_output_omits_a_whole_fix_when_one_edit_is_invalid() {
         insert(4, "past the end"),
         insert(1, "inside a character"),
         TextEdit::replace(Span::new(file, TextRange::new(0.into(), 1.into())), "x"),
+        insert(0, "\r"),
         insert(0, "\u{202e}"),
         insert(0, "g\u{200e}o\u{2028}od"),
         insert(0, "\u{FEFF}good"),
