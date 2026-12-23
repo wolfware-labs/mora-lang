@@ -293,6 +293,35 @@ fn an_output_folder_with_a_percent_is_a_link_error() {
 const RETURN_THREE: &str = "let x = 4;\nreturn x - 1;\n";
 
 #[test]
+fn builders_require_an_entry_point_for_an_error_free_app() {
+    use mora_codegen::CodegenError;
+
+    let target = Target::host().unwrap();
+    mora_driver::on_compiler_stack(|| {
+        let mut db = Database::shared();
+        let loaded = load_app(&mut db, "users-api", None, "class Only {}\n");
+        assert!(mora_driver::check_loaded(&db, &loaded, None).is_empty());
+        let profile = Profile::dev();
+        for (builder, error) in [
+            ("jit", mora_driver::jit(&db, &loaded, &profile).err()),
+            (
+                "object",
+                mora_driver::object(&db, &loaded, &target, &profile).err(),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    Some(BuildError::Internal(CodegenError::NoEntryPoint))
+                ),
+                "{builder}: {error:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_project_under_std_is_refused_before_code_generation() {
     let target = Target::host().unwrap();
     for (name, namespace) in [
