@@ -1,6 +1,7 @@
 //! Read-only copies of the aggregate constants and defaults a program reads.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use cranelift_codegen::ir::{InstBuilder, Value};
@@ -82,9 +83,26 @@ std::thread_local! {
     static TEXT_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Long literals by the address of their text. The MIR and evaluated
-/// constants keep every allocation alive until code generation ends.
-pub(super) type Strings = HashMap<*const u8, DataId>;
+/// A long literal borrowed from the MIR or an evaluated constant.
+/// Equal text in separate allocations has separate addresses.
+pub(super) struct LiteralAddress<'db>(pub(super) &'db str);
+
+impl PartialEq for LiteralAddress<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ptr() == other.0.as_ptr()
+    }
+}
+
+impl Eq for LiteralAddress<'_> {}
+
+impl Hash for LiteralAddress<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state);
+    }
+}
+
+/// The object of each long literal by the address of its text.
+pub(super) type Strings<'db> = HashMap<LiteralAddress<'db>, DataId>;
 
 /// An aggregate and the first body that reads it.
 pub(super) struct Aggregate<'db> {
@@ -97,7 +115,7 @@ pub(super) struct Aggregate<'db> {
 #[derive(Default)]
 pub(super) struct Literals<'db> {
     pub(super) strings: Vec<&'db str>,
-    pub(super) aliases: HashMap<*const u8, usize>,
+    pub(super) aliases: HashMap<LiteralAddress<'db>, usize>,
     pub(super) aggregates: Vec<Aggregate<'db>>,
 }
 
@@ -114,15 +132,18 @@ pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
         if text.len() <= INLINE_MAX {
             return;
         }
-        found.aliases.entry(text.as_ptr()).or_insert_with(|| {
-            #[cfg(test)]
-            TEXT_HASHES.set(TEXT_HASHES.get() + 1);
-            *texts.entry(text.as_ref()).or_insert_with(|| {
-                let index = found.strings.len();
-                found.strings.push(text);
-                index
-            })
-        });
+        found
+            .aliases
+            .entry(LiteralAddress(text))
+            .or_insert_with(|| {
+                #[cfg(test)]
+                TEXT_HASHES.set(TEXT_HASHES.get() + 1);
+                *texts.entry(text.as_ref()).or_insert_with(|| {
+                    let index = found.strings.len();
+                    found.strings.push(text);
+                    index
+                })
+            });
     };
     for function in program.functions() {
         Walker {
@@ -167,7 +188,7 @@ pub(super) fn constant_data<M: Module>(
     module: &mut M,
     layouts: &Layouts<'_>,
     aggregates: &[Aggregate<'_>],
-    strings: &Strings,
+    strings: &Strings<'_>,
     big_endian: bool,
 ) -> Result<Constants, CodegenError> {
     let mut ids = Constants::new();
@@ -198,8 +219,8 @@ pub(super) fn constant_data<M: Module>(
                             field.copy_from_slice(&inline.raw());
                         } else {
                             field.copy_from_slice(&heap_template(text.len() as u32, big_endian));
-                            let symbol =
-                                module.declare_data_in_data(strings[&text.as_ptr()], &mut data);
+                            let symbol = module
+                                .declare_data_in_data(strings[&LiteralAddress(text)], &mut data);
                             data.write_data_addr(offset, symbol, 0);
                         }
                     } else {
@@ -263,6 +284,8 @@ mod tests {
 
     #[test]
     fn constant_strings_keep_both_addresses_of_equal_text() {
+        use std::hash::{BuildHasher, RandomState};
+
         use mora_hir::test_support::TestDb;
 
         use super::{Program, literals};
@@ -275,8 +298,16 @@ mod tests {
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let found = literals(&program);
         assert_eq!(found.strings.len(), 1);
-        assert_eq!(found.aliases.len(), 2);
-        assert!(found.aliases.values().all(|&index| index == 0));
+        let addresses: Vec<_> = found.aliases.keys().collect();
+        assert_eq!(addresses.len(), 2);
+        assert_eq!(addresses[0].0, addresses[1].0);
+        assert!(addresses[0] != addresses[1]);
+
+        let state = RandomState::new();
+        for (address, &index) in &found.aliases {
+            assert_eq!(index, 0);
+            assert_eq!(state.hash_one(address), state.hash_one(address.0.as_ptr()));
+        }
     }
 
     #[test]

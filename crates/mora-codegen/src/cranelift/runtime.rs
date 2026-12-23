@@ -171,7 +171,7 @@ pub(super) struct Runtime<'f> {
     /// The files of the program, built once by the caller.
     all_files: &'f Files,
     // The object of each string literal longer than an inline string holds.
-    strings: Strings,
+    strings: Strings<'f>,
     constants: Constants,
     big_endian: bool,
 }
@@ -184,7 +184,7 @@ impl<'f> Runtime<'f> {
     /// [`CodegenError::Cranelift`] when the module rejects a declaration.
     pub(super) fn define<M: Module>(
         module: &mut M,
-        program: &Program<'_>,
+        program: &Program<'f>,
         all_files: &'f Files,
         layouts: &Layouts<'_>,
     ) -> Result<Runtime<'f>, CodegenError> {
@@ -358,7 +358,7 @@ pub(super) struct Env<'a> {
     pub(super) path_len: usize,
     /// The object of each string literal that does not fit in a string
     /// value, by its text's address.
-    pub(super) strings: &'a Strings,
+    pub(super) strings: &'a Strings<'a>,
     /// The read-only data of each aggregate constant and default.
     pub(super) constants: &'a Constants,
     /// Whether the data symbols of the module are colocated (see

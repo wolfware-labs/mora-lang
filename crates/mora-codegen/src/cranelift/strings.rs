@@ -10,6 +10,7 @@ use cranelift_module::{DataDescription, DataId, Module};
 use mora_mir::{Operand, Place};
 use mora_rt_core::string::{IMMORTAL, MoraString, heap_template, object_header};
 
+use super::constants::LiteralAddress;
 use super::cranelift_error;
 use super::function::{Lowering, Source, broken};
 use super::runtime::{RuntimeFn, data_symbol};
@@ -98,12 +99,16 @@ impl Lowering<'_, '_> {
         let (bytes, object) = match MoraString::inline(text.as_bytes()) {
             Some(inline) => (inline.raw(), None),
             None => {
-                let id = *self.env.strings.get(&text.as_ptr()).unwrap_or_else(|| {
-                    broken(
-                        self.body,
-                        &format!("a string literal `{text}` the scan missed"),
-                    )
-                });
+                let id = *self
+                    .env
+                    .strings
+                    .get(&LiteralAddress(text))
+                    .unwrap_or_else(|| {
+                        broken(
+                            self.body,
+                            &format!("a string literal `{text}` the scan missed"),
+                        )
+                    });
                 let symbol = data_symbol(self.builder.func, id, self.env.colocated);
                 let object = self.builder.ins().symbol_value(self.pointer, symbol);
                 // A literal is shorter than its source file, whose offsets
