@@ -850,9 +850,9 @@ fn scan_steps_count_the_checks_without_changing_tokens() {
         // The run reads the next byte only when one follows it.
         ("$\"{{", 2),
         ("$\"{{\"", 3),
-        // Index the bytes, make four probes for the LF bounds, check
-        // three spaces and visit the empty line starting at the last LF.
-        (raw, raw.len() + 4 + 3 + 1),
+        // Index the bytes, search for both LF bounds, check three
+        // spaces and visit the empty line starting at the last LF.
+        (raw, raw.len() + 2 + 3 + 1),
     ] {
         let (lexed, steps) = lex_counted(text);
         assert_eq!(lexed, lex(text));

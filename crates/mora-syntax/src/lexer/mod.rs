@@ -1051,13 +1051,11 @@ impl<'a> Lexer<'a> {
             self.text.match_indices('\n').map(|(i, _)| i).collect()
         });
         let [lo, hi] = [start, close].map(|offset| {
-            newlines.partition_point(|&at| {
-                #[cfg(test)]
-                {
-                    self.scan_steps += 1;
-                }
-                at < offset
-            })
+            #[cfg(test)]
+            {
+                self.scan_steps += 1;
+            }
+            newlines.partition_point(|&at| at < offset)
         });
         let lines = &newlines[lo..hi];
         Some((*lines.first()?, *lines.last()?))
