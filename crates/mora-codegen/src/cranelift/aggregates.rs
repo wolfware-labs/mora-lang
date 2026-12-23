@@ -335,6 +335,14 @@ mod tests {
     }
 
     #[test]
+    fn two_constants_of_the_same_type_have_distinct_values() {
+        let program = app("const A: (long, long) = (1, 2);\n\
+             const B: (long, long) = (30, 40);\n\
+             F(): bool { let a = A; let b = B; return a != b; }\nF();\n");
+        assert!(func::<extern "C" fn() -> bool>(&program, "F")());
+    }
+
+    #[test]
     fn a_read_from_another_project_loads_the_named_field() {
         use mora_hir::test_support::TestDb;
         use mora_span::{Dependency, ProjectKind};
