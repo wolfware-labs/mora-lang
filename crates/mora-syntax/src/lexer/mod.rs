@@ -189,17 +189,31 @@ pub fn text_diagnostic(file: FileId, error: TextError) -> Diagnostic {
 /// text must be smaller than 4 GiB: a [`mora_span::SourceText`] is, and
 /// [`text_diagnostic`] reports a file that is not (`MR0003`, §3.1).
 pub fn lex(text: &str) -> Lexed {
-    lex_all(text, &UNMETERED).out
+    lex_all(text, &UNMETERED, None).out
 }
 
 #[cfg(test)]
 fn lex_counted(text: &str) -> (Lexed, usize) {
     let counter = meter::Counter::default();
-    let lexer = lex_all(text, &counter);
+    let lexer = lex_all(text, &counter, None);
     (lexer.out, counter.units())
 }
 
-fn lex_all<'a, M: Meter>(text: &'a str, meter: &'a M) -> Lexer<'a, M> {
+#[cfg(test)]
+fn lex_within(text: &str, budget: usize) -> Lexed {
+    lex_all(text, &UNMETERED, Some(budget)).out
+}
+
+/// Each step consumes at least one byte or pops an interpolation frame.
+/// Pushing a frame consumed its prefix, so at most twice the byte count
+/// plus one step to see the end is enough.
+const STEPS_PER_BYTE: usize = 2;
+
+fn step_budget(len: usize) -> usize {
+    STEPS_PER_BYTE * (len + 1)
+}
+
+fn lex_all<'a, M: Meter>(text: &'a str, meter: &'a M, budget: Option<usize>) -> Lexer<'a, M> {
     let mut lexer = Lexer {
         text,
         pos: 0,
@@ -211,14 +225,20 @@ fn lex_all<'a, M: Meter>(text: &'a str, meter: &'a M) -> Lexer<'a, M> {
         first_unreported: None,
         out: Lexed::default(),
     };
-    while lexer.pos < text.len() {
-        let (pos, frames) = (lexer.pos, lexer.stack.len());
+    let budget = budget.unwrap_or_else(|| step_budget(text.len()));
+    for _ in 0..budget {
+        if lexer.pos >= text.len() {
+            break;
+        }
         match lexer.stack.last().copied() {
             Some(Frame::Text(s)) => lexer.interp_text(s),
             Some(Frame::Hole(s, depth)) => lexer.hole_token(s, depth),
             None => lexer.code_token(),
         }
-        debug_assert!(lexer.pos > pos || lexer.stack.len() < frames);
+    }
+    if lexer.pos < text.len() {
+        lexer.finish_stopped();
+        return lexer;
     }
     if let Some(Frame::Text(s) | Frame::Hole(s, _)) = lexer.stack.first().copied() {
         lexer.error(
@@ -514,6 +534,23 @@ impl<'a, M: Meter> Lexer<'a, M> {
         &self.text[self.pos..]
     }
 
+    /// Keeps the unchecked suffix in one token without reporting character
+    /// errors for its contents. Only a lexer bug can exhaust the budget.
+    fn finish_stopped(&mut self) {
+        let range = TextRange::new(to_text_size(self.pos), to_text_size(self.text.len()));
+        self.out.errors.push(SyntaxError::new(
+            codes::MR0110,
+            range,
+            "internal error: the lexer stopped making progress here, \
+             and the rest of the file is not checked",
+        ));
+        self.out.tokens.push(Token {
+            kind: SyntaxKind::Unknown,
+            range,
+        });
+        self.pos = self.text.len();
+    }
+
     fn push(&mut self, kind: SyntaxKind, len: usize) {
         debug_assert!(len > 0, "empty {kind:?} token");
         let end = self.pos + len;
@@ -781,24 +818,27 @@ impl<'a, M: Meter> Lexer<'a, M> {
     fn regular_string(&mut self) {
         let meter = self.meter;
         let mut i = 1;
-        loop {
-            let rest = &self.text[self.pos + i..];
-            match meter.bytes(rest).next() {
-                Some(b'"') => {
-                    i += 1;
-                    break;
+        let remaining = self.rest().len();
+        'scan: {
+            // Each iteration that continues consumes at least one byte.
+            for _ in 0..=remaining {
+                let rest = &self.text[self.pos + i..];
+                match meter.bytes(rest).next() {
+                    Some(b'"') => {
+                        i += 1;
+                        break 'scan;
+                    }
+                    Some(b'\\') => i += self.check_escape(i),
+                    Some(b'\n') | None => {
+                        break;
+                    }
+                    Some(b'\r') if newline_len(rest).is_some() => {
+                        break;
+                    }
+                    Some(_) => i += meter.chars(rest).next().map_or(1, char::len_utf8),
                 }
-                Some(b'\\') => i += self.check_escape(i),
-                Some(b'\n') | None => {
-                    self.unterminated(i, "this string is not closed before the end of the line");
-                    break;
-                }
-                Some(b'\r') if newline_len(rest).is_some() => {
-                    self.unterminated(i, "this string is not closed before the end of the line");
-                    break;
-                }
-                Some(_) => i += meter.chars(rest).next().map_or(1, char::len_utf8),
             }
+            self.unterminated(i, "this string is not closed before the end of the line");
         }
         let len = i + self.u8_suffix(i);
         self.push(SyntaxKind::String, len);
@@ -810,24 +850,28 @@ impl<'a, M: Meter> Lexer<'a, M> {
         let meter = self.meter;
         let delim_len = meter.run(self.rest(), b'`');
         let mut i = delim_len;
-        loop {
-            let rest = &self.text[self.pos + i..];
-            let n = meter.run(rest, b'`');
-            if n == delim_len {
-                self.check_raw(self.pos, delim_len, self.pos + i, first_line);
-                i += n;
-                break;
-            } else if n > 0 {
-                i += n;
-            } else if let Some(c) = meter.chars(rest).next() {
-                i += c.len_utf8();
-                if c == '\n' {
-                    self.line_starts.push(self.pos + i);
+        let remaining = self.rest().len();
+        'scan: {
+            // Each iteration that continues consumes at least one byte.
+            for _ in 0..=remaining {
+                let rest = &self.text[self.pos + i..];
+                let n = meter.run(rest, b'`');
+                if n == delim_len {
+                    self.check_raw(self.pos, delim_len, self.pos + i, first_line);
+                    i += n;
+                    break 'scan;
+                } else if n > 0 {
+                    i += n;
+                } else if let Some(c) = meter.chars(rest).next() {
+                    i += c.len_utf8();
+                    if c == '\n' {
+                        self.line_starts.push(self.pos + i);
+                    }
+                } else {
+                    break;
                 }
-            } else {
-                self.unterminated(i, "this raw string is not closed");
-                break;
             }
+            self.unterminated(i, "this raw string is not closed");
         }
         self.line_starts.truncate(first_line);
         let len = i + self.u8_suffix(i);
@@ -927,38 +971,40 @@ impl<'a, M: Meter> Lexer<'a, M> {
             End(usize),
             Unterminated,
         }
-        let stop = loop {
-            let before = i;
-            let rest = &self.text[start + i..];
-            let Some(c) = meter.chars(rest).next() else {
-                break Stop::Unterminated;
-            };
-            match c {
-                // A plain string has no delimiter run: its backticks are text.
-                '`' => {
-                    let n = meter.run(rest, b'`');
-                    if n == s.delim_len {
-                        break Stop::End(n);
+        let remaining = self.rest().len();
+        let stop = 'scan: {
+            // Each iteration that continues consumes at least one byte.
+            for _ in 0..=remaining {
+                let rest = &self.text[start + i..];
+                let Some(c) = meter.chars(rest).next() else {
+                    break;
+                };
+                match c {
+                    // A plain string has no delimiter run: its backticks are text.
+                    '`' => {
+                        let n = meter.run(rest, b'`');
+                        if n == s.delim_len {
+                            break 'scan Stop::End(n);
+                        }
+                        i += n;
                     }
-                    i += n;
-                }
-                '"' if !raw => break Stop::End(1),
-                '\\' if !raw => i += self.check_escape(i),
-                '\n' | '\r' if !raw && newline_len(rest).is_some() => {
-                    break Stop::Unterminated;
-                }
-                '\n' => {
-                    i += 1;
-                    self.line_starts.push(start + i);
-                }
-                '{' => {
-                    let n = meter.run(rest, b'{');
-                    if raw {
-                        if n < s.dollars {
-                            i += n;
-                        } else {
-                            if n - s.dollars >= s.dollars {
-                                self.error(
+                    '"' if !raw => break 'scan Stop::End(1),
+                    '\\' if !raw => i += self.check_escape(i),
+                    '\n' | '\r' if !raw && newline_len(rest).is_some() => {
+                        break;
+                    }
+                    '\n' => {
+                        i += 1;
+                        self.line_starts.push(start + i);
+                    }
+                    '{' => {
+                        let n = meter.run(rest, b'{');
+                        if raw {
+                            if n < s.dollars {
+                                i += n;
+                            } else {
+                                if n - s.dollars >= s.dollars {
+                                    self.error(
                                     codes::MR0016,
                                     start + i..start + i + n,
                                     format!(
@@ -966,41 +1012,42 @@ impl<'a, M: Meter> Lexer<'a, M> {
                                         s.dollars
                                     ),
                                 );
+                                }
+                                i += n - s.dollars;
+                                break 'scan Stop::Hole(s.dollars);
                             }
-                            i += n - s.dollars;
-                            break Stop::Hole(s.dollars);
+                        } else if n >= 2 {
+                            i += n - n % 2;
+                        } else {
+                            break 'scan Stop::Hole(1);
                         }
-                    } else if n >= 2 {
-                        i += n - n % 2;
-                    } else {
-                        break Stop::Hole(1);
                     }
-                }
-                '}' => {
-                    let n = meter.run(rest, b'}');
-                    if raw {
-                        if n >= s.dollars {
+                    '}' => {
+                        let n = meter.run(rest, b'}');
+                        if raw {
+                            if n >= s.dollars {
+                                self.error(
+                                    codes::MR0016,
+                                    start + i..start + i + n,
+                                    "a `}` that closes no hole; use more `$` to make it text",
+                                );
+                            }
+                            i += n;
+                        } else if n >= 2 {
+                            i += n - n % 2;
+                        } else {
                             self.error(
                                 codes::MR0016,
-                                start + i..start + i + n,
-                                "a `}` that closes no hole; use more `$` to make it text",
+                                start + i..start + i + 1,
+                                "a `}` in an interpolated string is written `}}`",
                             );
+                            i += 1;
                         }
-                        i += n;
-                    } else if n >= 2 {
-                        i += n - n % 2;
-                    } else {
-                        self.error(
-                            codes::MR0016,
-                            start + i..start + i + 1,
-                            "a `}` in an interpolated string is written `}}`",
-                        );
-                        i += 1;
                     }
+                    c => i += c.len_utf8(),
                 }
-                c => i += c.len_utf8(),
             }
-            debug_assert!(i > before);
+            Stop::Unterminated
         };
         if i > 0 {
             self.push(SyntaxKind::InterpText, i);

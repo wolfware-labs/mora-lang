@@ -850,6 +850,40 @@ fn lexer_files() -> Vec<(std::path::PathBuf, String)> {
 }
 
 #[test]
+fn a_lexer_past_its_budget_takes_the_rest_into_one_error() {
+    let text = "$\"{x} café\"";
+    assert!(lex(text).errors.is_empty());
+    let stopped = lex_within(text, 2);
+    assert_lossless(text, &stopped);
+    let rest = TextRange::new(TextSize::new(3), to_text_size(text.len()));
+    assert_eq!(stopped.tokens.len(), 3);
+    assert_eq!(
+        stopped.tokens[2],
+        Token {
+            kind: K::Unknown,
+            range: rest
+        }
+    );
+    assert_eq!(
+        stopped.errors,
+        [SyntaxError::new(
+            codes::MR0110,
+            rest,
+            "internal error: the lexer stopped making progress here, and the rest of the file is not checked",
+        )]
+    );
+}
+
+#[test]
+fn a_lexer_within_its_budget_reports_nothing_more() {
+    assert_eq!(step_budget(5), 12);
+    let text = "let a = 1;\n";
+    let lexed = lex_within(text, step_budget(text.len()));
+    assert!(lexed.errors.is_empty());
+    assert_lossless(text, &lexed);
+}
+
+#[test]
 fn metering_preserves_tokens_and_errors() {
     for (path, text) in lexer_files() {
         assert_eq!(lex_counted(&text).0, lex(&text), "{}", path.display());
@@ -1024,7 +1058,7 @@ impl Lexer<'_, Unmetered> {
 }
 
 fn compare_raw_errors(text: &str) {
-    let mut lexer = lex_all(text, &UNMETERED);
+    let mut lexer = lex_all(text, &UNMETERED, None);
     let lexed = std::mem::take(&mut lexer.out);
     let mut strings = Vec::new();
     let mut holes = Vec::new();
