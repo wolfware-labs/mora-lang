@@ -1468,6 +1468,7 @@ fn a_newline_ends_a_plain_interpolated_string() {
 #[test]
 fn raw_interpolated_string_error_ranges() {
     assert_eq!(errors("x = $`ab{{x}`"), [(codes::MR0016, "{{")]);
+    assert_eq!(errors("x = $`ab}}`"), [(codes::MR0016, "}}")]);
 }
 
 #[test]
