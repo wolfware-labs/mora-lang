@@ -481,6 +481,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_string_used_only_in_a_constant_has_an_object_and_a_relocation() {
+        let literal = "a long string only in a constant";
+        let text = format!(
+            "const Pair: (string, int) = (\"{literal}\", 1);\n\
+             Get(): (string, int) => Pair;\nGet();\n"
+        );
+        one_literal(&text, literal, 1);
+    }
+
+    #[test]
     fn constant_data_is_shared_across_reads_and_with_long_literals() {
         use object::{Object, ObjectSection};
         let text = "const Pair: (string, string) = (\"inline-marker\", \"a long string shared by two reads\");\n\
