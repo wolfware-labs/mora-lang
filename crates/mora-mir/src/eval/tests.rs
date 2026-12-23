@@ -2700,6 +2700,32 @@ fn doubling_constants(last: usize) -> String {
     text
 }
 
+#[test]
+fn a_read_of_a_struct_constant_is_one_operand() {
+    let mut text = doubling_constants(14);
+    text.push_str("F(): P14 => C14;\n");
+    let code = checked(&text).code("F");
+    assert_eq!(
+        code.iter().filter(|line| line.contains("{struct ")).count(),
+        0
+    );
+    assert_eq!(code, ["_0 = read C14;", "return;"]);
+}
+
+#[test]
+fn a_left_out_struct_default_is_one_operand_per_call() {
+    let mut text = doubling_constants(14);
+    text.push_str(
+        "F(in p: P14 = new P14 { A = C13, B = C13 }): int => 1;\n\
+         G() { F(); F(); F(); }\n",
+    );
+    let code = checked(&text).code("G");
+    let count = |needle: &str| code.iter().filter(|line| line.contains(needle)).count();
+    assert_eq!(count("{struct "), 0);
+    assert_eq!(count(" = read the default value of p in F;"), 3);
+    assert_eq!(count(" = &in _"), 3);
+}
+
 /// The same values as [`doubling_constants`], built by leaving out fields.
 fn doubling_initializers(last: usize) -> String {
     let mut text = String::from("struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n");

@@ -35,7 +35,7 @@ use crate::lower::later::{Later, evaluation_later, exprs_later};
 
 /// A body that constant evaluation runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ConstKey {
+pub enum ConstKey {
     /// A constant: at namespace level (`BodyOwner::Item`) or a member of a
     /// type (`BodyOwner::Value`, kind `Const`).
     Constant { file: SourceFile, owner: BodyOwner },
@@ -133,7 +133,7 @@ impl ConstKey {
 
 /// The parameter whose default value is `default`, among those of the
 /// body and of its local functions.
-fn default_param(hir: &mora_hir::Body, default: ExprId) -> Option<LocalId> {
+pub(crate) fn default_param(hir: &mora_hir::Body, default: ExprId) -> Option<LocalId> {
     all_defaults(hir)
         .find(|&(_, expr)| expr == default)
         .map(|(param, _)| param)
@@ -354,6 +354,14 @@ pub(crate) fn const_value(db: &dyn Db, project: Project, key: ConstKey) -> &Eval
         name,
         "a key outside the read graph",
     )
+}
+
+/// The value of a constant or default that evaluation computed for a program read.
+pub fn constant_value(db: &dyn Db, project: Project, key: ConstKey) -> Option<&ConstValue> {
+    match const_values(db, project).get(key)? {
+        Evaluated::Value(value) => Some(value),
+        Evaluated::Later(_) | Evaluated::Failed(_) => None,
+    }
 }
 
 /// A pass of [`const_values`] in progress.

@@ -118,7 +118,7 @@ fn write_terminator(
             otherwise,
         } => {
             out.byte(1)?;
-            write_operand(out, discr)?;
+            write_operand(ids, out, discr)?;
             out.sequence(targets, |out, (constant, block)| {
                 write_const(out, constant)?;
                 block_id(out, *block)
@@ -134,7 +134,7 @@ fn write_terminator(
         } => {
             out.byte(3)?;
             write_callee(ids, out, callee)?;
-            out.sequence(args, write_operand)?;
+            out.sequence(args, |out, operand| write_operand(ids, out, operand))?;
             out.optional(dest.as_ref(), write_place)?;
             out.optional(*next, block_id)
         }
@@ -146,7 +146,7 @@ fn write_rvalue(ids: &StdIds<'_>, out: &mut Encoder, value: &Rvalue) -> Result<(
     match value {
         Rvalue::Use(operand) => {
             out.byte(0)?;
-            write_operand(out, operand)
+            write_operand(ids, out, operand)
         }
         Rvalue::Borrow(mode, place) => {
             out.byte(1)?;
@@ -156,18 +156,18 @@ fn write_rvalue(ids: &StdIds<'_>, out: &mut Encoder, value: &Rvalue) -> Result<(
         Rvalue::Binary(op, lhs, rhs) => {
             out.byte(2)?;
             bin_op(out, *op)?;
-            write_operand(out, lhs)?;
-            write_operand(out, rhs)
+            write_operand(ids, out, lhs)?;
+            write_operand(ids, out, rhs)
         }
         Rvalue::Unary(op, operand) => {
             out.byte(3)?;
             un_op(out, *op)?;
-            write_operand(out, operand)
+            write_operand(ids, out, operand)
         }
         Rvalue::Cast(kind, operand, ty) => {
             out.byte(4)?;
             cast_kind(out, *kind)?;
-            write_operand(out, operand)?;
+            write_operand(ids, out, operand)?;
             ids.write_type(out, ty)
         }
         Rvalue::Aggregate(kind, values) => {
@@ -182,16 +182,16 @@ fn write_rvalue(ids: &StdIds<'_>, out: &mut Encoder, value: &Rvalue) -> Result<(
                 }
                 AggregateKind::Tuple => out.byte(1)?,
             }
-            out.sequence(values, write_operand)
+            out.sequence(values, |out, operand| write_operand(ids, out, operand))
         }
         Rvalue::Concat(values) => {
             out.byte(6)?;
-            out.sequence(values, write_operand)
+            out.sequence(values, |out, operand| write_operand(ids, out, operand))
         }
     }
 }
 
-fn write_operand(out: &mut Encoder, value: &Operand) -> Result<(), CodecError> {
+fn write_operand(ids: &StdIds<'_>, out: &mut Encoder, value: &Operand) -> Result<(), CodecError> {
     match value {
         Operand::Copy(place) => {
             out.byte(0)?;
@@ -205,7 +205,21 @@ fn write_operand(out: &mut Encoder, value: &Operand) -> Result<(), CodecError> {
             out.byte(2)?;
             write_const(out, constant)
         }
-        Operand::ConstRead(_) => Err(CodecError::Invalid),
+        Operand::ConstRead(read) => {
+            if read.project != ids.project() || !read.is_program_read(ids.db()) {
+                return Err(CodecError::Invalid);
+            }
+            out.byte(3)?;
+            out.boolean(matches!(read.key, crate::ConstKey::Default { .. }))?;
+            let file = read.key.file();
+            ids.write_file(out, file)?;
+            let owner = read.key.owner(ids.db());
+            StdIds::write_owner(out, owner)?;
+            if let crate::ConstKey::Default { default, .. } = read.key {
+                StdIds::write_expr(out, mora_hir::body(ids.db(), file, owner), default)?;
+            }
+            ids.write_type(out, &read.ty)
+        }
     }
 }
 

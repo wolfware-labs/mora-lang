@@ -80,6 +80,10 @@ impl Lowering<'_, '_> {
                 let from = self.place_address(place);
                 self.copy(address, from, &layout);
             }
+            Source::Read(read) if layout.size != 0 => {
+                let from = self.constant_address(read);
+                self.copy(address, from, &layout);
+            }
             Source::Const(Const::String(text)) => self.store_literal(address, text),
             _ => {
                 if let Some(value) = self.source_value(source) {
@@ -328,6 +332,14 @@ mod tests {
              \x20   Bump(ref p.Y);\n    return p.X * 100 + p.Y;\n}\n\
              Run(1);\n");
         assert_eq!(func::<extern "C" fn(i32) -> i32>(&program, "Run")(3), 312);
+    }
+
+    #[test]
+    fn zero_sized_constants_need_no_data_address() {
+        let program = app("struct Empty {}\nconst E: Empty = new Empty {};\n\
+             Get(): Empty => E;\n\
+             Read(): bool { let pair = (E, 1); return Get() == E && pair == (E, 1); }\nRead();\n");
+        assert!(func::<extern "C" fn() -> bool>(&program, "Read")());
     }
 
     #[test]

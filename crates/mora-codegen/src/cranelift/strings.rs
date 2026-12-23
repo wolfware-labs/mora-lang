@@ -3,99 +3,19 @@
 //! memory, never in a variable, and crosses every call to the runtime by
 //! address; its encoding is `mora_rt_core::string`'s alone.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-
 use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
-use mora_mir::{Body, Const, Operand, Place, Rvalue, StatementKind, TerminatorKind};
-use mora_rt_core::string::{IMMORTAL, INLINE_MAX, MoraString, heap_template, object_header};
+use mora_mir::{Operand, Place};
+use mora_rt_core::string::{IMMORTAL, MoraString, heap_template, object_header};
 
 use super::cranelift_error;
 use super::function::{Lowering, Source, broken};
 use super::runtime::{RuntimeFn, data_symbol};
 use crate::error::CodegenError;
 use crate::layout::{Layouts, Shape};
-use crate::program::Program;
 
 /// The alignment of a string object in read-only data.
 const OBJECT_ALIGN: u64 = mora_rt_core::string::OBJECT_ALIGN as u64;
-
-/// What a walk of a body reports to.
-struct Walker<'f> {
-    /// Called for every operand the body reads.
-    operand: &'f mut dyn FnMut(&Operand),
-}
-
-impl Walker<'_> {
-    fn operand(&mut self, operand: &Operand) {
-        (self.operand)(operand);
-    }
-
-    fn operands(&mut self, operands: &[Operand]) {
-        for operand in operands {
-            self.operand(operand);
-        }
-    }
-
-    fn rvalue(&mut self, rvalue: &Rvalue) {
-        match rvalue {
-            Rvalue::Use(value) | Rvalue::Unary(_, value) | Rvalue::Cast(_, value, _) => {
-                self.operand(value);
-            }
-            Rvalue::Binary(_, left, right) => {
-                self.operand(left);
-                self.operand(right);
-            }
-            Rvalue::Aggregate(_, values) => self.operands(values),
-            Rvalue::Borrow(..) => {}
-            Rvalue::Concat(values) => self.operands(values),
-        }
-    }
-
-    /// Walks `body`. The cases of a switch are constants that are never
-    /// strings, so they are not operands. Nothing here has a catch-all arm:
-    /// a new kind of statement or terminator must say what it mentions.
-    fn body(&mut self, body: &Body) {
-        for block in &body.blocks {
-            for statement in &block.statements {
-                match &statement.kind {
-                    StatementKind::Assign(_, rvalue) => self.rvalue(rvalue),
-                    StatementKind::StorageLive(_)
-                    | StatementKind::StorageDead(_)
-                    | StatementKind::Nop => {}
-                }
-            }
-            match &block.terminator.kind {
-                TerminatorKind::Switch { discr, .. } => self.operand(discr),
-                TerminatorKind::Call { args, .. } => self.operands(args),
-                TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => {}
-            }
-        }
-    }
-}
-
-/// The text of every string literal of `program` that does not fit in a
-/// string value, each once, in the order of first appearance: the functions
-/// in order, and in each the blocks in order.
-pub(super) fn long_literals(program: &Program<'_>) -> Vec<Arc<str>> {
-    let mut seen = HashSet::new();
-    let mut found = Vec::new();
-    for function in program.functions() {
-        Walker {
-            operand: &mut |operand| {
-                if let Operand::Const(Const::String(text)) = operand
-                    && text.len() > INLINE_MAX
-                    && seen.insert(Arc::clone(text))
-                {
-                    found.push(Arc::clone(text));
-                }
-            },
-        }
-        .body(function.body);
-    }
-    found
-}
 
 /// Defines the immortal heap object of the literal `text` as read-only data
 /// of `module`: `{ IMMORTAL, 0, len, bytes }`.
@@ -159,7 +79,7 @@ impl Lowering<'_, '_> {
     pub(super) fn string_address(&mut self, operand: &Operand) -> Value {
         match self.string_source(operand) {
             Source::Place(place) => self.place_address(place),
-            source @ Source::Const(_) => {
+            source @ (Source::Const(_) | Source::Read(_)) => {
                 let layout = self.source_layout(source);
                 let slot = self.temporary(&layout);
                 self.store_source(slot, source);
@@ -291,6 +211,7 @@ mod tests {
         STRONG_OFFSET, TAG_OFFSET, WEAK_OFFSET,
     };
 
+    use super::super::constants::literals;
     use super::super::function::tests::{jit_one_with, lowered_in};
     use super::super::runtime::RuntimeFn;
 
@@ -501,6 +422,58 @@ mod tests {
     }
 
     #[test]
+    fn constant_data_is_shared_across_reads_and_with_long_literals() {
+        use object::{Object, ObjectSection};
+        let text = "const Pair: (string, string) = (\"inline-marker\", \"a long string shared by two reads\");\n\
+                    Get(): (string, string) => Pair;\n\
+                    Get();\nlet x = Pair;\nlet y = \"a long string shared by two reads\";\n";
+        let bytes = object_of(text, &x86_64(), CHECKED_SETTINGS);
+        let file = object::File::parse(&*bytes).unwrap();
+        let copies = |needle: &[u8]| {
+            file.sections()
+                .filter(|section| {
+                    section.name().is_ok_and(|name| {
+                        name.starts_with(".rodata") || name.starts_with(".data.rel.ro")
+                    })
+                })
+                .map(|section| {
+                    section
+                        .data()
+                        .unwrap()
+                        .windows(needle.len())
+                        .filter(|&w| w == needle)
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(copies(b"inline-marker"), 1);
+        assert_eq!(copies(b"a long string shared by two reads"), 1);
+    }
+
+    #[test]
+    fn constant_data_uses_field_offsets_alignment_and_zero_padding() {
+        use object::{Object, ObjectSection, SectionKind};
+        let text = "struct P { public Tag: byte; public Wide: long; }\n\
+                    const C: P = new P { Tag = 42, Wide = -123456789 };\n\
+                    Get(): P => C;\nGet();\n";
+        let bytes = object_of(text, &x86_64(), CHECKED_SETTINGS);
+        let file = object::File::parse(&*bytes).unwrap();
+        let mut expected = [0; 16];
+        expected[..8].copy_from_slice(&(-123456789_i64).to_le_bytes());
+        expected[8] = 42;
+        assert!(file.sections().any(|section| {
+            section.kind() == SectionKind::ReadOnlyData
+                && section.align() >= 8
+                && section
+                    .data()
+                    .unwrap()
+                    .windows(expected.len())
+                    .step_by(8)
+                    .any(|window| window == expected)
+        }));
+    }
+
+    #[test]
     fn objects_put_long_literals_in_read_only_data() {
         use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
         let literal = "a literal of more than fifteen bytes";
@@ -571,7 +544,7 @@ mod tests {
              F(\"\");\nG(\"\");\nH(\"\");\nvar t = \"\";\nI(ref t);\nJ(ref t);\n",
         );
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-        let literals = long_literals(&program);
+        let literals = literals(&program).strings;
         let found: Vec<&str> = literals.iter().map(|text| &**text).collect();
         let mut sorted = found.clone();
         sorted.sort_unstable();
@@ -684,7 +657,7 @@ mod tests {
             "F(a: int): int { let s = $`x{a}y{\"a hole of more than 15 bytes\"}`; return 1; }\nF(1);\n",
         );
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-        let found = long_literals(&program);
+        let found = literals(&program).strings;
         assert!(
             found
                 .iter()

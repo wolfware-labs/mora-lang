@@ -12,7 +12,7 @@ mod tests;
 
 pub use codec::{StdBodies, StdBody};
 pub use dump::{write_body, write_body_in, write_const, write_mir};
-pub use eval::{ConstAggregate, ConstValue, ValueSize, diagnostics};
+pub use eval::{ConstAggregate, ConstKey, ConstValue, ValueSize, constant_value, diagnostics};
 pub use lower::later::{RESULTS, SHARED_OBJECTS, Waiting, waiting};
 pub use lower::{mir, mir_dump};
 pub use types::{

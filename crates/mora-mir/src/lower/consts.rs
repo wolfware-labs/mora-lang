@@ -4,15 +4,13 @@
 //! as a body of its own. And the values that evaluation computes, as the
 //! operands of the bodies that read them.
 
-use mora_hir::{
-    BodyOwner, ExprId, Inference, ItemId, Ty, infer, instance_fields, signature, struct_field,
-};
-use mora_span::{Db, Project, SourceFile, Span};
+use mora_hir::{BodyOwner, ExprId, Inference, ItemId, Ty, infer, signature, struct_field};
+use mora_span::{Db, Project, SourceFile};
 
 use super::{BodyShape, Lowerer, Owner};
-use crate::eval::{ConstKey, ConstValue, Evaluated, const_value};
+use crate::eval::{ConstKey, ConstValue, constant_value};
 use crate::validate::debug_validate_evaluation;
-use crate::{LocalTy, Mir, Operand, Place, Rvalue};
+use crate::{ConstRead, Mir, Operand};
 
 /// The type a default value is passed as: the conversion inference records
 /// on it, or its own type.
@@ -101,59 +99,33 @@ pub(crate) fn eval_mir(db: &dyn Db, project: Project, key: ConstKey) -> Mir {
 }
 
 impl Lowerer<'_> {
-    /// The value of the constant `expr` reads, the key `key` of `project`:
-    /// a constant operand, or a temporary holding an `Aggregate` of
-    /// constant operands, as [`Lowerer::value_operand`] builds it.
+    /// Program bodies take scalars directly and read aggregates by key.
+    /// The interpreter resolves all keys itself.
     ///
     /// # Panics
     ///
-    /// When the constant has no value: a body that reads one is never
-    /// lowered, since its evaluation reports an error or waits for a later
-    /// milestone first.
+    /// When a program body reads a key without a value. A failure or
+    /// deferral should have stopped lowering that body.
     pub(super) fn const_operand(
-        &mut self,
+        &self,
         expr: ExprId,
         project: Project,
         key: ConstKey,
+        ty: Ty,
     ) -> Operand {
-        let Evaluated::Value(value) = const_value(self.owner.db, project, key) else {
-            self.ice(expr, "a read of a constant without a value");
-        };
-        let ty = self.ty(expr);
-        self.value_operand(value, &ty, self.span(expr))
-    }
-
-    /// `value` of type `ty` as an operand: a scalar is a constant operand,
-    /// and a struct or a tuple a temporary holding an `Aggregate` of the
-    /// operands of its fields, those that are aggregates themselves in
-    /// temporaries made first.
-    ///
-    /// # Panics
-    ///
-    /// When the shape of `value` is not that of `ty`, which only a compiler
-    /// bug can cause.
-    pub(super) fn value_operand(&mut self, value: &ConstValue, ty: &Ty, span: Span) -> Operand {
-        let (kind, parts) = match value {
-            ConstValue::Scalar(constant) => return Operand::Const(constant.clone()),
-            ConstValue::Aggregate(value) => (value.kind(), value.parts()),
-        };
-        let what = "a constant value whose shape is not its type's";
-        let types: Vec<Ty> = match ty {
-            Ty::Tuple(elems) => elems.iter().map(|elem| elem.ty.clone()).collect(),
-            ty => {
-                let item = self.expect_in(ty.as_struct(), what);
-                let fields = instance_fields(self.owner.db, item);
-                fields.map(|(_, field)| field.ty.clone()).collect()
+        if !self.owner.evaluation {
+            match constant_value(self.owner.db, project, key) {
+                Some(ConstValue::Scalar(value)) => return Operand::Const(value.clone()),
+                Some(ConstValue::Aggregate(_)) => {}
+                None => {
+                    let what = match key {
+                        ConstKey::Default { .. } => "a left out default value without a value",
+                        _ => "a read of a constant without a value",
+                    };
+                    self.ice(expr, what);
+                }
             }
-        };
-        self.expect_in((types.len() == parts.len()).then_some(()), what);
-        let mut operands = Vec::with_capacity(parts.len());
-        for (part, ty) in parts.iter().zip(&types) {
-            operands.push(self.value_operand(part, ty, span));
         }
-        let temp = self.builder.temp(LocalTy::Value(ty.clone()), span);
-        self.builder
-            .assign(Place::local(temp), Rvalue::Aggregate(kind, operands), span);
-        Operand::Copy(Place::local(temp))
+        Operand::ConstRead(Box::new(ConstRead { project, key, ty }))
     }
 }

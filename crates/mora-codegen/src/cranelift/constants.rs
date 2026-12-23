@@ -1,0 +1,238 @@
+//! Read-only copies of the aggregate constants and defaults a program reads.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use cranelift_codegen::ir::{InstBuilder, Value};
+use cranelift_module::{DataDescription, DataId, Module};
+use mora_hir::Primitive;
+use mora_mir::{
+    Body, Const, ConstKey, ConstRead, ConstValue, Operand, Rvalue, StatementKind, TerminatorKind,
+    constant_value,
+};
+use mora_rt_core::string::{INLINE_MAX, MoraString, heap_template};
+use mora_span::Project;
+
+use super::cranelift_error;
+use super::function::{Lowering, broken};
+use super::runtime::data_symbol;
+use crate::error::CodegenError;
+use crate::layout::Layouts;
+use crate::program::Program;
+
+pub(super) type Constants = HashMap<(Project, ConstKey), DataId>;
+
+/// What a walk of a body reports to.
+struct Walker<'f, 'db> {
+    /// Called for every operand the body reads.
+    operand: &'f mut dyn FnMut(&'db Operand),
+}
+
+impl<'db> Walker<'_, 'db> {
+    fn operand(&mut self, operand: &'db Operand) {
+        (self.operand)(operand);
+    }
+
+    fn operands(&mut self, operands: &'db [Operand]) {
+        for operand in operands {
+            self.operand(operand);
+        }
+    }
+
+    fn rvalue(&mut self, rvalue: &'db Rvalue) {
+        match rvalue {
+            Rvalue::Use(value) | Rvalue::Unary(_, value) | Rvalue::Cast(_, value, _) => {
+                self.operand(value);
+            }
+            Rvalue::Binary(_, left, right) => {
+                self.operand(left);
+                self.operand(right);
+            }
+            Rvalue::Aggregate(_, values) => self.operands(values),
+            Rvalue::Borrow(..) => {}
+            Rvalue::Concat(values) => self.operands(values),
+        }
+    }
+
+    /// Walks `body`. The cases of a switch are constants that are never
+    /// strings, so they are not operands. Nothing here has a catch-all arm:
+    /// a new kind of statement or terminator must say what it mentions.
+    fn body(&mut self, body: &'db Body) {
+        for block in &body.blocks {
+            for statement in &block.statements {
+                match &statement.kind {
+                    StatementKind::Assign(_, rvalue) => self.rvalue(rvalue),
+                    StatementKind::StorageLive(_)
+                    | StatementKind::StorageDead(_)
+                    | StatementKind::Nop => {}
+                }
+            }
+            match &block.terminator.kind {
+                TerminatorKind::Switch { discr, .. } => self.operand(discr),
+                TerminatorKind::Call { args, .. } => self.operands(args),
+                TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => {}
+            }
+        }
+    }
+}
+
+/// Objects in order of first use, including strings inside aggregates.
+#[derive(Default)]
+pub(super) struct Literals<'db> {
+    pub(super) strings: Vec<Arc<str>>,
+    pub(super) aggregates: Vec<(&'db ConstRead, &'db ConstValue)>,
+}
+
+pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
+    let mut found = Literals::default();
+    let mut texts = HashSet::new();
+    let mut keys = HashSet::new();
+    let mut string = |text: &Arc<str>| {
+        if text.len() > INLINE_MAX && texts.insert(Arc::clone(text)) {
+            found.strings.push(Arc::clone(text));
+        }
+    };
+    for function in program.functions() {
+        Walker {
+            operand: &mut |operand| match operand {
+                Operand::Const(Const::String(text)) => string(text),
+                Operand::ConstRead(read) if keys.insert((read.project, read.key)) => {
+                    let value = constant_value(program.db(), read.project, read.key)
+                        .unwrap_or_else(|| {
+                            broken(function.body, "a read without a constant value")
+                        });
+                    found.aggregates.push((read, value));
+                    let mut stack = vec![value];
+                    while let Some(part) = stack.pop() {
+                        match part {
+                            ConstValue::Scalar(Const::String(text)) => string(text),
+                            ConstValue::Aggregate(value) => {
+                                stack.extend(value.parts().iter().rev())
+                            }
+                            ConstValue::Scalar(_) => {}
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+        .body(function.body);
+    }
+    found
+}
+
+/// Defines each aggregate once. Every offset comes from the layout of the
+/// target, and all padding stays zero.
+pub(super) fn constant_data<M: Module>(
+    module: &mut M,
+    layouts: &Layouts<'_>,
+    aggregates: &[(&ConstRead, &ConstValue)],
+    strings: &HashMap<Arc<str>, DataId>,
+    big_endian: bool,
+) -> Result<Constants, CodegenError> {
+    let mut ids = Constants::new();
+    for &(read, value) in aggregates {
+        let layout = layouts.of(&read.ty);
+        if layout.size == 0 {
+            continue;
+        }
+        let mut data = DataDescription::new();
+        let mut bytes = vec![0; layout.size as usize];
+        let mut stack = vec![(0u32, read.ty.clone(), value)];
+        while let Some((offset, ty, value)) = stack.pop() {
+            match value {
+                ConstValue::Aggregate(aggregate) => {
+                    let fields = layouts.fields(&ty);
+                    debug_assert_eq!(fields.len(), aggregate.parts().len());
+                    for ((at, field), part) in fields.into_iter().zip(aggregate.parts()).rev() {
+                        stack.push((offset + at, field, part));
+                    }
+                }
+                ConstValue::Scalar(scalar) => {
+                    let start = offset as usize;
+                    let field = &mut bytes[start..start + layouts.of(&ty).size as usize];
+                    if let Const::String(text) = scalar {
+                        if let Some(inline) = MoraString::inline(text.as_bytes()) {
+                            field.copy_from_slice(&inline.raw());
+                        } else {
+                            field.copy_from_slice(&heap_template(text.len() as u32, big_endian));
+                            let symbol = module.declare_data_in_data(strings[text], &mut data);
+                            data.write_data_addr(offset, symbol, 0);
+                        }
+                    } else {
+                        write_scalar(field, scalar, big_endian);
+                    }
+                }
+            }
+        }
+        data.define(bytes.into_boxed_slice());
+        data.set_align(u64::from(layout.align));
+        let id = module
+            .declare_anonymous_data(false, false)
+            .map_err(cranelift_error)?;
+        module.define_data(id, &data).map_err(cranelift_error)?;
+        ids.insert((read.project, read.key), id);
+    }
+    Ok(ids)
+}
+
+/// The low bits written by a scalar store, also used by immediate operands.
+pub(super) fn scalar_bits(value: &Const) -> Option<u64> {
+    match value {
+        Const::Int(n, _) => Some(*n as u64),
+        Const::Real(bits, Primitive::Float) => {
+            Some(u64::from((f64::from_bits(*bits) as f32).to_bits()))
+        }
+        Const::Real(bits, _) => Some(*bits),
+        Const::Char(c) => Some(u64::from(*c)),
+        Const::Bool(b) => Some(u64::from(*b)),
+        Const::Unit | Const::String(_) => None,
+    }
+}
+
+fn write_scalar(bytes: &mut [u8], value: &Const, big_endian: bool) {
+    if let Some(bits) = scalar_bits(value) {
+        let len = bytes.len();
+        if big_endian {
+            bytes.copy_from_slice(&bits.to_be_bytes()[8 - len..]);
+        } else {
+            bytes.copy_from_slice(&bits.to_le_bytes()[..len]);
+        }
+    }
+}
+
+impl Lowering<'_, '_> {
+    pub(super) fn constant_address(&mut self, read: &ConstRead) -> Value {
+        let id = self.env.constants[&(read.project, read.key)];
+        let symbol = data_symbol(self.builder.func, id, self.env.colocated);
+        self.builder.ins().symbol_value(self.pointer, symbol)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mora_hir::Primitive;
+    use mora_mir::Const;
+
+    use super::write_scalar;
+
+    #[test]
+    fn constant_data_preserves_zero_signs_and_nan_payloads_in_each_byte_order() {
+        for bits in [0x8000_0000_u32, 0x7fc0_4321] {
+            let value = Const::Real(f64::from(f32::from_bits(bits)).to_bits(), Primitive::Float);
+            let mut bytes = [0; 4];
+            write_scalar(&mut bytes, &value, false);
+            assert_eq!(bytes, bits.to_le_bytes());
+            write_scalar(&mut bytes, &value, true);
+            assert_eq!(bytes, bits.to_be_bytes());
+        }
+        for bits in [0x8000_0000_0000_0000_u64, 0x7ff8_0000_1234_5678] {
+            let value = Const::Real(bits, Primitive::Double);
+            let mut bytes = [0; 8];
+            write_scalar(&mut bytes, &value, false);
+            assert_eq!(bytes, bits.to_le_bytes());
+            write_scalar(&mut bytes, &value, true);
+            assert_eq!(bytes, bits.to_be_bytes());
+        }
+    }
+}

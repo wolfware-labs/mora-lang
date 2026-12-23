@@ -15,7 +15,7 @@ use mora_span::{Db, Project, SourceFile, Span};
 use super::consts::default_ty;
 use super::expr::{Dest, constant};
 use super::{Diverged, Lowered, Lowerer};
-use crate::eval::{ConstKey, Evaluated, const_value};
+use crate::eval::ConstKey;
 use crate::{BorrowMode, Callee, LocalTy, Operand, Place, Rvalue, TerminatorKind};
 
 impl Lowerer<'_> {
@@ -429,12 +429,9 @@ impl Lowerer<'_> {
             return self.pass(operand, mode, span);
         }
         let key = declared.default_key(default);
-        let Evaluated::Value(value) = const_value(self.owner.db, declared.project, key) else {
-            self.ice(call, "a left out default value without a value");
-        };
         let ty = default_ty(inference, default);
         let ty = self.expect(ty, call, "the default value has no type");
-        let operand = self.value_operand(value, &ty, span);
+        let operand = self.const_operand(call, declared.project, key, ty);
         self.pass(operand, mode, span)
     }
 }

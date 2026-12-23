@@ -12,8 +12,8 @@ use mora_syntax::lexer::literal::{char_value, string_value};
 use super::{Lowered, Lowerer};
 use crate::eval::const_read;
 use crate::{
-    AggregateKind, BinOp, CastKind, Const, ConstRead, LocalId, LocalTy, Operand, Place, Projection,
-    Rvalue, UnOp,
+    AggregateKind, BinOp, CastKind, Const, LocalId, LocalTy, Operand, Place, Projection, Rvalue,
+    UnOp,
 };
 
 /// Where the value of a call goes.
@@ -131,18 +131,11 @@ impl Lowerer<'_> {
                 increment,
                 expr: target,
             } => self.postfix(expr, *target, *increment)?,
-            // A constant, read as its value, or for constant evaluation
-            // as a read the interpreter gives the value of.
             Expr::Member { .. } | Expr::Path(_)
                 if let Some((project, key)) =
                     const_read(self.owner.db, self.owner.resolution, expr) =>
             {
-                if self.owner.evaluation {
-                    let ty = self.ty(expr);
-                    Operand::ConstRead(Box::new(ConstRead { project, key, ty }))
-                } else {
-                    self.const_operand(expr, project, key)
-                }
+                self.const_operand(expr, project, key, self.ty(expr))
             }
             // A field, `this`, or what a field of `this` names.
             Expr::Member { .. } | Expr::Path(_) | Expr::This => Operand::Copy(self.place(expr)?),

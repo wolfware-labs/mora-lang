@@ -950,7 +950,7 @@ pub fn body_source_map(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> Arc<B
     lowered(db, file, owner).map_or_else(Arc::default, |(_, map)| Arc::clone(map))
 }
 
-fn lowered(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> Option<&Lowered> {
+pub(crate) fn lowered(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> Option<&Lowered> {
     file_bodies(db, file).bodies.get(&owner)
 }
 

@@ -24,8 +24,8 @@ use crate::{
 /// names its place as `fn <body> bb<block>[<statement>]`, or `[term]` for
 /// the terminator.
 ///
-/// An [`Operand::ConstRead`] is a problem too: only a body lowered for
-/// constant evaluation holds one.
+/// Program bodies read only struct and nonempty tuple constants and
+/// defaults through [`Operand::ConstRead`].
 pub fn validate(db: &dyn Db, mir: &Mir) -> Result<(), Vec<String>> {
     check(db, mir, LoweredFor::Program)
 }
@@ -54,7 +54,7 @@ pub(crate) fn debug_validate_evaluation(db: &dyn Db, mir: &Mir) {
 /// [`Operand::ConstRead`] is valid in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoweredFor {
-    /// The program, where a read of a constant is its value.
+    /// The program, where only aggregates are read by key.
     Program,
     /// Constant evaluation, where a read of a constant may be an
     /// [`Operand::ConstRead`].
@@ -366,12 +366,14 @@ impl Checker<'_> {
         }
     }
 
-    /// The type of the value `read` reads, after reporting the read in a
-    /// body that is not lowered for constant evaluation, and a type that is
-    /// not that of the value its key gives ([`key_ty`]).
+    /// Checks that the key is allowed here and gives the stated type.
     fn const_read(&mut self, at: &str, read: &ConstRead) -> Ty {
-        if self.lowered == LoweredFor::Program {
-            self.error(at, "a read of a constant outside constant evaluation");
+        if self.lowered == LoweredFor::Program && !read.is_program_read(self.db) {
+            self.error(
+                at,
+                "a program may read only aggregate constants and defaults by key",
+            );
+            return read.ty.clone();
         }
         let expected = key_ty(self.db, read.project, read.key);
         if !expected.as_ref().is_some_and(|ty| same(ty, &read.ty)) {
@@ -1242,7 +1244,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_read_of_a_constant_only_for_constant_evaluation() {
+    fn accepts_a_read_of_an_initializer_only_for_constant_evaluation() {
         let fx = fx();
         let read = Operand::ConstRead(Box::new(ConstRead {
             project: fx.p.project,
@@ -1255,7 +1257,7 @@ mod tests {
         let mir = with_stmt(assign(place(2), Rvalue::Use(read)));
         assert_eq!(
             errors(&fx, &mir),
-            ["fn F bb0[0]: a read of a constant outside constant evaluation"]
+            ["fn F bb0[0]: a program may read only aggregate constants and defaults by key"]
         );
         assert_eq!(check(&fx.db, &mir, LoweredFor::Evaluation), Ok(()));
         debug_validate_evaluation(&fx.db, &mir);

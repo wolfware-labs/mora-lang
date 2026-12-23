@@ -456,6 +456,28 @@ fn extension_members_and_locals_are_checked_against_their_arenas() {
 }
 
 #[test]
+fn cached_expressions_must_belong_to_their_body() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/File.mr", "public F(x: int = 1): int => x;")]);
+    let file = project.files(&db)[0];
+    let owner = crate::body_owners(&db, file)[0];
+    let hir = crate::body(&db, file, owner);
+    let end = u32::try_from(hir.exprs.len()).unwrap();
+    let id = |n| crate::ExprId::from_raw(RawIdx::from_u32(n));
+    for n in [end - 1, end, u32::MAX] {
+        let mut out = Encoder::new(64);
+        let bytes = n.to_le_bytes();
+        let mut input = Decoder::new(&bytes, 64).unwrap();
+        let expected = (n < end).then_some(id(n)).ok_or(CodecError::Invalid);
+        assert_eq!(
+            StdIds::write_expr(&mut out, hir, id(n)),
+            expected.map(|_| ())
+        );
+        assert_eq!(StdIds::read_expr(&mut input, hir), expected);
+    }
+}
+
+#[test]
 fn wide_numbers_survive_a_round_trip_and_trailing_bytes_are_refused() {
     let unsigned = [2_u64, 0x0123_4567_89AB_CDEF, u64::MAX];
     let signed = [2_i128, -2, i128::MIN + 7, i128::MAX - 7, 1 << 100];

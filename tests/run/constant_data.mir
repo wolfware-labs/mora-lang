@@ -1,0 +1,262 @@
+fn top-level() -> () {
+    let _0: ();
+    let r#0: Record;
+    let _2: in byte;
+    let _3: in long;
+    let _4: in bool;
+    let _5: in char;
+    let _6: in sbyte;
+    let _7: in short;
+    let _8: in ushort;
+    let _9: in int;
+    let _10: in uint;
+    let _11: in ulong;
+    let _12: in nint;
+    let _13: in nuint;
+    let _14: in float;
+    let _15: in double;
+    let _16: bool;
+    let _17: in bool;
+    let _18: bool;
+    let _19: in bool;
+    let _20: in string;
+    let _21: in string;
+    let _22: (int, (bool, string));
+    let _23: (bool, string);
+    let _24: (int, (bool, string));
+    let _25: bool;
+    let _26: in bool;
+    let _27: Record;
+    let _28: in int;
+    let _29: Record;
+    let _30: in Record;
+    let _31: string;
+    let _32: in string;
+    let _33: bool;
+    let _34: in bool;
+
+    bb0: {
+        storage_live(r#0); // 77:5
+        r#0 = read C; // 77:9
+        storage_live(_2); // 78:19
+        _2 = &in r#0.Tag; // 78:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _2) -> bb1; // 78:1
+    }
+
+    bb1: {
+        storage_dead(_2); // 78:1
+        storage_live(_3); // 79:19
+        _3 = &in r#0.Wide; // 79:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _3) -> bb2; // 79:1
+    }
+
+    bb2: {
+        storage_dead(_3); // 79:1
+        storage_live(_4); // 80:19
+        _4 = &in r#0.Flag; // 80:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _4) -> bb3; // 80:1
+    }
+
+    bb3: {
+        storage_dead(_4); // 80:1
+        storage_live(_5); // 81:19
+        _5 = &in r#0.Letter; // 81:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _5) -> bb4; // 81:1
+    }
+
+    bb4: {
+        storage_dead(_5); // 81:1
+        storage_live(_6); // 82:19
+        _6 = &in r#0.Tiny; // 82:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _6) -> bb5; // 82:1
+    }
+
+    bb5: {
+        storage_dead(_6); // 82:1
+        storage_live(_7); // 83:19
+        _7 = &in r#0.Narrow; // 83:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _7) -> bb6; // 83:1
+    }
+
+    bb6: {
+        storage_dead(_7); // 83:1
+        storage_live(_8); // 84:19
+        _8 = &in r#0.Positive; // 84:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _8) -> bb7; // 84:1
+    }
+
+    bb7: {
+        storage_dead(_8); // 84:1
+        storage_live(_9); // 85:19
+        _9 = &in r#0.Signed; // 85:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _9) -> bb8; // 85:1
+    }
+
+    bb8: {
+        storage_dead(_9); // 85:1
+        storage_live(_10); // 86:19
+        _10 = &in r#0.Unsigned; // 86:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _10) -> bb9; // 86:1
+    }
+
+    bb9: {
+        storage_dead(_10); // 86:1
+        storage_live(_11); // 87:19
+        _11 = &in r#0.Large; // 87:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _11) -> bb10; // 87:1
+    }
+
+    bb10: {
+        storage_dead(_11); // 87:1
+        storage_live(_12); // 88:19
+        _12 = &in r#0.Native; // 88:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _12) -> bb11; // 88:1
+    }
+
+    bb11: {
+        storage_dead(_12); // 88:1
+        storage_live(_13); // 89:19
+        _13 = &in r#0.Size; // 89:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _13) -> bb12; // 89:1
+    }
+
+    bb12: {
+        storage_dead(_13); // 89:1
+        storage_live(_14); // 90:19
+        _14 = &in r#0.Zero; // 90:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _14) -> bb13; // 90:1
+    }
+
+    bb13: {
+        storage_dead(_14); // 90:1
+        storage_live(_15); // 91:19
+        _15 = &in r#0.OtherZero; // 91:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _15) -> bb14; // 91:1
+    }
+
+    bb14: {
+        storage_dead(_15); // 91:1
+        storage_live(_16); // 92:19
+        _16 = copy r#0.Single != copy r#0.Single; // 92:19
+        storage_live(_17); // 92:19
+        _17 = &in _16; // 92:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _17) -> bb15; // 92:1
+    }
+
+    bb15: {
+        storage_dead(_17); // 92:1
+        storage_dead(_16); // 92:1
+        storage_live(_18); // 93:19
+        _18 = copy r#0.Real != copy r#0.Real; // 93:19
+        storage_live(_19); // 93:19
+        _19 = &in _18; // 93:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _19) -> bb16; // 93:1
+    }
+
+    bb16: {
+        storage_dead(_19); // 93:1
+        storage_dead(_18); // 93:1
+        storage_live(_20); // 94:19
+        _20 = &in r#0.ShortText; // 94:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _20) -> bb17; // 94:1
+    }
+
+    bb17: {
+        storage_dead(_20); // 94:1
+        storage_live(_21); // 95:19
+        _21 = &in r#0.LongText; // 95:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _21) -> bb18; // 95:1
+    }
+
+    bb18: {
+        storage_dead(_21); // 95:1
+        storage_live(_22); // 96:19
+        _22 = copy r#0.Pair; // 96:19
+        storage_live(_23); // 96:33
+        _23 = (true, "longer than fifteen bytes"); // 96:33
+        storage_live(_24); // 96:29
+        _24 = (3, copy _23); // 96:29
+        storage_live(_25); // 96:19
+        _25 = copy _22 == copy _24; // 96:19
+        storage_live(_26); // 96:19
+        _26 = &in _25; // 96:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _26) -> bb19; // 96:1
+    }
+
+    bb19: {
+        storage_dead(_26); // 96:1
+        storage_dead(_25); // 96:1
+        storage_dead(_24); // 96:1
+        storage_dead(_23); // 96:1
+        storage_dead(_22); // 96:1
+        storage_live(_27); // 97:19
+        _27 = read C; // 97:19
+        storage_live(_28); // 97:19
+        _28 = &in _27.A.B; // 97:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _28) -> bb20; // 97:1
+    }
+
+    bb20: {
+        storage_dead(_28); // 97:1
+        storage_dead(_27); // 97:1
+        storage_live(_29); // 98:19
+        _29 = read the default value of p in DefaultText; // 98:19
+        storage_live(_30); // 98:19
+        _30 = &in _29; // 98:19
+        storage_live(_31); // 98:19
+        _31 = call App.DefaultText{fn App.DefaultText}(copy _30) -> bb21; // 98:19
+    }
+
+    bb21: {
+        storage_live(_32); // 98:19
+        _32 = &in _31; // 98:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _32) -> bb22; // 98:1
+    }
+
+    bb22: {
+        storage_dead(_32); // 98:1
+        storage_dead(_31); // 98:1
+        storage_dead(_30); // 98:1
+        storage_dead(_29); // 98:1
+        storage_live(_33); // 99:19
+        _33 = call App.Matches{fn App.Matches}(read the default value of p in Matches) -> bb23; // 99:19
+    }
+
+    bb23: {
+        storage_live(_34); // 99:19
+        _34 = &in _33; // 99:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _34) -> bb24; // 99:1
+    }
+
+    bb24: {
+        storage_dead(_34); // 99:1
+        storage_dead(_33); // 99:1
+        _0 = (); // 99:30
+        storage_dead(r#0); // 99:30
+        return; // 99:30
+    }
+}
+
+const App.Pair: (int, (bool, string)) = (3, (true, "longer than fifteen bytes"));
+
+const App.C: Record = App.Record{struct App.Record}(255, -9223372036854775808, true, '界', -128, -32768, 65535, -2147483648, 4294967295, 18446744073709551615, -7, 7, -0.0, -0.0, NaN, NaN, "café", "longer than fifteen bytes", (3, (true, "longer than fifteen bytes")), App.Inner{struct App.Inner}(42));
+
+fn App.DefaultText(p#0: in Record) -> string {
+    let _0: string;
+    let p#0: in Record;
+
+    bb0: {
+        _0 = copy (*p#0).LongText; // 74:39
+        return; // 74:39
+    }
+}
+
+fn App.Matches(p#0: (int, (bool, string))) -> bool {
+    let _0: bool;
+    let p#0: (int, (bool, string));
+
+    bb0: {
+        _0 = copy p#0 == read Pair; // 75:56
+        return; // 75:56
+    }
+}

@@ -14,12 +14,13 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use mora_span::{Db, FileId, Project, SourceFile, Span, line_index};
 
+use super::constants::{Constants, constant_data, literals};
 use super::cranelift_error;
 use super::function::export_signature;
-use super::strings::{define_literal, long_literals};
+use super::strings::define_literal;
 use crate::Settings;
 use crate::error::CodegenError;
-use crate::layout::Layout;
+use crate::layout::{Layout, Layouts};
 use crate::program::{Function as ProgramFunction, Program};
 
 /// The message of a division or remainder by zero.
@@ -172,6 +173,7 @@ pub(super) struct Runtime<'f> {
     all_files: &'f Files,
     // The object of each string literal longer than an inline string holds.
     strings: HashMap<Arc<str>, DataId>,
+    constants: Constants,
     big_endian: bool,
 }
 
@@ -185,6 +187,7 @@ impl<'f> Runtime<'f> {
         module: &mut M,
         program: &Program<'_>,
         all_files: &'f Files,
+        layouts: &Layouts<'_>,
     ) -> Result<Runtime<'f>, CodegenError> {
         let pointer = module.isa().pointer_type();
         let call_conv = module.isa().default_call_conv();
@@ -219,11 +222,14 @@ impl<'f> Runtime<'f> {
         let big_endian = module.isa().endianness() == Endianness::Big;
         let mut strings = HashMap::new();
         // In the order the literals first appear in, as the files are.
-        for text in long_literals(program) {
+        let literals = literals(program);
+        for text in literals.strings {
             let id = define_literal(module, &text, big_endian)?;
             strings.insert(text, id);
         }
+        let constants = constant_data(module, layouts, &literals.aggregates, &strings, big_endian)?;
         Ok(Runtime {
+            constants,
             functions,
             zero_message,
             files,
@@ -268,6 +274,7 @@ impl<'f> Runtime<'f> {
             path: data_symbol(func, file.path, pic),
             path_len: file.path_len,
             strings: &self.strings,
+            constants: &self.constants,
             colocated: pic,
             big_endian: self.big_endian,
             file: function.key.file,
@@ -350,6 +357,8 @@ pub(super) struct Env<'a> {
     /// The object of each string literal that does not fit in a string
     /// value, by its text.
     pub(super) strings: &'a HashMap<Arc<str>, DataId>,
+    /// The read-only data of each aggregate constant and default.
+    pub(super) constants: &'a Constants,
     /// Whether the data symbols of the module are colocated (see
     /// [`data_symbol`]).
     pub(super) colocated: bool,
@@ -384,7 +393,6 @@ mod tests {
     use mora_target::Target;
 
     use super::*;
-    use crate::layout::Layouts;
     use crate::program::ExternFunction;
     use crate::test_util::{CHECKED_SETTINGS, x86_64};
 
@@ -411,7 +419,9 @@ mod tests {
             let mut module =
                 JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
             let files = Files::for_program(&program);
-            let runtime = Runtime::define(&mut module, &program, &files).unwrap();
+            let runtime =
+                Runtime::define(&mut module, &program, &files, &Layouts::new(&db, &target))
+                    .unwrap();
             let mut seen: Vec<SourceFile> = Vec::new();
             for function in program.functions() {
                 if !seen.contains(&function.key.file) {
@@ -457,7 +467,8 @@ mod tests {
         let mut module =
             JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
         let files = Files::for_program(&program);
-        let runtime = Runtime::define(&mut module, &program, &files).unwrap();
+        let runtime =
+            Runtime::define(&mut module, &program, &files, &Layouts::new(&db, &target)).unwrap();
         let (main, lib) = (
             file_named(&db, project, "src/Program.mr"),
             file_named(&db, project, "src/Lib.mr"),

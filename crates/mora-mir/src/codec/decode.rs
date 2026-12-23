@@ -118,14 +118,14 @@ fn read_terminator(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Terminat
     let kind = match input.byte()? {
         0 => TerminatorKind::Goto(block_id(input)?),
         1 => TerminatorKind::Switch {
-            discr: read_operand(input)?,
+            discr: read_operand(ids, input)?,
             targets: input.sequence(5, |input| Ok((read_const(input)?, block_id(input)?)))?,
             otherwise: block_id(input)?,
         },
         2 => TerminatorKind::Return,
         3 => TerminatorKind::Call {
             callee: read_callee(ids, input)?,
-            args: input.sequence(1, read_operand)?,
+            args: input.sequence(1, |input| read_operand(ids, input))?,
             dest: input.optional(read_place)?,
             next: input.optional(block_id)?,
         },
@@ -137,17 +137,17 @@ fn read_terminator(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Terminat
 
 fn read_rvalue(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Rvalue, CodecError> {
     match input.byte()? {
-        0 => Ok(Rvalue::Use(read_operand(input)?)),
+        0 => Ok(Rvalue::Use(read_operand(ids, input)?)),
         1 => Ok(Rvalue::Borrow(borrow_mode(input)?, read_place(input)?)),
         2 => Ok(Rvalue::Binary(
             bin_op(input)?,
-            read_operand(input)?,
-            read_operand(input)?,
+            read_operand(ids, input)?,
+            read_operand(ids, input)?,
         )),
-        3 => Ok(Rvalue::Unary(un_op(input)?, read_operand(input)?)),
+        3 => Ok(Rvalue::Unary(un_op(input)?, read_operand(ids, input)?)),
         4 => Ok(Rvalue::Cast(
             cast_kind(input)?,
-            read_operand(input)?,
+            read_operand(ids, input)?,
             ids.read_type(input)?,
         )),
         5 => {
@@ -162,18 +162,48 @@ fn read_rvalue(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Rvalue, Code
                 1 => AggregateKind::Tuple,
                 _ => return Err(CodecError::Invalid),
             };
-            Ok(Rvalue::Aggregate(kind, input.sequence(1, read_operand)?))
+            Ok(Rvalue::Aggregate(
+                kind,
+                input.sequence(1, |input| read_operand(ids, input))?,
+            ))
         }
-        6 => Ok(Rvalue::Concat(input.sequence(1, read_operand)?)),
+        6 => Ok(Rvalue::Concat(
+            input.sequence(1, |input| read_operand(ids, input))?,
+        )),
         _ => Err(CodecError::Invalid),
     }
 }
 
-fn read_operand(input: &mut Decoder<'_>) -> Result<Operand, CodecError> {
+fn read_operand(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Operand, CodecError> {
     match input.byte()? {
         0 => read_place(input).map(Operand::Copy),
         1 => read_place(input).map(Operand::Move),
         2 => read_const(input).map(Operand::Const),
+        3 => {
+            let is_default = input.boolean()?;
+            let file = ids.read_file(input)?;
+            let owner = ids.read_body_owner(input, file)?;
+            let key = if is_default {
+                let hir = mora_hir::body(ids.db(), file, owner);
+                let default = StdIds::read_expr(input, hir)?;
+                crate::ConstKey::Default {
+                    file,
+                    owner,
+                    default,
+                }
+            } else {
+                crate::ConstKey::Constant { file, owner }
+            };
+            let read = crate::ConstRead {
+                project: ids.project(),
+                key,
+                ty: ids.read_type(input)?,
+            };
+            if !read.is_program_read(ids.db()) {
+                return Err(CodecError::Invalid);
+            }
+            Ok(Operand::ConstRead(Box::new(read)))
+        }
         _ => Err(CodecError::Invalid),
     }
 }
@@ -293,10 +323,12 @@ mod tests {
 
     #[test]
     fn program_operands_reject_tags_outside_their_wire_format() {
-        for tag in [3, u8::MAX] {
+        let db = TestDb::isolated();
+        let ids = StdIds::new(&db, db.embedded_std()).unwrap();
+        for tag in [4, u8::MAX] {
             let bytes = [tag];
             let mut input = Decoder::new(&bytes, 16).unwrap();
-            assert_eq!(read_operand(&mut input), Err(CodecError::Invalid));
+            assert_eq!(read_operand(&ids, &mut input), Err(CodecError::Invalid));
         }
     }
 

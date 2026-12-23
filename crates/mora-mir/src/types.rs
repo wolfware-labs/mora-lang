@@ -204,21 +204,40 @@ pub enum Operand {
     Move(Place),
     /// A constant.
     Const(Const),
-    /// The value of another constant, read by a body lowered for constant
-    /// evaluation, which takes it from the values it has computed. No
-    /// other body holds one: elsewhere a read of a constant is its value.
+    /// A value from the interpreter's table or the program's read-only data.
     ConstRead(Box<ConstRead>),
 }
 
-/// A read of a constant in a body lowered for constant evaluation.
+/// A read of a constant, field initializer or default value. Only the
+/// interpreter reads field initializers and scalars this way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstRead {
     /// The project of the constant.
-    pub(crate) project: Project,
+    pub project: Project,
     /// The constant.
-    pub(crate) key: ConstKey,
+    pub key: ConstKey,
     /// The type of its value.
     pub ty: Ty,
+}
+
+impl ConstRead {
+    pub(crate) fn is_program_read(&self, db: &dyn Db) -> bool {
+        let aggregate = matches!(self.ty, Ty::Struct(_))
+            || matches!(&self.ty, Ty::Tuple(parts) if !parts.is_empty());
+        aggregate
+            && match self.key {
+                ConstKey::Constant { file, owner } => {
+                    mora_hir::body(db, file, owner).root.is_some()
+                        && crate::eval::is_constant(db, file, owner)
+                }
+                ConstKey::Default {
+                    file,
+                    owner,
+                    default,
+                } => crate::eval::default_param(mora_hir::body(db, file, owner), default).is_some(),
+                ConstKey::Initializer { .. } => false,
+            }
+    }
 }
 
 /// A constant value.

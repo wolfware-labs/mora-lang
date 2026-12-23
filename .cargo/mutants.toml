@@ -47,7 +47,7 @@ exclude_re = [
     '^crates/mora-syntax/src/parser/build\.rs:263:46: replace && with \|\| in Sink<._>::next_rejected$',
     # The word was shifted left by 8, so its low byte is zero: `|` and `^`
     # with a byte give the same bits.
-    '^crates/mora-codegen/src/cranelift/strings\.rs:127:50: replace \| with \^ in word_bits$',
+    '^crates/mora-codegen/src/cranelift/strings\.rs:47:50: replace \| with \^ in word_bits$',
     # Any hash finds equal tokens; only the speed of the table depends on it.
     '^crates/mora-syntax/src/tree\.rs:472:5: replace token_hash -> u64 with 0$',
     '^crates/mora-syntax/src/tree\.rs:472:5: replace token_hash -> u64 with 1$',
