@@ -271,6 +271,20 @@ pub fn doubling_from(fields: &str, last: usize) -> String {
 /// recursing into each field would overflow the stack of a test thread with.
 pub const CHAIN: usize = 2_000;
 
+/// Runs a test on a 256 KiB stack to catch recursive walks of long chains.
+///
+/// # Panics
+///
+/// If the thread cannot start or the test panics.
+pub fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(test)
+        .unwrap_or_else(|error| panic!("could not start the test thread: {error}"))
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
 /// A chain like [`struct_chain`] whose last field has type `last`.
 pub fn struct_chain_ending(count: usize, last: &str) -> String {
     // Writing to a `String` cannot fail.

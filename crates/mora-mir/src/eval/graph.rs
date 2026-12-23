@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mora_hir::def_map;
+use mora_hir::{Successors, Tarjan, def_map};
 use mora_span::{Db, Project, TextRange};
 
 use super::scan::const_scan;
@@ -60,12 +60,12 @@ impl ConstGraph {
 /// reached them in.
 #[salsa::tracked(returns(ref))]
 pub(crate) fn const_graph(db: &dyn Db, project: Project) -> ConstGraph {
-    let mut tarjan = Tarjan {
+    let mut walk = Tarjan::default();
+    let mut reads = Reads {
         db,
         project,
         nodes: Vec::new(),
         ids: HashMap::new(),
-        open: Vec::new(),
         graph: ConstGraph {
             order: Vec::new(),
             cycles: Vec::new(),
@@ -77,13 +77,14 @@ pub(crate) fn const_graph(db: &dyn Db, project: Project) -> ConstGraph {
             .into_iter()
             .chain(defaults(db, project, file))
         {
-            tarjan.walk(root);
+            let id = reads.id(root);
+            walk.walk(&mut reads, id);
         }
     }
-    tarjan.graph
+    reads.graph
 }
 
-/// A key the walk has reached. Its id, its position in `Tarjan::nodes`, is
+/// A key the walk has reached. Its id, its position in `Reads::nodes`, is
 /// the order in which the walk reached it.
 struct Node {
     /// The key.
@@ -91,15 +92,10 @@ struct Node {
     /// The keys of its project it reads, in the order of the text, each
     /// with the range of the read.
     reads: Vec<(ConstKey, TextRange)>,
-    /// The smallest id it reaches among the nodes of open components.
-    low: usize,
-    /// Whether its component is still open.
-    open: bool,
 }
 
-/// Tarjan's strongly connected components over the reads, with a stack of
-/// its own in place of recursion.
-struct Tarjan<'a> {
+/// The keys and reads discovered while walking the project.
+struct Reads<'a> {
     /// The database.
     db: &'a dyn Db,
     /// The project of the graph.
@@ -108,15 +104,16 @@ struct Tarjan<'a> {
     nodes: Vec<Node>,
     /// The id of each key reached. Only looked up, never iterated.
     ids: HashMap<ConstKey, usize>,
-    /// The nodes of the components not yet complete, in the order reached.
-    open: Vec<usize>,
     /// What the walk has found so far.
     graph: ConstGraph,
 }
 
-impl Tarjan<'_> {
-    /// Gives `key` the next id and opens it.
-    fn reach(&mut self, key: ConstKey) -> usize {
+impl Reads<'_> {
+    /// Scans a key and gives it an id only on first reaching it.
+    fn id(&mut self, key: ConstKey) -> usize {
+        if let Some(&id) = self.ids.get(&key) {
+            return id;
+        }
         let id = self.nodes.len();
         let reads = const_scan(self.db, self.project, key)
             .reads
@@ -125,79 +122,8 @@ impl Tarjan<'_> {
             .map(|&(_, read, range)| (read, range))
             .collect();
         self.ids.insert(key, id);
-        self.nodes.push(Node {
-            key,
-            reads,
-            low: id,
-            open: true,
-        });
-        self.open.push(id);
+        self.nodes.push(Node { key, reads });
         id
-    }
-
-    /// Walks every key that `root` reaches and the walk has not, closing
-    /// each component once every key it reads is in a closed one.
-    fn walk(&mut self, root: ConstKey) {
-        if self.ids.contains_key(&root) {
-            return;
-        }
-        // Each frame is a node and the position of its next read.
-        let mut calls = vec![(self.reach(root), 0)];
-        while let Some(&mut (node, ref mut next)) = calls.last_mut() {
-            if let Some(&(read, _)) = self.nodes[node].reads.get(*next) {
-                *next += 1;
-                match self.ids.get(&read) {
-                    None => {
-                        let id = self.reach(read);
-                        calls.push((id, 0));
-                    }
-                    Some(&id) if self.nodes[id].open => {
-                        self.nodes[node].low = self.nodes[node].low.min(id);
-                    }
-                    Some(_) => {}
-                }
-                continue;
-            }
-            calls.pop();
-            let low = self.nodes[node].low;
-            if let Some(&(caller, _)) = calls.last() {
-                self.nodes[caller].low = self.nodes[caller].low.min(low);
-            }
-            if low == node {
-                self.close(node);
-            }
-        }
-    }
-
-    /// Closes the component whose first node is `first`: its keys join
-    /// the order, and its cycle, when it has one, the cycles.
-    fn close(&mut self, first: usize) {
-        // `open` is in id order, and the component is its nodes from
-        // `first` on.
-        let at = self.open.partition_point(|&id| id < first);
-        let mut members = self.open.split_off(at);
-        for &id in &members {
-            self.nodes[id].open = false;
-        }
-        // `members` is in id order, so a stable sort breaks ties by id.
-        members.sort_by_cached_key(|&id| self.nodes[id].key.sort_key(self.db));
-        self.graph
-            .order
-            .extend(members.iter().map(|&id| self.nodes[id].key));
-        let start = members[0];
-        let reads_itself = self.nodes[start]
-            .reads
-            .iter()
-            .any(|&(read, _)| read == self.nodes[start].key);
-        if members.len() == 1 && !reads_itself {
-            return;
-        }
-        let cycle = self.cycle(start, &members);
-        let index = self.graph.cycles.len();
-        for &id in &members {
-            self.graph.member_of.insert(self.nodes[id].key, index);
-        }
-        self.graph.cycles.push(cycle);
     }
 
     /// The cycle of the component `members` from `start`: depth first,
@@ -232,5 +158,35 @@ impl Tarjan<'_> {
                 path.push((id, 0, Some(range)));
             }
         }
+    }
+}
+
+impl Successors for Reads<'_> {
+    fn successor(&mut self, node: usize, index: usize) -> Option<usize> {
+        let &(key, _) = self.nodes[node].reads.get(index)?;
+        Some(self.id(key))
+    }
+
+    fn close(&mut self, component: &[usize]) {
+        let mut members = component.to_vec();
+        // `members` is in id order, so a stable sort breaks ties by id.
+        members.sort_by_cached_key(|&id| self.nodes[id].key.sort_key(self.db));
+        self.graph
+            .order
+            .extend(members.iter().map(|&id| self.nodes[id].key));
+        let start = members[0];
+        let reads_itself = self.nodes[start]
+            .reads
+            .iter()
+            .any(|&(read, _)| read == self.nodes[start].key);
+        if members.len() == 1 && !reads_itself {
+            return;
+        }
+        let cycle = self.cycle(start, &members);
+        let index = self.graph.cycles.len();
+        for &id in &members {
+            self.graph.member_of.insert(self.nodes[id].key, index);
+        }
+        self.graph.cycles.push(cycle);
     }
 }

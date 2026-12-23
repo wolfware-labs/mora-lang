@@ -4,7 +4,8 @@
 use std::fmt::Write;
 
 use mora_hir::test_support::{
-    TestDb, app, codes, file_named, item_named, source_text, struct_chain_with_initializers,
+    CHAIN, TestDb, app, codes, file_named, item_named, on_a_small_stack, source_text,
+    struct_chain_with_initializers,
 };
 use mora_hir::{
     BodyOwner, Expr, ExprId, ItemId, Primitive, Ty, body, body_resolution, body_source_map,
@@ -2894,13 +2895,6 @@ fn a_constant_that_waits_reports_nothing() {
     assert_eq!(source.reported(), []);
 }
 
-/// 256 KiB is enough for the front end and for evaluation one key at a
-/// time, and far too little for 2,000 nested evaluations.
-const SMALL_STACK: usize = 256 * 1024;
-
-/// The length of the long chains of constants.
-const CHAIN: usize = 2_000;
-
 /// A chain of `CHAIN` constants, `C0` to `C1999`, each but `C0` reading the
 /// one before it, the last one first in the text; each declared with
 /// `modifier` in front.
@@ -2915,16 +2909,6 @@ fn reversed_chain(modifier: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Runs `test` on a thread with [`SMALL_STACK`].
-fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(SMALL_STACK)
-        .spawn(test)
-        .expect("a thread")
-        .join()
-        .expect("no overflow");
 }
 
 #[test]

@@ -9,10 +9,10 @@ use mora_span::{Db, Project};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Declared;
-use crate::defs::{ItemId, def_map};
+use crate::defs::{ItemId, project_structs};
 use crate::inference::ty_name;
-use crate::items::{ItemKind, item_tree};
-use crate::resolve::{Scope, item_data};
+use crate::resolve::item_data;
+use crate::scc::{Successors, Tarjan};
 use crate::signature::instance_fields;
 use crate::ty::{Construct, Ty};
 
@@ -24,13 +24,11 @@ use crate::ty::{Construct, Ty};
 #[salsa::tracked(returns(ref))]
 pub(super) fn containment_diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     let mut graph = Graph::new(db, project);
-    let mut out = Vec::new();
+    let mut walk = Tarjan::default();
     for root in 0..graph.nodes.len() {
-        if matches!(graph.nodes[root].visit, Visit::New) {
-            graph.walk(db, root, &mut out);
-        }
+        walk.walk(&mut graph, root);
     }
-    out
+    graph.diagnostics
 }
 
 /// The structs stored inline, in source order. Tuples store their
@@ -84,53 +82,48 @@ struct Witness {
     closing: (ItemId, u32),
 }
 
-/// Where a node stands in the walk. An open node keeps its discovery
-/// order and its stack position. Only a suffix is ever removed, so the
-/// position stays fixed until the node closes.
-enum Visit {
-    New,
-    Open { order: usize, at: usize },
-    Closed,
-}
-
-/// A struct of the project, its edges and the numbers the walk gives it.
+/// A struct of the project and the fields it holds by value.
 struct Node {
     item: ItemId,
     edges: Vec<Edge>,
-    visit: Visit,
-    low: usize,
 }
 
-/// The structs of the project and the fields through which they hold
-/// each other. Node numbers follow declaration order, regardless of
-/// the order in which Tarjan's walk reaches the nodes.
-struct Graph {
+/// Node numbers follow declaration order, regardless of the order in
+/// which the walk reaches the nodes.
+struct Graph<'db> {
+    db: &'db dyn Db,
     nodes: Vec<Node>,
-    open: Vec<usize>,
-    next: usize,
+    diagnostics: Vec<Diagnostic>,
 }
 
-impl Graph {
+impl Successors for Graph<'_> {
+    fn successor(&mut self, node: usize, index: usize) -> Option<usize> {
+        self.nodes[node].edges.get(index).map(|edge| edge.to)
+    }
+
+    fn close(&mut self, members: &[usize]) {
+        if let Some(&start) = members.iter().min()
+            && let Some(witness) = self.cycle(start, members)
+        {
+            self.diagnostics
+                .push(holds_itself(self.db, self.nodes[start].item, &witness));
+        }
+    }
+}
+
+impl<'db> Graph<'db> {
     /// All structs of `project` and which ones they hold by value.
     /// Only structs of `project` are nodes, so a field that holds
     /// another project's struct adds no edge.
-    fn new(db: &dyn Db, project: Project) -> Self {
+    fn new(db: &'db dyn Db, project: Project) -> Self {
         let mut nodes = Vec::new();
         let mut ids = FxHashMap::default();
-        for file in def_map(db, project).files() {
-            let scope = Scope::file(project, file);
-            for (index, item) in item_tree(db, file).items() {
-                if item.kind == ItemKind::Struct {
-                    let item = scope.item(index);
-                    ids.insert(item, nodes.len());
-                    nodes.push(Node {
-                        item,
-                        edges: Vec::new(),
-                        visit: Visit::New,
-                        low: 0,
-                    });
-                }
-            }
+        for item in project_structs(db, project) {
+            ids.insert(item, nodes.len());
+            nodes.push(Node {
+                item,
+                edges: Vec::new(),
+            });
         }
         for node in &mut nodes {
             for (field, value) in instance_fields(db, node.item) {
@@ -142,72 +135,10 @@ impl Graph {
             }
         }
         Self {
+            db,
             nodes,
-            open: Vec::new(),
-            next: 0,
+            diagnostics: Vec::new(),
         }
-    }
-
-    /// Opens a node and gives it the next number in the walk.
-    fn reach(&mut self, id: usize) {
-        self.nodes[id].visit = Visit::Open {
-            order: self.next,
-            at: self.open.len(),
-        };
-        self.nodes[id].low = self.next;
-        self.open.push(id);
-        self.next += 1;
-    }
-
-    /// Runs Tarjan's walk from `root`, closing each group it finishes and
-    /// reporting the cyclic ones.
-    ///
-    /// Each frame records the next edge to visit. Returning from a
-    /// child carries its lowest reachable open number back to the parent.
-    fn walk(&mut self, db: &dyn Db, root: usize, out: &mut Vec<Diagnostic>) {
-        self.reach(root);
-        let mut calls = vec![(root, 0)];
-        while let Some(&mut (node, ref mut next)) = calls.last_mut() {
-            if let Some(&Edge { to, .. }) = self.nodes[node].edges.get(*next) {
-                *next += 1;
-                match self.nodes[to].visit {
-                    Visit::New => {
-                        self.reach(to);
-                        calls.push((to, 0));
-                    }
-                    Visit::Open { order, .. } => {
-                        self.nodes[node].low = self.nodes[node].low.min(order);
-                    }
-                    Visit::Closed => {}
-                }
-                continue;
-            }
-            calls.pop();
-            let low = self.nodes[node].low;
-            if let Some(&(parent, _)) = calls.last() {
-                self.nodes[parent].low = self.nodes[parent].low.min(low);
-            }
-            if let Visit::Open { order, at } = self.nodes[node].visit
-                && low == order
-            {
-                self.close(db, at, out);
-            }
-        }
-    }
-
-    /// Closes the group starting at stack position `at` and reports
-    /// a cycle from its first declaration, if there is one.
-    fn close(&mut self, db: &dyn Db, at: usize, out: &mut Vec<Diagnostic>) {
-        let members = &self.open[at..];
-        let mut start = members[0];
-        for &id in members {
-            self.nodes[id].visit = Visit::Closed;
-            start = start.min(id);
-        }
-        if let Some(witness) = self.cycle(start, members) {
-            out.push(holds_itself(db, self.nodes[start].item, &witness));
-        }
-        self.open.truncate(at);
     }
 
     /// The first path back to `start` along fields inside the group,

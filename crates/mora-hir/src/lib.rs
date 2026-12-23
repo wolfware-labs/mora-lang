@@ -36,6 +36,7 @@ mod milestone;
 mod name;
 mod report;
 mod resolve;
+mod scc;
 mod signature;
 mod suggest;
 mod ty;
@@ -64,6 +65,7 @@ pub use codec::{
 };
 pub use defs::{
     DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
+    project_structs,
 };
 pub use diverging::is_literal_bool;
 pub use extensions::{
@@ -86,6 +88,7 @@ pub use resolve::{
     ResolveError, ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types,
     file_scope, is_visible, resolve_path,
 };
+pub use scc::{Successors, Tarjan};
 pub use signature::{
     Creation, creation, instance_fields, instance_methods, is_generic_type, signature,
     struct_field, this_type,
