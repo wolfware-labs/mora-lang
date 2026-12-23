@@ -238,12 +238,12 @@ mod tests {
         let second = first.replace('S', "T");
         let project =
             mora_hir::test_support::app(&db, &[("src/Z.mr", &second), ("src/A.mr", &first)]);
-        let Err(CodegenError::TypeTooLarge { name, span }) = check_sizes(&db, project, &x86_64())
-        else {
-            panic!("no error");
-        };
-        assert_eq!(name, "S29");
-        assert_eq!(span.file, project.files(&db)[1].id(&db));
+        let result = check_sizes(&db, project, &x86_64());
+        assert!(
+            matches!(&result, Err(CodegenError::TypeTooLarge { name, span })
+                if name == "S29" && span.file == project.files(&db)[1].id(&db)),
+            "{result:?}"
+        );
     }
 
     #[test]
