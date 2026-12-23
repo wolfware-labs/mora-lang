@@ -19,6 +19,7 @@ use crate::error::CodegenError;
 use crate::layout::Layouts;
 use crate::program::Program;
 
+/// The read-only data object of each aggregate constant or default.
 pub(super) type Constants = HashMap<ConstReadId, DataId>;
 
 /// What a walk of a body reports to.
@@ -89,6 +90,10 @@ pub(super) struct Literals<'db> {
     pub(super) aggregates: Vec<Aggregate<'db>>,
 }
 
+/// Collects each long string and each aggregate key once in order of
+/// first appearance so object files are reproducible. Functions and
+/// their blocks are visited in order. Strings inside an aggregate
+/// appear at the first read of that aggregate.
 pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
     let mut found = Literals::default();
     let mut texts = HashSet::new();
@@ -201,6 +206,7 @@ pub(super) fn scalar_bits(value: &Const) -> Option<u64> {
     }
 }
 
+/// Writes a scalar's low bits in the target's byte order.
 fn write_scalar(bytes: &mut [u8], value: &Const, big_endian: bool) {
     if let Some(bits) = scalar_bits(value) {
         let len = bytes.len();
@@ -213,6 +219,7 @@ fn write_scalar(bytes: &mut [u8], value: &Const, big_endian: bool) {
 }
 
 impl Lowering<'_, '_> {
+    /// The address of the read-only data for this aggregate.
     pub(super) fn constant_address(&mut self, read: &ConstRead) -> Value {
         let id = self.env.constants[&read.id()];
         let symbol = data_symbol(self.builder.func, id, self.env.colocated);
