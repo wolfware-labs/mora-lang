@@ -335,6 +335,18 @@ mod tests {
     }
 
     #[test]
+    fn a_constant_tuple_holding_nan_is_unequal_to_itself() {
+        let program = app(
+            "const Z: double = 0.0;\n\
+             const N: (double, int) = (Z / Z, 1);\n\
+             if (N == N) { return 1; }\n\
+             if (N != N) { return 0; }\n\
+             return 2;\n",
+        );
+        assert_eq!(program.run_main(), 0);
+    }
+
+    #[test]
     fn zero_sized_constants_need_no_data_address() {
         let program = app("struct Empty {}\nconst E: Empty = new Empty {};\n\
              Get(): Empty => E;\n\

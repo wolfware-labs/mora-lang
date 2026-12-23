@@ -1498,6 +1498,23 @@ fn the_unit_value_is_one_scalar() {
 }
 
 #[test]
+fn a_constant_tuple_holding_nan_is_unequal_to_itself() {
+    let source = checked(
+        "const Z: double = 0.0;\n\
+         const N: (double, int) = (Z / Z, 1);\n\
+         const E: bool = N == N;\n\
+         const D: bool = N != N;\n",
+    );
+    for (name, expected) in [("E", false), ("D", true)] {
+        assert_eq!(
+            source.evaluated(source.constant(name)),
+            &Evaluated::Value(boolean(expected)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn reading_a_constant_shares_its_parts() {
     let source = checked(
         "const A: (int, int) = (1, 2);\nconst B: (int, int) = A;\nconst C: (int, int) = A;\n",
