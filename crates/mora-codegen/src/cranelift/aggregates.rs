@@ -335,6 +335,15 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_field_in_constant_data_takes_no_bytes() {
+        let program = app("const Pair: ((), int) = ((), 42);\n\
+             F(n: int): bool => Pair == ((), n);\nF(42);\n");
+        let equal = func::<extern "C" fn(i32) -> bool>(&program, "F");
+        assert!(equal(42));
+        assert!(!equal(0));
+    }
+
+    #[test]
     fn two_constants_of_the_same_type_have_distinct_values() {
         let program = app("const A: (long, long) = (1, 2);\n\
              const B: (long, long) = (30, 40);\n\
