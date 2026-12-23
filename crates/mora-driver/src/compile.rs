@@ -946,6 +946,32 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "invalid MIR: a read without a constant value")]
+    fn a_read_without_a_constant_value_is_an_internal_error() {
+        use mora_codegen::BodyKey;
+        use mora_hir::BodyOwner;
+        use mora_hir::test_support::source_text;
+        use mora_mir::Mir;
+        use salsa::Setter;
+
+        struct Stale(Mir);
+
+        impl BodySource for Stale {
+            fn body<'a>(&'a self, _: &'a dyn Db, _: BodyKey) -> Result<&'a Mir, Waiting> {
+                Ok(&self.0)
+            }
+        }
+
+        let mut db = TestDb::isolated();
+        let project = program(&db, "const P: (int, int) = (1, 2);\nlet p = P;\n");
+        let file = project.files(&db)[0];
+        let stale = Stale(mora_mir::mir(&db, project, file, BodyOwner::TopLevel).clone());
+        file.set_text(&mut db).to(source_text("return 0;\n"));
+        let program = Program::collect(&db, project, &stale).unwrap();
+        Cranelift.jit(&program, &Profile::dev().settings).unwrap();
+    }
+
+    #[test]
     fn a_build_collects_the_program_once() {
         let db = TestDb::isolated();
         let project = program(&db, "F(): int => 1;\nreturn F();\n");
