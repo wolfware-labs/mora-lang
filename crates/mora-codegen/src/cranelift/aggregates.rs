@@ -335,14 +335,37 @@ mod tests {
     }
 
     #[test]
+    fn a_read_from_another_project_loads_the_named_field() {
+        use mora_hir::test_support::TestDb;
+        use mora_span::{Dependency, ProjectKind};
+
+        use crate::{Cranelift, JitBackend, MirSource, Program};
+
+        let db = TestDb::default();
+        let lib = "public struct P { public A: int; public B: int; }\n\
+                   public const C: P = new P { A = 1, B = 2 };\n";
+        let util = db.project("util", ProjectKind::Lib, &[("src/Lib.mr", lib)], Vec::new());
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", "return Util.C.B;\n")],
+            vec![Dependency {
+                name: "Util".to_owned(),
+                project: util,
+            }],
+        );
+        let program = Program::collect(&db, project, &MirSource).unwrap();
+        let jit = Cranelift.jit(&program, &CHECKED_SETTINGS).unwrap();
+        assert_eq!(jit.run_main(), 2);
+    }
+
+    #[test]
     fn a_constant_tuple_holding_nan_is_unequal_to_itself() {
-        let program = app(
-            "const Z: double = 0.0;\n\
+        let program = app("const Z: double = 0.0;\n\
              const N: (double, int) = (Z / Z, 1);\n\
              if (N == N) { return 1; }\n\
              if (N != N) { return 0; }\n\
-             return 2;\n",
-        );
+             return 2;\n");
         assert_eq!(program.run_main(), 0);
     }
 

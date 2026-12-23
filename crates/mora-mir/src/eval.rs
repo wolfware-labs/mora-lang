@@ -101,18 +101,30 @@ impl ConstKey {
     /// When no parameter of a default's owner has it, which only a
     /// compiler bug can cause.
     pub(crate) fn name(self, db: &dyn Db, project: Project) -> String {
+        self.display_name(db, project, false)
+    }
+
+    /// As [`Self::name`], keeping the root namespace for reads from another project.
+    pub(crate) fn display_name(self, db: &dyn Db, project: Project, qualified: bool) -> String {
         let file = self.file();
         let owner = self.owner(db);
-        let full = owner_name(db, project, file, owner);
-        let prefix = format!("{}.", project.root_namespace(db));
-        let short = full.strip_prefix(&prefix).unwrap_or(&full).to_owned();
+        let mut name = owner_name(db, project, file, owner);
+        if !qualified {
+            let prefix = format!("{}.", project.root_namespace(db));
+            if let Some(short) = name.strip_prefix(&prefix) {
+                name = short.to_owned();
+            }
+        }
         let ConstKey::Default { default, .. } = self else {
-            return short;
+            return name;
         };
         let hir = body(db, file, owner);
-        let name = || format!("a default value in {short}");
-        let param = expect_evaluating(default_param(hir, default), name, "no parameter has it");
-        format!("the default value of {} in {short}", hir.locals[param].name)
+        let param = expect_evaluating(
+            default_param(hir, default),
+            || format!("a default value in {name}"),
+            "no parameter has it",
+        );
+        format!("the default value of {} in {name}", hir.locals[param].name)
     }
 
     /// The order keys are reported in: constants first, then initializers,

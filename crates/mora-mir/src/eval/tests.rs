@@ -2727,6 +2727,34 @@ fn a_waiting_key_names_the_milestone_of_its_own_text() {
 }
 
 #[test]
+fn a_read_from_another_project_names_the_library_and_uses_one_operand() {
+    let (source, _) = using_util(
+        "public struct P { public A: int; public B: int; }\n\
+         public const C: P = new P { A = 1, B = 2 };\n",
+        "F(): Util.P => Util.C;\n",
+    );
+    let owner = BodyOwner::Item(source.item("F").item);
+    let mir = crate::mir(&source.db, source.project, source.file, owner);
+    assert_eq!(crate::validate(&source.db, mir), Ok(()));
+    assert_eq!(source.code("F"), ["_0 = read Util.C;", "return;"]);
+}
+
+#[test]
+fn a_read_from_another_file_in_the_same_project_keeps_the_short_name() {
+    let db = TestDb::new();
+    let project = app(
+        &db,
+        &[
+            ("src/Values.mr", "const C: (int, int) = (1, 2);\n"),
+            ("src/Program.mr", "F(): (int, int) => C;\n"),
+        ],
+    );
+    let file = file_named(&db, project, "src/Program.mr");
+    let source = Source { db, project, file };
+    assert_eq!(source.code("F"), ["_0 = read C;", "return;"]);
+}
+
+#[test]
 fn a_read_of_a_struct_constant_is_one_operand() {
     let mut text = doubling_constants(14);
     text.push_str("F(): P14 => C14;\n");
