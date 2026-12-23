@@ -206,7 +206,9 @@ fn write_operand(ids: &StdIds<'_>, out: &mut Encoder, value: &Operand) -> Result
             write_const(out, constant)
         }
         Operand::ConstRead(read) => {
-            if read.project != ids.project() || !read.is_program_read(ids.db()) {
+            if read.project != ids.project()
+                || !crate::validate::program_read_allowed(ids.db(), read)
+            {
                 return Err(CodecError::Invalid);
             }
             out.byte(3)?;

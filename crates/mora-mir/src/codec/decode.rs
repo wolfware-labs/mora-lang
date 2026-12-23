@@ -174,6 +174,8 @@ fn read_rvalue(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Rvalue, Code
     }
 }
 
+/// Rejects invalid program reads early. [`crate::validate()`] checks every
+/// decoded body and has the final say on which operands it may use.
 fn read_operand(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Operand, CodecError> {
     match input.byte()? {
         0 => read_place(input).map(Operand::Copy),
@@ -199,7 +201,7 @@ fn read_operand(ids: &StdIds<'_>, input: &mut Decoder<'_>) -> Result<Operand, Co
                 key,
                 ty: ids.read_type(input)?,
             };
-            if !read.is_program_read(ids.db()) {
+            if !crate::validate::program_read_allowed(ids.db(), &read) {
                 return Err(CodecError::Invalid);
             }
             Ok(Operand::ConstRead(Box::new(read)))

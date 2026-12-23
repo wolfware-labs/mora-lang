@@ -15,8 +15,8 @@ use mora_span::Db;
 use crate::lower::consts::key_ty;
 use crate::types::param_ty;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, Callee, CastKind, Const, ConstRead, LocalId,
-    LocalTy, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, UnOp,
+    AggregateKind, BinOp, Block, BlockId, Body, Callee, CastKind, Const, ConstKey, ConstRead,
+    LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, UnOp,
 };
 
 /// Checks every body of `mir` and returns every problem found, ordered by
@@ -89,6 +89,25 @@ fn debug_check(db: &dyn Db, mir: &Mir, lowered: LoweredFor) {
     {
         panic!("invalid MIR:\n{}", problems.join("\n"));
     }
+}
+
+/// Whether a program may read this aggregate constant or default by key.
+pub(crate) fn program_read_allowed(db: &dyn Db, read: &ConstRead) -> bool {
+    let aggregate = matches!(read.ty, Ty::Struct(_))
+        || matches!(&read.ty, Ty::Tuple(parts) if !parts.is_empty());
+    aggregate
+        && match read.key {
+            ConstKey::Constant { file, owner } => {
+                mora_hir::body(db, file, owner).root.is_some()
+                    && crate::eval::is_constant(db, file, owner)
+            }
+            ConstKey::Default {
+                file,
+                owner,
+                default,
+            } => crate::eval::default_param(mora_hir::body(db, file, owner), default).is_some(),
+            ConstKey::Initializer { .. } => false,
+        }
 }
 
 /// The checks of one body.
@@ -368,7 +387,7 @@ impl Checker<'_> {
 
     /// Checks that the key is allowed here and gives the stated type.
     fn const_read(&mut self, at: &str, read: &ConstRead) -> Ty {
-        if self.lowered == LoweredFor::Program && !read.is_program_read(self.db) {
+        if self.lowered == LoweredFor::Program && !program_read_allowed(self.db, read) {
             self.error(
                 at,
                 "a program may read only aggregate constants and defaults by key",

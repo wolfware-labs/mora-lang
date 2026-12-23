@@ -8,7 +8,7 @@ use mora_hir::{
 };
 use mora_span::{Db, Project, Span};
 
-use crate::eval::ConstKey;
+use crate::ConstKey;
 
 /// The MIR of one body owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,26 +218,6 @@ pub struct ConstRead {
     pub key: ConstKey,
     /// The type of its value.
     pub ty: Ty,
-}
-
-impl ConstRead {
-    pub(crate) fn is_program_read(&self, db: &dyn Db) -> bool {
-        let aggregate = matches!(self.ty, Ty::Struct(_))
-            || matches!(&self.ty, Ty::Tuple(parts) if !parts.is_empty());
-        aggregate
-            && match self.key {
-                ConstKey::Constant { file, owner } => {
-                    mora_hir::body(db, file, owner).root.is_some()
-                        && crate::eval::is_constant(db, file, owner)
-                }
-                ConstKey::Default {
-                    file,
-                    owner,
-                    default,
-                } => crate::eval::default_param(mora_hir::body(db, file, owner), default).is_some(),
-                ConstKey::Initializer { .. } => false,
-            }
-    }
 }
 
 /// A constant value.
