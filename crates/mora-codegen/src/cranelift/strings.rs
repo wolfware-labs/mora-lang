@@ -452,15 +452,16 @@ mod tests {
                 .is_ok_and(|name| name.starts_with(".data.rel.ro"))
             {
                 for (_, relocation) in section.relocations() {
-                    let (index, base) = match relocation.target() {
-                        RelocationTarget::Symbol(index) => {
-                            let symbol = file.symbol_by_index(index).unwrap();
-                            (symbol.section_index().unwrap(), symbol.address())
-                        }
-                        RelocationTarget::Section(index) => (index, 0),
-                        other => panic!("unexpected data relocation to {other:?}"),
-                    };
-                    references.push((index, base.checked_add_signed(relocation.addend()).unwrap()));
+                    let symbol = file
+                        .symbols()
+                        .find(|s| relocation.target() == RelocationTarget::Symbol(s.index()))
+                        .expect("a data relocation to an ELF symbol");
+                    let index = symbol.section_index().unwrap();
+                    let at = symbol
+                        .address()
+                        .checked_add_signed(relocation.addend())
+                        .unwrap();
+                    references.push((index, at));
                 }
             }
         }
