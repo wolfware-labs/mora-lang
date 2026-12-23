@@ -75,11 +75,18 @@ impl<'db> Walker<'_, 'db> {
     }
 }
 
+/// An aggregate and the first body that reads it.
+pub(super) struct Aggregate<'db> {
+    body: &'db Body,
+    read: &'db ConstRead,
+    value: &'db ConstValue,
+}
+
 /// Objects in order of first use, including strings inside aggregates.
 #[derive(Default)]
 pub(super) struct Literals<'db> {
     pub(super) strings: Vec<Arc<str>>,
-    pub(super) aggregates: Vec<(&'db ConstRead, &'db ConstValue)>,
+    pub(super) aggregates: Vec<Aggregate<'db>>,
 }
 
 pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
@@ -99,7 +106,11 @@ pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
                     let value = constant_value(program.db(), read).unwrap_or_else(|| {
                         broken(function.body, "a read without a constant value")
                     });
-                    found.aggregates.push((read, value));
+                    found.aggregates.push(Aggregate {
+                        body: function.body,
+                        read,
+                        value,
+                    });
                     let mut stack = vec![value];
                     while let Some(part) = stack.pop() {
                         match part {
@@ -124,12 +135,12 @@ pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
 pub(super) fn constant_data<M: Module>(
     module: &mut M,
     layouts: &Layouts<'_>,
-    aggregates: &[(&ConstRead, &ConstValue)],
+    aggregates: &[Aggregate<'_>],
     strings: &HashMap<Arc<str>, DataId>,
     big_endian: bool,
 ) -> Result<Constants, CodegenError> {
     let mut ids = Constants::new();
-    for &(read, value) in aggregates {
+    for &Aggregate { body, read, value } in aggregates {
         let layout = layouts.of(&read.ty);
         if layout.size == 0 {
             continue;
@@ -141,7 +152,9 @@ pub(super) fn constant_data<M: Module>(
             match value {
                 ConstValue::Aggregate(aggregate) => {
                     let fields = layouts.fields(&ty);
-                    debug_assert_eq!(fields.len(), aggregate.parts().len());
+                    if fields.len() != aggregate.parts().len() {
+                        broken(body, "a constant value whose shape is not its type's");
+                    }
                     for ((at, field), part) in fields.into_iter().zip(aggregate.parts()).rev() {
                         stack.push((offset + at, field, part));
                     }
@@ -213,6 +226,38 @@ mod tests {
     use mora_mir::Const;
 
     use super::write_scalar;
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_constant_with_the_wrong_number_of_parts_is_an_internal_error() {
+        use cranelift_jit::JITModule;
+        use mora_hir::Ty;
+        use mora_hir::test_support::TestDb;
+        use mora_target::Target;
+
+        use super::{Layouts, Program, constant_data, literals};
+        use crate::cranelift::{isa, jit_builder};
+        use crate::test_util::{CHECKED_SETTINGS, app_of, tuple};
+
+        let db = TestDb::default();
+        let project = app_of(&db, "const P: (int, int) = (1, 2);\nlet p = P;\n");
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let mut found = literals(&program);
+        let mut wrong = found.aggregates[0].read.clone();
+        wrong.ty = tuple(vec![Ty::Primitive(Primitive::Int); 3]);
+        found.aggregates[0].read = &wrong;
+        let target = Target::host().unwrap();
+        let mut module =
+            JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
+        constant_data(
+            &mut module,
+            &Layouts::new(&db, &target),
+            &found.aggregates,
+            &Default::default(),
+            false,
+        )
+        .unwrap();
+    }
 
     #[test]
     fn constant_data_preserves_zero_signs_and_nan_payloads_in_each_byte_order() {
