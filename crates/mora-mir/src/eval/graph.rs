@@ -169,7 +169,9 @@ impl Successors for Reads<'_> {
 
     fn close(&mut self, component: &[usize]) {
         let mut members = component.to_vec();
-        // `members` is in id order, so a stable sort breaks ties by id.
+        // Members come in discovery order, which is id order since
+        // `Reads::id` numbers a key when the walk first reaches it.
+        // A stable sort keeps that order on ties.
         members.sort_by_cached_key(|&id| self.nodes[id].key.sort_key(self.db));
         self.graph
             .order
