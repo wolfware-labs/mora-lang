@@ -323,6 +323,10 @@ fn scanned_name_segments(p: &Parser<'_>, at: usize) -> (usize, usize, usize) {
         segments += 1;
         let mut j = i + 1;
         if let Some(end) = types::scan_generic_args(input, j) {
+            assert!(
+                end > j && end <= input.len(),
+                "generic arguments at {j} ended at {end}"
+            );
             j = end;
         }
         if input.kind(j) == K::Dot && input.kind(j + 1) == K::Ident {
