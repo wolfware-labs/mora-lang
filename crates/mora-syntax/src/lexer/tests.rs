@@ -1201,6 +1201,23 @@ fn interpolation_errors() {
 }
 
 #[test]
+fn only_the_outer_string_is_reported_when_a_hole_ends_at_eof() {
+    for text in [r#"$"{$"{a}"#, r#"$`{$"{a}"#] {
+        let lexed = lex(text);
+        assert_lossless(text, &lexed);
+        assert_eq!(
+            lexed.errors,
+            [SyntaxError::new(
+                codes::MR0012,
+                TextRange::up_to(TextSize::new(2)),
+                "this interpolated string is not closed",
+            )],
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn unknown_characters() {
     assert_eq!(
         errors("a \\ b \u{a0} c"),
