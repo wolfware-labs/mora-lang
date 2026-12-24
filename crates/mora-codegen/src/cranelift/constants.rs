@@ -8,8 +8,8 @@ use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
 use mora_hir::{Primitive, Ty};
 use mora_mir::{
-    AggregateKind, Body, Const, ConstAggregate, ConstRead, ConstReadId, ConstValue, Operand,
-    Rvalue, StatementKind, TerminatorKind, constant_value,
+    AggregateKind, Body, Const, ConstRead, ConstReadId, ConstValue, Operand, Rvalue, StatementKind,
+    TerminatorKind, constant_value,
 };
 use mora_rt_core::string::{INLINE_MAX, MoraString, heap_template};
 
@@ -193,7 +193,13 @@ pub(super) fn constant_data<M: Module>(
 ) -> Result<Constants, CodegenError> {
     let mut ids = Constants::new();
     for &Aggregate { body, read, value } in aggregates {
+        if !shape_matches(layouts, &read.ty, value) {
+            broken(body, "a constant value whose shape is not its type's");
+        }
         let layout = layouts.of(&read.ty);
+        if layout.size == 0 {
+            continue;
+        }
         let mut data = DataDescription::new();
         let mut bytes = vec![0; layout.size as usize];
         let mut stack = vec![(0u32, read.ty.clone(), value)];
@@ -201,9 +207,6 @@ pub(super) fn constant_data<M: Module>(
             match value {
                 ConstValue::Aggregate(aggregate) => {
                     let fields = layouts.fields(&ty);
-                    if !shape_matches(&ty, aggregate, fields.len()) {
-                        broken(body, "a constant value whose shape is not its type's");
-                    }
                     for ((at, field), part) in fields.into_iter().zip(aggregate.parts()).rev() {
                         stack.push((offset + at, field, part));
                     }
@@ -226,9 +229,6 @@ pub(super) fn constant_data<M: Module>(
                 }
             }
         }
-        if layout.size == 0 {
-            continue;
-        }
         data.define(bytes.into_boxed_slice());
         data.set_align(u64::from(layout.align));
         let id = module
@@ -240,13 +240,23 @@ pub(super) fn constant_data<M: Module>(
     Ok(ids)
 }
 
-fn shape_matches(ty: &Ty, aggregate: &ConstAggregate, fields: usize) -> bool {
-    let kind = match ty {
-        Ty::Struct(item) => AggregateKind::Struct(*item),
-        Ty::Tuple(_) => AggregateKind::Tuple,
-        _ => return false,
+/// Whether every scalar, struct and tuple in `value` matches its declared
+/// type, including the struct's identity and the number and order of parts.
+fn shape_matches(layouts: &Layouts<'_>, ty: &Ty, value: &ConstValue) -> bool {
+    let (aggregate, kind) = match (value, ty) {
+        (ConstValue::Scalar(scalar), _) => return scalar.ty() == *ty,
+        (ConstValue::Aggregate(a), Ty::Struct(item)) => (a, AggregateKind::Struct(*item)),
+        (ConstValue::Aggregate(a), Ty::Tuple(_)) => (a, AggregateKind::Tuple),
+        (ConstValue::Aggregate(_), _) => return false,
     };
-    aggregate.kind() == kind && aggregate.parts().len() == fields
+    let fields = layouts.field_tys(ty);
+    let parts = aggregate.parts();
+    aggregate.kind() == kind
+        && fields.len() == parts.len()
+        && fields
+            .iter()
+            .zip(parts)
+            .all(|(field, part)| shape_matches(layouts, field, part))
 }
 
 /// The low bits written by a scalar store, also used by immediate operands.
@@ -263,7 +273,8 @@ pub(super) fn scalar_bits(value: &Const) -> Option<u64> {
     }
 }
 
-/// Writes a scalar's low bits in the target's byte order.
+/// Writes a scalar's low bits in the target's byte order. The shape check
+/// ensures the slice has the scalar's own width, at most eight bytes.
 fn write_scalar(bytes: &mut [u8], value: &Const, big_endian: bool) {
     if let Some(bits) = scalar_bits(value) {
         let len = bytes.len();
@@ -288,7 +299,7 @@ impl Lowering<'_, '_> {
 mod tests {
     use mora_hir::test_support::TestDb;
     use mora_hir::{Primitive, Ty};
-    use mora_mir::Const;
+    use mora_mir::{Const, ConstRead, ConstValue};
     use mora_span::Project;
 
     use super::{Layouts, Program, constant_data, literals, write_scalar};
@@ -336,6 +347,7 @@ mod tests {
         assert_eq!((AGGREGATE_VISITS.get(), TEXT_HASHES.get()), (2, 1));
     }
 
+    const INT_PAIR: &str = "const P: (int, int) = (1, 2);\nlet p = P;\n";
     const STRUCT_PAIR: &str = "struct S { public A: int; public B: int; }\n\
                               struct T { public A: int; public B: int; }\n\
                               const P: S = new S { A = 1, B = 2 };\nlet p = P;\n";
@@ -343,7 +355,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "a constant value whose shape is not its type's")]
     fn a_constant_with_the_wrong_number_of_parts_is_an_internal_error() {
-        write_constant_as("const P: (int, int) = (1, 2);\nlet p = P;\n", |_, _| {
+        write_constant_as(INT_PAIR, |_, _| {
             tuple(vec![Ty::Primitive(Primitive::Int); 3])
         });
     }
@@ -376,26 +388,136 @@ mod tests {
         );
     }
 
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_scalar_under_a_tuple_type_is_an_internal_error() {
+        write_long_in_place_of("const P: (long, long) = (1, 2);\nlet p = P;\n");
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_scalar_under_an_eight_byte_struct_is_an_internal_error() {
+        write_long_in_place_of(STRUCT_PAIR);
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn an_aggregate_under_a_scalar_type_is_an_internal_error() {
+        write_constant_as(INT_PAIR, |_, _| Ty::Primitive(Primitive::Long));
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_scalar_of_another_size_is_an_internal_error() {
+        write_constant_as(INT_PAIR, |_, _| {
+            tuple(vec![
+                Ty::Primitive(Primitive::Int),
+                Ty::Primitive(Primitive::Long),
+            ])
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_scalar_of_another_primitive_of_the_same_size_is_an_internal_error() {
+        write_constant_as(INT_PAIR, |_, _| {
+            tuple(vec![
+                Ty::Primitive(Primitive::Int),
+                Ty::Primitive(Primitive::UInt),
+            ])
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_string_under_an_integer_type_is_an_internal_error() {
+        write_constant_as(
+            "const P: (string, int) = (\"abc\", 1);\nlet p = P;\n",
+            |_, _| tuple(vec![Ty::Primitive(Primitive::Int); 2]),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_type_without_a_layout_is_rejected_before_writing_constant_data() {
+        write_constant_as(INT_PAIR, |_, _| Ty::Error);
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_field_without_a_layout_is_rejected_before_writing_constant_data() {
+        write_constant_as(INT_PAIR, |_, _| {
+            tuple(vec![Ty::Primitive(Primitive::Int), Ty::Error])
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_deep_mismatch_is_an_internal_error() {
+        use mora_hir::test_support::{file_named, source_text};
+        use salsa::Setter;
+
+        let mut db = TestDb::isolated();
+        let text = "struct S { public Pair: (int, int); }\n\
+                    const P: S = new S { Pair = (1, 2) };\nlet p = P;\n";
+        let project = app_of(&db, text);
+        let old = {
+            let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+            literals(&program).aggregates[0].value.clone()
+        };
+        let file = file_named(&db, project, "src/Program.mr");
+        file.set_text(&mut db)
+            .to(source_text(text.replace("(int, int)", "(int, uint)")));
+        write_value_as(&db, project, |_, value| {
+            let (ConstValue::Aggregate(before), ConstValue::Aggregate(after)) = (&old, &*value)
+            else {
+                panic!("expected two struct values");
+            };
+            assert_eq!(before.kind(), after.kind());
+            assert_ne!(before.parts(), after.parts());
+            *value = old;
+        });
+    }
+
+    fn write_long_in_place_of(text: &str) {
+        let db = TestDb::default();
+        let project = app_of(&db, text);
+        write_value_as(&db, project, |_, value| {
+            *value = ConstValue::Scalar(Const::Int(1, Primitive::Long));
+        });
+    }
+
     fn write_constant_as(text: &str, ty: impl FnOnce(&TestDb, Project) -> Ty) {
+        let db = TestDb::default();
+        let project = app_of(&db, text);
+        write_value_as(&db, project, |read, _| read.ty = ty(&db, project));
+    }
+
+    fn write_value_as(
+        db: &TestDb,
+        project: Project,
+        change: impl FnOnce(&mut ConstRead, &mut ConstValue),
+    ) {
         use cranelift_jit::JITModule;
         use mora_target::Target;
 
         use crate::cranelift::{isa, jit_builder};
         use crate::test_util::CHECKED_SETTINGS;
 
-        let db = TestDb::default();
-        let project = app_of(&db, text);
-        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let program = Program::collect(db, project, &crate::MirSource).unwrap();
         let mut found = literals(&program);
-        let mut wrong = found.aggregates[0].read.clone();
-        wrong.ty = ty(&db, project);
-        found.aggregates[0].read = &wrong;
+        let aggregate = &mut found.aggregates[0];
+        let mut read = aggregate.read.clone();
+        let mut value = aggregate.value.clone();
+        change(&mut read, &mut value);
+        aggregate.read = &read;
+        aggregate.value = &value;
         let target = Target::host().unwrap();
         let mut module =
             JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
         constant_data(
             &mut module,
-            &Layouts::new(&db, &target),
+            &Layouts::new(db, &target),
             &found.aggregates,
             &Default::default(),
             false,

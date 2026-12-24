@@ -33,6 +33,7 @@ criterion.workspace = true
 gimli.workspace = true
 mora-test-support.workspace = true
 object.workspace = true
+salsa.workspace = true
 
 [[bench]]
 name = "codegen"

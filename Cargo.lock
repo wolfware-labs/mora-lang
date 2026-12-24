@@ -1007,6 +1007,7 @@ dependencies = [
  "mora-target",
  "mora-test-support",
  "object 0.41.0",
+ "salsa",
  "target-lexicon",
 ]
 

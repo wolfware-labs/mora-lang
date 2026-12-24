@@ -216,7 +216,7 @@ impl<'db> Layouts<'db> {
     /// The types of the fields of `ty` in declaration order: the instance
     /// fields of a struct or the elements of a tuple; none for any other
     /// type.
-    fn field_tys(&self, ty: &Ty) -> Vec<Ty> {
+    pub(crate) fn field_tys(&self, ty: &Ty) -> Vec<Ty> {
         match ty {
             Ty::Tuple(elems) => elems.iter().map(|elem| elem.ty.clone()).collect(),
             Ty::Struct(item) => instance_fields(self.db, *item)
