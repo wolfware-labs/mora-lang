@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
-use mora_hir::Primitive;
+use mora_hir::{Primitive, Ty};
 use mora_mir::{
-    Body, Const, ConstRead, ConstReadId, ConstValue, Operand, Rvalue, StatementKind,
-    TerminatorKind, constant_value,
+    AggregateKind, Body, Const, ConstAggregate, ConstRead, ConstReadId, ConstValue, Operand,
+    Rvalue, StatementKind, TerminatorKind, constant_value,
 };
 use mora_rt_core::string::{INLINE_MAX, MoraString, heap_template};
 
@@ -194,9 +194,6 @@ pub(super) fn constant_data<M: Module>(
     let mut ids = Constants::new();
     for &Aggregate { body, read, value } in aggregates {
         let layout = layouts.of(&read.ty);
-        if layout.size == 0 {
-            continue;
-        }
         let mut data = DataDescription::new();
         let mut bytes = vec![0; layout.size as usize];
         let mut stack = vec![(0u32, read.ty.clone(), value)];
@@ -204,7 +201,7 @@ pub(super) fn constant_data<M: Module>(
             match value {
                 ConstValue::Aggregate(aggregate) => {
                     let fields = layouts.fields(&ty);
-                    if fields.len() != aggregate.parts().len() {
+                    if !shape_matches(&ty, aggregate, fields.len()) {
                         broken(body, "a constant value whose shape is not its type's");
                     }
                     for ((at, field), part) in fields.into_iter().zip(aggregate.parts()).rev() {
@@ -229,6 +226,9 @@ pub(super) fn constant_data<M: Module>(
                 }
             }
         }
+        if layout.size == 0 {
+            continue;
+        }
         data.define(bytes.into_boxed_slice());
         data.set_align(u64::from(layout.align));
         let id = module
@@ -238,6 +238,15 @@ pub(super) fn constant_data<M: Module>(
         ids.insert(read.id(), id);
     }
     Ok(ids)
+}
+
+fn shape_matches(ty: &Ty, aggregate: &ConstAggregate, fields: usize) -> bool {
+    let kind = match ty {
+        Ty::Struct(item) => AggregateKind::Struct(*item),
+        Ty::Tuple(_) => AggregateKind::Tuple,
+        _ => return false,
+    };
+    aggregate.kind() == kind && aggregate.parts().len() == fields
 }
 
 /// The low bits written by a scalar store, also used by immediate operands.
@@ -277,19 +286,17 @@ impl Lowering<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use mora_hir::Primitive;
+    use mora_hir::test_support::TestDb;
+    use mora_hir::{Primitive, Ty};
     use mora_mir::Const;
+    use mora_span::Project;
 
-    use super::write_scalar;
+    use super::{Layouts, Program, constant_data, literals, write_scalar};
+    use crate::test_util::{app_of, tuple};
 
     #[test]
     fn constant_strings_keep_both_addresses_of_equal_text() {
         use std::hash::{BuildHasher, RandomState};
-
-        use mora_hir::test_support::TestDb;
-
-        use super::{Program, literals};
-        use crate::test_util::app_of;
 
         let db = TestDb::default();
         let text = "const Pair: (string, string) = (\"a long string in a pair\", \"a long string in a pair\");\n\
@@ -312,10 +319,7 @@ mod tests {
 
     #[test]
     fn constant_strings_are_collected_once_per_allocation() {
-        use mora_hir::test_support::TestDb;
-
-        use super::{AGGREGATE_VISITS, Program, TEXT_HASHES, literals};
-        use crate::test_util::app_of;
+        use super::{AGGREGATE_VISITS, TEXT_HASHES};
 
         let db = TestDb::default();
         let text = "const S: string = \"a long string with many copies\";\n\
@@ -332,24 +336,59 @@ mod tests {
         assert_eq!((AGGREGATE_VISITS.get(), TEXT_HASHES.get()), (2, 1));
     }
 
+    const STRUCT_PAIR: &str = "struct S { public A: int; public B: int; }\n\
+                              struct T { public A: int; public B: int; }\n\
+                              const P: S = new S { A = 1, B = 2 };\nlet p = P;\n";
+
     #[test]
     #[should_panic(expected = "a constant value whose shape is not its type's")]
     fn a_constant_with_the_wrong_number_of_parts_is_an_internal_error() {
+        write_constant_as("const P: (int, int) = (1, 2);\nlet p = P;\n", |_, _| {
+            tuple(vec![Ty::Primitive(Primitive::Int); 3])
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_struct_value_under_a_tuple_type_is_an_internal_error() {
+        write_constant_as(STRUCT_PAIR, |_, _| {
+            tuple(vec![Ty::Primitive(Primitive::Int); 2])
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn a_value_of_another_struct_is_an_internal_error() {
+        use mora_hir::test_support::{file_named, item_named};
+
+        write_constant_as(STRUCT_PAIR, |db, project| {
+            let file = file_named(db, project, "src/Program.mr");
+            Ty::Struct(item_named(db, project, file, "T"))
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn an_empty_struct_value_under_never_is_an_internal_error() {
+        write_constant_as(
+            "struct E {}\nconst P: E = new E {};\nlet p = P;\n",
+            |_, _| Ty::Never,
+        );
+    }
+
+    fn write_constant_as(text: &str, ty: impl FnOnce(&TestDb, Project) -> Ty) {
         use cranelift_jit::JITModule;
-        use mora_hir::Ty;
-        use mora_hir::test_support::TestDb;
         use mora_target::Target;
 
-        use super::{Layouts, Program, constant_data, literals};
         use crate::cranelift::{isa, jit_builder};
-        use crate::test_util::{CHECKED_SETTINGS, app_of, tuple};
+        use crate::test_util::CHECKED_SETTINGS;
 
         let db = TestDb::default();
-        let project = app_of(&db, "const P: (int, int) = (1, 2);\nlet p = P;\n");
+        let project = app_of(&db, text);
         let program = Program::collect(&db, project, &crate::MirSource).unwrap();
         let mut found = literals(&program);
         let mut wrong = found.aggregates[0].read.clone();
-        wrong.ty = tuple(vec![Ty::Primitive(Primitive::Int); 3]);
+        wrong.ty = ty(&db, project);
         found.aggregates[0].read = &wrong;
         let target = Target::host().unwrap();
         let mut module =
