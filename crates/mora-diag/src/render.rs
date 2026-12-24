@@ -57,7 +57,11 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
     }
 
     let mut report: Vec<Group<'_>> = vec![main];
-    for fix in &diagnostic.fixes {
+    for fix in diagnostic
+        .fixes
+        .iter()
+        .filter(|fix| fix.is_displayable(sources))
+    {
         let mut group = Group::with_title(Level::HELP.secondary_title(terminal_text(&fix.message)));
         for file in distinct_files(fix.edits.iter().map(|edit| edit.span)) {
             let text = sources.text(file);
@@ -68,7 +72,7 @@ pub fn render(diagnostic: &Diagnostic, sources: &dyn Sources, color: bool) -> St
                 .filter(|edit| edit.span.file == file)
                 .map(|edit| {
                     Patch::new(
-                        shown.range(clamp(text, edit.span)),
+                        shown.range(edit.span.range.into()),
                         SnippetText::of_replacement(&edit.replacement).text,
                     )
                 })
@@ -113,8 +117,7 @@ impl<'a> SnippetText<'a> {
         Self::replacing_hidden(body, original.len() - body.len())
     }
 
-    /// A fix's replacement, which keeps a leading byte order mark: it is
-    /// text the fix inserts, not the start of a file.
+    /// Show allowed joiners in a replacement as visible characters.
     fn of_replacement(replacement: &'a str) -> Self {
         Self::replacing_hidden(replacement, 0)
     }

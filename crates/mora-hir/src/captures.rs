@@ -1,4 +1,4 @@
-//! Local functions and what they take from the bodies around them (§7.10).
+//! What local functions and lambdas take from the bodies around them (§7.10, §17.6).
 //!
 //! A local function is not a value and cannot outlive the body it is
 //! declared in, so what it uses of the bodies around it can be passed to
@@ -7,18 +7,21 @@
 //! the local functions it calls take, unless it declares it itself. A
 //! local is inside a local function when the function's code declares it:
 //! its parameters, its locals and those of the code nested in it.
+//! A default gives its local function nothing to capture, but closures
+//! inside it still capture locals (§17.6). Lambda defaults count too.
+//! The operand of `nameof` takes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use mora_span::{Db, Project, SourceFile};
+use mora_span::{Db, Project, SourceFile, TextRange};
 use rustc_hash::FxHashSet;
 
 use crate::bodies::{
     ArgMode, Body, BodyOwner, BodyResolution, CaptureTarget, Expr, ExprId, LocalId, LocalKind, Pat,
-    PatId, Stmt, StmtId, UnaryOp, body, body_resolution,
+    PatId, Root, Stmt, StmtId, UnaryOp, body, body_resolution, body_source_map,
 };
 use crate::inference::{Callee, Inference, infer};
-use crate::items::ValueMember;
+use crate::items::{ValueMember, parse};
 use crate::signature::signature;
 use crate::ty::ParamMode;
 
@@ -60,6 +63,44 @@ pub fn local_functions(
     file: SourceFile,
     owner: BodyOwner,
 ) -> Vec<LocalFunctionCaptures> {
+    captures(db, project, file, owner).functions.clone()
+}
+
+/// What the compiler knows about captures for `MR0182` fixes (§17.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapturedLocals {
+    /// The captured locals, once each in declaration order.
+    Known(Vec<LocalId>),
+    /// Missing code, an unexpanded macro or a parse error anywhere in the
+    /// body may hide a capture, so every reassignment fix requires review.
+    Unknown,
+}
+
+/// The outer locals captured by local functions and lambdas (§17.6).
+/// Uses in a body, a capture list or a lambda default count, except
+/// inside `nameof`. In a local function's defaults only captures by
+/// closures written there count. A missing expression, statement or
+/// pattern, a macro call or a parse error anywhere in the owner's code
+/// gives [`CapturedLocals::Unknown`].
+#[salsa::tracked(returns(ref))]
+pub fn captured_locals(
+    db: &dyn Db,
+    project: Project,
+    file: SourceFile,
+    owner: BodyOwner,
+) -> CapturedLocals {
+    captures(db, project, file, owner).locals.clone()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Captures {
+    functions: Vec<LocalFunctionCaptures>,
+    locals: CapturedLocals,
+}
+
+/// One walk supplies both [`local_functions`] and [`captured_locals`].
+#[salsa::tracked(returns(ref))]
+fn captures(db: &dyn Db, project: Project, file: SourceFile, owner: BodyOwner) -> Captures {
     let hir = body(db, file, owner);
     let mut walk = Walk {
         db,
@@ -68,11 +109,133 @@ pub fn local_functions(
         inference: infer(db, project, file, owner),
         open: Vec::new(),
         functions: Vec::new(),
+        lambdas: Vec::new(),
+        locals: BTreeSet::new(),
     };
-    if let Some(root) = hir.root {
-        walk.expr(root);
+    for root in hir.roots() {
+        match root {
+            Root::Default(_, expr) | Root::ThisCall(expr) => walk.captures_only(expr),
+            Root::Body(expr) => walk.expr(expr),
+        }
     }
-    walk.finish()
+    walk.finish(has_opaque_nodes(hir) || owner_has_parse_error(db, file, owner))
+}
+
+/// Merge overlapping errors in text order once per file so that each
+/// owner can search by end position, even for errors inside other errors.
+#[salsa::tracked(returns(ref))]
+fn parse_error_ranges(db: &dyn Db, file: SourceFile) -> Vec<TextRange> {
+    let mut ranges: Vec<TextRange> = Vec::new();
+    for error in parse(db, file).errors() {
+        if let Some(last) = ranges.last_mut()
+            && last.intersect(error.range).is_some()
+        {
+            *last = last.cover(error.range);
+        } else {
+            ranges.push(error.range);
+        }
+    }
+    ranges
+}
+
+fn owner_has_parse_error(db: &dyn Db, file: SourceFile, owner: BodyOwner) -> bool {
+    let errors = parse_error_ranges(db, file);
+    if errors.is_empty() {
+        return false;
+    }
+    body_source_map(db, file, owner)
+        .owner_ranges
+        .iter()
+        .any(|range| {
+            let first = errors.partition_point(|error| error.end() < range.start());
+            errors
+                .get(first)
+                .is_some_and(|error| error.intersect(*range).is_some())
+        })
+}
+
+fn has_opaque_nodes(hir: &Body) -> bool {
+    hir.exprs.iter().any(|(_, expr)| opaque_expr(expr))
+        || hir.stmts.iter().any(|(_, stmt)| opaque_stmt(stmt))
+        || hir.pats.iter().any(|(_, pat)| opaque_pat(pat))
+}
+
+fn opaque_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Missing | Expr::Macro => true,
+        Expr::Literal(_)
+        | Expr::Interpolated(_)
+        | Expr::Local(_)
+        | Expr::Path(_)
+        | Expr::This
+        | Expr::Type(_)
+        | Expr::Tuple(_)
+        | Expr::Discard
+        | Expr::Collection(_)
+        | Expr::Member { .. }
+        | Expr::Call { .. }
+        | Expr::Index { .. }
+        | Expr::Unary { .. }
+        | Expr::Postfix { .. }
+        | Expr::Binary { .. }
+        | Expr::Assign { .. }
+        | Expr::Propagate(_)
+        | Expr::Cast { .. }
+        | Expr::Await(_)
+        | Expr::Range { .. }
+        | Expr::Match { .. }
+        | Expr::With { .. }
+        | Expr::Is { .. }
+        | Expr::As { .. }
+        | Expr::Conditional { .. }
+        | Expr::Lambda(_)
+        | Expr::New { .. }
+        | Expr::NewArray { .. }
+        | Expr::Default(_)
+        | Expr::Nameof(_)
+        | Expr::Sizeof(_)
+        | Expr::Block(_) => false,
+    }
+}
+
+fn opaque_stmt(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Missing => true,
+        Stmt::Expr(_)
+        | Stmt::Local { .. }
+        | Stmt::Deconstruct { .. }
+        | Stmt::Function(_)
+        | Stmt::Block(_)
+        | Stmt::If { .. }
+        | Stmt::While { .. }
+        | Stmt::DoWhile { .. }
+        | Stmt::For { .. }
+        | Stmt::Foreach { .. }
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Return(_)
+        | Stmt::Match { .. }
+        | Stmt::Unsafe(_) => false,
+    }
+}
+
+fn opaque_pat(pat: &Pat) -> bool {
+    match pat {
+        Pat::Missing => true,
+        Pat::Constant(_)
+        | Pat::Type { .. }
+        | Pat::Bind(_)
+        | Pat::Discard
+        | Pat::Relational { .. }
+        | Pat::Not(_)
+        | Pat::And(..)
+        | Pat::Or(..)
+        | Pat::Case { .. }
+        | Pat::Positional(_)
+        | Pat::Member { .. }
+        | Pat::List(_)
+        | Pat::Slice(_) => false,
+    }
 }
 
 /// A local function while the body is walked.
@@ -98,6 +261,10 @@ struct Walk<'a> {
     /// by their position in `functions`.
     open: Vec<usize>,
     functions: Vec<Found>,
+    /// Locals declared in each open lambda, outermost first.
+    lambdas: Vec<FxHashSet<LocalId>>,
+    /// Locals captured by lambdas and local functions across all roots.
+    locals: BTreeSet<LocalId>,
 }
 
 impl Walk<'_> {
@@ -106,7 +273,7 @@ impl Walk<'_> {
     /// every function a caller's code calls, from the functions nested in
     /// it too, comes before the caller in the text or is the caller itself,
     /// and one pass in that order sees each callee finished.
-    fn finish(mut self) -> Vec<LocalFunctionCaptures> {
+    fn finish(mut self, unknown: bool) -> Captures {
         for caller in 0..self.functions.len() {
             for callee in self.functions[caller].calls.clone() {
                 let Some(callee) = self.functions.iter().position(|f| f.local == callee) else {
@@ -128,7 +295,9 @@ impl Walk<'_> {
                 }
             }
         }
-        self.functions
+        self.collect_locals();
+        let functions = self
+            .functions
             .into_iter()
             .map(|found| LocalFunctionCaptures {
                 stmt: found.stmt,
@@ -136,11 +305,47 @@ impl Walk<'_> {
                 outer: found.outer,
                 captures: found.captures.into_iter().collect(),
             })
-            .collect()
+            .collect();
+        Captures {
+            functions,
+            locals: if unknown {
+                CapturedLocals::Unknown
+            } else {
+                CapturedLocals::Known(self.locals.into_iter().collect())
+            },
+        }
+    }
+
+    /// Closures in defaults and constructor calls contribute captured
+    /// locals, but no functions or captures to the enclosing MIR body.
+    fn captures_only(&mut self, expr: ExprId) {
+        let mut nested = Walk {
+            open: Vec::new(),
+            functions: Vec::new(),
+            lambdas: Vec::new(),
+            locals: std::mem::take(&mut self.locals),
+            ..*self
+        };
+        nested.expr(expr);
+        nested.collect_locals();
+        self.locals = nested.locals;
+    }
+
+    fn collect_locals(&mut self) {
+        for function in &self.functions {
+            for &capture in function.captures.keys() {
+                if let Captured::Local(local) = capture {
+                    self.locals.insert(local);
+                }
+            }
+        }
     }
 
     /// Records that `local` is declared in the code being walked.
     fn declare(&mut self, local: LocalId) {
+        if let Some(declared) = self.lambdas.last_mut() {
+            declared.insert(local);
+        }
         for &open in &self.open {
             self.functions[open].declared.insert(local);
         }
@@ -149,6 +354,14 @@ impl Walk<'_> {
     /// Records a use of `local`, by `mode`, in the code being walked.
     fn local(&mut self, local: LocalId, mode: ParamMode) {
         let function = self.hir.locals[local].kind == LocalKind::Function;
+        if !function
+            && self
+                .lambdas
+                .last()
+                .is_some_and(|declared| !declared.contains(&local))
+        {
+            self.locals.insert(local);
+        }
         for &open in &self.open {
             let found = &mut self.functions[open];
             if found.declared.contains(&local) {
@@ -215,6 +428,9 @@ impl Walk<'_> {
             }
             Stmt::Function(function) => {
                 self.declare(function.local);
+                for &(_, default) in &function.defaults {
+                    self.captures_only(default);
+                }
                 let index = self.functions.len();
                 self.functions.push(Found {
                     stmt,
@@ -227,9 +443,6 @@ impl Walk<'_> {
                 self.open.push(index);
                 for &param in &function.params {
                     self.declare(param);
-                }
-                for &(_, default) in &function.defaults {
-                    self.expr(default);
                 }
                 if let Some(body) = function.body {
                     self.expr(body);
@@ -349,12 +562,13 @@ impl Walk<'_> {
         let node = &hir.exprs[expr];
         match node {
             Expr::Missing
+            | Expr::Macro
             | Expr::Literal(_)
             | Expr::Type(_)
             | Expr::Discard
             | Expr::Default(_)
-            | Expr::Sizeof(_)
-            | Expr::Macro => {}
+            | Expr::Nameof(_)
+            | Expr::Sizeof(_) => {}
             Expr::Local(local) => self.local(*local, ParamMode::In),
             Expr::This => self.this(false),
             Expr::Path(_) => {
@@ -372,7 +586,6 @@ impl Walk<'_> {
             | Expr::Cast { .. }
             | Expr::Await(_)
             | Expr::As { .. }
-            | Expr::Nameof(_)
             | Expr::NewArray { .. }
             | Expr::Range { .. }
             | Expr::With { .. }
@@ -406,6 +619,10 @@ impl Walk<'_> {
                 self.pat(*pat);
             }
             Expr::Lambda(lambda) => {
+                self.lambdas.push(FxHashSet::default());
+                for &param in &lambda.params {
+                    self.declare(param);
+                }
                 for capture in &lambda.captures {
                     match capture.target {
                         CaptureTarget::This => self.this(false),
@@ -413,11 +630,9 @@ impl Walk<'_> {
                         CaptureTarget::Unresolved(_) => {}
                     }
                 }
-                for &param in &lambda.params {
-                    self.declare(param);
-                }
                 self.exprs(lambda.defaults.iter().map(|&(_, default)| default));
                 self.expr(lambda.body);
+                self.lambdas.pop();
             }
             Expr::Block(stmts) => self.stmts(stmts),
         }
@@ -514,6 +729,404 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn captured_names(text: &str) -> Vec<String> {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(
+            codes(diagnostics(&db, project)),
+            Vec::<String>::new(),
+            "{text}"
+        );
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = body_owners(&db, file)[0];
+        let body = body(&db, file, owner);
+        let CapturedLocals::Known(locals) = captured_locals(&db, project, file, owner) else {
+            panic!("expected known captures for {text}");
+        };
+        locals
+            .iter()
+            .map(|&local| body.locals[local].name.clone())
+            .collect()
+    }
+
+    fn assert_unknown(text: &str, contains: fn(&Body) -> bool) {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = body_owners(&db, file)[0];
+        assert!(contains(body(&db, file, owner)), "{text}");
+        let captured = captured_locals(&db, project, file, owner);
+        assert_eq!(captured, &CapturedLocals::Unknown, "{text}");
+    }
+
+    #[test]
+    fn captures_are_known_for_a_clean_reassignment() {
+        assert!(captured_names("F() { let w = 1; w = 2; }\n").is_empty());
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_nameof_operand() {
+        assert_unknown("F() { let w = 1; w = 2; let n = nameof(); }\n", |hir| {
+            hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_macro_in_nameof() {
+        assert_unknown("F() { let w = 1; w = 2; let n = nameof(#M()); }\n", |hir| {
+            hir.exprs
+                .iter()
+                .any(|(_, expr)| matches!(expr, Expr::Macro))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_expression_in_a_local_function_default() {
+        assert_unknown("F() { let w = 1; w = 2; G(x: int = 1 + ) {} }\n", |hir| {
+            hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
+        });
+    }
+
+    #[test]
+    fn opaque_nodes_in_expressions() {
+        for expr in [Expr::Missing, Expr::Macro] {
+            let mut hir = Body::default();
+            let id = hir.exprs.alloc(expr);
+            assert!(super::opaque_expr(&hir.exprs[id]), "{:?}", hir.exprs[id]);
+            assert!(super::has_opaque_nodes(&hir), "{:?}", hir.exprs[id]);
+        }
+    }
+
+    #[test]
+    fn opaque_nodes_in_statements() {
+        let mut hir = Body::default();
+        let id = hir.stmts.alloc(Stmt::Missing);
+        assert!(super::opaque_stmt(&hir.stmts[id]));
+        assert!(super::has_opaque_nodes(&hir));
+    }
+
+    #[test]
+    fn opaque_nodes_in_patterns() {
+        let mut hir = Body::default();
+        let id = hir.pats.alloc(Pat::Missing);
+        assert!(super::opaque_pat(&hir.pats[id]));
+        assert!(super::has_opaque_nodes(&hir));
+    }
+
+    #[test]
+    fn opaque_nodes_are_absent_from_a_clean_body() {
+        let mut hir = Body::default();
+        let expr = hir.exprs.alloc(Expr::Discard);
+        let stmt = hir.stmts.alloc(Stmt::Expr(expr));
+        let pat = hir.pats.alloc(Pat::Discard);
+        assert!(!super::opaque_expr(&hir.exprs[expr]));
+        assert!(!super::opaque_stmt(&hir.stmts[stmt]));
+        assert!(!super::opaque_pat(&hir.pats[pat]));
+        assert!(!super::has_opaque_nodes(&hir));
+    }
+
+    fn no_opaque_nodes(hir: &Body) -> bool {
+        !super::has_opaque_nodes(hir)
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_sizeof_type() {
+        assert_unknown(
+            "F() { let w = 1; w = 2; let n = sizeof(); }\n",
+            no_opaque_nodes,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_default_type() {
+        assert_unknown(
+            "F() { let w = 1; w = 2; let n = default(); }\n",
+            no_opaque_nodes,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_skipped_closure() {
+        assert_unknown(
+            "F() { let w = 1; w = 2; let k = 1 2 () => w; }\n",
+            no_opaque_nodes,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_closure_past_the_nesting_limit() {
+        let text = format!(
+            "F() {{ let w = 1; w = 2; {}let k = () => w; {} }}\n",
+            "G() { ".repeat(300),
+            " }".repeat(300)
+        );
+        assert_unknown(&text, no_opaque_nodes);
+    }
+
+    fn assert_captures_with_lone_crs(text: &str, ranges: &[&str], expected: CapturedLocals) {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let owner = body_owners(&db, file)[0];
+        assert!(no_opaque_nodes(body(&db, file, owner)));
+        let map = body_source_map(&db, file, owner);
+        let parts: Vec<_> = map.owner_ranges.iter().map(|&range| &text[range]).collect();
+        assert_eq!(parts, ranges);
+        let errors: Vec<_> = super::parse_error_ranges(&db, file)
+            .iter()
+            .copied()
+            .map(std::ops::Range::<usize>::from)
+            .collect();
+        let crs: Vec<_> = text.match_indices('\r').map(|(i, _)| i..i + 1).collect();
+        assert_eq!(errors, crs);
+        assert_eq!(captured_locals(&db, project, file, owner), &expected);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_errors_touching_the_start_and_inside() {
+        let function = "F() { let w = 1;\rw = 2; }";
+        assert_captures_with_lone_crs(
+            &format!("\r{function}"),
+            &[function],
+            CapturedLocals::Unknown,
+        );
+    }
+
+    #[test]
+    fn an_error_inside_the_owner_counts_after_an_error_one_byte_before_it() {
+        let function = "F() { let w = 1;\rw = 2; }";
+        assert_captures_with_lone_crs(
+            &format!("\r {function}"),
+            &[function],
+            CapturedLocals::Unknown,
+        );
+    }
+
+    #[test]
+    fn captures_are_known_with_only_an_error_one_byte_before_the_owner() {
+        let function = "F() { let w = 1; w = 2; }";
+        assert_captures_with_lone_crs(
+            &format!("\r {function}"),
+            &[function],
+            CapturedLocals::Known(vec![]),
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_error_only_in_the_second_owner_range() {
+        let first = "let w = 1;";
+        let second = "w =\r2;";
+        assert_captures_with_lone_crs(
+            &format!("{first}\n{second}"),
+            &[first, second],
+            CapturedLocals::Unknown,
+        );
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_error_touching_the_start() {
+        assert_unknown("\rF() { let w = 1; w = 2; }", no_opaque_nodes);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_error_touching_the_end() {
+        assert_unknown("F() { let w = 1; w = 2; }\r", no_opaque_nodes);
+    }
+
+    #[test]
+    fn captures_are_unknown_with_an_empty_error_at_the_end() {
+        assert_unknown("F() { let w = 1; w = 2;", no_opaque_nodes);
+    }
+
+    #[test]
+    fn nested_parse_errors_affect_only_their_owner() {
+        let text = "F() { let w = 1; w = 2; }\nH() { let c = 'a\rb'; }\n";
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let errors = parse(&db, file).errors();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(&text[errors[0].range], "'a\rb'");
+        assert_eq!(&text[errors[1].range], "\r");
+        assert_eq!(super::parse_error_ranges(&db, file), &[errors[0].range]);
+
+        let owners = body_owners(&db, file);
+        assert_eq!(owners.len(), 2);
+        assert!(no_opaque_nodes(body(&db, file, owners[1])));
+        assert_eq!(
+            captured_locals(&db, project, file, owners[1]),
+            &CapturedLocals::Unknown
+        );
+        assert_eq!(
+            captured_locals(&db, project, file, owners[0]),
+            &CapturedLocals::Known(vec![])
+        );
+    }
+
+    #[test]
+    fn a_parse_error_affects_only_its_owner() {
+        for text in [
+            "F() { let w = 1; w = 2; }\nH() { let n = sizeof(); }\n",
+            "let w = 1;\nH() { let n = sizeof(); }\nw = 2;\n",
+            "class A { this[i: int]: int { get => i; set { let n = sizeof(); } } }\n",
+            "extension (m: int) { H() { let n = sizeof(); } }\n",
+        ] {
+            let db = TestDb::new();
+            let project = app(&db, &[("src/Program.mr", text)]);
+            let file = file_named(&db, project, "src/Program.mr");
+            let owners = body_owners(&db, file);
+            assert_eq!(owners.len(), 2, "{text}");
+            assert_eq!(
+                captured_locals(&db, project, file, owners[0]),
+                &CapturedLocals::Known(vec![]),
+                "{text}"
+            );
+            assert_eq!(
+                captured_locals(&db, project, file, owners[1]),
+                &CapturedLocals::Unknown,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_parse_error_before_the_block() {
+        for text in [
+            "F(x: int = sizeof()) { let w = 1; w = 2; }\n",
+            "class A { A() : this(sizeof()) { let w = 1; w = 2; } }\n",
+            "class A { this[i: int = sizeof()]: int { get => i; set {} } }\n",
+        ] {
+            assert_unknown(text, no_opaque_nodes);
+        }
+    }
+
+    #[test]
+    fn a_lambda_in_a_local_function_default_captures_an_outer_local() {
+        let text = "F() { let w = 1; G(x: int = () => w) {} w = 2; }\n";
+        assert_eq!(captured_names(text), ["w"]);
+        assert_eq!(summary(text, "F"), [entry("G", None, &[])]);
+    }
+
+    #[test]
+    fn a_lambda_in_a_local_function_default_keeps_the_enclosing_functions_captures() {
+        let text = "F() { let w = 1; let y = 2; A() { G(x: int = () => w) {} let n = y; } }\n";
+        assert_eq!(
+            summary(text, "F"),
+            [entry("A", None, &["y:in"]), entry("G", Some(0), &[])]
+        );
+        assert_eq!(captured_names(text), ["w", "y"]);
+    }
+
+    #[test]
+    fn a_lambda_in_a_local_function_default_keeps_its_functions_out_of_mir() {
+        let text = "F() { G(x: int = () => { let w = 1; H(): int => w; }) {} }\n";
+        assert_eq!(summary(text, "F"), [entry("G", None, &[])]);
+        assert_eq!(captured_names(text), ["w"]);
+    }
+
+    #[test]
+    fn a_local_function_default_does_not_capture_for_an_enclosing_lambda() {
+        let text = "F() { let w = 1; let k = () => { G(x: int = w) {} }; w = 2; }\n";
+        assert!(captured_names(text).is_empty());
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_macro_call() {
+        assert_unknown("F() { let w = 1; w = 2; #M(); }\n", |hir| {
+            hir.exprs
+                .iter()
+                .any(|(_, expr)| matches!(expr, Expr::Macro))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_expression() {
+        assert_unknown("F() { let w = 1; w = 2; let x = 1 + ; }\n", |hir| {
+            hir.exprs.iter().any(|(id, _)| hir.is_missing(id))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_statement() {
+        assert_unknown("F() { let w = 1; w = 2; if (true) }\n", |hir| {
+            hir.stmts
+                .iter()
+                .any(|(_, stmt)| matches!(stmt, Stmt::Missing))
+        });
+    }
+
+    #[test]
+    fn captures_are_unknown_with_a_missing_pattern() {
+        assert_unknown("F() { let w = 1; w = 2; let x = w is ; }\n", |hir| {
+            hir.pats.iter().any(|(_, pat)| matches!(pat, Pat::Missing))
+        });
+    }
+
+    #[test]
+    fn a_local_function_in_a_default_affects_captures_but_not_the_body_function_list() {
+        let text = "F(x: int = () => { let w = 1; G(): int => w; }) { H() {} }\n";
+        assert_eq!(captured_names(text), ["w"]);
+        assert_eq!(summary(text, "F"), [entry("H", None, &[])]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_an_owner_default() {
+        let text = "F(x: int = () => { let w = 1; let k = () => w; w = 2; }) {}\n";
+        assert_eq!(captured_names(text), ["w"]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_a_this_call() {
+        let text =
+            "class C { public C() : this(() => { let w = 1; let k = () => w; w = 2; }) {} }\n";
+        assert_eq!(captured_names(text), ["w"]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_its_body() {
+        assert_eq!(captured_names("F(w: int) { let k = () => w; }\n"), ["w"]);
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_its_list_without_a_read() {
+        assert_eq!(
+            captured_names("F(w: int) { let k = [move w] () => 0; }\n"),
+            ["w"]
+        );
+    }
+
+    #[test]
+    fn a_lambda_captures_a_local_in_a_default_value() {
+        assert_eq!(
+            captured_names("F(w: int) { let k = (x: int = w) => x; }\n"),
+            ["w"]
+        );
+    }
+
+    #[test]
+    fn a_nested_lambda_captures_locals_of_both_enclosing_bodies() {
+        let text = "F(w: int) { let k = () => { let q = 1; let g = () => q + w; return 0; }; }\n";
+        assert_eq!(captured_names(text), ["w", "q"]);
+    }
+
+    #[test]
+    fn a_lambda_takes_neither_its_own_locals_and_parameters_nor_a_nameof_operand() {
+        let text =
+            "F(w: int) { let k = (x: int) => { let q = x; let n = nameof(w); return q; }; }\n";
+        assert!(captured_names(text).is_empty());
+    }
+
+    #[test]
+    fn local_functions_and_lambdas_list_each_capture_once_in_declaration_order() {
+        let text = "F(z: int, a: int) { G(): int => a; H(): int => G(); let k = () => z + a; }\n";
+        assert_eq!(captured_names(text), ["z", "a"]);
+    }
+
+    #[test]
+    fn a_local_function_alone_captures_a_local() {
+        assert_eq!(captured_names("F(w: int) { G(): int => w; }\n"), ["w"]);
     }
 
     fn entry(
@@ -617,8 +1230,8 @@ mod tests {
                     unsafe { let kk = (long)a; }\n        \
                     return;\n    }\n}\n";
         let all = [
-            "a:in", "b:in", "c:in", "d:in", "p:in", "e:in", "f:in", "g:in", "h:in", "i:in", "j:in",
-            "k:in", "l:in", "m:in", "n:in", "o:in", "q:in", "r:in",
+            "a:in", "b:in", "c:in", "d:in", "p:in", "e:in", "f:in", "g:in", "h:in", "i:in", "k:in",
+            "l:in", "m:in", "n:in", "o:in", "r:in",
         ];
         assert_eq!(summary(text, "F"), [entry("G", None, &all)]);
     }

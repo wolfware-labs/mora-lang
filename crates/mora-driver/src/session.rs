@@ -7,14 +7,14 @@ use mora_codegen::{Backend, BodySource, Cranelift, MirSource, Program};
 use mora_diag::{Diagnostic, Label, Sources, codes};
 use mora_link::Toolchain;
 use mora_pkg::Manifest;
-use mora_span::{Project, ProjectKind};
+use mora_span::ProjectKind;
 use mora_target::Target;
 
 use crate::build_folders::{Launch, kept_under};
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
-use crate::compile::{analyze, check_project_name, debug_bundle, link_object};
+use crate::compile::{analyze_loaded, check_project_name, debug_bundle, link_object};
 use crate::{
-    Artifact, BuildError, BuildFolders, BuiltProject, Database, ProfileName, ProjectInput,
+    Artifact, BuildError, BuildFolders, BuiltProject, Database, Loaded, ProfileName, ProjectInput,
     ProjectIoError, Sidecars, discover, load, read_manifest,
 };
 
@@ -58,7 +58,7 @@ pub struct Session {
 
 struct LoadedProject {
     manifest: Manifest,
-    project: Project,
+    loaded: Loaded,
 }
 
 /// What one disk build of a session generates, links and publishes.
@@ -102,15 +102,10 @@ impl Session {
         session.diagnostics = discovery.diagnostics;
         let input = ProjectInput::from_manifest(&manifest, discovery.files);
         match load(&mut session.db, input) {
-            Ok(loaded) => {
-                session.diagnostics.extend(loaded.diagnostics);
-                if !sources_refused {
-                    session.loaded = Some(LoadedProject {
-                        manifest,
-                        project: loaded.project,
-                    });
-                }
+            Ok(loaded) if sources_refused => {
+                session.diagnostics.extend_from_slice(loaded.diagnostics())
             }
+            Ok(loaded) => session.loaded = Some(LoadedProject { manifest, loaded }),
             Err(diagnostics) => session.diagnostics.extend(diagnostics),
         }
         Ok(session)
@@ -125,7 +120,7 @@ impl Session {
     pub fn source_count(&self) -> usize {
         self.loaded
             .as_ref()
-            .map_or(0, |loaded| loaded.project.files(&self.db).len())
+            .map_or(0, |loaded| loaded.loaded.project().files(&self.db).len())
     }
 
     /// Checks the project without preparing an output directory.
@@ -321,50 +316,11 @@ impl Session {
         loaded: &LoadedProject,
         source: &'a dyn BodySource,
     ) -> (Vec<Diagnostic>, Option<Program<'a>>) {
-        analyze_loaded(
-            &self.db,
-            loaded.project,
-            self.diagnostics.clone(),
-            Some(&loaded.manifest),
-            source,
-        )
+        let (mut diagnostics, program) =
+            analyze_loaded(&self.db, &loaded.loaded, Some(&loaded.manifest), source);
+        diagnostics.splice(0..0, self.diagnostics.iter().cloned());
+        (diagnostics, program)
     }
-}
-
-/// Checks an already loaded project, including the entry point for an
-/// explicit manifest. An undirected case may describe a partial source file.
-pub fn check_loaded(
-    db: &Database,
-    loaded: crate::Loaded,
-    manifest: Option<&Manifest>,
-) -> Vec<Diagnostic> {
-    analyze_loaded(db, loaded.project, loaded.diagnostics, manifest, &MirSource).0
-}
-
-fn analyze_loaded<'db>(
-    db: &'db Database,
-    project: Project,
-    mut diagnostics: Vec<Diagnostic>,
-    manifest: Option<&Manifest>,
-    source: &'db dyn BodySource,
-) -> (Vec<Diagnostic>, Option<Program<'db>>) {
-    let (checked, program) = analyze(db, project, source);
-    diagnostics.extend(checked);
-    if let Some(manifest) = manifest
-        && program.is_none()
-        && manifest.kind == ProjectKind::App
-        && !diagnostics.iter().any(Diagnostic::is_error)
-    {
-        diagnostics.push(
-            Diagnostic::error(
-                codes::MR0511,
-                "the application has no entry point",
-                Label::unlabeled(manifest.entry_span.unwrap_or(manifest.name_span)),
-            )
-            .with_note("add a `Main` function or top-level statements in the entry file"),
-        );
-    }
-    (diagnostics, program)
 }
 
 #[cfg(test)]

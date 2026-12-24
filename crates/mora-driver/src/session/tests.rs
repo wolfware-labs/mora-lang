@@ -244,10 +244,53 @@ fn checking_a_loaded_project_reports_its_errors() {
     )
     .unwrap();
     assert!(
-        check_loaded(&db, loaded, None)
+        crate::check_loaded(&db, &loaded, None)
             .iter()
             .any(Diagnostic::is_error)
     );
+}
+
+/// An application with a reserved root namespace.
+fn project_under_std(source: &str, scratch: &str) -> Scratch {
+    let root = Scratch::new(std::env::temp_dir(), scratch);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("mora.toml"),
+        "[project]\nname = 'demo'\nnamespace = 'Std'\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/Program.mr"), source).unwrap();
+    root
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_source_keeps_loading_diagnostics_and_skips_the_passes() {
+    let root = project_under_std("let x: int = \"one\";\n", "session-refused-source");
+    let outside = root.join("Other.mr");
+    fs::write(&outside, "class Other {}\n").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("src/Linked.mr")).unwrap();
+    let session = Session::open(&root).unwrap();
+    assert_eq!(checked_codes(&session), ["MR0507", "MR0503"]);
+}
+
+#[test]
+fn a_build_under_std_is_refused_before_any_output() {
+    let root = project_under_std("return 0;\n", "session-under-std");
+    let session = Session::open(&root).unwrap();
+    let target = Target::host().unwrap();
+    let report = session.build(DiskBuild {
+        target: TargetChoice::Host(&target),
+        profile: ProfileName::Dev,
+        emit: None,
+        toolchain: &Toolchain::at(root.join("no-toolchain")),
+        keep_for_run: false,
+    });
+    let Err(BuildError::Program(diagnostics)) = report.result else {
+        panic!("{report:?}");
+    };
+    assert_eq!(mora_hir::test_support::codes(&diagnostics), ["MR0503"]);
+    assert!(!root.join("target").exists());
 }
 
 #[test]

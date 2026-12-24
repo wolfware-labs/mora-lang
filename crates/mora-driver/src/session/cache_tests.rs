@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use mora_hir::{body_owners, infer};
 use mora_mir::{mir, waiting};
+use mora_span::Project;
 use mora_test_support::Scratch;
 use salsa::Database as _;
 
@@ -222,7 +223,7 @@ fn source_cold_and_warm_disk_builds_observe_real_query_execution() {
         (&warm, &warm_events, [false; 3]),
     ] {
         let std = session.db.unlisted()[0].project;
-        let app = session.loaded.as_ref().unwrap().project;
+        let app = session.loaded.as_ref().unwrap().loaded.project();
         let ran = executed(&session.db, events, &[std, app]);
         assert_eq!(ran, [expected_std, [true; 3]]);
     }
@@ -580,7 +581,7 @@ fn an_application_error_stops_before_lowering_or_publishing() {
     assert!(matches!(result, Err(BuildError::Program(_))));
     assert_eq!(counts(&report), [0, 1, 0]);
     assert!(!fixture.root.join("target").exists());
-    let app = session.loaded.as_ref().unwrap().project;
+    let app = session.loaded.as_ref().unwrap().loaded.project();
     let std = session.db.unlisted()[0].project;
     let ran = executed(&session.db, &events, &[std, app]);
     assert_eq!(ran, [[false; 3], [true, false, false]]);
@@ -635,7 +636,7 @@ fn attach_foreign(session: &mut Session) -> Project {
         Vec::new(),
         false,
     );
-    let app = session.loaded.as_ref().unwrap().project;
+    let app = session.loaded.as_ref().unwrap().loaded.project();
     let mut dependencies = app.dependencies(db).clone();
     dependencies.push(mora_span::Dependency {
         name: "Foreign".to_owned(),

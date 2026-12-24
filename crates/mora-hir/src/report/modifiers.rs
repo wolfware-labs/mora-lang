@@ -6,7 +6,7 @@
 //! member its declaration cannot have (`MR0115`); [`std_only`] reports
 //! what only the standard library declares (`MR0452`, `MR0255`).
 
-use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
+use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{Db, FileId, SourceFile, Span, TextRange, to_text_size};
 use mora_syntax::ast::{self, AstNode};
 use mora_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxNodeChildren};
@@ -139,7 +139,13 @@ pub(super) fn std_only(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
                     "a function that never returns ends in `panic`, `Unreachable` or `Todo`, \
                      whose calls end the path already",
                 )
-                .with_fix(remove_keyword(id, text, range, "remove `@NoReturn`")),
+                .with_fix(remove_keyword(
+                    id,
+                    text,
+                    range,
+                    Applicability::Review,
+                    "remove `@NoReturn`",
+                )),
             );
         }
     }
@@ -333,6 +339,7 @@ fn repeated_modifier(
             file,
             text,
             range,
+            Applicability::Safe,
             format!("remove the repeated `{name}`"),
         ))
 }
@@ -363,6 +370,7 @@ fn conflicting_modifier(
         file,
         text,
         range,
+        Applicability::Review,
         format!("remove `{name}`"),
     ))
 }
@@ -493,6 +501,7 @@ fn misplaced_modifier(
             file,
             text,
             range,
+            Applicability::Review,
             format!("remove `{name}`"),
         ))
 }
@@ -851,15 +860,17 @@ pub(crate) fn remove_keyword(
     file: FileId,
     text: &str,
     range: TextRange,
+    applicability: Applicability,
     message: impl Into<String>,
 ) -> Fix {
-    Fix::new(
-        message,
-        vec![TextEdit::replace(
+    Fix {
+        message: message.into(),
+        applicability,
+        edits: vec![TextEdit::replace(
             Span::new(file, with_space_after(text, range)),
             "",
         )],
-    )
+    }
 }
 
 /// `range` with the white space after it in `text`: what a fix removes so
@@ -954,6 +965,10 @@ mod tests {
         assert_eq!(codes(super::std_only(&db, only_extern)), ["MR0452"]);
         let only_attribute = db.file("src/Attribute.mr", "@NoReturn F() {}\n");
         assert_eq!(codes(super::std_only(&db, only_attribute)), ["MR0255"]);
+        assert_eq!(
+            super::std_only(&db, only_attribute)[0].fixes[0].applicability,
+            mora_diag::Applicability::Review
+        );
     }
 
     #[test]
@@ -963,6 +978,10 @@ mod tests {
                     G(): int {\n    static static L(): int => 1;\n    return L();\n}\n";
         let found = diagnostics_of(text);
         assert_eq!(codes(&found), ["MR0111"; 5]);
+        assert_eq!(
+            found[0].fixes[0].applicability,
+            mora_diag::Applicability::Safe
+        );
         assert_eq!(found[0].message, "`mut` is written twice");
         let primary = |d: &Diagnostic| &text[d.primary.span.range];
         let first = |d: &Diagnostic| &text[d.secondary[0].span.range];
@@ -1004,6 +1023,10 @@ mod tests {
                     X: int;\n}\ninterface I {\n    const Name: string => \"i\";\n}\n";
         let found = diagnostics_of(text);
         assert_eq!(codes(&found), ["MR0113"; 3]);
+        assert_eq!(
+            found[0].fixes[0].applicability,
+            mora_diag::Applicability::Review
+        );
         assert_eq!(found[0].message, "`const` does not apply to a getter");
         assert_eq!(&text[found[0].primary.span.range], "const");
         assert_eq!(
@@ -1754,6 +1777,10 @@ mod tests {
                     G(): int {\n    let f = (ref in x: int) => 1;\n    return 1;\n}\n";
         let found = diagnostics_of(text);
         assert_eq!(codes(&found), ["MR0112"; 6]);
+        assert_eq!(
+            found[0].fixes[0].applicability,
+            mora_diag::Applicability::Review
+        );
         assert_eq!(
             found[0].message,
             "`private` conflicts with `public`: a declaration has one visibility"

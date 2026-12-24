@@ -3,7 +3,7 @@ mod exports;
 mod externs;
 mod modifiers;
 
-use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
+use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{Db, Project, ProjectKind, SourceFile, Span, TextRange, TextSize};
 
 use crate::arena::arena_index;
@@ -239,7 +239,7 @@ fn ref_default(db: &dyn Db, file: SourceFile, name: &str, written: RefDefaultRan
         ),
     )
     .with_note("a `ref` argument is a variable the function changes, and a default is a fixed value")
-    .with_fix(Fix::new(
+    .with_fix(Fix::review(
         "remove the default value",
         vec![TextEdit::replace(Span::new(id, written.default), "")],
     ))
@@ -247,6 +247,7 @@ fn ref_default(db: &dyn Db, file: SourceFile, name: &str, written: RefDefaultRan
         id,
         file.text(db),
         written.keyword,
+        Applicability::Review,
         "remove `ref`",
     ))
 }
@@ -608,7 +609,7 @@ pub(crate) fn unresolved(
     };
     let diagnostic = Diagnostic::error(codes::MR0127, message, Label::new(span, "not found"));
     match suggestion {
-        Some(suggestion) => diagnostic.with_fix(Fix::new(
+        Some(suggestion) => diagnostic.with_fix(Fix::review(
             format!("did you mean `{suggestion}`?"),
             vec![TextEdit::replace(span, suggestion)],
         )),
@@ -811,7 +812,7 @@ impl Declared {
                     .collect()
             }
         };
-        Some(Fix::new(format!("mark `{name}` `{keyword}`"), edits))
+        Some(Fix::review(format!("mark `{name}` `{keyword}`"), edits))
     }
 }
 
@@ -1097,6 +1098,7 @@ mod tests {
         assert_eq!(codes(reported), ["MR0129"]);
         let fix = &reported[0].fixes[0];
         assert_eq!(fix.message, "mark `UserStore` `internal`");
+        assert_eq!(fix.applicability, mora_diag::Applicability::Review);
         let edit = &fix.edits[0];
         assert_eq!(edit.replacement, "internal ");
         assert_eq!(u32::from(edit.span.range.start()), 6);
@@ -1533,6 +1535,9 @@ mod tests {
         let fixes: Vec<_> = diagnostics(&db, project)
             .iter()
             .map(|d| {
+                for fix in &d.fixes {
+                    assert_eq!(fix.applicability, mora_diag::Applicability::Review);
+                }
                 (
                     d.message.clone(),
                     d.fixes.first().map(|fix| fix.message.clone()),
@@ -1577,6 +1582,9 @@ mod tests {
         let reported: Vec<_> = diagnostics(&db, project)
             .iter()
             .map(|d| {
+                for fix in &d.fixes {
+                    assert_eq!(fix.applicability, mora_diag::Applicability::Review);
+                }
                 (
                     d.code.to_string(),
                     d.message.clone(),

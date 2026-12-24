@@ -11,9 +11,9 @@ use std::cell::OnceCell;
 use mora_diag::{Diagnostic, Fix, Label, TextEdit, codes};
 use mora_hir::{
     Arg, BinaryOp, Body, BodyKind, BodyOwner, BodyResolution, BodySourceMap, Callee, CaptureTarget,
-    Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId, Stmt, StmtId, Ty,
-    UnaryOp, arena_index, body_resolution, extension_signature, infer, is_literal_bool, item_tree,
-    signature,
+    CapturedLocals, Expr, ExprId, Inference, ItemId, LocalId, LocalKind, MatchArm, Pat, PatId,
+    Root, Stmt, StmtId, Ty, UnaryOp, arena_index, body_resolution, extension_signature, infer,
+    is_literal_bool, item_tree, signature,
 };
 use mora_span::{Db, Project, SourceFile, Span, TextRange};
 
@@ -142,9 +142,9 @@ pub(crate) fn check(
     map: &BodySourceMap,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(root) = body.root else {
+    if body.roots().next().is_none() {
         return;
-    };
+    }
     let len = body.locals.len();
     // A local is assigned where it is declared, unless it is declared
     // without a value: `let x;` and `var x: T;`.
@@ -189,6 +189,7 @@ pub(crate) fn check(
         bound,
         no_return,
         depth: vec![0; len],
+        reassignments: Vec::new(),
         closure: 0,
         loops: Vec::new(),
         dry: false,
@@ -196,13 +197,13 @@ pub(crate) fn check(
         reported: Locals::empty(len),
         out,
     };
-    for &(_, default) in &body.defaults {
-        flow.expr(default);
+    for root in body.roots() {
+        match root {
+            Root::Default(_, expr) | Root::ThisCall(expr) => flow.expr(expr),
+            Root::Body(expr) => flow.function_body(expr),
+        }
     }
-    if let Some(call) = body.this_call {
-        flow.expr(call);
-    }
-    flow.function_body(root);
+    flow.add_reassignment_fixes();
 }
 
 /// The function `owner` is, when it returns a value: an item whose
@@ -277,6 +278,9 @@ struct Flow<'a> {
     no_return: Locals,
     /// How many closures each local is declared inside.
     depth: Vec<u32>,
+    /// Each reassignment's diagnostic index and local. A closure after the
+    /// assignment can still capture the local.
+    reassignments: Vec<(usize, LocalId)>,
     /// How many closures the walk is inside.
     closure: u32,
     /// The loops around the walk, innermost last.
@@ -859,6 +863,11 @@ impl Flow<'_> {
             .get_or_init(|| infer(self.db, self.project, self.file, self.owner))
     }
 
+    /// Whether `local` was declared outside the current closure.
+    fn is_outer(&self, local: LocalId) -> bool {
+        self.depth[arena_index(local)] < self.closure
+    }
+
     /// A read of `local` at `expr`: `MR0181` when it may not be assigned.
     fn read(&mut self, expr: ExprId, local: LocalId) {
         self.read_at(self.map.expr(expr), local);
@@ -873,7 +882,6 @@ impl Flow<'_> {
         // Reported once; the rest of the path treats it as assigned.
         self.state.assigned.insert(local);
         let name = &self.body.locals[local].name;
-        let in_closure = self.depth[arena_index(local)] < self.closure;
         let (declared, note) = if self.bound.contains(local) {
             (
                 "bound here",
@@ -887,7 +895,7 @@ impl Flow<'_> {
                  a closure sees the locals assigned where it is declared",
             )
         };
-        let label = if in_closure {
+        let label = if self.is_outer(local) {
             format!("the closure reads `{name}`, which is not assigned where it is declared")
         } else {
             format!("`{name}` may not be assigned here")
@@ -939,10 +947,10 @@ impl Flow<'_> {
             return;
         };
         let data = &self.body.locals[local];
-        let in_closure = self.depth[arena_index(local)] < self.closure;
+        let in_closure = self.is_outer(local);
         let twice = data.kind == LocalKind::Let
             && (in_closure || !self.unassigned.contains(local) || self.state.maybe.contains(local));
-        if twice && self.state.reachable {
+        if twice && self.state.reachable && !self.dry {
             self.reassigned(place, local, in_closure);
         }
         if !in_closure {
@@ -951,8 +959,7 @@ impl Flow<'_> {
         }
     }
 
-    /// `MR0182` for the assignment `place` of the `let` local `local`, with
-    /// the fix that declares it with `var`.
+    /// `MR0182` for the assignment `place` of the `let` local `local`.
     fn reassigned(&mut self, place: ExprId, local: LocalId, in_closure: bool) {
         let name = &self.body.locals[local].name;
         let message = if in_closure {
@@ -963,7 +970,7 @@ impl Flow<'_> {
             format!("`{name}` is declared with `let`, so it cannot be assigned again")
         };
         let declared = self.map.local(local);
-        let mut diagnostic = Diagnostic::error(
+        let diagnostic = Diagnostic::error(
             codes::MR0182,
             message,
             Label::new(self.span(self.map.expr(place)), "assigned again here"),
@@ -973,14 +980,33 @@ impl Flow<'_> {
             "a `let` local is assigned exactly once, and a closure may run more than once; \
              declare a local that changes with `var`",
         );
-        // The `let` before the name, when it is written there.
-        if let Some(&at) = self.map.lets.get(&local) {
-            diagnostic = diagnostic.with_fix(Fix::new(
-                "declare it with `var`",
-                vec![TextEdit::replace(self.span(at), "var")],
-            ));
-        }
+        self.reassignments.push((self.out.len(), local));
         self.out.push(diagnostic);
+    }
+
+    /// Adds the `let` to `var` fixes, asking for captures only for bodies
+    /// with a reassignment.
+    fn add_reassignment_fixes(&mut self) {
+        if self.reassignments.is_empty() {
+            return;
+        }
+        let captured = mora_hir::captured_locals(self.db, self.project, self.file, self.owner);
+        for &(index, local) in &self.reassignments {
+            let Some(&at) = self.map.lets.get(&local) else {
+                continue;
+            };
+            let edits = vec![TextEdit::replace(self.span(at), "var")];
+            let message = "declare it with `var`";
+            let review = match captured {
+                CapturedLocals::Known(locals) => locals.binary_search(&local).is_ok(),
+                CapturedLocals::Unknown => true,
+            };
+            self.out[index].fixes.push(if review {
+                Fix::review(message, edits)
+            } else {
+                Fix::safe(message, edits)
+            });
+        }
     }
 
     /// Where the `break`, `continue` or `return` statement `stmt` is.

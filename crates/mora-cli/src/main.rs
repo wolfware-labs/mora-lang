@@ -6,6 +6,7 @@ use std::panic;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, run_project};
+use mora_diag::to_json_object;
 use mora_driver::ProfileName;
 use mora_link::Toolchain;
 use mora_target::{Runtime, RuntimeBuild};
@@ -364,7 +365,7 @@ fn version(format: MessageFormat, color: Color) -> i32 {
             runtime_targets: &targets,
         };
         // Serializing a plain struct of strings cannot fail.
-        serde_json::to_string(&json).unwrap_or_default()
+        to_json_object(&json).unwrap_or_default()
     } else {
         let targets = if targets.is_empty() {
             "none".to_owned()
@@ -442,7 +443,7 @@ mod tests {
             runtime_targets: &["t\tx".to_owned(), "\u{1}".to_owned()],
         };
         assert_eq!(
-            serde_json::to_string(&json).unwrap(),
+            to_json_object(&json).unwrap(),
             concat!(
                 r#"{"schema":"mora.version/1","version":"1\"2","commit":"a\\b","#,
                 r#""runtime_targets":["t\tx","\u0001"]}"#

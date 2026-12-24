@@ -2,8 +2,12 @@
 //!
 //! - `files/add` times `Files::add`, which checks a file's text and builds
 //!   its line index, as a tool does once per file it shows.
+//! - `order/1000` sorts 1,000 diagnostics across ten files, two per site.
 //! - `render/human` times `render` of one diagnostic with a secondary
 //!   label, a note and a fix, the terminal layout of §17.6, without color.
+//! - `render/refused-fix` times the same report with an invalid replacement.
+//! - `render/lone-cr` rejects two edits that together leave a lone CR.
+//! - `render/edits` sorts scattered edits and checks them up to the last one.
 //! - `json/line` times `to_json_line` of the same diagnostic, one line of
 //!   `--message-format json`.
 //! - `render/control-chars` and `json/control-chars` time the same two
@@ -28,7 +32,9 @@ use std::fmt::Write;
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mora_diag::{Diagnostic, Files, Fix, Label, TextEdit, codes, render, to_json_line};
+use mora_diag::{
+    Diagnostic, Files, Fix, Label, TextEdit, codes, render, sort_for_output, to_json_line,
+};
 use mora_span::{FileId, Span, TextRange, TextSize};
 
 /// About 1,000 lines of declarations, ending with the method the
@@ -73,7 +79,7 @@ fn diagnostic(file: FileId, text: &str) -> Diagnostic {
     )
     .with_secondary(Label::new(param, "`conn` is only borrowed for this call"))
     .with_note("a unique object has one owner")
-    .with_fix(Fix::new(
+    .with_fix(Fix::review(
         "take ownership of the parameter",
         vec![TextEdit::insert(file, param.range.start(), "move ")],
     ))
@@ -90,6 +96,41 @@ fn files(c: &mut Criterion) {
     });
 }
 
+fn ordering(c: &mut Criterion) {
+    let mut files = Files::new();
+    let ids: Vec<_> = (0..10)
+        .map(|n| files.add(format!("src/File{n}.mr"), "x".repeat(100)))
+        .collect();
+    let diagnostics: Vec<_> = (0..1000u32)
+        .rev()
+        .map(|i| {
+            let file = ids[i as usize % ids.len()];
+            let span = Span::new(file, TextRange::empty((i / 20).into()));
+            Diagnostic::error(codes::MR0310, format!("error {i}"), Label::unlabeled(span))
+        })
+        .collect();
+    let mut ordered: Vec<_> = diagnostics.iter().collect();
+    sort_for_output(&mut ordered, &files);
+    assert_eq!(
+        ordered[0].primary.span,
+        Span::new(ids[0], TextRange::empty(0.into()))
+    );
+    assert_eq!(
+        ordered[999].primary.span,
+        Span::new(ids[9], TextRange::empty(49.into()))
+    );
+    c.bench_function("order/1000", |b| {
+        b.iter_batched(
+            || diagnostics.iter().collect::<Vec<_>>(),
+            |mut ordered| {
+                sort_for_output(&mut ordered, &files);
+                black_box(ordered)
+            },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
 fn rendering(c: &mut Criterion) {
     let text = text();
     let mut files = Files::new();
@@ -100,6 +141,37 @@ fn rendering(c: &mut Criterion) {
     });
     c.bench_function("json/line", |b| {
         b.iter(|| black_box(to_json_line(black_box(&diagnostic), &files).len()));
+    });
+
+    let mut lone_cr = diagnostic.clone();
+    let lf = span_of(file, &text, "\n");
+    lone_cr.fixes[0].edits = vec![
+        TextEdit::insert(file, lf.range.start(), "\r"),
+        TextEdit::replace(lf, ""),
+    ];
+    assert!(!render(&lone_cr, &files, false).contains("help:"));
+    c.bench_function("render/lone-cr", |b| {
+        b.iter(|| black_box(render(black_box(&lone_cr), &files, false).len()));
+    });
+
+    for count in [1_000u32, 10_000] {
+        let mut many = diagnostic.clone();
+        let other = files.add("src/Edits.mr", "x".repeat(count as usize));
+        many.fixes[0].edits = (0..count)
+            .map(|n| TextEdit::insert(other, (n * 7919 % count).into(), "a"))
+            .chain([TextEdit::insert(other, count.into(), "\r")])
+            .collect();
+        assert!(!render(&many, &files, false).contains("help:"));
+        c.bench_function(&format!("render/edits/{count}"), |b| {
+            b.iter(|| black_box(render(black_box(&many), &files, false).len()));
+        });
+    }
+
+    let mut refused = diagnostic;
+    refused.fixes[0].edits[0].replacement.push('\u{202e}');
+    assert!(!render(&refused, &files, false).contains("help:"));
+    c.bench_function("render/refused-fix", |b| {
+        b.iter(|| black_box(render(black_box(&refused), &files, false).len()));
     });
 
     let hidden = files.add(HIDDEN_PATH, text.as_str());
@@ -175,6 +247,7 @@ criterion_group!(
     benches,
     check_generated,
     files,
+    ordering,
     rendering,
     rendering_hidden_source
 );

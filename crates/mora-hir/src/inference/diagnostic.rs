@@ -76,7 +76,7 @@ impl Source<'_> {
     /// The fix that casts `expr` to `ty`.
     fn cast_fix(&self, expr: ExprId, ty: Primitive) -> Fix {
         let keyword = ty.keyword();
-        Fix::new(
+        Fix::review(
             format!("convert it explicitly with `({keyword})`"),
             self.wrap(expr, Precedence::Unary, &format!("({keyword})"), ""),
         )
@@ -84,7 +84,7 @@ impl Source<'_> {
 
     /// The fix that compares the number `expr` with zero, giving a `bool`.
     fn compare_with_zero(&self, expr: ExprId) -> Fix {
-        Fix::new(
+        Fix::review(
             "compare it with zero",
             self.wrap(expr, Precedence::Relational, "", " != 0"),
         )
@@ -485,7 +485,7 @@ fn assignment_value(source: &Source<'_>, assignment: ExprId, split: Option<ExprI
     };
     let file = source.file.id(source.db);
     let before = source.map.expr(statement).start();
-    diagnostic.with_fix(Fix::new(
+    diagnostic.with_fix(Fix::review(
         "assign first, then use the variable",
         vec![
             TextEdit::insert(file, before, format!("{}; ", source.text(assignment))),
@@ -666,7 +666,7 @@ fn mismatch(
                 "nothing converts to `string` implicitly; interpolation formats a value as text",
             );
             match found {
-                Some(_) => diagnostic.with_fix(Fix::new(
+                Some(_) => diagnostic.with_fix(Fix::review(
                     "format it with interpolation",
                     source.wrap(expr, Precedence::Unary, "$\"{", "}\""),
                 )),

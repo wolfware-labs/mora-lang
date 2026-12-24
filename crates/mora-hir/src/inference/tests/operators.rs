@@ -54,6 +54,7 @@ fn mixed_operands_get_a_cast_fix() {
         .iter()
         .map(|d| {
             let fix = &d.fixes[0];
+            assert_eq!(fix.applicability, mora_diag::Applicability::Review);
             let edits: Vec<_> = fix
                 .edits
                 .iter()

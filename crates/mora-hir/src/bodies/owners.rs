@@ -1,7 +1,9 @@
 //! The owners of the bodies of a file, and what each one lowers.
 
+use std::sync::Arc;
+
 use la_arena::RawIdx;
-use mora_span::{TextRange, TextSize};
+use mora_span::TextRange;
 use mora_syntax::SyntaxNode;
 use mora_syntax::ast::{self, AstNode};
 
@@ -15,7 +17,6 @@ use crate::ty::ParamMode;
 /// others in the order of the text.
 pub(super) fn file(file: &ast::SourceFile) -> FileBodies {
     let mut found = Vec::new();
-    found.push((TextSize::new(0), BodyOwner::TopLevel, top_level(file)));
     // The nodes are indexed like the item tree, so a node's position is its
     // item's index.
     for (raw, node) in (0u32..).zip(item_nodes(file)) {
@@ -28,32 +29,40 @@ pub(super) fn file(file: &ast::SourceFile) -> FileBodies {
     for (index, extension) in (0u32..).zip(extensions) {
         extension_bodies(&extension, index, &mut found);
     }
-    // The top-level statements stay first; the sort is stable.
-    found[1..].sort_by_key(|&(start, _, _)| start);
+    found.sort_by_key(|&(range, _, _)| range.start());
     let mut bodies = FileBodies::default();
-    for (_, owner, lowered) in found {
+    bodies.owners.push(BodyOwner::TopLevel);
+    bodies.bodies.insert(BodyOwner::TopLevel, top_level(file));
+    for (range, owner, mut lowered) in found {
+        Arc::make_mut(&mut lowered.1).owner_ranges.push(range);
         bodies.owners.push(owner);
         bodies.bodies.insert(owner, lowered);
     }
     bodies
 }
 
-type Found = Vec<(TextSize, BodyOwner, Lowered)>;
+type Found = Vec<(TextRange, BodyOwner, Lowered)>;
 
 fn top_level(file: &ast::SourceFile) -> Lowered {
     let mut lower = Lower::new(BodyKind::TopLevel, String::new());
     let mut stmts = Vec::new();
-    let mut range: Option<TextRange> = None;
+    let mut ranges = Vec::new();
     for top in file.top_level_items() {
         if let ast::TopLevelItem::Stmt(stmt) = top {
-            let at = stmt.syntax().text_range();
-            range = Some(range.map_or(at, |range| range.cover(at)));
+            ranges.push(stmt.syntax().text_range());
             stmts.push(lower.stmt(&stmt));
         }
     }
-    let root = lower.alloc_expr(Expr::Block(stmts), range.unwrap_or_default());
+    let range = ranges
+        .iter()
+        .copied()
+        .reduce(TextRange::cover)
+        .unwrap_or_default();
+    let root = lower.alloc_expr(Expr::Block(stmts), range);
     lower.body.root = Some(root);
-    lower.finish()
+    let (body, mut map) = lower.finish();
+    Arc::make_mut(&mut map).owner_ranges = ranges;
+    (body, map)
 }
 
 /// What a function-like declaration gives its body.
@@ -182,10 +191,6 @@ fn explicit(name: &str, explicit: Option<ast::ExplicitImpl>) -> String {
     }
 }
 
-fn start(node: &SyntaxNode) -> TextSize {
-    node.text_range().start()
-}
-
 /// The bodies an item of the item tree owns.
 fn item_bodies(node: &SyntaxNode, item: ItemIdx, found: &mut Found) {
     if let Some(it) = ast::FunctionDecl::cast(*node) {
@@ -200,7 +205,7 @@ fn item_bodies(node: &SyntaxNode, item: ItemIdx, found: &mut Found) {
                 ..Callable::default()
             },
         );
-        found.push((start(node), BodyOwner::Item(item), body));
+        found.push((node.text_range(), BodyOwner::Item(item), body));
         return;
     }
     if let Some(it) = ast::FieldDecl::cast(*node) {
@@ -215,7 +220,7 @@ fn item_bodies(node: &SyntaxNode, item: ItemIdx, found: &mut Found) {
                 None,
                 init,
             );
-            found.push((start(node), BodyOwner::Item(item), body));
+            found.push((node.text_range(), BodyOwner::Item(item), body));
         }
         return;
     }
@@ -236,7 +241,7 @@ fn item_bodies(node: &SyntaxNode, item: ItemIdx, found: &mut Found) {
                     Some(value),
                 );
                 let owner = BodyOwner::Value(item, index);
-                found.push((start(member.syntax()), owner, body));
+                found.push((member.syntax().text_range(), owner, body));
             }
         }
         return;
@@ -274,7 +279,7 @@ fn item_bodies(node: &SyntaxNode, item: ItemIdx, found: &mut Found) {
                 },
             );
             let owner = BodyOwner::Value(item, index);
-            found.push((start(case.syntax()), owner, body));
+            found.push((case.syntax().text_range(), owner, body));
         }
         let members = body.iter().flat_map(|body| body.members()).collect();
         (members, cases, false)
@@ -293,6 +298,10 @@ fn params(list: Option<ast::ParamList>) -> Vec<ast::Param> {
     list.map(|list| list.params().collect()).unwrap_or_default()
 }
 
+fn header_range(decl: &SyntaxNode, list: &SyntaxNode) -> TextRange {
+    TextRange::new(decl.text_range().start(), list.text_range().start())
+}
+
 /// The bodies of the members of the type `owner`. Value members are
 /// numbered like [`crate::Item::values`], so `values_before` counts a
 /// union's cases. A struct's field types are in its signature; any other
@@ -308,7 +317,7 @@ fn member_bodies(
     let mut value = values_before;
     let mut member = 0u32;
     for decl in members {
-        let at = start(decl.syntax());
+        let at = decl.syntax().text_range();
         let mut add_member = |found: &mut Found, body: Lowered| {
             found.push((at, BodyOwner::Member(owner, member), body));
             member += 1;
@@ -440,11 +449,9 @@ fn member_bodies(
                 let visibility = Written::of(it.modifiers()).visibility_or_folder();
                 let indexer_params: Vec<_> = it.params().collect();
                 let expr = it.expr_body();
-                let accessors: Vec<_> = it
-                    .accessor_list()
-                    .into_iter()
-                    .flat_map(|list| list.accessors())
-                    .collect();
+                let list = it.accessor_list();
+                let accessors: Vec<_> =
+                    list.into_iter().flat_map(|list| list.accessors()).collect();
                 // An expression body is the getter; an indexer with neither
                 // it nor accessors still has its types checked.
                 if expr.is_some() || accessors.is_empty() {
@@ -468,7 +475,7 @@ fn member_bodies(
                     let at = keyword.map_or(accessor.syntax().text_range(), |kw| kw.text_range());
                     // The types are checked once, with the first accessor.
                     let check_types = index == 0;
-                    let body = callable(
+                    let mut body = callable(
                         if is_set { BodyKind::Set } else { BodyKind::Get },
                         name.clone(),
                         Callable {
@@ -483,8 +490,12 @@ fn member_bodies(
                             ..Callable::default()
                         },
                     );
+                    if let Some(list) = list {
+                        let header = header_range(it.syntax(), list.syntax());
+                        Arc::make_mut(&mut body.1).owner_ranges.push(header);
+                    }
                     found.push((
-                        start(accessor.syntax()),
+                        accessor.syntax().text_range(),
                         BodyOwner::Member(owner, member),
                         body,
                     ));
@@ -513,14 +524,15 @@ fn extension_bodies(extension: &ast::ExtensionDecl, index: u32, found: &mut Foun
             ..Callable::default()
         },
     );
-    found.push((
-        start(extension.syntax()),
-        BodyOwner::Extension(index, 0),
-        header,
-    ));
+    let list = extension.member_list();
+    let range = list.map_or_else(
+        || extension.syntax().text_range(),
+        |list| header_range(extension.syntax(), list.syntax()),
+    );
+    found.push((range, BodyOwner::Extension(index, 0), header));
     let mut member = 1u32;
-    for decl in members(extension.member_list()) {
-        let at = start(decl.syntax());
+    for decl in members(list) {
+        let at = decl.syntax().text_range();
         let mut type_params = own.clone();
         let body = match &decl {
             ast::Member::FunctionDecl(it) => {

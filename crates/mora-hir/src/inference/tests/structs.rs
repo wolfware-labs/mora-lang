@@ -110,6 +110,10 @@ fn a_misspelled_field_suggests_an_unassigned_field() {
     assert_eq!(codes(&found), ["MR0147"]);
     assert_eq!(found[0].fixes.len(), 1);
     assert_eq!(found[0].fixes[0].message, "did you mean `Height`?");
+    assert_eq!(
+        found[0].fixes[0].applicability,
+        mora_diag::Applicability::Review
+    );
     let fixed = apply_fixes(&text);
     assert_eq!(fixed.remaining, Vec::<String>::new());
     assert!(fixed.text.contains("new Shape { Width = 1, Height = 2 }"));
@@ -140,6 +144,7 @@ fn a_field_assigned_twice_is_mr0148() {
     assert!(d.secondary[0].span.range.start() < d.primary.span.range.start());
     assert_eq!(d.fixes.len(), 1);
     assert_eq!(d.fixes[0].message, "remove the repeated assignment");
+    assert_eq!(d.fixes[0].applicability, mora_diag::Applicability::Review);
     let fixed = apply_fixes(&text);
     assert_eq!(fixed.remaining, Vec::<String>::new());
     assert!(fixed.text.contains("new Shape { Height = 1, Width = 2 }"));
@@ -347,6 +352,10 @@ fn braces_alone_on_a_struct_with_a_constructor_are_mr0153() {
                 let s = new S { N = 2 };\n";
     let found = diagnostics_of(text);
     assert_eq!(codes(&found), ["MR0153"]);
+    assert_eq!(
+        found[0].fixes[0].applicability,
+        mora_diag::Applicability::Review
+    );
     let d = &found[0];
     assert_eq!(
         d.message,

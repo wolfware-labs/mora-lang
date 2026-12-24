@@ -96,7 +96,7 @@ pub(super) fn memberwise_off(
                 && writable
                 && sees_constructor_without_arguments(source, item, from) =>
         {
-            diagnostic.with_fix(Fix::new(
+            diagnostic.with_fix(Fix::review(
                 "call the constructor that takes no arguments",
                 vec![TextEdit::insert(source.file.id(source.db), at, "()")],
             ))
@@ -219,7 +219,7 @@ pub(super) fn not_a_field(
     let diagnostic =
         Diagnostic::error(codes::MR0147, message, Label::new(span, label)).with_note(note);
     match suggestion {
-        Some(suggestion) => diagnostic.with_fix(Fix::new(
+        Some(suggestion) => diagnostic.with_fix(Fix::review(
             format!("did you mean `{suggestion}`?"),
             vec![TextEdit::replace(span, suggestion)],
         )),
@@ -252,7 +252,7 @@ pub(super) fn repeated_field(
         return diagnostic;
     };
     let removed = TextRange::new(before.init.end(), repeated.init.end());
-    diagnostic.with_fix(Fix::new(
+    diagnostic.with_fix(Fix::review(
         "remove the repeated assignment",
         vec![TextEdit::replace(
             Span::new(source.file.id(source.db), removed),

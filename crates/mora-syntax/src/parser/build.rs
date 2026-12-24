@@ -527,6 +527,7 @@ impl Sink<'_> {
         if let (Some(range), Some(fix)) = (wrapped, fix) {
             error = error.with_fix(SyntaxFix {
                 message: fix.message,
+                applicability: fix.applicability,
                 edits: vec![(range, fix.replacement)],
             });
         }

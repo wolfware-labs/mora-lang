@@ -396,6 +396,10 @@ fn an_assignment_used_as_a_value_has_a_fix_only_when_it_is_mechanical() {
     let found = only_diagnostic(&format!("{head}x = y = 5;\n"));
     assert_eq!(found.fixes.len(), 1);
     assert_eq!(
+        found.fixes[0].applicability,
+        mora_diag::Applicability::Review
+    );
+    assert_eq!(
         found.fixes[0].message,
         "assign first, then use the variable"
     );

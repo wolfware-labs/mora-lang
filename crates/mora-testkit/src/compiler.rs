@@ -5,7 +5,7 @@ use std::fmt::{self, Write};
 use std::time::Duration;
 
 use mora_diag::{Diagnostic, Sources};
-use mora_driver::{Database, ProjectFile, ProjectInput};
+use mora_driver::{Database, Loaded, ProjectFile, ProjectInput};
 use mora_pkg::Manifest;
 use mora_span::{FileId, Project, ProjectKind, SourceFile, SourceText};
 use mora_target::RuntimeBuild;
@@ -123,7 +123,7 @@ pub const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// other handle of the storage is gone.
 pub(crate) struct Analysis {
     pub(crate) db: Database,
-    pub(crate) project: Project,
+    pub(crate) loaded: Loaded,
     pub(crate) checked: Checked,
     manifest: Option<Manifest>,
 }
@@ -252,12 +252,11 @@ impl FrontEnd {
         };
         match loaded {
             Ok(loaded) => {
-                let project = loaded.project;
-                let diagnostics = mora_driver::check_loaded(&db, loaded, config.as_ref());
+                let diagnostics = mora_driver::check_loaded(&db, &loaded, config.as_ref());
                 let checked = checked(diagnostics);
                 Ok(Analysis {
                     db,
-                    project,
+                    loaded,
                     checked,
                     manifest: config,
                 })
@@ -392,14 +391,15 @@ impl FrontEnd {
         self.analyzed(path, text, |analysis| {
             let analysis = error_free(analysis)?;
             let db = &analysis.db;
-            let files = analysis.project.files(db);
+            let project = analysis.loaded.project();
+            let files = project.files(db);
             let mut out = String::new();
             for &file in files {
                 if files.len() > 1 {
                     // Writing to a `String` cannot fail.
                     let _ = writeln!(out, "//@ file {}", db.path(file.id(db)));
                 }
-                out.push_str(&dump(db, analysis.project, file));
+                out.push_str(&dump(db, project, file));
             }
             Ok(out)
         })
@@ -407,10 +407,11 @@ impl FrontEnd {
 }
 
 /// The analysis, when neither loading nor checking the case reported an
-/// error, or what they reported. Loading's errors, such as a root namespace
-/// under `Std` (MR0503), are in [`Analysis::checked`] only: the driver's
-/// [`mora_driver::jit`], [`mora_driver::object`] and [`mora_driver::build`]
-/// never see them, so every build refuses through here first.
+/// error, or what they reported.
+///
+/// The driver refuses loading errors before generating code. The test
+/// kit checks first so it can also report a missing entry point from
+/// the manifest (`MR0511`) and keep the case's files for the report.
 pub(crate) fn error_free(analysis: Result<Analysis, Checked>) -> Result<Analysis, Checked> {
     let analysis = analysis?;
     if analysis
@@ -540,7 +541,9 @@ mod tests {
         mora_driver::on_compiler_stack(|| {
             let a = front_end.analyze("a.mr", "let x = 1;\n").unwrap();
             let b = front_end.analyze("b.mr", "let y = 2;\n").unwrap();
-            let std = |analysis: &Analysis| analysis.project.dependencies(&analysis.db)[0].project;
+            let std = |analysis: &Analysis| {
+                analysis.loaded.project().dependencies(&analysis.db)[0].project
+            };
             assert_eq!(std(&a), std(&b));
             // The item tree the first case built is the one the second
             // reads: the standard library is parsed once.
@@ -639,7 +642,7 @@ mod tests {
         FrontEnd::new().analyzed("a.mr", text, |analysis| {
             let analysis = analysis.unwrap();
             assert!(analysis.checked.diagnostics.is_empty());
-            let files = analysis.project.files(&analysis.db);
+            let files = analysis.loaded.project().files(&analysis.db);
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].path(&analysis.db), "src/Main.mr");
         });

@@ -1,15 +1,17 @@
 use std::fmt::Write;
+use std::ops::Range;
 
-use mora_span::{FileId, LineIndex, Span, TextSize, is_hidden, to_text_size, without_bom};
+use mora_span::{FileId, LineIndex, TextSize, is_hidden, to_text_size, without_bom};
 use serde::{Deserialize, Serialize};
 
 use crate::sources::clamp;
-use crate::{Code, Diagnostic, Label, Severity, Sources};
+use crate::{Applicability, Code, Diagnostic, Label, Severity, Sources};
 
 /// A diagnostic as `--message-format json` prints it: one object per line,
 /// with every field of §17.6 and spans resolved to paths, lines and columns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonDiagnostic {
+    pub schema: String,
     pub code: Code,
     pub severity: Severity,
     pub message: String,
@@ -28,6 +30,7 @@ pub struct JsonLabel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonFix {
     pub message: String,
+    pub applicability: Applicability,
     pub edits: Vec<JsonEdit>,
 }
 
@@ -51,12 +54,19 @@ pub struct JsonSpan {
 }
 
 impl JsonDiagnostic {
+    pub const SCHEMA: &'static str = "mora.diagnostic/1";
+
     pub fn new(diagnostic: &Diagnostic, sources: &dyn Sources) -> Self {
         let label = |label: &Label| JsonLabel {
-            span: JsonSpan::new(label.span, sources),
+            span: JsonSpan::new(
+                label.span.file,
+                clamp(sources.text(label.span.file), label.span),
+                sources,
+            ),
             label: label.message.clone(),
         };
         Self {
+            schema: Self::SCHEMA.to_owned(),
             code: diagnostic.code,
             severity: diagnostic.severity,
             message: diagnostic.message.clone(),
@@ -66,13 +76,15 @@ impl JsonDiagnostic {
             fixes: diagnostic
                 .fixes
                 .iter()
+                .filter(|fix| fix.is_displayable(sources))
                 .map(|fix| JsonFix {
                     message: fix.message.clone(),
+                    applicability: fix.applicability,
                     edits: fix
                         .edits
                         .iter()
                         .map(|edit| JsonEdit {
-                            span: JsonSpan::new(edit.span, sources),
+                            span: JsonSpan::new(edit.span.file, edit.span.range.into(), sources),
                             replacement: edit.replacement.clone(),
                         })
                         .collect(),
@@ -83,12 +95,11 @@ impl JsonDiagnostic {
 }
 
 impl JsonSpan {
-    fn new(span: Span, sources: &dyn Sources) -> Self {
-        let range = clamp(sources.text(span.file), span);
-        let (line_start, column_start) = position(sources, span.file, range.start);
-        let (line_end, column_end) = position(sources, span.file, range.end);
+    fn new(file: FileId, range: Range<usize>, sources: &dyn Sources) -> Self {
+        let (line_start, column_start) = position(sources, file, range.start);
+        let (line_end, column_end) = position(sources, file, range.end);
         Self {
-            file: sources.path(span.file).to_owned(),
+            file: sources.path(file).to_owned(),
             byte_start: to_text_size(range.start).into(),
             byte_end: to_text_size(range.end).into(),
             line_start,
@@ -134,7 +145,17 @@ pub fn line_column(text: &str, lines: &LineIndex, offset: usize) -> Option<(u64,
 pub fn to_json_line(diagnostic: &Diagnostic, sources: &dyn Sources) -> String {
     let json = JsonDiagnostic::new(diagnostic, sources);
     // Serializing plain structs of strings and integers cannot fail.
-    escape_hidden(serde_json::to_string(&json).unwrap_or_default())
+    to_json_object(&json).unwrap_or_default()
+}
+
+/// Serializes a toolchain JSON object on one line, escaping hidden characters
+/// and leaving the trailing newline to the caller (§17.10).
+///
+/// # Errors
+///
+/// Returns the serialization error if the value cannot be encoded as JSON.
+pub fn to_json_object<T: Serialize + ?Sized>(value: &T) -> serde_json::Result<String> {
+    serde_json::to_string(value).map(escape_hidden)
 }
 
 /// Writes the characters a terminal acts on that serde_json leaves raw (the C1
@@ -163,6 +184,17 @@ fn escape_hidden(line: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_objects_escape_control_and_format_characters_and_line_separators() {
+        let value = serde_json::json!({"text": "\x1b\u{85}\u{202e}\u{2028}"});
+        let line = to_json_object(&value).unwrap();
+        assert_eq!(line, r#"{"text":"\u001b\u0085\u202e\u2028"}"#);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            value
+        );
+    }
 
     #[test]
     fn columns_count_characters_and_lines_start_at_one() {

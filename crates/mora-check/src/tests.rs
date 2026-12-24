@@ -1,6 +1,6 @@
 //! Tests of the control-flow checks.
 
-use mora_diag::Diagnostic;
+use mora_diag::{Applicability, Diagnostic};
 use mora_hir::test_support::{TestDb, app, apply_fixes, codes, file_named, source_text};
 use salsa::Setter;
 
@@ -148,6 +148,9 @@ fn a_let_is_assigned_exactly_once() {
     );
     // The fix declares it with `var`, and the result is right.
     let text = "let a = 1;\na = 2;\nlet b: int;\nb = 1;\nb = 2;\n";
+    for diagnostic in diagnostics_of(text) {
+        assert_eq!(diagnostic.fixes[0].applicability, Applicability::Safe);
+    }
     let after = fixed(text);
     assert_eq!(after, "var a = 1;\na = 2;\nvar b: int;\nb = 1;\nb = 2;\n");
     assert_eq!(reported(&after), Vec::<String>::new());
@@ -168,8 +171,347 @@ fn a_let_is_assigned_exactly_once() {
     );
 }
 
+fn assert_reassignment_requires_review(text: &str, parse_codes: &[&str]) {
+    let db = TestDb::new();
+    let project = app(&db, &[("src/Program.mr", text)]);
+    let file = file_named(&db, project, "src/Program.mr");
+    let errors: Vec<_> = mora_hir::parse(&db, file)
+        .errors()
+        .iter()
+        .map(|error| error.code.to_string())
+        .collect();
+    assert_eq!(errors, parse_codes, "{text}");
+    let found = crate::diagnostics(&db, project);
+    assert_eq!(codes(found), ["MR0182"], "{text}");
+    assert_eq!(
+        found[0].fixes[0].applicability,
+        Applicability::Review,
+        "{text}"
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_nameof_operand() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let n = nameof(); }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_macro_in_nameof() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; let n = nameof(#M()); }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_macro_in_a_local_function_default() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; G(x: int = #M()) {} }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_expression_in_a_local_function_default() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; G(x: int = 1 + ) {} }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_sizeof_type() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let n = sizeof(); }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_default_type() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let n = default(); }\n",
+        &["MR0110"],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_skipped_closure() {
+    assert_reassignment_requires_review(
+        "F() { let w = 1; w = 2; let k = 1 2 () => w; }\n",
+        &["MR0110"; 3],
+    );
+}
+
+#[test]
+fn reassignment_requires_review_with_a_closure_past_the_nesting_limit() {
+    let text = format!(
+        "F() {{ let w = 1; w = 2; {}let k = () => w; {} }}\n",
+        "G() { ".repeat(300),
+        " }".repeat(300)
+    );
+    assert_reassignment_requires_review(&text, &["MR0018"]);
+}
+
+#[test]
+fn a_parse_error_affects_only_its_owners_reassignment_fix() {
+    let text = "F() { let w = 1; w = 2; }\nH() { let x = 1; x = 2; let n = sizeof(); }\n";
+    let found = diagnostics_of(text);
+    assert_eq!(codes(&found), ["MR0182", "MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+    assert_eq!(found[1].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_lambda_in_a_local_function_default_requires_review() {
+    assert_reassignment_requires_review("F() { let w = 1; G(x: int = () => w) {} w = 2; }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_macro_call() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; #M(); }\n", &[]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_expression() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; let x = 1 + ; }\n", &["MR0110"]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_statement() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; if (true) }\n", &["MR0110"]);
+}
+
+#[test]
+fn reassignment_requires_review_with_a_missing_pattern() {
+    assert_reassignment_requires_review("F() { let w = 1; w = 2; let x = w is ; }\n", &["MR0110"]);
+}
+
+/// Each fixture puts the same captured and uncaptured locals in one root.
+fn check_reassignments_in(template: &str) {
+    let text = template.replace(
+        "LAMBDA",
+        "() => { let w = 1; let k = () => w; w = 2; let v = 1; v = 2; }",
+    );
+    let db = TestDb::isolated();
+    let project = app(&db, &[("src/Program.mr", &text)]);
+    let file = file_named(&db, project, "src/Program.mr");
+    let errors = mora_hir::parse(&db, file).errors();
+    assert!(errors.is_empty(), "{text}: {errors:?}");
+    let found = crate::diagnostics(&db, project);
+    assert_eq!(codes(found), ["MR0182", "MR0182"], "{text}");
+    assert_eq!(
+        found[0].fixes[0].applicability,
+        Applicability::Review,
+        "{text}"
+    );
+    assert_eq!(
+        found[1].fixes[0].applicability,
+        Applicability::Safe,
+        "{text}"
+    );
+    assert!(
+        db.take_executed()
+            .iter()
+            .any(|name| name.starts_with("captures(")),
+        "{text}"
+    );
+    let owner = mora_hir::body_owners(&db, file)
+        .into_iter()
+        .find(|&owner| {
+            mora_hir::body(&db, file, owner)
+                .locals
+                .iter()
+                .any(|(_, local)| local.name == "w")
+        })
+        .expect("owner of w");
+    let body = mora_hir::body(&db, file, owner);
+    let mora_hir::CapturedLocals::Known(locals) =
+        mora_hir::captured_locals(&db, project, file, owner)
+    else {
+        panic!("unknown captures for {text}");
+    };
+    assert_eq!(locals.len(), 1, "{text}");
+    assert_eq!(body.locals[locals[0]].name, "w", "{text}");
+}
+
+#[test]
+fn bodyless_functions_check_reassignments_in_defaults() {
+    for text in [
+        "extern F(x: int = LAMBDA): int;\n",
+        "interface I { static abstract F(x: int = LAMBDA): int; }\n",
+        "interface I { F(x: int = LAMBDA): int; }\n",
+        "F(x: int = LAMBDA);\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn a_bodyless_constructor_checks_reassignments_in_its_this_call() {
+    check_reassignments_in("class C { public C() : this(LAMBDA); }\n");
+}
+
+#[test]
+fn members_check_reassignments_in_defaults_without_a_body() {
+    for text in [
+        "class C { public C(x: int = LAMBDA); }\n",
+        "interface I { this[i: int = LAMBDA]: int { get; set; } }\n",
+        "interface I { this[i: int = LAMBDA]: int { set; get; } }\n",
+        "interface I { static abstract operator +(x: I, y: int = LAMBDA): I; }\n",
+        "class C { I.F(x: int = LAMBDA): int; }\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn a_union_case_checks_reassignments_in_field_defaults() {
+    check_reassignments_in("union U { A(x: int = LAMBDA), B }\n");
+}
+
+#[test]
+fn extension_headers_and_members_check_reassignments_in_defaults() {
+    check_reassignments_in("extension (x: int = LAMBDA) { F() {} }\n");
+    check_reassignments_in("extension (x: int) { F(y: int = LAMBDA); }\n");
+}
+
+#[test]
+fn initializers_check_reassignments_and_captures() {
+    for text in [
+        "const K: int = LAMBDA;\n",
+        "static V: int = LAMBDA;\n",
+        "struct S { X: int = LAMBDA; }\n",
+        "class C { const K: int = LAMBDA; }\n",
+        "enum E { A = LAMBDA }\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn ordinary_bodies_check_reassignments_and_captures() {
+    for text in [
+        "let f = LAMBDA;\n",
+        "F() { let f = LAMBDA; }\n",
+        "F() { G(x: int = LAMBDA) {} }\n",
+        "F() { let f = (x: int = LAMBDA) => x; }\n",
+        "class C { P: int => LAMBDA; }\n",
+        "class C { I.P: int => LAMBDA; }\n",
+        "class C { I.F(): int => LAMBDA; }\n",
+        "class C { public C() { let f = LAMBDA; } }\n",
+        "class C { ~C() { let f = LAMBDA; } }\n",
+        "struct S { operator +(x: S, y: S): S => LAMBDA; }\n",
+        "class C { this[i: int]: int { get => LAMBDA; } }\n",
+        "class C { this[i: int]: int { get => 1; set { let f = LAMBDA; } } }\n",
+        "extension (x: int) { F() { let f = LAMBDA; } }\n",
+        "extension (x: int) { G: int => LAMBDA; }\n",
+    ] {
+        check_reassignments_in(text);
+    }
+}
+
+#[test]
+fn a_capture_in_an_owner_default_requires_review() {
+    let found = diagnostics_of("F(x: int = () => { let w = 1; let k = () => w; w = 2; }) {}\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_capture_in_a_this_call_requires_review() {
+    let found = diagnostics_of(
+        "class C { public C() : this(() => { let w = 1; let k = () => w; w = 2; }) {} }\n",
+    );
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn reassigning_a_local_read_by_a_closure_requires_review() {
+    let found = diagnostics_of("F() { let w = 1; let k = () => w; w = 3; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_local_function_default_leaves_the_reassignment_fix_safe() {
+    let found = diagnostics_of("F() { let w = 1; G(x: int = w): int => x; w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_nameof_operand_leaves_the_reassignment_fix_safe() {
+    let found = diagnostics_of("F() { let w = 1; G() { let nm = nameof(w); } w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_lambda_default_requires_review_of_the_reassignment_fix() {
+    let found = diagnostics_of("F() { let w = 1; let k = (x: int = w) => x; w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_nameof_operand_in_a_lambda_default_leaves_the_reassignment_fix_safe() {
+    let found = diagnostics_of("F() { let w = 1; let k = (x: string = nameof(w)) => x; w = 2; }\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_capture_two_closures_deep_requires_review() {
+    let found = diagnostics_of(
+        "F() { let w = 1; let outer = () => { let inner = () => w; return 0; }; w = 3; }\n",
+    );
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn capturing_a_local_declared_in_an_outer_closure_requires_review() {
+    let found = diagnostics_of("let h = () => { let q = 1; let g = () => q; q = 2; };\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn a_later_capture_also_requires_review() {
+    let found = diagnostics_of("let w = 1;\nw = 3;\nlet k = () => w;\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn an_explicit_capture_without_a_read_requires_review() {
+    let found = diagnostics_of("let w = 1;\nlet k = [move w] () => 0;\nw = 3;\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+}
+
+#[test]
+fn reassigning_a_local_declared_inside_the_closure_is_safe() {
+    let found = diagnostics_of("let h = () => { let q = 1; q = 2; };\n");
+    assert_eq!(codes(&found), ["MR0182"]);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Safe);
+}
+
+#[test]
+fn a_loop_reports_one_fix_per_reassignment_after_checking_captures() {
+    let found = diagnostics_of(
+        "F(c: bool) { let w = 1; let q = 1; while (c) { w = 2; q = 2; } let k = () => w; }\n",
+    );
+    assert_eq!(codes(&found), ["MR0182"; 2]);
+    assert_eq!(found[0].fixes.len(), 1);
+    assert_eq!(found[0].fixes[0].applicability, Applicability::Review);
+    assert_eq!(found[1].fixes.len(), 1);
+    assert_eq!(found[1].fixes[0].applicability, Applicability::Safe);
+}
+
 #[test]
 fn closures_see_what_is_assigned_where_they_are_declared() {
+    let captured = diagnostics_of("let z = 1;\nlet h = () => {\n    z = 2;\n};\n");
+    assert_eq!(captured[0].fixes[0].applicability, Applicability::Review);
     for (text, expected) in [
         ("let x: int;\nlet f = () => x;\nx = 1;\n", vec!["MR0181"]),
         ("var y = 1;\nlet g = () => {\n    y = 2;\n};\n", vec![]),
