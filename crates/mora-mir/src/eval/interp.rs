@@ -50,9 +50,10 @@ pub(crate) enum Cause {
 /// # Panics
 ///
 /// On a form that a body constant evaluation runs never holds: a borrow, a
-/// dereference, a write into a field, a call of anything but a field initializer, an
-/// unreachable block, a read of a local without a value, or a read of a
-/// constant or a call of an initializer without one.
+/// dereference, a write into a field, a switch on an oversized string literal,
+/// a call of anything but a field initializer, an unreachable block, a read
+/// of a local without a value, or a read of a constant or a call of an
+/// initializer without one.
 pub(crate) fn run(
     db: &dyn Db,
     body: &Body,
@@ -88,12 +89,9 @@ pub(crate) fn run(
                 targets,
                 otherwise,
             } => {
-                // Only an oversized string literal can fail an operand read.
-                let discr = machine.scalar(discr).map_err(|cause| Failure {
-                    range: data.terminator.span.range,
-                    cause,
-                    ty: Ty::String,
-                })?;
+                let discr = machine
+                    .scalar(discr)
+                    .unwrap_or_else(|_| machine.internal("a switch on a string"));
                 targets
                     .iter()
                     .find(|(value, _)| arith::equal(value, &discr))

@@ -1610,7 +1610,8 @@ fn run_refuses_a_string_literal_over_16_mib() {
 }
 
 #[test]
-fn a_switch_cannot_read_a_string_literal_over_16_mib() {
+#[should_panic(expected = "internal error evaluating Hand: a switch on a string")]
+fn a_switch_on_an_oversized_string_literal_is_an_internal_error() {
     let discr = Operand::Const(Const::String("a".repeat(MAX_STRING_BYTES + 1).into()));
     let body = hand_built(
         1,
@@ -1629,14 +1630,7 @@ fn a_switch_cannot_read_a_string_literal_over_16_mib() {
             ),
         ],
     );
-    assert!(matches!(
-        run_hand_built(&body),
-        Err(Failure {
-            cause: Cause::Value(ValueError::String(16_777_217)),
-            ty: Ty::String,
-            ..
-        })
-    ));
+    let _ = run_hand_built(&body);
 }
 
 #[test]
