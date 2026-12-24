@@ -310,7 +310,7 @@ fn bench_mir_body(c: &mut Criterion, name: &str, source: &str, expected: &[&str]
         },
     )
     .unwrap()
-    .project;
+    .project();
     let program = mora_codegen::Program::collect(&db, project, &mora_codegen::MirSource).unwrap();
     assert_eq!(program.functions().len(), 1);
     let main = program.function(program.entry());

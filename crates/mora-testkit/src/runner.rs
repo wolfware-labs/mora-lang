@@ -324,7 +324,7 @@ fn compile(
     {
         return Err(BuildError::Internal(problem));
     }
-    mora_driver::jit(&analysis.db, analysis.project, &profile)
+    mora_driver::jit(&analysis.db, &analysis.loaded, &profile)
         .map_err(|error| from_driver(error, analysis.checked))
 }
 
@@ -344,7 +344,7 @@ pub(crate) fn build_executable(
             let profile = analysis.profile(profile);
             mora_driver::build(
                 &analysis.db,
-                analysis.project,
+                &analysis.loaded,
                 &aot.target,
                 &profile,
                 &aot.toolchain,
@@ -991,8 +991,7 @@ mod tests {
         assert_eq!(checked.diagnostics.len(), 1);
     }
 
-    /// A case whose root namespace is `Std`, which only loading reports
-    /// (MR0503): code generation never sees that error.
+    /// A case whose root namespace `Std` causes a loading error (`MR0503`).
     const UNDER_STD: &str =
         "//@ manifest project = { name = 'app', namespace = 'Std' }\nreturn 0;\n";
 
