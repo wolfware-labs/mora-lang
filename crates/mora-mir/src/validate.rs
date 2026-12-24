@@ -819,13 +819,26 @@ impl PathStorage {
 }
 
 /// The locals one block of a path ends, and those the blocks before it
-/// end. Paths that share blocks share these.
+/// end. Paths that share blocks share these. A body can add one node per
+/// block, so drop the list iteratively up to the first shared node.
 #[derive(Debug)]
 struct Ended {
     /// The locals the block ends.
     locals: Vec<LocalId>,
     /// What the blocks before it end.
     earlier: Option<Rc<Ended>>,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let mut earlier = self.earlier.take();
+        while let Some(node) = earlier {
+            let Ok(mut ended) = Rc::try_unwrap(node) else {
+                break;
+            };
+            earlier = ended.earlier.take();
+        }
+    }
 }
 
 /// Whether `a` and `b` are one type of local: both values, or both
@@ -2839,6 +2852,28 @@ mod tests {
                 "fn F bb2[term]: return while _2 is live",
             ]
         );
+    }
+
+    #[test]
+    fn a_body_of_many_blocks_validates_on_a_small_stack() {
+        mora_hir::test_support::on_a_small_stack(|| {
+            let count = 100_000;
+            let locals = (0..=count).map(|_| val(int())).collect();
+            let blocks = (1..=count)
+                .map(|local| {
+                    let next = if local == count {
+                        TerminatorKind::Return
+                    } else {
+                        TerminatorKind::Goto(BlockId(local))
+                    };
+                    block(vec![live(local), dead(local)], next)
+                })
+                .collect();
+            let mir = Mir {
+                bodies: vec![body("F", 0, locals, blocks)],
+            };
+            assert_eq!(validate(&TestDb::new(), &mir), Ok(()));
+        });
     }
 
     #[test]
