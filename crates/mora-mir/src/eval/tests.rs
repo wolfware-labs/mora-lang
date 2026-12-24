@@ -256,7 +256,7 @@ impl Source {
 }
 
 fn aggregate(kind: AggregateKind, parts: Vec<ConstValue>) -> ConstValue {
-    let value = ConstAggregate::new(kind, parts.iter().cloned()).expect("a small aggregate");
+    let value = ConstAggregate::new(kind, parts).expect("a small aggregate");
     ConstValue::Aggregate(value.into())
 }
 
@@ -1555,6 +1555,95 @@ fn run_refuses_an_aggregate_over_the_budget_before_building_it() {
         panic!("the tuple exceeds the budget");
     };
     assert_eq!(failure.cause, Cause::Value(ValueError::Parts(65_537)));
+}
+
+#[test]
+fn a_constant_string_literal_over_16_mib_is_mr0461() {
+    let full = "a".repeat(MAX_STRING_BYTES);
+    let text = format!("const Full: string = \"{full}\";\nconst Over: string = \"{full}a\";\n");
+    let source = checked_in(TestDb::isolated(), &text);
+    assert!(matches!(
+        source.evaluated(source.constant("Full")),
+        Evaluated::Value(ConstValue::Scalar(Const::String(value))) if **value == full
+    ));
+    assert_literal_limit(&source, &format!("\"{full}a\""));
+}
+
+#[test]
+fn a_comparison_reports_the_literal_over_16_mib_at_the_literal() {
+    let literal = format!("\"{}\"", "a".repeat(MAX_STRING_BYTES + 1));
+    let text = format!("const Same: bool = {literal} == \"\";\n");
+    let source = checked_in(TestDb::isolated(), &text);
+    assert_literal_limit(&source, &literal);
+}
+
+fn assert_literal_limit(source: &Source, literal: &str) {
+    let errors = source.reported();
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
+    assert_eq!(error.code, "MR0461");
+    assert!(error.message.len() < 100);
+    assert_eq!(
+        error.message,
+        "a string of 16777217 bytes, more than a constant can hold"
+    );
+    assert_eq!(error.at.len(), literal.len());
+    assert!(error.at == literal);
+    assert_eq!(error.label.as_deref(), Some("evaluated at compile time"));
+}
+
+#[test]
+fn run_refuses_a_string_literal_over_16_mib() {
+    let value = Const::String("a".repeat(MAX_STRING_BYTES + 1).into());
+    let mut body = hand_built(
+        1,
+        vec![block(
+            vec![to_return(Rvalue::Use(Operand::Const(value)))],
+            TerminatorKind::Return,
+        )],
+    );
+    body.locals[0].ty = LocalTy::Value(Ty::String);
+    assert!(matches!(
+        run_hand_built(&body).map_err(|failure| failure.cause),
+        Err(Cause::Value(ValueError::String(16_777_217)))
+    ));
+}
+
+#[test]
+fn a_switch_cannot_read_a_string_literal_over_16_mib() {
+    let discr = Operand::Const(Const::String("a".repeat(MAX_STRING_BYTES + 1).into()));
+    let body = hand_built(
+        1,
+        vec![
+            block(
+                Vec::new(),
+                TerminatorKind::Switch {
+                    discr,
+                    targets: Vec::new(),
+                    otherwise: BlockId(1),
+                },
+            ),
+            block(
+                vec![to_return(Rvalue::Use(int_operand(0)))],
+                TerminatorKind::Return,
+            ),
+        ],
+    );
+    assert!(matches!(
+        run_hand_built(&body),
+        Err(Failure {
+            cause: Cause::Value(ValueError::String(16_777_217)),
+            ty: Ty::String,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_runtime_function_can_return_a_string_literal_over_16_mib() {
+    let long = "a".repeat(MAX_STRING_BYTES + 1);
+    let source = checked_in(TestDb::isolated(), &format!("F(): string => \"{long}\";\n"));
+    assert_eq!(source.reported(), []);
 }
 
 #[test]

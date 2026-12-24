@@ -116,6 +116,9 @@ pub(super) fn failed_message(code: &str, failure: &Failure, ty: &str) -> String 
                 "`{code}` makes a value nested {depth} levels deep, more than a constant can hold"
             );
         }
+        Cause::Value(ValueError::String(bytes)) => {
+            return format!("a string of {bytes} bytes, more than a constant can hold");
+        }
         Cause::Value(ValueError::Bytes(bytes)) => {
             return format!(
                 "`{code}` makes a value of {bytes} string bytes, more than a constant can hold"

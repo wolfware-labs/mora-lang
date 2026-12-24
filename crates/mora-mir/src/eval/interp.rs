@@ -38,7 +38,7 @@ pub(crate) enum Cause {
         error: ArithError,
         operation: String,
     },
-    /// A creation beyond the limits of a constant value.
+    /// A literal or creation beyond the limits of a constant value.
     Value(ValueError),
 }
 
@@ -88,7 +88,12 @@ pub(crate) fn run(
                 targets,
                 otherwise,
             } => {
-                let discr = machine.scalar(discr);
+                // Only an oversized string literal can fail an operand read.
+                let discr = machine.scalar(discr).map_err(|cause| Failure {
+                    range: data.terminator.span.range,
+                    cause,
+                    ty: Ty::String,
+                })?;
                 targets
                     .iter()
                     .find(|(value, _)| arith::equal(value, &discr))
@@ -133,13 +138,13 @@ impl Machine<'_> {
     /// The value of `rvalue`.
     fn rvalue(&self, rvalue: &Rvalue) -> Result<ConstValue, Cause> {
         let value = match rvalue {
-            Rvalue::Use(operand) => return Ok(self.operand(operand)),
+            Rvalue::Use(operand) => return self.operand(operand),
             Rvalue::Binary(op, left, right) => {
-                let (left, right) = (self.operand(left), self.operand(right));
+                let (left, right) = (self.operand(left)?, self.operand(right)?);
                 return self.binary(*op, &left, &right);
             }
             Rvalue::Unary(op, operand) => {
-                let value = self.scalar(operand);
+                let value = self.scalar(operand)?;
                 self.arith()
                     .unary(*op, &value)
                     .map_err(|error| Cause::Arith {
@@ -148,7 +153,7 @@ impl Machine<'_> {
                     })?
             }
             Rvalue::Cast(_, operand, ty) => {
-                let value = self.scalar(operand);
+                let value = self.scalar(operand)?;
                 let Ty::Primitive(to) = ty else {
                     self.internal(&format!("a cast to {}", ty_name(self.db, ty)));
                 };
@@ -164,7 +169,10 @@ impl Machine<'_> {
             // tuple or as the constant a body that returns `()` gives.
             Rvalue::Aggregate(AggregateKind::Tuple, parts) if parts.is_empty() => Const::Unit,
             Rvalue::Aggregate(kind, parts) => {
-                let parts = parts.iter().map(|part| self.operand(part));
+                let parts = parts
+                    .iter()
+                    .map(|part| self.operand(part))
+                    .collect::<Result<_, _>>()?;
                 let value = ConstAggregate::new(*kind, parts).map_err(Cause::Value)?;
                 return Ok(ConstValue::Aggregate(value.into()));
             }
@@ -229,19 +237,19 @@ impl Machine<'_> {
     }
 
     /// The value of `operand`.
-    fn operand(&self, operand: &Operand) -> ConstValue {
+    fn operand(&self, operand: &Operand) -> Result<ConstValue, Cause> {
         match operand {
-            Operand::Copy(place) | Operand::Move(place) => self.read(place),
-            Operand::Const(value) => ConstValue::Scalar(value.clone()),
-            Operand::ConstRead(read) => (self.values)(read.project, read.key)
-                .unwrap_or_else(|| self.internal("a read of a constant without a value")),
+            Operand::Copy(place) | Operand::Move(place) => Ok(self.read(place)),
+            Operand::Const(value) => ConstValue::scalar(value.clone()).map_err(Cause::Value),
+            Operand::ConstRead(read) => Ok((self.values)(read.project, read.key)
+                .unwrap_or_else(|| self.internal("a read of a constant without a value"))),
         }
     }
 
     /// The value of `operand`, which is a scalar.
-    fn scalar(&self, operand: &Operand) -> Const {
-        match self.operand(operand) {
-            ConstValue::Scalar(value) => value,
+    fn scalar(&self, operand: &Operand) -> Result<Const, Cause> {
+        match self.operand(operand)? {
+            ConstValue::Scalar(value) => Ok(value),
             ConstValue::Aggregate(..) => self.internal("an aggregate where a scalar goes"),
         }
     }

@@ -114,6 +114,11 @@ impl Lowerer<'_> {
     /// holds it, or a temporary that it is stored in.
     fn operand_unconverted(&mut self, expr: ExprId) -> Lowered<Operand> {
         if let Some(constant) = self.constant(expr) {
+            // A string read can exceed the constant limit at the literal itself.
+            if self.owner.evaluation && matches!(constant, Const::String(_)) {
+                let place = self.operand_place(Operand::Const(constant), self.span(expr));
+                return Ok(Operand::Copy(place));
+            }
             return Ok(Operand::Const(constant));
         }
         let hir = self.owner.hir;

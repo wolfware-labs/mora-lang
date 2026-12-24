@@ -30,7 +30,7 @@ pub struct ValueSize {
     bytes: u64,
 }
 
-/// Why a creation exceeds a limit of §14.6.
+/// Why a value exceeds a limit of §14.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueError {
     /// The number of values the creation would hold, including itself.
@@ -39,6 +39,8 @@ pub(crate) enum ValueError {
     Depth(u32),
     /// The total length of the strings the creation would hold.
     Bytes(u64),
+    /// A string read from a literal longer than a constant can hold.
+    String(u64),
 }
 
 /// The most values a constant can hold, counting itself.
@@ -51,6 +53,16 @@ const MAX_VALUE_DEPTH: u32 = 256;
 const MAX_VALUE_STRING_BYTES: u64 = MAX_STRING_BYTES as u64;
 
 impl ConstValue {
+    /// Checks a scalar read from MIR against the string byte limit.
+    pub(crate) fn scalar(value: Const) -> Result<Self, ValueError> {
+        if let Const::String(text) = &value
+            && text.len() as u64 > MAX_VALUE_STRING_BYTES
+        {
+            return Err(ValueError::String(text.len() as u64));
+        }
+        Ok(Self::Scalar(value))
+    }
+
     /// The size of this value, including itself.
     pub fn size(&self) -> ValueSize {
         match self {
@@ -86,16 +98,12 @@ impl ValueSize {
 }
 
 impl ConstAggregate {
-    /// Checks the sizes of the immediate parts before allocating their storage.
-    /// Both passes read the same operands from the unchanged machine.
-    pub(crate) fn new(
-        kind: AggregateKind,
-        parts: impl Iterator<Item = ConstValue> + Clone,
-    ) -> Result<Self, ValueError> {
+    /// Checks the sizes of the immediate parts before building the aggregate.
+    pub(crate) fn new(kind: AggregateKind, parts: Vec<ConstValue>) -> Result<Self, ValueError> {
         let mut count = 1_u64;
         let mut depth = 1;
         let mut bytes = 0_u64;
-        for part in parts.clone() {
+        for part in &parts {
             let size = part.size();
             depth = depth.max(size.depth() + 1);
             count = count
@@ -117,7 +125,7 @@ impl ConstAggregate {
         let parts_count = u32::try_from(count).map_err(|_| ValueError::Parts(count))?;
         Ok(Self {
             kind,
-            parts: parts.collect(),
+            parts: parts.into_boxed_slice(),
             size: ValueSize {
                 parts: parts_count,
                 depth,
