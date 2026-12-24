@@ -25,7 +25,7 @@ You can expect a first reply within 7 days. Once a fix is ready, the advisory is
 - A macro escaping its sandbox ([§9.7](docs/design/mora.md#97-running-macros)): reading files, the network, the environment, the clock or randomness during a build.
 - The HTTP server in the standard library ([§16.1](docs/design/mora.md#161-http-server-stdnethttp)): request smuggling, a crash or panic caused by a request, or memory use beyond the documented limits and body budget.
 - The toolchain distribution ([§19.3](docs/design/mora.md#193-installation)): install scripts, release archives, checksums and signatures, and `mora self update`.
-- The toolchain's handling of a project folder ([§17.11 of the specification](docs/design/mora.md#1711-what-the-toolchain-defends-against)): content that arrives with a project, or another account on the machine that is not an administrator, getting `mora` past a protection that section lists, such as reading outside the project beyond the folders that section names, writing outside it, running a program other than the tools that section names, or compiling cache content it did not produce under a cache key kept from the home folder down.
+- The toolchain's handling of a project folder ([§17.11 of the specification](docs/design/mora.md#1711-what-the-toolchain-defends-against)): content that arrives with a project, or another account on the machine that is not an administrator, getting `mora` past a protection that section lists, such as reading outside the project beyond the folders that section names, writing outside it, running a program other than the tools that section names, or compiling cache content it did not produce under the cache key that section protects.
 
 **Out of scope:**
 
