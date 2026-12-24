@@ -32,7 +32,7 @@
 //!   then the walk from the entry point, which meets that function and
 //!   reports it (`MR0508`) instead of generating code.
 //! - `cold/check-siblings` runs [`mora_driver::check`] on a fresh database
-//!   on the generated project, made to depend on [`SIBLINGS`] libraries
+//!   on the generated project, made to depend on `SIBLINGS` libraries
 //!   that each hold one generated file and a constant that runs the same
 //!   failing field initializer of one more library, `util`: the passes of
 //!   `cold/check` for the app and for each library, and the merge that
@@ -117,6 +117,7 @@ use mora_target::Target;
 /// The program of §2.1.
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
+/// The input for an app whose only file is `src/Program.mr` holding `text`.
 fn single_file_input(text: &str) -> ProjectInput {
     input(vec![(
         "src/Program.mr".to_owned(),
@@ -124,6 +125,7 @@ fn single_file_input(text: &str) -> ProjectInput {
     )])
 }
 
+/// The app of `text`, loaded into a fresh database through [`mora_driver::load()`].
 fn loaded_file(text: &str) -> (Database, Loaded) {
     let mut db = Database::new();
     let loaded = mora_driver::load(&mut db, single_file_input(text)).unwrap();

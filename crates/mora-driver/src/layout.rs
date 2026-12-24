@@ -68,7 +68,8 @@ const BACKUP: &str = ".previous";
 
 /// How many folders a debug folder may nest for the copy a run gets. The copy
 /// is `.run/<name>.dSYM` in the work folder, two levels below it, and the
-/// drop removes the work folder only down to [`MAX_TREE_DEPTH`](crate::fs::MAX_TREE_DEPTH) levels, so
+/// drop removes the work folder only down to
+/// [`MAX_TREE_DEPTH`](crate::fs::MAX_TREE_DEPTH) levels, so
 /// the copy may nest what is left of them: a deeper copy could not be
 /// removed. `dsymutil` makes a bundle a few levels deep.
 const MAX_COPY_DEPTH: usize = crate::fs::MAX_TREE_DEPTH - 2;
