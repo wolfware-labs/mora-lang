@@ -6,6 +6,7 @@
 //! `await` through [`unary`]; member access, calls, indexing, `++`/`--` and
 //! propagation through [`postfix`].
 
+use super::stops::Step;
 use super::types::{self, PREDEFINED_TYPES, scan_type_no_fn};
 use super::{CompletedMarker, Input, Parser, items, patterns, stmts};
 use crate::SyntaxKind;
@@ -263,24 +264,18 @@ pub(crate) fn conditional_follows(input: &Input<'_>, at: usize) -> bool {
     ) {
         return false;
     }
-    let mut depth = 0usize;
-    let mut i = at + 1;
-    while i < input.len() {
-        match input.kind(i) {
-            K::LParen | K::LBracket | K::LBrace | K::HoleOpen => depth += 1,
-            K::RParen | K::RBracket | K::RBrace | K::HoleClose => {
-                if depth == 0 {
-                    return false;
-                }
-                depth -= 1;
-            }
-            K::Semicolon | K::Comma if depth == 0 => return false,
-            K::Colon if depth == 0 => return true,
-            _ => {}
-        }
-        i += 1;
+    input
+        .conditional_stop(at + 1)
+        .is_some_and(|i| input.kind(i) == K::Colon)
+}
+
+pub(super) fn conditional_step(kind: SyntaxKind) -> Step {
+    match kind {
+        K::LParen | K::LBracket | K::LBrace | K::HoleOpen => Step::Open,
+        K::RParen | K::RBracket | K::RBrace | K::HoleClose => Step::Close,
+        K::Semicolon | K::Comma | K::Colon => Step::Stop,
+        _ => Step::Skip,
     }
-    false
 }
 
 fn unary(p: &mut Parser<'_>) -> Option<CompletedMarker> {

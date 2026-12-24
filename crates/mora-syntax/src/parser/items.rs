@@ -756,27 +756,59 @@ fn required_annotation(p: &mut Parser<'_>, annotation: fn(&mut Parser<'_>)) {
     }
 }
 
-/// The dotted name after the type at `at`: how many segments it has
+/// A dotted name, or zero segments at a token other than an identifier.
+/// Each token takes at least one byte of a file under 4 GiB (§3.1), so
+/// both the segment count and the token indexes fit in a u32.
+#[derive(Clone, Copy, Default)]
+pub(super) struct NameChain {
+    /// Number of segments in the name.
+    segments: u32,
+    /// Index of its last identifier.
+    last: u32,
+    /// Index after the last segment and its generic arguments.
+    end: u32,
+}
+
+pub(super) fn name_chains(input: &Input<'_>) -> Vec<NameChain> {
+    let mut chains = vec![NameChain::default(); input.len()];
+    for i in (0..input.len()).rev() {
+        if input.kind(i) != K::Ident {
+            continue;
+        }
+        let j = types::scan_generic_args(input, i + 1).unwrap_or(i + 1);
+        if input.kind(j) == K::Dot && input.kind(j + 1) == K::Ident {
+            let tail = chains[j + 1];
+            chains[i] = NameChain {
+                segments: tail.segments + 1,
+                ..tail
+            };
+        } else if let (Ok(last), Ok(end)) = (u32::try_from(i), u32::try_from(j)) {
+            chains[i] = NameChain {
+                segments: 1,
+                last,
+                end,
+            };
+        }
+    }
+    chains
+}
+
+/// The dotted name at `at`: how many segments it has
 /// (more than one means an explicit implementation, `IShape.Area`), the
 /// index of the last one, the member's own name, and the index after it
 /// and its generic arguments.
-fn name_segments(p: &Parser<'_>, at: usize) -> (usize, usize, usize) {
-    let input = p.input();
-    let mut i = at;
-    let mut segments = 0;
-    while input.kind(i) == K::Ident {
-        segments += 1;
-        let mut j = i + 1;
-        if let Some(end) = types::scan_generic_args(input, j) {
-            j = end;
-        }
-        if input.kind(j) == K::Dot && input.kind(j + 1) == K::Ident {
-            i = j + 1;
-        } else {
-            return (segments, i, j);
-        }
-    }
-    (segments, i, i)
+pub(super) fn name_segments(p: &Parser<'_>, at: usize) -> (usize, usize, usize) {
+    p.input()
+        .name_chain(at)
+        .filter(|chain| chain.segments > 0)
+        .and_then(|chain| {
+            Some((
+                usize::try_from(chain.segments).ok()?,
+                usize::try_from(chain.last).ok()?,
+                usize::try_from(chain.end).ok()?,
+            ))
+        })
+        .unwrap_or((0, at, at))
 }
 
 /// `IShape.` before the member name: the first `segments` segments of the

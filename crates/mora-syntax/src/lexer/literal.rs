@@ -43,7 +43,9 @@ pub fn string_value(text: &str) -> Option<(String, bool)> {
 pub fn interp_text_value(text: &str) -> Option<String> {
     let mut value = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(c) = rest.chars().next() {
+    // Each iteration that continues consumes at least one byte.
+    for _ in 0..=text.len() {
+        let Some(c) = rest.chars().next() else { break };
         let len = match c {
             '\\' => {
                 let (c, len) = escape(rest).ok()?;
@@ -128,7 +130,9 @@ pub fn raw_interp_text_values(parts: &[Option<&str>]) -> Option<Vec<String>> {
 fn regular_value(body: &str) -> Option<String> {
     let mut value = String::with_capacity(body.len());
     let mut rest = body;
-    while let Some(at) = rest.find('\\') {
+    // Each iteration that continues consumes at least one byte.
+    for _ in 0..=body.len() {
+        let Some(at) = rest.find('\\') else { break };
         value.push_str(&rest[..at]);
         let (c, len) = escape(&rest[at..]).ok()?;
         value.push(c);
