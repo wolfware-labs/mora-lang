@@ -664,7 +664,7 @@ impl<'a, M: Meter> Lexer<'a, M> {
         if is_ident_start(c) {
             let len = rest
                 .char_indices()
-                .find(|&(i, c)| i > 0 && !is_ident_continue(c))
+                .find(|&(_, c)| !is_ident_continue(c))
                 .map_or(rest.len(), |(i, _)| i);
             let kind = SyntaxKind::keyword(&rest[..len]).unwrap_or(SyntaxKind::Ident);
             self.push(kind, len);
