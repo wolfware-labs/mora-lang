@@ -433,6 +433,8 @@ fn line_index(text: &str) -> LineIndex {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use salsa::Setter;
 
     use super::*;
@@ -493,6 +495,62 @@ mod tests {
             doubling_from("", 1),
             "struct S0 {\n}\nstruct S1 {\n    public A: S0;\n    public B: S0;\n}\n"
         );
+    }
+
+    #[test]
+    fn doubling_constants_writes_each_level_from_the_one_before() {
+        assert_eq!(
+            doubling_constants(1),
+            "struct P0 {\n    public A: int;\n    public B: int;\n}\n\
+             const C0: P0 = new P0 { A = 1, B = 2 };\n\
+             struct P1 {\n    public A: P0;\n    public B: P0;\n}\n\
+             const C1: P1 = new P1 { A = C0, B = C0 };\n"
+        );
+    }
+
+    #[test]
+    fn doubling_initializers_writes_each_level_from_the_one_before() {
+        assert_eq!(
+            doubling_initializers(1),
+            "struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n\
+             struct P1 {\n    public A: P0 = new P0 {};\n    public B: P0 = new P0 {};\n}\n"
+        );
+    }
+
+    #[test]
+    fn struct_chain_with_initializers_starts_at_unit_and_chains() {
+        assert!(struct_chain_with_initializers(0).is_empty());
+        assert_eq!(
+            struct_chain_with_initializers(2),
+            "struct P0 {\n    public A: () = ();\n}\n\
+             struct P1 {\n    public A: P0 = new P0 {};\n}\n"
+        );
+    }
+
+    #[test]
+    fn on_a_small_stack_runs_the_test_once() {
+        let caller = std::thread::current().id();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&runs);
+        on_a_small_stack(move || {
+            assert_ne!(std::thread::current().id(), caller);
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn on_a_small_stack_gives_its_test_256_kib() {
+        on_a_small_stack(|| {
+            let buffer = [0_u8; 192 * 1024];
+            std::hint::black_box(&buffer);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the test's own message")]
+    fn on_a_small_stack_passes_the_test_s_panic_on() {
+        on_a_small_stack(|| panic!("the test's own message"));
     }
 
     #[test]
