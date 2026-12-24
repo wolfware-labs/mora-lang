@@ -20,7 +20,7 @@ use crate::error::CodegenError;
 use crate::layout::Layouts;
 use crate::program::Program;
 
-/// The read-only data object of each aggregate constant or default.
+/// One read-only data object per aggregate read identity (value and type).
 pub(super) type Constants = HashMap<ConstReadId, DataId>;
 
 /// What a walk of a body reports to.
@@ -119,10 +119,10 @@ pub(super) struct Literals<'db> {
     pub(super) aggregates: Vec<Aggregate<'db>>,
 }
 
-/// Collects each long string and each aggregate key once in order of
-/// first appearance so object files are reproducible. Functions and
-/// their blocks are visited in order. Strings inside an aggregate
-/// appear at the first read of that aggregate.
+/// Collects each long string once and each aggregate once per read
+/// identity, in order of first appearance so object files are reproducible.
+/// Functions and their blocks are visited in order. Strings inside an
+/// aggregate appear at the first read of that aggregate.
 pub(super) fn literals<'db>(program: &Program<'db>) -> Literals<'db> {
     let mut found = Literals::default();
     let mut texts = HashMap::new();
@@ -347,6 +347,59 @@ mod tests {
         assert_eq!((AGGREGATE_VISITS.get(), TEXT_HASHES.get()), (2, 1));
     }
 
+    const TWO_READS: &str = "const P: (int, int) = (1, 2);\nlet a = P;\nlet b = P;\n";
+
+    #[test]
+    #[should_panic(expected = "a constant value whose shape is not its type's")]
+    fn two_types_for_one_constant_are_checked_separately() {
+        use mora_hir::BodyOwner;
+        use mora_mir::{Mir, Operand, Rvalue, StatementKind, Waiting};
+        use mora_span::Db;
+
+        use crate::{BodyKey, BodySource};
+
+        struct Changed(Mir);
+
+        impl BodySource for Changed {
+            fn body<'a>(&'a self, _: &'a dyn Db, _: BodyKey) -> Result<&'a Mir, Waiting> {
+                Ok(&self.0)
+            }
+        }
+
+        let db = TestDb::default();
+        let project = app_of(&db, TWO_READS);
+        let file = project.files(&db)[0];
+        let mut mir = mora_mir::mir(&db, project, file, BodyOwner::TopLevel).clone();
+        let mut reads = mir.bodies[0]
+            .blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.statements)
+            .filter_map(|statement| match &mut statement.kind {
+                StatementKind::Assign(_, Rvalue::Use(Operand::ConstRead(read))) => Some(read),
+                _ => None,
+            });
+        let first = reads.next().unwrap();
+        let second = reads.next().unwrap();
+        assert_eq!(first, second);
+        second.ty = tuple(vec![Ty::Primitive(Primitive::Long); 2]);
+
+        let source = Changed(mir);
+        let program = Program::collect(&db, project, &source).unwrap();
+        let found = literals(&program);
+        assert_eq!(found.aggregates.len(), 2);
+        define_aggregates(&db, &found.aggregates);
+    }
+
+    #[test]
+    fn one_type_for_one_constant_is_one_object() {
+        let db = TestDb::default();
+        let project = app_of(&db, TWO_READS);
+        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
+        let found = literals(&program);
+        assert_eq!(found.aggregates.len(), 1);
+        assert_eq!(define_aggregates(&db, &found.aggregates), 1);
+    }
+
     const INT_PAIR: &str = "const P: (int, int) = (1, 2);\nlet p = P;\n";
     const STRUCT_PAIR: &str = "struct S { public A: int; public B: int; }\n\
                               struct T { public A: int; public B: int; }\n\
@@ -498,12 +551,6 @@ mod tests {
         project: Project,
         change: impl FnOnce(&mut ConstRead, &mut ConstValue),
     ) {
-        use cranelift_jit::JITModule;
-        use mora_target::Target;
-
-        use crate::cranelift::{isa, jit_builder};
-        use crate::test_util::CHECKED_SETTINGS;
-
         let program = Program::collect(db, project, &crate::MirSource).unwrap();
         let mut found = literals(&program);
         let aggregate = &mut found.aggregates[0];
@@ -512,17 +559,29 @@ mod tests {
         change(&mut read, &mut value);
         aggregate.read = &read;
         aggregate.value = &value;
+        define_aggregates(db, &found.aggregates);
+    }
+
+    fn define_aggregates(db: &TestDb, aggregates: &[super::Aggregate<'_>]) -> usize {
+        use cranelift_jit::JITModule;
+        use cranelift_module::Module;
+        use mora_target::Target;
+
+        use crate::cranelift::{isa, jit_builder};
+        use crate::test_util::CHECKED_SETTINGS;
+
         let target = Target::host().unwrap();
         let mut module =
             JITModule::new(jit_builder(isa(&target, CHECKED_SETTINGS, false).unwrap()));
         constant_data(
             &mut module,
             &Layouts::new(db, &target),
-            &found.aggregates,
+            aggregates,
             &Default::default(),
             false,
         )
         .unwrap();
+        module.declarations().get_data_objects().count()
     }
 
     #[test]

@@ -220,14 +220,16 @@ pub struct ConstRead {
     pub ty: Ty,
 }
 
-/// The identity of the value a constant read names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ConstReadId(Project, ConstKey);
+/// The identity of a read of a constant's value with one type: the project,
+/// the key and the type it is read as. Two reads share code generation's
+/// read-only copy only when all three are equal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConstReadId(Project, ConstKey, Ty);
 
 impl ConstRead {
-    /// The identity shared by every read of the same value.
+    /// The identity of this read: its value and the type it reads it as.
     pub fn id(&self) -> ConstReadId {
-        ConstReadId(self.project, self.key)
+        ConstReadId(self.project, self.key, self.ty.clone())
     }
 }
 
