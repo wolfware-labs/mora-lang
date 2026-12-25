@@ -3150,7 +3150,7 @@ This section covers how the toolchain handles a project folder and the files aro
 
 **What the toolchain protects.** Within this scope the toolchain protects only the following.
 
-1. **Reads and writes outside the project.** Project content cannot redirect the toolchain's own reads or writes, with one exception: from M3.14 the manifest names dependency folders, which the toolchain reads as source and never writes in. Outside the project, except where residual 2 applies, the toolchain reads and writes exactly what the table of reads and writes outside the project states, row by row, and nothing else. Discovery follows no link below the project folder (`MR0507`). The build creates `target/` and its work and lock folders through folder handles starting at the project folder, without following links. It replaces a file or link at the name of an artifact or cache entry without writing through it (§17.3, §14.15).
+1. **Reads and writes outside the project.** Project content cannot redirect the toolchain's own reads or writes, with one exception: from M3.14 the manifest names dependency folders (row I of the table of reads and writes outside the project). Outside the project, except where residual 2 applies, a project command (§17.1) reads and writes exactly what the table of reads and writes outside the project states, row by row, and nothing else. Discovery follows no link below the project folder (`MR0507`). The build creates `target/` and its work and lock folders through folder handles starting at the project folder, without following links. It replaces a file or link at the name of an artifact or cache entry without writing through it (§17.3, §14.15).
 2. **What a build runs.** A build runs only the toolchain's own tools and, on macOS, the system `ld` and `dsymutil` through `/usr/bin/xcrun` (§14.14). On Linux and Windows the linker, start files and libraries come from the toolchain directory by absolute path, never from `PATH` or the project folder. On macOS the toolchain always calls `/usr/bin/xcrun`. It passes arguments separately, without a shell or response file, and uses absolute paths so a project folder's name cannot become an option. The linker runs in its own folder so Windows loads no library from the project. Its environment omits `LINK`, `_LINK_`, `LIB` and `LLD_REPRODUCE` (§14.14). A `--target` description cannot name an output, response file, plugin, script, library or other input (§19.4, D-163).
 3. **What a build compiles.** The build compiles the project's sources, from M3.14 the sources of the path dependencies the manifest names, and the standard library embedded in the toolchain (residual 2 gives the limit when a folder on the project's path is replaced). It uses a cache entry only if its keyed hash checks under the key outside the project. A damaged entry never makes the compiler panic (§14.15, M1.16). The same rules apply to cached macro expansions from M4.6.
 4. **What a macro can reach.** From M4 a macro can reach only its inputs. It has no access to files, the network, the environment, the clock or randomness (§9.7, `MR0613`).
@@ -3175,7 +3175,7 @@ This section covers how the toolchain handles a project folder and the files aro
 
 A folder of row 5 that lies above the start folder, and the project folder when it is an ancestor of the start folder, are also checked as row 1 during the search. When the base does not exist yet, the nearest folder above it that exists is also checked as row 2 (owned by the user, not writable by others, group write and ACLs as row 2).
 
-**Reads and writes outside the project.** Item 1 refers to this table. Each row is one thing the toolchain reads or writes outside the project.
+**Reads and writes outside the project.** Item 1 refers to this table. Each row is one thing the toolchain reads or writes outside the project. A later milestone that makes a project command read or write anything else outside the project adds its row here first. Two places are still open: where M4.6 keeps cached expansions (§9.7), and where M3.14 puts a dependency's output and caches (§17.3).
 
 | | What | Read or written | Where | Rule |
 |---|---|---|---|---|
@@ -3187,6 +3187,7 @@ A folder of row 5 that lies above the start folder, and the project folder when 
 | F | The user's name from the user database, and a group's name and member list from the group database, for the private-group rule of folder table rows 1 and 2 | Read | Unix | §17.1, §14.15 |
 | G | The start folder and the ancestors the project search walks: whether each holds a `mora.toml`, and the metadata folder table row 1 states | Read | Every platform | §17.1 |
 | H | The location of the profile that folder table row 1's Windows cell names | Read | Windows | §17.1 |
+| I | From M3.14, each path dependency the manifest names: its `mora.toml` and its sources | Read, never written | Every platform | §4.4, D-35 |
 
 **Residuals.** The following cases fall outside these protections.
 
