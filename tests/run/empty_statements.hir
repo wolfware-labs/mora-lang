@@ -1,0 +1,24 @@
+top-level {
+    let a#0: int = 1;
+    {}
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(a#0);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(F{fn App.F}(false));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(G{fn App.G}());
+    {}
+}
+
+fn App.F(c#0) {
+    {}
+    {}
+    if (c#0) {} else {}
+    while (c#0) {}
+    return 1;
+}
+
+fn App.G() {
+    L#0(): int {
+        {}
+        return 2;
+    }
+    return L#0();
+}

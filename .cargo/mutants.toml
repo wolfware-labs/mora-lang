@@ -31,19 +31,9 @@ exclude_re = [
     '^crates/mora-codegen/src/cranelift/dwarf\.rs:281:9: replace \| with \^ in macho_eh_flags$',
     # PC-relative (0x10) and signed four-byte (0x0b) have disjoint bits.
     '^crates/mora-codegen/src/cranelift/dwarf/unwind\.rs:29:67: replace \| with \^ in eh_frame$',
-    # Only Windows installs ld.lld.exe. Both Windows platforms and runtime
-    # CI jobs install it and link with its lld-link.exe copy.
-    '^xtask/src/sysroot\.rs:331:57: replace == with != in install_llvm_mingw$',
-    # Lexer arithmetic that lands on the same result: index 0 of an
-    # identifier is always an identifier character.
-    '^crates/mora-syntax/src/lexer/mod\.rs:506:35: replace > with >= in Lexer<.a>::code_token$',
     # Popping the last event and leaving a tombstone build the same tree.
-    '^crates/mora-syntax/src/parser/mod\.rs:509:21: replace \+ with - in Marker::abandon$',
-    '^crates/mora-syntax/src/parser/mod\.rs:509:21: replace \+ with \* in Marker::abandon$',
-    # The scan starting one token early sees the `?` itself, which it skips;
-    # scanning past the end reads the end-of-file kind.
-    '^crates/mora-syntax/src/parser/exprs\.rs:267:20: replace \+ with \* in conditional_follows$',
-    '^crates/mora-syntax/src/parser/exprs\.rs:268:13: replace < with <= in conditional_follows$',
+    '^crates/mora-syntax/src/parser/mod\.rs:594:21: replace \+ with - in Marker::abandon$',
+    '^crates/mora-syntax/src/parser/mod\.rs:594:21: replace \+ with \* in Marker::abandon$',
     # The parser takes rejected text in place only right before a run of it
     # (`Event::Rejected`), so the scan for it reaches the run before any
     # token that is not trivia, and stopping at such a token never happens.
@@ -61,7 +51,7 @@ exclude_re = [
     '^crates/mora-hir/src/inference/check/call\.rs:250:52: replace > with >= in Check<.a>::call$',
     # The compiler has no backend yet: `&[]` and a leaked empty `Vec` are
     # the same empty slice.
-    '^crates/mora-testkit/src/compiler\.rs:84:9: replace <impl Compiler for Unbuilt>::backends -> &\[Backend\] with Vec::leak\(Vec::new\(\)\)$',
+    '^crates/mora-testkit/src/compiler\.rs:89:9: replace <impl Compiler for Unbuilt>::backends -> &\[Backend\] with Vec::leak\(Vec::new\(\)\)$',
     # Where the lines differ, `common[i][j]` is the larger of the two
     # entries the diff compares, so comparing with it picks the same side.
     '^crates/mora-testkit/src/diff\.rs:34:87: replace \+ with \* in diff$',
@@ -91,10 +81,6 @@ exclude_re = [
     '^crates/mora-driver/src/fs/unix\.rs:307:50: replace \| with \^ in Directory::make_file$',
     '^crates/mora-driver/src/fs/unix\.rs:307:67: replace \| with \^ in Directory::make_file$',
     '^crates/mora-driver/src/fs/unix\.rs:308:52: replace \| with \^ in Directory::make_file$',
-    # A lookup of the published sidecar that fails other than for a missing
-    # file also fails the rename that follows, on the same path with the
-    # same error, and nothing has been moved, so the same error is returned.
-    '^crates/mora-driver/src/layout\.rs:415:27: replace match guard error\.kind\(\) == io::ErrorKind::NotFound with true in Layout::install$',
     # An install that fails for another reason than a lost race also fails
     # the read of the key that follows, since no key was installed, so the
     # build stops either way; only which error it reports differs.
@@ -113,15 +99,13 @@ exclude_re = [
     '^crates/mora-driver/src/test_support\.rs:16:5: replace group_may_write_ancestor -> io::Result<bool> with Ok\(true\)$',
 
     # Not equivalent, but checked outside `cargo test`, which is all that
-    # cargo-mutants runs. CI's `runtime` job covers both:
-    # - `main` is built only into the runtime library; `cargo xtask runtime
-    #   --test` links a C program whose `__mora_main` returns 42 and checks
-    #   the process exits with 42.
+    # cargo-mutants runs. `main` is built only into the runtime library.
+    # CI's `cargo xtask runtime --test` links a C program whose `__mora_main`
+    # returns 42 and checks the process exits with 42.
     '^crates/mora-rt/src/start\.rs:16:5: replace main -> c_int with Default::default\(\)$',
-    # - Windows hosts only; the Windows legs run `cargo xtask sysroot`,
-    #   which installs llvm-mingw and checks the linker it copied.
-    '^xtask/src/sysroot\.rs:291:18: replace == with != in install_llvm_mingw$',
-    '^xtask/src/sysroot\.rs:291:34: replace \|\| with && in install_llvm_mingw$',
+    # - Windows hosts only: both the `platforms` and `runtime` CI jobs
+    #   install ld.lld.exe and link with its lld-link.exe copy.
+    '^xtask/src/sysroot\.rs:395:57: replace == with != in install_llvm_mingw$',
     # The release runtime puts no prefix in front of a block, so only the
     # debug runtime's tests, which CI's `linux` and `platforms` jobs run
     # (`test (debug runtime)`), tell a prefix of 0 from the record's.

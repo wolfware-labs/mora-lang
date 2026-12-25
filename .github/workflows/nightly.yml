@@ -19,7 +19,9 @@ env:
 
 jobs:
   # The parser never panics and keeps every byte (§14.4), for 10 minutes of
-  # generated input, starting from the parser's test files.
+  # generated input, starting from the parser's test files and from deep
+  # nesting at, just past and far past each limit. The target also checks the
+  # depth bounds.
   fuzz-parse:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -47,12 +49,50 @@ jobs:
               cp "$file" "fuzz/seeds/$dir-$(basename "$file")"
             done
           done
+          # Deep seeds: each construct of SHAPES in
+          # crates/mora-syntax/tests/nesting.rs at the limit, one past it and far
+          # past it, so mutations start from the edge of the nesting bounds.
+          # deep NAME LIMIT HEAD OPEN MIDDLE CLOSE TAIL writes
+          # HEAD, OPEN n times, MIDDLE, CLOSE n times and TAIL.
+          deep() {
+            local name=$1 limit=$2 head=$3 open=$4 middle=$5 close=$6 tail=$7
+            local n pad opens closes
+            for n in "$limit" "$((limit + 1))" 5000; do
+              printf -v pad '%*s' "$n" ''
+              opens=${pad// /"$open"}
+              closes=${pad// /"$close"}
+              printf '%s%s%s%s%s' "$head" "$opens" "$middle" "$closes" "$tail" \
+                > "fuzz/seeds/deep-$name-$n"
+            done
+          }
+          deep parentheses 254 'let x = ' '(' 1 ')' ';'
+          deep prefix 254 'let x = ' '- ' 1 '' ';'
+          deep sum 254 'let x = 1' ' + 1' '' '' ';'
+          deep assignments 253 x ' = x' '' '' ' = 1;'
+          deep members 254 'let x = a' '.b' '' '' ';'
+          deep calls 254 'let x = f' '()' '' '' ';'
+          deep indexing 254 'let x = f' '[0]' '' '' ';'
+          deep collections 254 'let x = ' '[' 1 ']' ';'
+          deep lambdas 254 'let x = ' 'y => ' 1 '' ';'
+          deep interpolation 254 'let x = ' '$"{' 1 '}"' ';'
+          deep blocks 256 '' '{ ' '' '}' ''
+          deep ifs 253 '' 'if (a) ' 'x();' '' ''
+          deep generics 254 'let x: ' 'List<' int '>' ' = 1;'
+          deep arrays 254 'let x: int' '[]' '' '' ' = 1;'
+          deep tuple-types 254 'let x: ' '(int, ' 'int, int' ')' ' = 1;'
+          deep not 252 'let x = y is ' 'not ' 1 '' ';'
+          deep cases 253 'let x = y is ' 'Some(' _ ')' ';'
+          deep positional 253 'let x = y is ' '(_, ' _ ')' ';'
+          deep or 252 'let x = y is 1' ' or 1' '' '' ';'
+          deep designations 255 'let ' '(' x ')' ' = y;'
+          deep unions 256 '' 'union A{;' '' '}' ''
+          deep types 256 '' 'class A { ' '' '}' ''
       # cargo-fuzz builds for the target its own binary was built for. The
       # prebuilt one installed above is a musl build, and the address
       # sanitizer does not work with musl's static libc, so name the target.
       - name: fuzz
         working-directory: fuzz
-        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu parse corpus/parse seeds -- -max_total_time=600
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu parse corpus/parse seeds -- -max_total_time=600 -max_len=65536
       - name: Keep the failing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -89,7 +129,11 @@ jobs:
       # See fuzz-parse for the target.
       - name: fuzz
         working-directory: fuzz
-        run: cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu std_cache corpus/std_cache seeds/std_cache -- -max_total_time=300
+        run: |
+          # Inputs may be as large as the largest seed, and at least 65536 bytes.
+          max=$(find seeds/std_cache -type f -printf '%s\n' | sort -n | tail -1)
+          if [ "${max:-0}" -lt 65536 ]; then max=65536; fi
+          cargo +"$FUZZ_TOOLCHAIN" fuzz run --target x86_64-unknown-linux-gnu std_cache corpus/std_cache seeds/std_cache -- -max_total_time=300 -max_len="$max"
       - name: Keep the failing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

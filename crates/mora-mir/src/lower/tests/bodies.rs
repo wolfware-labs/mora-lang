@@ -96,6 +96,23 @@ fn UsersApi.F() -> () {
 }
 
 #[test]
+fn empty_statements_lower_as_empty_blocks() {
+    lowered("let a = 1;;\nConsole.WriteLine(a);\n").mir("top-level");
+
+    let branches = lowered(
+        "F(c: bool): int {\n    ;;\n    if (c) ; else ;\n    while (c) ;\n    return 1;\n}\n",
+    );
+    assert_in_order(&branches.code("F"), &["_0 = 1;", "return;"]);
+
+    let loops =
+        lowered("F(c: bool) {\n    do ; while (c);\n    for (var i = 0; i < 3; i++) ;\n}\n");
+    let dump = loops.dump("F");
+    assert!(dump.contains("storage_dead(i#1); // 3:33\n"), "{dump}");
+
+    lowered("F(): int {\n    L(): int { ; return 2; }\n    return L();\n}\n").mir("F");
+}
+
+#[test]
 fn a_block_ends_the_storage_of_its_locals() {
     let lowered = lowered("{\n    let x = 1;\n}\nlet y = 2;\n");
     let dump = lowered.dump("top-level");

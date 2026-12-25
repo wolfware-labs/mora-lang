@@ -266,6 +266,12 @@ fn an_argument_marker_must_suit_the_parameter_mode() {
                 var n = 1;\nBump(n);\nBump(in n);\nRead(ref n);\nRead(move n);\n\
                 Take(n);\nTake(move n);\nRead(in n);\n";
     assert_eq!(reported(text), ["MR0205"; 4]);
+    for diagnostic in diagnostics_of(text) {
+        assert_eq!(
+            diagnostic.fixes[0].applicability,
+            mora_diag::Applicability::Review
+        );
+    }
     let fixed = apply_fixes(text);
     assert_eq!(fixed.edits, 4);
     assert_eq!(fixed.remaining, Vec::<String>::new());
@@ -663,6 +669,9 @@ fn a_ref_default_message_says_what_goes_wrong() {
     );
     let messages: Vec<_> = d.fixes.iter().map(|fix| fix.message.as_str()).collect();
     assert_eq!(messages, ["remove the default value", "remove `ref`"]);
+    for fix in &d.fixes {
+        assert_eq!(fix.applicability, mora_diag::Applicability::Review);
+    }
 }
 
 #[test]

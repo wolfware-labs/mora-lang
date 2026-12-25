@@ -27,6 +27,9 @@ pub const STDERR: &str = "// stderr";
 /// The marker of the expected exit code.
 pub const EXIT: &str = "// exit";
 
+/// The marker of an architecture on which to skip a run case.
+pub const SKIP: &str = "// skip";
+
 /// The annotations of one line, in order. Text after the code is a comment.
 /// A `//~` that is not followed by `ERROR` or `WARNING` and a code gives an
 /// error naming what it found.
@@ -128,6 +131,16 @@ mod tests {
         ] {
             assert!(!is_expectation(line), "{line}");
         }
+    }
+
+    #[test]
+    fn a_skip_marker_is_not_a_spec_expectation() {
+        let line = "// skip[arch]: unsupported";
+        assert_eq!(
+            split_marker(line, SKIP),
+            Some((Some("arch"), " unsupported"))
+        );
+        assert!(!is_expectation(line));
     }
 
     #[test]

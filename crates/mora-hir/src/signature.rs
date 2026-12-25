@@ -713,7 +713,7 @@ mod tests {
             function(signature_of(&db, project, "src/Program.mr", "F")).params[0].ty,
             Ty::Struct(point)
         );
-        assert_eq!(diagnostics(&db, project), &[]);
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0150"]);
     }
 
     #[test]

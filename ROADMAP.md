@@ -73,7 +73,7 @@ Done when:
 
 Spec: [§20.5](docs/design/mora.md#205-continuous-integration), [§19.1](docs/design/mora.md#191-targets). Crates: repository. Blocked by: M0.2.
 
-`ci.yml` running fmt, clippy, tests, docs and `cargo deny` on `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`, `windows-2025` and `windows-11-arm`, with a change filter that skips the Rust build only for changes to Markdown no check reads (§20.5), so the executable examples of `docs/design/mora.md`, `docs/errors/` and `docs/guide/` always run, `!cancelled()` so one run reports every failing check, `RUSTFLAGS=-D warnings`, and every third-party action pinned by commit SHA.
+`ci.yml` running fmt, clippy, tests, docs and `cargo deny` on `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-latest`, `windows-2025` and `windows-11-arm`, with a change filter that skips the Rust build only for changes to Markdown no check reads (§20.5), so the executable examples of `docs/design/mora.md`, `docs/errors/` and `docs/guide/` always run, `!cancelled()` so one run reports every failing check, `RUSTFLAGS=-D warnings`, and every third-party action pinned by commit SHA.
 
 Done when:
 
@@ -471,7 +471,7 @@ Done when:
 - A watch-mode test edits a file and receives a new round that ends with the summary object.
 - CLI tests: a `safe` fix whose edit lies in the standard library, or in a file reached through a symbolic link that leaves the project is not applied and the file is unchanged; `mora fix` writes no file other than `.mr` files under the project's `src/` and `tests/`.
 - A file is written only when its content is still what the check read, and it is replaced in one step (write beside it, then rename), so an interrupted run leaves no half-written source file. A test with a writer that edits the file between the check and the replacement finds that edit kept and the fix reported as not applied (the test replaces the file and overwrites it in place), through a held lock or an atomic compare-and-replace on each platform.
-- An edit whose span is outside its file or splits a character is refused, never clamped (the renderer clamps, §17.6; a writer must not); `placeholder` fixes are never applied, whatever the flags; the run stops after four rounds.
+- An edit that lies outside its file, splits a character or uses a replacement that §17.6 forbids is never clamped. Both output formats omit the entire fix and `mora fix` refuses it. Only label spans may be clamped. `placeholder` fixes are never applied, whatever the flags. The run stops after four rounds.
 - The JSON objects escape control characters in messages, labels and file names, and the human format does not pass terminal control sequences from source text or file names through to the terminal.
 
 ### M1.21 Error recovery that keeps types
@@ -533,6 +533,7 @@ Positional structs with their generated constructor, public read-only fields and
 Done when:
 
 - Run tests for `with` on plain and positional structs, and for deconstruction.
+- UI test: a positional struct that holds itself through a positional parameter is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ### M2.3 Shared objects and reference counts in the runtime
 
@@ -852,6 +853,8 @@ Done when:
 - UI tests for violating each constraint.
 - Inference tests for calls with lambdas and generic arguments.
 - UI test: a union that holds itself through a generic argument is `MR0150`, one error, and the compiler does not recurse without bound.
+- UI test: a struct that holds itself through a generic argument, as `struct A { public B: Box<A>; }`, is `MR0150`, one error, and the compiler does not recurse without bound.
+- UI test: a generic struct that holds its own instance, as `struct G<T> { public Next: G<T>; public V: T; }`, is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ### M3.9 Monomorphization
 
@@ -864,6 +867,7 @@ Done when:
 - A program using `List<int>` and `List<string>` (stub list in tests) emits two instantiations.
 - UI test for polymorphic recursion.
 - The polymorphic-recursion test includes a function that calls itself with `(T, T)` and one that calls itself with `T[]`: each reports `MR0220` once, in bounded time and memory, and no layout of a type that does not fit the address space is computed (with the checked layout arithmetic of M1.12).
+- UI test: a generic struct that holds itself with growing type arguments, as `struct G<T> { public Next: G<(T, T)>; }`, reports `MR0220` once, in bounded time and memory.
 
 ### M3.10 Interfaces and static dispatch
 
@@ -1045,6 +1049,7 @@ Done when:
 - Run tests for `UserId`, `Port` and `Slug` of §6.12: `From`, `Parse`, the implicit conversion to the underlying type and a member that reads `value`.
 - UI tests: `let port: Port = 70000;` is `MR0260` with the message of §6.12, a `UserId` passed where an `OrderId` is expected is a type mismatch, `default(Port)` is `MR0190`, and the newtype-to-underlying-type row of §5.10.
 - Constant evaluation matches a constant against a refinement pattern (§14.6), and a constant that satisfies it becomes the wrapped value (MIR snapshot).
+- UI test: a newtype whose underlying type holds the newtype by value, directly or through a struct, is `MR0150`, one error, and the compiler does not recurse without bound.
 
 ## M4: Macros
 

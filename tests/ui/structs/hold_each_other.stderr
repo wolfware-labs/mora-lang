@@ -1,0 +1,7 @@
+error[MR0150]: the struct `B` contains itself
+ --> src/Things/C.mr:1:26
+  |
+1 | public struct C { public B: App.Shapes.B; } //~ ERROR MR0150
+  |                          ^ this field holds `B`
+  |
+  = note: the cycle is `B.C` -> `C.B` -> `B`; a struct stores each field inline, so hold one of these values through a class or an array, which a struct stores as a pointer

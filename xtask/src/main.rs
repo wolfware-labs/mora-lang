@@ -28,7 +28,7 @@ use mora_diag::registry;
 
 use crate::paths::root;
 
-const USAGE: &str = "usage: cargo xtask <layers | error-codes | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
+const USAGE: &str = "usage: cargo xtask <layers | error-codes | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot [--guest <target>]... | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
 
 /// What a command ends with: its exit code, or the reason it could not run,
 /// which `main` prints after the command's name.
@@ -168,9 +168,17 @@ fn run_runtime(args: &[&str]) -> CommandResult {
 
 /// Installs the pinned linker and C runtime pieces for this host into
 /// `target/sysroot`.
-fn run_sysroot() -> CommandResult {
+fn run_sysroot(args: &[&str]) -> CommandResult {
+    let guests = match sysroot::parse_args(args) {
+        Ok(names) => names,
+        Err(err) => {
+            eprintln!("sysroot: {err}\n{USAGE}");
+            return Ok(ExitCode::from(2));
+        }
+    };
     let root = root();
-    let archives = sysroot::archives(std::env::consts::ARCH, std::env::consts::OS)?;
+    let mut archives = sysroot::archives(std::env::consts::ARCH, std::env::consts::OS)?;
+    archives.extend(sysroot::guest_archives(&guests)?);
     let target_dir = paths::target_dir(&root);
     let out = target_dir.join("sysroot");
     match sysroot::install(&archives, &root.join("LICENSES"), &target_dir)? {
@@ -304,7 +312,7 @@ fn main() -> ExitCode {
         ("fuzz-lock", []) => run_fuzz_lock(),
         ("fuzz-lock", ["--check"]) => run_fuzz_lock_check(),
         ("runtime", rest) => run_runtime(rest),
-        ("sysroot", []) => run_sysroot(),
+        ("sysroot", rest) => run_sysroot(rest),
         ("bench-compare", rest) => run_bench_compare(rest),
         _ => {
             eprintln!("{USAGE}");

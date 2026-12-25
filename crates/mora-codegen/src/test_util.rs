@@ -1,9 +1,7 @@
 //! Helpers shared by the tests of this crate.
 
-use std::fmt::Write;
-
+pub(crate) use mora_hir::test_support::{CHAIN, doubling, doubling_from, struct_chain};
 use mora_hir::test_support::{TestDb, app};
-pub(crate) use mora_hir::test_support::{doubling, doubling_from};
 use mora_hir::{TupleElem, Ty};
 use mora_rt_core::string::{BYTES_OFFSET, CAPACITY_OFFSET, MoraString};
 use mora_span::{Dependency, Project, ProjectKind};
@@ -93,22 +91,6 @@ pub(crate) fn tuple(tys: Vec<Ty>) -> Ty {
             .map(|ty| TupleElem { name: None, ty })
             .collect(),
     )
-}
-
-/// How many structs [`struct_chain`] declares in the tests that a walk
-/// recursing into each field would overflow the stack of a test thread with.
-pub(crate) const CHAIN: usize = 2_000;
-
-/// The text of `count` structs `S0` to `S{count - 1}`, each holding the
-/// next in its one field `X`, and a last struct `S{count}` holding an `int`.
-pub(crate) fn struct_chain(count: usize) -> String {
-    // Writing to a `String` cannot fail.
-    let mut text = String::new();
-    for n in 0..count {
-        let _ = writeln!(text, "struct S{n} {{\n    public X: S{};\n}}", n + 1);
-    }
-    let _ = writeln!(text, "struct S{count} {{\n    public X: int;\n}}");
-    text
 }
 
 /// The symbol of the function `name` of the app `app_of` builds, which is named

@@ -274,6 +274,53 @@ fn sysroot_files(command: &LinkCommand, lib: &Path, target: &Target) -> Vec<Stri
 }
 
 #[test]
+fn the_static_guest_links_with_the_non_pie_start_files() {
+    let dir = fake::scratch("static-guest");
+    let target = builtin("riscv64gc-linux");
+    let lib = fake::toolchain(&dir, &[&target]);
+    let (_, objects, output) = project(&dir, &target);
+    let host = Host::default();
+    let command = line(
+        &lib,
+        &target,
+        &objects,
+        &output,
+        RuntimeBuild::Release,
+        &host,
+    )
+    .unwrap();
+    assert!(command.args.contains(&OsString::from("-static")));
+    for flag in ["-pie", "--no-dynamic-linker"] {
+        assert!(!command.args.contains(&OsString::from(flag)), "{command:?}");
+    }
+    let sysroot = Path::new("sysroot").join(&target.name);
+    let root = lib.join(&sysroot);
+    let inputs = [
+        root.join("crt1.o"),
+        root.join("crti.o"),
+        root.join("crtbegin.o"),
+        objects[0].clone(),
+        objects[1].clone(),
+        lib.join("rt").join(&target.name).join("libmora_rt.a"),
+        root.join("libunwind.a"),
+        root.join("libc.a"),
+        root.join("crtend.o"),
+        root.join("crtn.o"),
+    ];
+    assert!(
+        command.args.ends_with(&inputs.map(PathBuf::into_os_string)),
+        "{command:?}"
+    );
+    let files = files_of(&lib, &target, &host);
+    for file in ["crt1.o", "crtbegin.o", "crtend.o"] {
+        assert!(files.contains(&sysroot.join(file)), "{files:?}");
+    }
+    for file in ["rcrt1.o", "crtbeginS.o", "crtendS.o"] {
+        assert!(!files.contains(&sysroot.join(file)), "{files:?}");
+    }
+}
+
+#[test]
 fn the_recorded_libraries_follow_the_runtime() {
     let dir = fake::scratch("recorded-libs");
     let linux = builtin("x86_64-linux");

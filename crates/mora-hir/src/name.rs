@@ -67,6 +67,13 @@ mod tests {
     }
 
     #[test]
+    fn a_default_ignorable_character_makes_a_name_no_identifier() {
+        assert!(!is_identifier("a\u{3164}"));
+        assert_eq!(pascal_case("a\u{fe0f}"), None);
+        assert!(is_identifier("a\u{200d}b"));
+    }
+
+    #[test]
     fn names_that_give_no_identifier_are_rejected() {
         for name in ["2d", "", "-", "a.b", "my folder", "a+b"] {
             assert_eq!(pascal_case(name), None, "{name:?}");

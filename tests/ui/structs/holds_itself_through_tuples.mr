@@ -1,0 +1,8 @@
+struct A { public X: int; public Pair: (A, int); } //~ ERROR MR0150
+struct B { public C: C; }
+struct C { public B: B; } //~ ERROR MR0150
+G(b: B, c: B): bool => b == c;
+Console.WriteLine(1);
+
+struct D { public Nested: ((D,), int); } //~ ERROR MR0150
+struct E { public Named: (Next: E, X: int); } //~ ERROR MR0150

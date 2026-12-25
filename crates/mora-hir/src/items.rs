@@ -393,7 +393,7 @@ fn lower(file: &ast::SourceFile) -> Lowered {
                     lower.tree.top_level.push(idx);
                 }
             }
-            ast::TopLevelItem::Stmt(ast::Stmt::EmptyStmt(_)) => {}
+            ast::TopLevelItem::Stmt(stmt) if is_empty_stmt(stmt) => {}
             ast::TopLevelItem::Stmt(stmt) => {
                 lower.tree.has_statements = true;
                 if lower.map.first_statement.is_none() {
@@ -403,6 +403,17 @@ fn lower(file: &ast::SourceFile) -> Lowered {
         }
     }
     lower
+}
+
+/// Whether `stmt` is a semicolon, with or without attributes.
+fn is_empty_stmt(mut stmt: ast::Stmt) -> bool {
+    while let ast::Stmt::AttributedStmt(it) = stmt {
+        let Some(inner) = it.stmt() else {
+            return false;
+        };
+        stmt = inner;
+    }
+    matches!(stmt, ast::Stmt::EmptyStmt(_))
 }
 
 /// An extension block's visibility and members, numbered as its bodies
@@ -880,6 +891,31 @@ fn modifiers_start(node: &SyntaxNode) -> TextSize {
 mod tests {
     use crate::test_db::{TestDb, path};
     use crate::*;
+
+    #[test]
+    fn a_top_level_semicolon_is_not_a_statement() {
+        let db = TestDb::new();
+        for text in [
+            "public struct S {}\n;\n",
+            ";\n",
+            "public struct S {}\n@Cfg(Debug = true) ;\n",
+        ] {
+            let file = db.file("src/A.mr", text);
+            assert!(!item_tree(&db, file).has_statements(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_attributed_statement_is_a_top_level_statement() {
+        let db = TestDb::new();
+        for text in [
+            "public struct S {}\n@Cfg(Debug = true) Log(1);\n",
+            "public struct S {}\n@Cfg(Debug = true)\n",
+        ] {
+            let file = db.file("src/A.mr", text);
+            assert!(item_tree(&db, file).has_statements(), "{text}");
+        }
+    }
 
     #[test]
     fn item_trees_have_no_positions() {

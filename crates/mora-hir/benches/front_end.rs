@@ -14,6 +14,14 @@
 //!   starts from a fresh database and is the whole front end.
 //!   `def_map-sibling-clashes-4096` puts one file in each of 4,096 sibling folders
 //!   that give the same namespace name.
+//!   `bodies-empty-statements` adds one function per file to `bodies`,
+//!   with empty statements in its block, both branches of an `if`, a
+//!   loop body and a local function.
+//! - `cold/struct-graph` runs `diagnostics` on valid chains of structs that
+//!   hold the next struct directly and in a tuple, and on pairs of fields
+//!   that share a struct type.
+//! - `cold/struct-cycles` runs `diagnostics` on three cycles of struct
+//!   fields per file, each reported once.
 //! - `cold/export-names` is `diagnostics` on the project with one more part
 //!   per file whose functions carry `@Export` with valid names, which
 //!   report `MR0508`, and with names that are refused, which report
@@ -45,8 +53,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_hir::{
-    FolderProblem, ItemId, body, body_owners, body_resolution, def_map, diagnostics, infer,
-    item_tree, parse, signature,
+    FolderProblem, ItemId, body, body_owners, body_resolution, body_source_map, def_map,
+    diagnostics, infer, item_tree, parse, signature,
 };
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
@@ -197,6 +205,48 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
+/// A chain with two paths to each link and a struct that doubles at each step.
+fn struct_graph_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    let mut text = String::new();
+    for k in 0..7 {
+        let next = k + 1;
+        writeln!(
+            text,
+            "struct Link{n}_{k} {{\n\
+             \x20   public Next: Link{n}_{next};\n\
+             \x20   public Pair: (Link{n}_{next}, int);\n\
+             }}"
+        )
+        .unwrap();
+    }
+    writeln!(text, "struct Link{n}_7 {{ public X: int; }}").unwrap();
+    writeln!(text, "struct Twice{n}_0 {{ public A: long; }}").unwrap();
+    for k in 1..=6 {
+        let before = k - 1;
+        writeln!(
+            text,
+            "struct Twice{n}_{k} {{\n\
+             \x20   public A: Twice{n}_{before};\n\
+             \x20   public B: Twice{n}_{before};\n\
+             }}"
+        )
+        .unwrap();
+    }
+    text
+}
+
+/// A direct cycle, one through a tuple and one through two structs.
+fn struct_cycles_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "struct Direct{n} {{ public Next: Direct{n}; }}\n\
+         struct Paired{n} {{ public Pair: (Paired{n}, int); }}\n\
+         struct Left{n} {{ public Other: Right{n}; }}\n\
+         struct Right{n} {{ public Other: Left{n}; }}\n"
+    )
+}
+
 /// Functions per file, added to [`file_text`], that carry `@Export`: one with
 /// a valid name, which reports `MR0508`, and five that report `MR0455`, one
 /// for each way the check refuses a name. [`check_exports`] lists the codes.
@@ -235,6 +285,20 @@ fn waits_text(folder: usize, file: usize) -> String {
     )
 }
 
+/// A function per file with empty statements in several scopes.
+fn empty_statements_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "public Semicolons{n}(c: bool): int {{\n\
+         \x20   ;;\n\
+         \x20   if (c) ; else ;\n\
+         \x20   while (c) ;\n\
+         \x20   Inner(): int {{ ; return 2; }}\n\
+         \x20   return Inner();\n\
+         }}\n"
+    )
+}
+
 /// A generated project and its source files.
 struct Generated {
     db: Database,
@@ -257,6 +321,16 @@ fn generate_with_mistakes() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &mistakes_text(folder, file))
 }
 
+/// The generated project with [`struct_graph_text`] added to each file.
+fn generate_with_struct_graph() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &struct_graph_text(folder, file))
+}
+
+/// The generated project with [`struct_cycles_text`] added to each file.
+fn generate_with_struct_cycles() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &struct_cycles_text(folder, file))
+}
+
 /// The generated project with [`exports_text`] added to each file.
 fn generate_with_exports() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &exports_text(folder, file))
@@ -265,6 +339,11 @@ fn generate_with_exports() -> Generated {
 /// The generated project with [`waits_text`] added to each file.
 fn generate_with_waits() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &waits_text(folder, file))
+}
+
+/// The generated project with [`empty_statements_text`] added to each file.
+fn generate_with_empty_statements() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &empty_statements_text(folder, file))
 }
 
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
@@ -333,7 +412,15 @@ fn generate_project(sources: impl IntoIterator<Item = (String, String)>) -> Gene
 
 /// Runs `parse` on every file.
 fn parsed() -> Generated {
-    let g = generate();
+    parse_all(generate())
+}
+
+/// [`parsed`] for the project with [`empty_statements_text`] added.
+fn parsed_with_empty_statements() -> Generated {
+    parse_all(generate_with_empty_statements())
+}
+
+fn parse_all(g: Generated) -> Generated {
     for &file in &g.files {
         black_box(parse(&g.db, file));
     }
@@ -477,17 +564,21 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    let measure_bodies = |g: Generated| {
+        for &file in &g.files {
+            for owner in body_owners(&g.db, file) {
+                black_box(body(&g.db, file, owner).exprs.len());
+            }
+        }
+        g
+    };
     group.bench_function("bodies", |b| {
+        b.iter_batched(parsed, measure_bodies, BatchSize::LargeInput);
+    });
+    group.bench_function("bodies-empty-statements", |b| {
         b.iter_batched(
-            parsed,
-            |g| {
-                for &file in &g.files {
-                    for owner in body_owners(&g.db, file) {
-                        black_box(body(&g.db, file, owner).exprs.len());
-                    }
-                }
-                g
-            },
+            parsed_with_empty_statements,
+            measure_bodies,
             BatchSize::LargeInput,
         );
     });
@@ -542,6 +633,26 @@ fn cold(c: &mut Criterion) {
                         black_box(infer(&g.db, g.project, file, owner));
                     }
                 }
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("struct-graph", |b| {
+        b.iter_batched(
+            generate_with_struct_graph,
+            |g| {
+                black_box(diagnostics(&g.db, g.project).len());
+                g
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("struct-cycles", |b| {
+        b.iter_batched(
+            generate_with_struct_cycles,
+            |g| {
+                black_box(diagnostics(&g.db, g.project).len());
                 g
             },
             BatchSize::LargeInput,
@@ -649,6 +760,22 @@ fn check_generated(_: &mut Criterion) {
     let g = generate_with_features();
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
+    let g = generate_with_empty_statements();
+    let found = diagnostics(&g.db, g.project);
+    assert!(found.is_empty(), "{found:#?}");
+    for &file in &g.files[1..] {
+        let text = file.text(&g.db);
+        let mut count = 0;
+        for owner in body_owners(&g.db, file) {
+            let map = body_source_map(&g.db, file, owner);
+            count += map
+                .block_ends
+                .values()
+                .filter(|&&end| &text[end] == ";")
+                .count();
+        }
+        assert_eq!(count, 6, "{}", file.path(&g.db));
+    }
 }
 
 fn check_sibling_clashes(_: &mut Criterion) {
@@ -689,6 +816,26 @@ fn check_recovery(_: &mut Criterion) {
     .map(|code| ((*code).to_owned(), generated))
     .collect();
     assert_eq!(found, expected);
+}
+
+/// Multiple paths to a struct do not by themselves form a cycle.
+fn check_struct_graph(_: &mut Criterion) {
+    let g = generate_with_struct_graph();
+    let found = diagnostics(&g.db, g.project);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Each of the three cycles per file reports once.
+fn check_struct_cycles(_: &mut Criterion) {
+    let g = generate_with_struct_cycles();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    for diagnostic in diagnostics(&g.db, g.project) {
+        *found.entry(diagnostic.code.to_string()).or_default() += 1;
+    }
+    assert_eq!(
+        found,
+        BTreeMap::from([("MR0150".to_owned(), 3 * FOLDERS * FILES)])
+    );
 }
 
 /// The project with [`exports_text`] added reports one `MR0508` for the valid
@@ -732,6 +879,8 @@ criterion_group!(
     check_generated,
     check_sibling_clashes,
     check_recovery,
+    check_struct_graph,
+    check_struct_cycles,
     check_exports,
     check_waits,
     cold,

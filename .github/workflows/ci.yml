@@ -64,7 +64,7 @@ jobs:
   linux:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,6 +76,9 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny
+      - name: Test CI scripts
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test.sh
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -86,14 +89,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy -p mora-testkit --test spec_examples --locked -- -D warnings
       # The development toolchain the tests link executables with (§14.14):
-      # the linker and the C runtime, then both runtime libraries for the
-      # host's Mora target, all under target/sysroot.
+      # the linker, C runtimes and both Mora runtime libraries for
+      # the host and riscv64, all under target/sysroot.
       - name: dev toolchain
         if: ${{ !cancelled() }}
         run: |
           rustup target add x86_64-unknown-linux-musl
-          cargo xtask sysroot
+          cargo xtask sysroot --guest riscv64gc-linux
           cargo xtask runtime
+          cargo xtask runtime riscv64gc-unknown-linux-musl
       # mora-driver's ELF test copies the executable it linked to
       # MORA_KEEP_EXECUTABLE, a new file, for the next step to read.
       - name: test
@@ -101,6 +105,19 @@ jobs:
         env:
           MORA_KEEP_EXECUTABLE: ${{ runner.temp }}/static-pie
         run: cargo test --workspace --locked
+      - name: Pack the riscv64 run suite
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo test --workspace --locked --no-run --message-format=json > "$RUNNER_TEMP/tests.jsonl"
+          bash .github/scripts/riscv64-bundle.sh pack "$RUNNER_TEMP/tests.jsonl" "$RUNNER_TEMP/riscv64-bundle.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: riscv64-bundle
+          path: ${{ runner.temp }}/riscv64-bundle.tar
+          retention-days: 1
+          if-no-files-found: error
       # The executable mora-driver's ELF test linked and kept, as `file`
       # reads it: a static position-independent executable (§14.14).
       - name: file of a linked executable
@@ -153,6 +170,48 @@ jobs:
       - name: xtask codegen
         if: ${{ !cancelled() }}
         run: cargo xtask codegen --check
+
+  riscv64:
+    needs: [changes, linux]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: riscv64-bundle
+          path: ${{ runner.temp }}
+      - name: Check the riscv64 bundle
+        shell: bash
+        run: bash .github/scripts/riscv64-bundle.sh check "$RUNNER_TEMP/riscv64-bundle.tar"
+      - name: Install QEMU
+        env:
+          PINNED_QEMU_USER: "1:8.2.2+ds-0ubuntu1"
+        shell: bash
+        run: |
+          sudo apt-get update
+          apt-cache madison qemu-user > "$RUNNER_TEMP/qemu-versions"
+          cat "$RUNNER_TEMP/qemu-versions"
+          if ! bash .github/scripts/qemu-user-offered.sh "$RUNNER_TEMP/qemu-versions" "$PINNED_QEMU_USER"; then
+            echo "::error::qemu-user $PINNED_QEMU_USER is not offered by this image's apt sources (listed above); set PINNED_QEMU_USER in .github/workflows/ci.yml to one they offer"
+            exit 1
+          fi
+          sudo apt-get install -y --no-install-recommends --allow-downgrades "qemu-user=$PINNED_QEMU_USER"
+          installed=$(dpkg-query -W -f='${Version}' qemu-user)
+          echo "qemu-user installed: $installed, pin: $PINNED_QEMU_USER"
+          if [ "$installed" != "$PINNED_QEMU_USER" ]; then
+            echo "::error::qemu-user $installed is installed, the pin is $PINNED_QEMU_USER"
+            exit 1
+          fi
+          /usr/bin/qemu-riscv64 --version
+      - name: Run the suite under QEMU
+        env:
+          MORA_RUN_TARGET: riscv64gc-linux
+          MORA_RUN_EMULATOR: /usr/bin/qemu-riscv64
+        run: target/guest/run
 
   # Lints and tests on the other Tier 1 and Tier 2 hosts (spec §19.1).
   platforms:
@@ -410,19 +469,16 @@ jobs:
   # or was skipped by the change filter. `coverage-upload` is left out: its
   # failure only means Codecov missed a report.
   ci-ok:
-    needs: [changes, linux, platforms, thumbv7em, runtime, coverage, benchmarks]
+    needs: [changes, linux, riscv64, platforms, thumbv7em, runtime, coverage, benchmarks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check job results
         env:
+          CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "job results: $RESULTS"
-          for r in $RESULTS; do
-            case "$r" in
-              success|skipped) ;;
-              *) exit 1 ;;
-            esac
-          done
+        run: bash .github/scripts/ci-ok.sh

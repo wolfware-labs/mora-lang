@@ -9,6 +9,7 @@
 //! defends against.
 
 use std::any::Any;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -76,11 +77,21 @@ const TAKES_VALUE: &[&str] = &[
 pub struct Report {
     /// How many cases passed.
     pub passed: usize,
+    /// How many cases skipped every backend and passed their snapshot checks.
+    pub skipped: usize,
     /// The path of each failed case and what went wrong, in path order.
     pub failures: Vec<(String, String)>,
 }
 
 impl Report {
+    /// Fails a suite that ran no case, even when the filter matched nothing.
+    pub fn require_cases(&mut self, dir: &str) {
+        if self.passed == 0 && self.failures.is_empty() {
+            self.failures
+                .push((dir.to_owned(), "no case ran".to_owned()));
+        }
+    }
+
     /// Prints the failures and a summary, and gives the exit code for them.
     pub fn finish(&self, suite: &str) -> ExitCode {
         for (path, problems) in &self.failures {
@@ -99,10 +110,15 @@ impl Report {
     pub fn summary(&self, suite: &str) -> String {
         let failed = self.failures.len();
         let result = if failed == 0 { "ok" } else { "FAILED" };
-        format!(
+        let mut summary = format!(
             "{suite} result: {result}. {} passed; {failed} failed",
             self.passed
-        )
+        );
+        if self.skipped != 0 {
+            // Writing to a `String` cannot fail.
+            let _ = write!(summary, "; {} skipped", self.skipped);
+        }
+        summary
     }
 }
 
@@ -121,7 +137,10 @@ pub fn ui_suite(
         let mut problems = outcome.problems;
         let snapshot_file = file.with_extension("stderr");
         problems.extend(snapshot(&snapshot_file, &outcome.rendered, options.bless));
-        problems
+        CaseResult {
+            problems,
+            skipped: false,
+        }
     })
 }
 
@@ -222,8 +241,18 @@ pub fn run_suite(
             let snapshot_file = file.with_extension("mir");
             problems.extend(snapshot(&snapshot_file, &mir, options.bless));
         }
-        problems
+        CaseResult {
+            problems,
+            skipped: outcome.skipped,
+        }
     })
+}
+
+/// The result of checking one UI or run case and its snapshots.
+#[derive(Clone, Default)]
+struct CaseResult {
+    problems: Vec<String>,
+    skipped: bool,
 }
 
 /// Finds the cases and runs `case` on each, on as many threads as there are
@@ -233,7 +262,7 @@ fn suite(
     root: &Path,
     dir: &str,
     options: &Options,
-    case: impl Fn(&str, &Path, &str) -> Vec<String> + Sync,
+    case: impl Fn(&str, &Path, &str) -> CaseResult + Sync,
 ) -> io::Result<Report> {
     let mut cases = Vec::new();
     let mut links = Vec::new();
@@ -250,7 +279,7 @@ fn suite(
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(cases.len());
-    let mut results: Vec<Option<Vec<String>>> = vec![None; cases.len()];
+    let mut results = vec![None; cases.len()];
     thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -261,30 +290,34 @@ fn suite(
                         let Some((path, file)) = cases.get(index) else {
                             break;
                         };
-                        let problems = match read_case(path, file) {
-                            Ok(text) => guarded(|| case(path, file, &text)),
-                            Err(problem) => vec![problem],
-                        };
-                        done.push((index, problems));
+                        let result = read_case(path, file)
+                            .and_then(|text| catch_case(|| case(path, file, &text)))
+                            .unwrap_or_else(|problem| CaseResult {
+                                problems: vec![problem],
+                                skipped: false,
+                            });
+                        done.push((index, result));
                     }
                     done
                 })
             })
             .collect();
         for handle in handles {
-            for (index, problems) in handle.join().unwrap() {
-                results[index] = Some(problems);
+            for (index, result) in handle.join().unwrap() {
+                results[index] = Some(result);
             }
         }
     });
 
     let mut report = Report::default();
-    for ((path, _), problems) in cases.into_iter().zip(results) {
-        let problems = problems.unwrap_or_default();
-        if problems.is_empty() {
-            report.passed += 1;
-        } else {
+    for ((path, _), result) in cases.into_iter().zip(results) {
+        let CaseResult { problems, skipped } = result.unwrap_or_default();
+        if !problems.is_empty() {
             report.failures.push((path, problems.join("\n")));
+        } else if skipped {
+            report.skipped += 1;
+        } else {
+            report.passed += 1;
         }
     }
     // A link fails the suite under its own path, so a misplaced one is seen
@@ -362,9 +395,13 @@ fn io_problem(error: io::Error) -> String {
 
 /// The problems `case` returns, or the message of its panic as the only one.
 pub fn guarded(case: impl FnOnce() -> Vec<String>) -> Vec<String> {
-    panic::catch_unwind(AssertUnwindSafe(case)).unwrap_or_else(|payload| {
+    catch_case(case).unwrap_or_else(|problem| vec![problem])
+}
+
+fn catch_case<T>(case: impl FnOnce() -> T) -> Result<T, String> {
+    panic::catch_unwind(AssertUnwindSafe(case)).map_err(|payload| {
         let message = panic_text(&*payload).unwrap_or_else(|| "a non-string payload".to_owned());
-        vec![format!("panicked: {message}")]
+        format!("panicked: {message}")
     })
 }
 
@@ -590,7 +627,7 @@ mod tests {
         let ran = Mutex::new(Vec::new());
         let report = suite(root, "tests", &Options::default(), |path, _, _| {
             ran.lock().unwrap().push(path.to_owned());
-            Vec::new()
+            CaseResult::default()
         })
         .unwrap();
         let mut ran = ran.into_inner().unwrap();

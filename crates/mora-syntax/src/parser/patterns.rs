@@ -2,8 +2,9 @@
 //! relational patterns, then the rest.
 
 use super::exprs::{self, pattern_operand};
+use super::stops::Step;
 use super::types::{self, PREDEFINED_TYPES, scan_type};
-use super::{CompletedMarker, Parser};
+use super::{CompletedMarker, Input, Parser};
 use crate::SyntaxKind;
 
 use SyntaxKind as K;
@@ -184,6 +185,10 @@ pub(crate) fn designation(p: &mut Parser<'_>, typed: bool) {
 }
 
 pub(crate) fn tuple_designation(p: &mut Parser<'_>, typed: bool) {
+    let _ = p.nested(|p| tuple_designation_inner(p, typed));
+}
+
+fn tuple_designation_inner(p: &mut Parser<'_>, typed: bool) {
     let m = p.start();
     p.bump(K::LParen);
     while !p.at(K::RParen) && !p.at_end() {
@@ -200,7 +205,7 @@ pub(crate) fn tuple_designation(p: &mut Parser<'_>, typed: bool) {
 /// comma is a parenthesized pattern.
 fn paren_or_positional(p: &mut Parser<'_>) -> CompletedMarker {
     let named = p.nth(1) == K::Ident && p.nth(2) == K::Colon;
-    if !named && single_pattern_in_parens(p) {
+    if !named && single_pattern_in_parens(p.input(), p.pos()) {
         let m = p.start();
         p.bump(K::LParen);
         pattern(p);
@@ -221,25 +226,19 @@ fn paren_or_positional_fields(p: &mut Parser<'_>) {
 
 /// Whether the parentheses at the next token hold one pattern: no comma
 /// at their top level.
-fn single_pattern_in_parens(p: &Parser<'_>) -> bool {
-    let input = p.input();
-    let mut depth = 0usize;
-    let mut i = p.pos();
-    loop {
-        match input.kind(i) {
-            K::LParen | K::LBracket | K::LBrace => depth += 1,
-            K::RParen | K::RBracket | K::RBrace => {
-                depth -= 1;
-                if depth == 0 {
-                    // `()` is an empty positional pattern.
-                    return i > p.pos() + 1;
-                }
-            }
-            K::Comma if depth == 1 => return false,
-            _ if i >= input.len() => return false,
-            _ => {}
-        }
-        i += 1;
+pub(super) fn single_pattern_in_parens(input: &Input<'_>, at: usize) -> bool {
+    // `()` is an empty positional pattern.
+    input
+        .pattern_stop(at + 1)
+        .is_some_and(|i| i > at + 1 && input.kind(i) != K::Comma)
+}
+
+pub(super) fn pattern_step(kind: SyntaxKind) -> Step {
+    match kind {
+        K::LParen | K::LBracket | K::LBrace => Step::Open,
+        K::RParen | K::RBracket | K::RBrace => Step::Close,
+        K::Comma => Step::Stop,
+        _ => Step::Skip,
     }
 }
 

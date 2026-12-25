@@ -272,6 +272,26 @@ fn session(c: &mut Criterion) {
 }
 
 fn mir_artifact(c: &mut Criterion) {
+    bench_mir_body(
+        c,
+        "session/emit-mir-body",
+        "Main(): int { return 7; }\n",
+        &["Sample.Main"],
+    );
+    bench_mir_body(
+        c,
+        "session/emit-mir-body-literals",
+        r#"Main(): int {
+    let text = "plain é \u{202e} text";
+    let mark = '\u{200b}';
+    return 7;
+}
+"#,
+        &[r"plain é \u{202e} text", r"\u{200b}"],
+    );
+}
+
+fn bench_mir_body(c: &mut Criterion, name: &str, source: &str, expected: &[&str]) {
     let mut db = Database::new();
     let project = mora_driver::load(
         &mut db,
@@ -283,14 +303,14 @@ fn mir_artifact(c: &mut Criterion) {
             files: vec![mora_driver::ProjectFile {
                 path: "src/Program.mr".to_owned(),
                 shown: "src/Program.mr".to_owned(),
-                bytes: b"Main(): int { return 7; }\n".to_vec(),
+                bytes: source.as_bytes().to_vec(),
             }],
             name_span: None,
             namespace_span: None,
         },
     )
     .unwrap()
-    .project;
+    .project();
     let program = mora_codegen::Program::collect(&db, project, &mora_codegen::MirSource).unwrap();
     assert_eq!(program.functions().len(), 1);
     let main = program.function(program.entry());
@@ -299,8 +319,11 @@ fn mir_artifact(c: &mut Criterion) {
         mora_mir::write_body_in(&mut text, &db, main.key.file, black_box(main.body));
         text
     };
-    assert!(dump().contains("Sample.Main"));
-    c.bench_function("session/emit-mir-body", |b| b.iter(|| black_box(dump())));
+    let text = dump();
+    for part in expected {
+        assert!(text.contains(part), "{name}: {text}");
+    }
+    c.bench_function(name, |b| b.iter(|| black_box(dump())));
 }
 
 criterion_group!(benches, sources, output, session, mir_artifact);

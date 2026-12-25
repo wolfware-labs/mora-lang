@@ -318,7 +318,7 @@ impl Sink<'_> {
             return;
         }
         let parent = self.open.last().map(|&(parent, _)| parent);
-        let nests = nests(kind, parent);
+        let nests = is_level(kind, parent);
         if nests && self.levels == MAX_DEPTH {
             self.too_deep(first_token());
             self.flattened = Some(0);
@@ -527,6 +527,7 @@ impl Sink<'_> {
         if let (Some(range), Some(fix)) = (wrapped, fix) {
             error = error.with_fix(SyntaxFix {
                 message: fix.message,
+                applicability: fix.applicability,
                 edits: vec![(range, fix.replacement)],
             });
         }
@@ -549,7 +550,7 @@ const TOO_DEEP: &str = "nesting is too deep";
 /// Whether a node of this kind, inside a node of kind `parent`, is a level
 /// of nesting (§14.4). The fields of a case pattern, `(let r)` in
 /// `Circle(let r)`, are part of that pattern.
-fn nests(kind: SyntaxKind, parent: Option<SyntaxKind>) -> bool {
+pub(crate) fn is_level(kind: SyntaxKind, parent: Option<SyntaxKind>) -> bool {
     if kind == K::PositionalPattern && parent == Some(K::CasePattern) {
         return false;
     }
@@ -557,7 +558,7 @@ fn nests(kind: SyntaxKind, parent: Option<SyntaxKind>) -> bool {
         || ast::Stmt::can_cast(kind)
         || ast::Type::can_cast(kind)
         || ast::Pattern::can_cast(kind)
-        || kind == K::MemberList
+        || matches!(kind, K::MemberList | K::TupleDesignation | K::UnionBody)
 }
 
 /// Whether a node of this kind holds statements, members, union cases or

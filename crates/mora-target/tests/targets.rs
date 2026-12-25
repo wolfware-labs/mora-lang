@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use mora_target::{
-    Capability, Endian, Error, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
+    Capability, Endian, Error, Executable, MACOS_DEPLOYMENT_TARGET, Runtime, RuntimeBuild, Target,
     builtin_names, is_library_name, is_portable_file_name,
 };
 use mora_test_support::repo_root;
@@ -44,6 +44,18 @@ fn every_builtin_parses_under_its_own_name() {
         let target = Target::builtin(name).unwrap();
         assert_eq!(target.name, name);
     }
+}
+
+#[test]
+fn only_riscv64gc_linux_requests_a_static_executable() {
+    for name in builtin_names() {
+        let target = Target::builtin(name).unwrap();
+        let expected = (name == "riscv64gc-linux").then_some(Executable::Static);
+        assert_eq!(target.linker.executable, expected, "{name}");
+    }
+    let explicit = x86_64_linux() + "\nexecutable = \"static-pie\"\n";
+    let target = Target::parse(&explicit).unwrap();
+    assert_eq!(target.linker.executable, Some(Executable::StaticPie));
 }
 
 #[test]
@@ -271,6 +283,16 @@ const REJECTED: &[(&str, &str)] = &[
         "call-conv-arch.toml",
         "`call-conv` sysv64 is not a convention of `arch` `aarch64`",
     ),
+    ("executable-bool.toml", "wanted string or table"),
+    (
+        "executable-lld-link-static-pie.toml",
+        "`linker.executable` requires ld.lld",
+    ),
+    (
+        "executable-lld-link-static.toml",
+        "`linker.executable` requires ld.lld",
+    ),
+    ("executable-pie.toml", "unknown variant `pie`"),
     (
         "name-65-bytes.toml",
         "`name` must be at most 64 bytes, not 65",

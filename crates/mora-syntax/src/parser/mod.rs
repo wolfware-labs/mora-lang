@@ -27,13 +27,17 @@ mod items;
 mod patterns;
 mod rejected;
 mod stmts;
+mod stops;
+mod type_scan;
 mod types;
 
+pub(crate) use build::is_level;
 pub use types::PREDEFINED_TYPES;
 
+use std::cell::OnceCell;
 use std::num::NonZeroU32;
 
-use mora_diag::codes;
+use mora_diag::{Applicability, codes};
 use mora_span::TextRange;
 
 use crate::ast::{self, AstNode};
@@ -119,6 +123,8 @@ fn parse_with(text: &str, budget: Option<usize>, pass: Pass) -> Parse {
 /// [`rejected::QUOTES`] with everything up to the quote that closes it
 /// ([`rejected::closing_quotes`]); [`build`] puts each run of it back into
 /// the tree as an `Error` node ([`rejected`]).
+/// In tests, `reads` counts all token kind lookups and `quotes_scanned`
+/// counts tokens visited while looking for closing quotes.
 pub(crate) struct Input<'t> {
     /// The whole text.
     text: &'t str,
@@ -150,6 +156,16 @@ pub(crate) struct Input<'t> {
     /// index is never 0, and the text, under 4 GiB (§3.1), has fewer tokens
     /// than a `u32` counts.
     after_parens: Vec<Option<NonZeroU32>>,
+    /// The first separator or closer at the depth of each conditional.
+    conditional_stops: Vec<Option<NonZeroU32>>,
+    /// The first comma or closer outside nested patterns.
+    pattern_stops: Vec<Option<NonZeroU32>>,
+    /// The dotted name starting at each identifier.
+    name_chains: Vec<items::NameChain>,
+    /// Local function modifiers, built on the first query.
+    modifier_runs: OnceCell<Vec<Option<stmts::ModifierRun>>>,
+    /// Type and generic argument lookahead, built on the first query.
+    type_scan: OnceCell<type_scan::TypeScan>,
     /// For the first token of each run of rejected text, or of each part of
     /// one a blank line or a comment splits that holds rejected text
     /// ([`rejected::record_run`]), as an index in [`Lexed::tokens`], the
@@ -159,9 +175,9 @@ pub(crate) struct Input<'t> {
     /// and the quote that closes it: a comment there is rejected text, not a
     /// comment. Empty when the lexer rejected nothing.
     quoted: Vec<bool>,
-    /// Tokens looked at: each once to pair parentheses, one per lookup.
+    /// Token kind lookups, including those past the end.
     #[cfg(test)]
-    scanned: std::cell::Cell<usize>,
+    reads: std::cell::Cell<usize>,
     /// How many tokens the scans for a closing quote looked at.
     #[cfg(test)]
     quotes_scanned: usize,
@@ -192,6 +208,13 @@ impl<'t> Input<'t> {
             all
         };
         input.pair_parens();
+        let conditional_stops =
+            stops::table(input.len(), |i| exprs::conditional_step(input.kind(i)));
+        input.conditional_stops = conditional_stops;
+        let pattern_stops = stops::table(input.len(), |i| patterns::pattern_step(input.kind(i)));
+        input.pattern_stops = pattern_stops;
+        let name_chains = items::name_chains(&input);
+        input.name_chains = name_chains;
         input
     }
 
@@ -207,10 +230,15 @@ impl<'t> Input<'t> {
             line_start: Vec::with_capacity(capacity),
             rejected_before: Vec::new(),
             after_parens: Vec::new(),
+            conditional_stops: Vec::new(),
+            pattern_stops: Vec::new(),
+            name_chains: Vec::new(),
+            modifier_runs: OnceCell::new(),
+            type_scan: OnceCell::new(),
             rejected_runs: Vec::new(),
             quoted: Vec::new(),
             #[cfg(test)]
-            scanned: std::cell::Cell::new(0),
+            reads: std::cell::Cell::new(0),
             #[cfg(test)]
             quotes_scanned: 0,
         }
@@ -322,13 +350,13 @@ impl<'t> Input<'t> {
                 _ => {}
             }
         }
-        #[cfg(test)]
-        self.scanned.set(self.kinds.len());
     }
 
     /// The kind of token `i`, or `Error` past the end (an end marker that
     /// matches nothing the grammar expects).
     fn kind(&self, i: usize) -> SyntaxKind {
+        #[cfg(test)]
+        self.reads.set(self.reads.get() + 1);
         self.kinds.get(i).copied().unwrap_or(K::Error)
     }
 
@@ -347,10 +375,36 @@ impl<'t> Input<'t> {
     /// The index after the `)` that closes the `(` at `open`, counting only
     /// parentheses, or `None` when no `(` is there or the text ends first.
     fn after_parens(&self, open: usize) -> Option<usize> {
-        #[cfg(test)]
-        self.scanned.set(self.scanned.get() + 1);
         let after = self.after_parens.get(open).copied().flatten()?;
         usize::try_from(after.get()).ok()
+    }
+
+    fn conditional_stop(&self, at: usize) -> Option<usize> {
+        stops::stop_at(&self.conditional_stops, at)
+    }
+
+    fn pattern_stop(&self, at: usize) -> Option<usize> {
+        stops::stop_at(&self.pattern_stops, at)
+    }
+
+    fn name_chain(&self, at: usize) -> Option<items::NameChain> {
+        self.name_chains.get(at).copied()
+    }
+
+    /// The end of the modifier run at `at` and whether it contains `extern`.
+    fn modifier_run(&self, at: usize) -> (usize, bool) {
+        let runs = self
+            .modifier_runs
+            .get_or_init(|| stmts::modifier_runs(self));
+        match runs.get(at) {
+            Some(Some(run)) => run.decode(at),
+            _ => (at, false),
+        }
+    }
+
+    fn type_scan(&self) -> &type_scan::TypeScan {
+        self.type_scan
+            .get_or_init(|| type_scan::TypeScan::build(self))
     }
 
     /// Makes the last token one with token `at` of `all`, which rejected text
@@ -437,13 +491,44 @@ pub(crate) enum Event {
 pub(crate) struct TokenFix {
     /// What the fix does, shown with the error.
     message: String,
+    /// How much review the replacement needs.
+    applicability: Applicability,
     /// The text that takes the token's place.
     replacement: String,
 }
 
-/// How many expressions, statements, types, patterns and member lists can
-/// nest inside each other (§14.4).
-pub(crate) const MAX_DEPTH: usize = 256;
+/// Maximum nesting levels in a finished tree (§14.4). Expressions,
+/// statements, types, patterns, member lists, tuple designations and
+/// union bodies count. A case pattern includes its positional fields.
+pub const MAX_DEPTH: usize = 256;
+
+/// Wrappers before the first level, including the root and recovery.
+const TOP: usize = 9;
+/// Wrappers between adjacent levels, including a recovery node.
+const BETWEEN: usize = 8;
+/// Wrappers below the last level, including recovery and rejected text.
+const BELOW: usize = 9;
+/// One Error node replaces a level that would exceed the limit.
+const CUTOFF: usize = 1;
+
+/// The longest path through all levels and their wrappers.
+///
+/// # Panics
+///
+/// If the wrappers below the last level do not cover the path to a cutoff.
+const fn node_bound(top: usize, between: usize, below: usize, cutoff: usize) -> usize {
+    assert!(
+        below >= between + cutoff,
+        "BELOW must cover BETWEEN and CUTOFF"
+    );
+    top + MAX_DEPTH + (MAX_DEPTH - 1) * between + below
+}
+
+/// Maximum nodes on a path from the root to a leaf, counting both
+/// endpoints (§14.4). When a grammar rule changes, check which nodes
+/// `is_level` counts and how recovery wraps each path.
+/// `the_grammar_fits_the_node_bound` checks all three wrapper runs.
+pub const MAX_NODE_DEPTH: usize = node_bound(TOP, BETWEEN, BELOW, CUTOFF);
 
 /// How many events the parser may emit for each token before it counts as
 /// stuck. Every loop in the parser takes a token or ends, so a parse emits
@@ -850,6 +935,7 @@ impl<'t> Parser<'t> {
         &mut self,
         message: impl Into<String>,
         fix: impl Into<String>,
+        applicability: Applicability,
         replacement: impl Into<String>,
     ) {
         if self.stopped.is_some() {
@@ -859,6 +945,7 @@ impl<'t> Parser<'t> {
             message: message.into(),
             fix: Some(TokenFix {
                 message: fix.into(),
+                applicability,
                 replacement: replacement.into(),
             }),
         });
@@ -900,6 +987,9 @@ pub(crate) const SYNTAX_ERROR: mora_diag::Code = codes::MR0110;
 
 #[cfg(test)]
 mod tests {
+    mod lookahead;
+    mod node_depth;
+
     use std::fmt::Write;
 
     use super::{Input, Parser, Pass, STUCK, items, lex, parse, parse_with, parse_within};
@@ -934,6 +1024,33 @@ mod tests {
     }
 
     #[test]
+    fn designations_and_union_bodies_stop_before_building_the_tree() {
+        fn assert_skipped(text: &str, parse: impl FnOnce(&mut Parser<'_>)) {
+            let lexed = lex(text);
+            let input = Input::new(text, &lexed, Pass::Clean);
+            let mut parser = Parser::new(&input);
+            parser.depth = super::MAX_DEPTH;
+            parse(&mut parser);
+            assert!(parser.at_end(), "{text}");
+            assert_eq!(
+                parser
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, super::Event::TooDeep))
+                    .count(),
+                1,
+                "{text}"
+            );
+        }
+        for text in ["(a, b)", "(a,"] {
+            assert_skipped(text, |p| super::patterns::tuple_designation(p, false));
+        }
+        for text in ["union U { A }", "union U { A;"] {
+            assert_skipped(text, items::source_file);
+        }
+    }
+
+    #[test]
     fn text_with_nothing_rejected_skips_the_pass_that_leaves_it_out() {
         let clean = "let a = (1 + 2) >> 3;\n";
         let lexed = lex(clean);
@@ -947,6 +1064,8 @@ mod tests {
         assert_eq!(full.raw_ends.len(), full.len());
         assert_eq!(full.kinds, input.kinds);
         assert_eq!(full.after_parens, input.after_parens);
+        assert_eq!(full.conditional_stops, input.conditional_stops);
+        assert_eq!(full.pattern_stops, input.pattern_stops);
         for rejected in ["let a = \\ 1;\n", "let a = \u{201c}x\u{201d};\n"] {
             let lexed = lex(rejected);
             let input = Input::new(rejected, &lexed, Pass::Clean);
@@ -1046,27 +1165,18 @@ mod tests {
             assert!(scanned <= 2 * tokens, "{scanned} of {tokens}");
         }
         let errors = parse(&names).errors().to_vec();
-        assert_eq!(errors.len(), 4_000);
+        let cap = crate::lexer::MAX_CHARACTER_ERRORS;
+        assert_eq!(errors.len(), cap + 1);
+        assert!(
+            errors[cap]
+                .message
+                .starts_with(&format!("{} more characters ", 4_000 - cap))
+        );
         assert!(
             errors
                 .iter()
                 .all(|error| error.code.to_string() == "MR0017")
         );
-    }
-
-    #[test]
-    fn each_closing_parenthesis_is_looked_for_once() {
-        // Each `(` is never closed, and `do`, `x = (` and `match (` look
-        // past it for its `)`.
-        let lines = |line: &str| line.repeat(10_000);
-        for text in [
-            format!("F() {{\n{}}}\n", lines("    { do while (c }\n")),
-            lines("{ x = (c }\n"),
-            lines("{ x = match (c }\n"),
-        ] {
-            let (tokens, scanned) = counted(&text, |input, _| input.scanned.get());
-            assert!(scanned <= 2 * tokens, "{scanned} of {tokens}");
-        }
     }
 
     #[test]

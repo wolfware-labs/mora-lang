@@ -1,0 +1,255 @@
+use mora_span::{is_allowed_in_source, newline_len};
+use serde::{Deserialize, Serialize};
+
+use crate::{Fix, Sources, TextEdit};
+
+/// How much review a suggested fix needs (§17.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Applicability {
+    Safe,
+    Review,
+    Placeholder,
+}
+
+/// Why an edit cannot be applied to the source text (§17.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditProblem {
+    OutOfBounds,
+    SplitCharacter,
+    OverlappingRanges,
+    InvalidCharacter(char),
+    LoneCarriageReturn,
+}
+
+/// Checks a single edit against the original text of its file.
+///
+/// # Errors
+///
+/// Returns the first problem with the range, the replacement or a
+/// carriage return left without a line feed at either boundary.
+pub fn check_edit(text: &str, edit: &TextEdit) -> Result<(), EditProblem> {
+    check_edits(text, &[edit])
+}
+
+/// Checks one file in range order. Touching replacements form one stream
+/// even when a deletion puts two distant characters next to each other.
+fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
+    let mut previous_end = 0;
+    for edit in edits {
+        let range = edit.span.range;
+        let start = usize::from(range.start());
+        let end = usize::from(range.end());
+        if end > text.len() {
+            return Err(EditProblem::OutOfBounds);
+        }
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(EditProblem::SplitCharacter);
+        }
+        if start < previous_end {
+            return Err(EditProblem::OverlappingRanges);
+        }
+        previous_end = end;
+    }
+    for run in edits.chunk_by(|a, b| a.span.range.end() == b.span.range.start()) {
+        let start = usize::from(run[0].span.range.start());
+        let end = usize::from(run[run.len() - 1].span.range.end());
+        let preceding_cr = text[..start].ends_with('\r').then_some('\r');
+        let replacements = run.iter().flat_map(|edit| edit.replacement.chars());
+        let mut changed = preceding_cr.into_iter().chain(replacements).peekable();
+        while let Some(c) = changed.next() {
+            if !is_allowed_in_source(c) {
+                return Err(EditProblem::InvalidCharacter(c));
+            }
+            if c == '\r' {
+                let next = changed
+                    .peek()
+                    .copied()
+                    .or_else(|| text[end..].chars().next());
+                if newline_len(std::iter::once(c).chain(next)).is_none() {
+                    return Err(EditProblem::LoneCarriageReturn);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Fix {
+    pub(crate) fn is_displayable(&self, sources: &dyn Sources) -> bool {
+        if let [edit] = &self.edits[..] {
+            return check_edit(sources.text(edit.span.file), edit).is_ok();
+        }
+        let mut edits: Vec<_> = self.edits.iter().collect();
+        edits.sort_by_key(|edit| {
+            let span = edit.span;
+            (span.file, span.range.start(), span.range.end())
+        });
+        edits
+            .chunk_by(|a, b| a.span.file == b.span.file)
+            .all(|file| check_edits(sources.text(file[0].span.file), file).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mora_span::{FileId, Span, TextRange};
+
+    #[test]
+    fn an_edit_needs_two_character_boundaries_in_the_file() {
+        let replace = |start: u32, end: u32| {
+            let span = Span::new(FileId::new(0), TextRange::new(start.into(), end.into()));
+            check_edit("é", &TextEdit::replace(span, ""))
+        };
+        assert_eq!(replace(0, 2), Ok(()));
+        assert_eq!(replace(2, 2), Ok(()));
+        assert_eq!(replace(0, 3), Err(EditProblem::OutOfBounds));
+        assert_eq!(replace(1, 2), Err(EditProblem::SplitCharacter));
+        assert_eq!(replace(0, 1), Err(EditProblem::SplitCharacter));
+    }
+
+    #[test]
+    fn a_carriage_return_needs_a_line_feed_in_the_edited_text() {
+        let replace = |text: &str, start: u32, end: u32, replacement: &str| {
+            let span = Span::new(FileId::new(0), TextRange::new(start.into(), end.into()));
+            check_edit(text, &TextEdit::replace(span, replacement))
+        };
+        for (text, start, end, replacement) in [
+            ("", 0, 0, "\r"),
+            ("x", 0, 0, "a\r"),
+            ("", 0, 0, "\r\n\rx"),
+            ("\r\n", 1, 2, ""),
+            ("\r\nx", 1, 2, "x"),
+            ("\r\n", 1, 1, "\r"),
+            ("é\r\n", 3, 3, "a"),
+        ] {
+            assert_eq!(
+                replace(text, start, end, replacement),
+                Err(EditProblem::LoneCarriageReturn),
+                "{text:?} {replacement:?}"
+            );
+        }
+        assert_eq!(replace("", 0, 0, "\r\n"), Ok(()));
+        assert_eq!(replace("\n", 0, 0, "\r"), Ok(()));
+        assert_eq!(replace("\r\n", 0, 1, "x"), Ok(()));
+        assert_eq!(replace("\r\n", 1, 2, "\n"), Ok(()));
+        assert_eq!(replace("\r\n\n", 1, 2, ""), Ok(()));
+        assert_eq!(replace("\r\n", 1, 1, "\nabc\r"), Ok(()));
+        assert_eq!(replace("\rx", 2, 2, "x"), Ok(()));
+    }
+
+    fn edit(file: FileId, start: u32, end: u32, text: &str) -> TextEdit {
+        TextEdit::replace(
+            Span::new(file, TextRange::new(start.into(), end.into())),
+            text,
+        )
+    }
+
+    #[test]
+    fn a_composed_fix_reports_the_problem_in_the_final_text() {
+        let file = FileId::new(0);
+        let text = "x\ny";
+        let replacement = edit(file, 0, 2, "a");
+        for overlap in [
+            edit(file, 1, 1, "z"),
+            edit(file, 1, 3, ""),
+            edit(file, 0, 2, "b"),
+        ] {
+            assert_eq!(
+                check_edits(text, &[&replacement, &overlap]),
+                Err(EditProblem::OverlappingRanges)
+            );
+        }
+
+        let cr = edit(file, 1, 1, "\r");
+        assert_eq!(
+            check_edits(text, &[&cr, &edit(file, 1, 2, "")]),
+            Err(EditProblem::LoneCarriageReturn)
+        );
+        assert_eq!(check_edits(text, &[&cr, &edit(file, 1, 2, "\n")]), Ok(()));
+    }
+
+    #[test]
+    fn untouched_text_separates_the_edits_of_a_composed_fix() {
+        let mut files = crate::Files::new();
+        let file = files.add("A.mr", "x\ny");
+        let edits = vec![edit(file, 0, 0, "\r"), edit(file, 2, 3, "\n")];
+        assert!(!Fix::review("change", edits).is_displayable(&files));
+    }
+
+    #[test]
+    fn a_line_feed_can_complete_a_carriage_return_at_end_of_file() {
+        let mut files = crate::Files::new();
+        let file = files.add("A.mr", "x\r");
+        assert!(Fix::review("change", vec![edit(file, 2, 2, "\n")]).is_displayable(&files));
+    }
+
+    #[test]
+    fn a_composed_fix_checks_the_final_neighbors() {
+        let mut files = crate::Files::new();
+        let file = files.add("A.mr", "x\nyz\r\n");
+        let edit = |start, end, text| edit(file, start, end, text);
+        let shown = |edits| Fix::review("change", edits).is_displayable(&files);
+        assert!(shown(vec![edit(1, 1, "\r")]));
+        assert!(shown(vec![edit(1, 2, "")]));
+        assert!(!shown(vec![edit(1, 1, "\r"), edit(1, 2, "")]));
+        assert!(shown(vec![edit(1, 2, "\n"), edit(1, 1, "\r")]));
+        assert!(shown(vec![
+            edit(3, 4, "\n"),
+            edit(1, 2, "\r"),
+            edit(2, 3, "")
+        ]));
+        assert!(!shown(vec![
+            edit(1, 2, "\r"),
+            edit(2, 3, ""),
+            edit(3, 4, "x")
+        ]));
+        assert!(shown(vec![edit(4, 5, ""), edit(5, 6, "z")]));
+        assert!(!shown(vec![edit(5, 6, ""), edit(5, 5, "")]));
+        assert!(shown(vec![edit(0, 0, "\r"), edit(0, 0, "\n")]));
+        assert!(!shown(vec![edit(0, 0, "\n"), edit(0, 0, "\r")]));
+        assert!(!shown(vec![edit(0, 1, "\r"), edit(2, 3, "\r")]));
+    }
+
+    #[test]
+    fn a_composed_fix_refuses_overlaps_only_within_one_file() {
+        let mut files = crate::Files::new();
+        let a = files.add("A.mr", "xyz");
+        let b = files.add("B.mr", "x\ny");
+        let shown = |edits| Fix::review("change", edits).is_displayable(&files);
+        assert!(!shown(vec![edit(a, 1, 3, ""), edit(a, 0, 2, "")]));
+        assert!(!shown(vec![edit(a, 0, 2, ""), edit(a, 1, 1, "z")]));
+        assert!(shown(vec![edit(a, 1, 3, ""), edit(b, 0, 2, "")]));
+        assert!(shown(vec![edit(b, 1, 1, "\r"), edit(a, 1, 2, "")]));
+        assert!(!shown(vec![edit(a, 0, 1, "\r"), edit(b, 1, 2, "\n")]));
+        assert!(!shown(vec![
+            edit(b, 1, 1, "\r"),
+            edit(a, 1, 1, "q"),
+            edit(b, 1, 2, ""),
+        ]));
+        assert!(!shown(vec![
+            edit(b, 1, 2, ""),
+            edit(a, 1, 2, "x"),
+            edit(b, 1, 1, "\r"),
+        ]));
+    }
+
+    #[test]
+    fn replacements_allow_line_breaks_tabs_and_joiners() {
+        let insert = |c| {
+            check_edit(
+                "",
+                &TextEdit::insert(FileId::new(0), 0.into(), format!("x{c}y")),
+            )
+        };
+        for c in ['é', '\t', '\n', '\u{200c}', '\u{200d}'] {
+            assert_eq!(insert(c), Ok(()), "{c:?}");
+        }
+        for c in [
+            '\x1b', '\u{85}', '\u{202e}', '\u{2028}', '\u{2029}', '\u{feff}',
+        ] {
+            assert_eq!(insert(c), Err(EditProblem::InvalidCharacter(c)));
+        }
+    }
+}
