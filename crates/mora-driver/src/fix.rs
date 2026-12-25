@@ -3,17 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::{
-    ProjectIoError, Session,
-    fs::{Directory, Expected, ReplaceProblem},
-    session::ProjectSource,
-};
-
 use mora_diag::{
     Applicability, Code, Diagnostic, EditProblem, Fix, Sources, apply_edits, check_edits,
     sort_edits, sort_for_output,
 };
 use mora_span::{FileId, TextSize};
+
+use crate::fs::{Directory, Expected, ReplaceProblem};
+use crate::session::ProjectSource;
+use crate::{ProjectIoError, Session};
 
 pub(crate) struct FixFilter {
     pub(crate) level: Applicability,
