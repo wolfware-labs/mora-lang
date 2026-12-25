@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use la_arena::RawIdx;
 use mora_span::{Db, Project, SourceFile, Span, TextRange, TextSize};
 
-use crate::{Body, BodyOwner, ExtensionMemberId, ItemId, ItemIdx, ItemKind, LocalId, item_tree};
+use crate::{
+    Body, BodyOwner, ExprId, ExtensionMemberId, ItemId, ItemIdx, ItemKind, LocalId, item_tree,
+};
 
 use super::{CodecError, Decoder, Encoder};
 
@@ -29,6 +31,14 @@ impl<'db> StdIds<'db> {
             }
         }
         Ok(Self { db, project, files })
+    }
+
+    pub fn db(&self) -> &'db dyn Db {
+        self.db
+    }
+
+    pub fn project(&self) -> Project {
+        self.project
     }
 
     pub fn write_file(&self, writer: &mut Encoder, file: SourceFile) -> Result<(), CodecError> {
@@ -185,6 +195,27 @@ impl<'db> StdIds<'db> {
     }
 
     pub fn read_owner(reader: &mut Decoder<'_>, expected: BodyOwner) -> Result<(), CodecError> {
+        if Self::owner(reader)? == expected {
+            Ok(())
+        } else {
+            Err(CodecError::Invalid)
+        }
+    }
+
+    /// A reference to another owner, checked against this file's bodies.
+    pub fn read_body_owner(
+        &self,
+        reader: &mut Decoder<'_>,
+        file: SourceFile,
+    ) -> Result<BodyOwner, CodecError> {
+        let owner = Self::owner(reader)?;
+        if crate::bodies::lowered(self.db, file, owner).is_none() {
+            return Err(CodecError::Invalid);
+        }
+        Ok(owner)
+    }
+
+    fn owner(reader: &mut Decoder<'_>) -> Result<BodyOwner, CodecError> {
         let read_item = |reader: &mut Decoder<'_>| {
             reader
                 .u32()
@@ -198,11 +229,22 @@ impl<'db> StdIds<'db> {
             4 => BodyOwner::Extension(reader.u32()?, reader.u32()?),
             _ => return Err(CodecError::Invalid),
         };
-        if owner == expected {
-            Ok(())
-        } else {
-            Err(CodecError::Invalid)
+        Ok(owner)
+    }
+
+    pub fn write_expr(writer: &mut Encoder, body: &Body, expr: ExprId) -> Result<(), CodecError> {
+        if crate::arena_index(expr) >= body.exprs.len() {
+            return Err(CodecError::Invalid);
         }
+        writer.u32(expr.into_raw().into())
+    }
+
+    pub fn read_expr(reader: &mut Decoder<'_>, body: &Body) -> Result<ExprId, CodecError> {
+        let value = reader.u32()?;
+        if value as usize >= body.exprs.len() {
+            return Err(CodecError::Invalid);
+        }
+        Ok(ExprId::from_raw(RawIdx::from_u32(value)))
     }
 
     pub fn write_local(

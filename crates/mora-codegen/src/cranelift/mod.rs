@@ -3,6 +3,7 @@
 
 mod aggregates;
 mod checks;
+mod constants;
 mod dwarf;
 mod function;
 mod observer;
@@ -518,7 +519,7 @@ fn define_functions<M: Module>(
     settings: Settings,
     observer: &mut dyn Observer,
 ) -> Result<Vec<FuncId>, CodegenError> {
-    let runtime = Runtime::define(module, program, files)?;
+    let runtime = Runtime::define(module, program, files, layouts)?;
     let call_conv = module.isa().default_call_conv();
     let pointer = module.isa().pointer_type();
     let mut declared = Vec::with_capacity(program.functions().len());

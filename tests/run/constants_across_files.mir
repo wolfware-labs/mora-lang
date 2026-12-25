@@ -8,9 +8,8 @@ fn top-level() -> () {
     let screen#0: Size;
     let _2: int;
     let _3: in int;
-    let _4: Size;
+    let _4: in int;
     let _5: in int;
-    let _6: in int;
 
     bb0: {
         storage_live(_2); // 1:19
@@ -24,24 +23,21 @@ fn top-level() -> () {
         storage_dead(_3); // 1:1
         storage_dead(_2); // 1:1
         storage_live(screen#0); // 2:5
-        storage_live(_4); // 2:14
-        _4 = App.Size{struct App.Size}(3, 4); // 2:14
-        screen#0 = copy _4; // 2:14
-        storage_dead(_4); // 2:14
-        storage_live(_5); // 3:19
-        _5 = &in screen#0.Width; // 3:19
-        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _5) -> bb2; // 3:1
+        screen#0 = read Screen; // 2:14
+        storage_live(_4); // 3:19
+        _4 = &in screen#0.Width; // 3:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _4) -> bb2; // 3:1
     }
 
     bb2: {
-        storage_dead(_5); // 3:1
-        storage_live(_6); // 4:19
-        _6 = &in screen#0.Height; // 4:19
-        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _6) -> bb3; // 4:1
+        storage_dead(_4); // 3:1
+        storage_live(_5); // 4:19
+        _5 = &in screen#0.Height; // 4:19
+        call Std.Console.WriteLine{fn Std.Console.WriteLine}(copy _5) -> bb3; // 4:1
     }
 
     bb3: {
-        storage_dead(_6); // 4:1
+        storage_dead(_5); // 4:1
         _0 = (); // 4:34
         storage_dead(screen#0); // 4:34
         return; // 4:34

@@ -12,12 +12,13 @@ mod tests;
 
 pub use codec::{StdBodies, StdBody};
 pub use dump::{write_body, write_body_in, write_const, write_mir};
-pub use eval::{ConstValue, diagnostics};
+pub(crate) use eval::ConstKey;
+pub use eval::{ConstAggregate, ConstValue, ValueSize, constant_value, diagnostics};
 pub use lower::later::{RESULTS, SHARED_OBJECTS, Waiting, waiting};
 pub use lower::{mir, mir_dump};
 pub use types::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstRead,
-    LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind, UnOp,
+    ConstReadId, LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue,
+    Statement, StatementKind, Terminator, TerminatorKind, UnOp,
 };
 pub use validate::{debug_validate, validate};

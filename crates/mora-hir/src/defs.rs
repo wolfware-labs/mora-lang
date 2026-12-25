@@ -189,6 +189,21 @@ impl DefMap {
     }
 }
 
+/// All structs declared in `project`, including nested and generic structs,
+/// in file path order and then in item tree order.
+pub fn project_structs(db: &dyn Db, project: Project) -> impl Iterator<Item = ItemId> + '_ {
+    def_map(db, project).files().flat_map(move |file| {
+        item_tree(db, file)
+            .items()
+            .filter(|(_, data)| data.kind == ItemKind::Struct)
+            .map(move |(item, _)| ItemId {
+                project,
+                file,
+                item,
+            })
+    })
+}
+
 /// The def map of a project. It reads the files' paths and item trees,
 /// never their text, so an edit that leaves every item tree equal does not
 /// run it again.

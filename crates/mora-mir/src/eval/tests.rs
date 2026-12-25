@@ -3,7 +3,10 @@
 
 use std::fmt::Write;
 
-use mora_hir::test_support::{TestDb, app, codes, file_named, item_named, source_text};
+use mora_hir::test_support::{
+    CHAIN, TestDb, app, codes, doubling_constants, doubling_initializers, file_named, item_named,
+    on_a_small_stack, source_text, struct_chain_with_initializers,
+};
 use mora_hir::{
     BodyOwner, Expr, ExprId, ItemId, Primitive, Ty, body, body_resolution, body_source_map,
     diagnostics,
@@ -12,14 +15,16 @@ use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, Span, Text
 
 use super::arith::{ArithError, MAX_STRING_BYTES};
 use super::graph::{ConstGraph, const_graph};
-use super::interp::{Failure, run};
+use super::interp::{Cause, Failure, run};
 use super::report::failed_message;
 use super::scan::{children, const_scan};
+use super::value::{ConstAggregate, ValueError};
 use super::{
     ConstError, ConstKey, ConstValue, ErrorKind, Evaluated, const_read, const_value, constants,
     defaults,
 };
 use crate::lower::consts::eval_mir;
+use crate::lower::later::STRUCT_VISITS;
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
     LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement, StatementKind, Terminator,
@@ -248,6 +253,11 @@ impl Source {
     fn range_of(&self, text: &str) -> TextRange {
         self.range_in(text, text)
     }
+}
+
+fn aggregate(kind: AggregateKind, parts: Vec<ConstValue>) -> ConstValue {
+    let value = ConstAggregate::new(kind, parts).expect("a small aggregate");
+    ConstValue::Aggregate(value.into())
 }
 
 /// A scalar integer of type `ty`.
@@ -696,6 +706,19 @@ fn key_names_drop_the_root_namespace() {
 }
 
 #[test]
+#[should_panic(expected = "internal error evaluating a default value in F: no parameter has it")]
+fn a_default_key_without_a_parameter_names_its_owner() {
+    let source = checked("F(): int => 0;\n");
+    let owner = BodyOwner::Item(source.item("F").item);
+    let key = ConstKey::Default {
+        file: source.file,
+        owner,
+        default: body(&source.db, source.file, owner).root.unwrap(),
+    };
+    key.name(&source.db, source.project);
+}
+
+#[test]
 fn keys_know_their_file_owner_and_root() {
     let source = checked(
         "struct P {\n    public const K: int = 3;\n    public Y: int;\n    public X: int = 1;\n}\nO(c: int = P.K) {}\n",
@@ -991,14 +1014,14 @@ fn run_builds_structs_and_tuples() {
     assert_eq!(calls, [(p, 0)]);
     assert_eq!(
         value,
-        Ok(ConstValue::Aggregate(
+        Ok(aggregate(
             AggregateKind::Struct(p),
             vec![int(7, Primitive::Int), int(2, Primitive::Int)]
         ))
     );
     assert_eq!(
         source.run("T"),
-        Ok(ConstValue::Aggregate(
+        Ok(aggregate(
             AggregateKind::Tuple,
             vec![
                 int(1, Primitive::Int),
@@ -1028,45 +1051,55 @@ fn run_stops_at_a_failed_operation() {
                 "(9223372036854775806L + 2L) * 2L",
                 "9223372036854775806L + 2L"
             ),
-            error: ArithError::Overflow,
             ty: Ty::Primitive(Primitive::Long),
-            operation: "9223372036854775806 + 2".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::Overflow,
+                operation: "9223372036854775806 + 2".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("F"),
         Failure {
             range: source.range_of("9223372036854775807L + 1L"),
-            error: ArithError::Overflow,
             ty: Ty::Primitive(Primitive::Long),
-            operation: "9223372036854775807 + 1".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::Overflow,
+                operation: "9223372036854775807 + 1".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("G"),
         Failure {
             range: source.range_of("1L % (2L - 2L)"),
-            error: ArithError::RemainderByZero,
             ty: Ty::Primitive(Primitive::Long),
-            operation: "1 % 0".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::RemainderByZero,
+                operation: "1 % 0".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("H"),
         Failure {
             range: source.range_of("-((int)(-2147483648L))"),
-            error: ArithError::Overflow,
             ty: Ty::Primitive(Primitive::Int),
-            operation: "-(-2147483648)".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::Overflow,
+                operation: "-(-2147483648)".to_owned(),
+            },
         }
     );
     assert_eq!(
         source.failure("N"),
         Failure {
             range: source.range_of("(nint)1099511627776L"),
-            error: ArithError::TargetDependent,
             ty: Ty::Primitive(Primitive::NInt),
-            operation: "(nint)1099511627776".to_owned(),
+            cause: Cause::Arith {
+                error: ArithError::TargetDependent,
+                operation: "(nint)1099511627776".to_owned(),
+            },
         }
     );
 }
@@ -1098,30 +1131,48 @@ fn run_compares_tuples_field_by_field() {
 }
 
 #[test]
-fn run_writes_through_a_field_and_clears_a_dead_local() {
+#[should_panic(expected = "internal error evaluating Hand: a write into a field")]
+fn run_refuses_a_write_into_a_field() {
+    let body = hand_built(
+        2,
+        vec![block(
+            vec![
+                assign(
+                    local(1),
+                    Rvalue::Aggregate(AggregateKind::Tuple, vec![int_operand(1)]),
+                ),
+                assign(
+                    projected(1, &[Projection::Field(0)]),
+                    Rvalue::Use(int_operand(5)),
+                ),
+            ],
+            TerminatorKind::Return,
+        )],
+    );
+    let _ = run_hand_built(&body);
+}
+
+#[test]
+fn run_clears_a_dead_local() {
     let tuple = Rvalue::Aggregate(AggregateKind::Tuple, vec![int_operand(1), int_operand(2)]);
-    let field = Place {
-        local: LocalId(1),
-        projections: vec![Projection::Field(1)],
-    };
     let body = hand_built(
         2,
         vec![block(
             vec![
                 StatementKind::StorageLive(LocalId(1)),
                 assign(local(1), tuple),
-                assign(field.clone(), Rvalue::Use(int_operand(5))),
                 StatementKind::Nop,
                 assign(local(0), Rvalue::Use(Operand::Move(local(1)))),
+                StatementKind::StorageDead(LocalId(1)),
             ],
             TerminatorKind::Return,
         )],
     );
     assert_eq!(
         run_hand_built(&body),
-        Ok(ConstValue::Aggregate(
+        Ok(aggregate(
             AggregateKind::Tuple,
-            vec![int(1, Primitive::Int), int(5, Primitive::Int)]
+            vec![int(1, Primitive::Int), int(2, Primitive::Int)]
         ))
     );
 }
@@ -1269,21 +1320,30 @@ fn unsupported_forms() -> Vec<(StatementKind, TerminatorKind, &'static str)> {
             "a borrow",
         ),
         (copy_to_return(projected(1, &[Deref])), "a dereference"),
-        (assign(projected(1, &[Deref]), one()), "a dereference"),
+        (
+            assign(projected(1, &[Deref]), one()),
+            "a write into a field",
+        ),
         (
             copy_to_return(projected(1, &[Field(0), Field(0)])),
             "field 0 of a scalar",
         ),
         (
             assign(projected(1, &[Field(0), Field(0)]), one()),
-            "field 0 of a scalar",
+            "a write into a field",
         ),
         (copy_to_return(projected(1, &[Field(3)])), "no field 3"),
-        (assign(projected(1, &[Field(3)]), one()), "no field 3"),
+        (
+            assign(projected(1, &[Field(3)]), one()),
+            "a write into a field",
+        ),
         (copy_to_return(local(5)), "no local _5"),
         (assign(local(5), one()), "no local _5"),
         (StatementKind::StorageDead(LocalId(5)), "no local _5"),
-        (assign(projected(0, &[Field(0)]), one()), "_0 has no value"),
+        (
+            assign(projected(0, &[Field(0)]), one()),
+            "a write into a field",
+        ),
         (
             to_return(Rvalue::Concat(vec![int_operand(1), int_operand(2)])),
             "a concatenation",
@@ -1443,11 +1503,164 @@ fn the_unit_value_is_one_scalar() {
     );
     assert_eq!(
         source.evaluated(source.constant("T")),
-        &Evaluated::Value(ConstValue::Aggregate(
+        &Evaluated::Value(aggregate(
             AggregateKind::Tuple,
             vec![unit, int(1, Primitive::Int)]
         ))
     );
+}
+
+#[test]
+fn a_constant_tuple_holding_nan_is_unequal_to_itself() {
+    let source = checked(
+        "const Z: double = 0.0;\n\
+         const N: (double, int) = (Z / Z, 1);\n\
+         const E: bool = N == N;\n\
+         const D: bool = N != N;\n",
+    );
+    for (name, expected) in [("E", false), ("D", true)] {
+        assert_eq!(
+            source.evaluated(source.constant(name)),
+            &Evaluated::Value(boolean(expected)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reading_a_constant_shares_its_parts() {
+    let source = checked(
+        "const A: (int, int) = (1, 2);\nconst B: (int, int) = A;\nconst C: (int, int) = A;\n",
+    );
+    let parts = |name: &str| match source.evaluated(source.constant(name)) {
+        Evaluated::Value(ConstValue::Aggregate(value)) => value,
+        other => panic!("{name} gives {other:?}"),
+    };
+    assert!(std::sync::Arc::ptr_eq(parts("B"), parts("C")));
+}
+
+#[test]
+fn run_refuses_an_aggregate_over_the_budget_before_building_it() {
+    let body = hand_built(
+        1,
+        vec![block(
+            vec![to_return(Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![int_operand(0); 65_536],
+            ))],
+            TerminatorKind::Return,
+        )],
+    );
+    let Err(failure) = run_hand_built(&body) else {
+        panic!("the tuple exceeds the budget");
+    };
+    assert_eq!(failure.cause, Cause::Value(ValueError::Parts(65_537)));
+}
+
+#[test]
+fn a_constant_string_literal_over_16_mib_is_mr0461() {
+    let full = "a".repeat(MAX_STRING_BYTES);
+    let text = format!("const Full: string = \"{full}\";\nconst Over: string = \"{full}a\";\n");
+    let source = checked_in(TestDb::isolated(), &text);
+    assert!(matches!(
+        source.evaluated(source.constant("Full")),
+        Evaluated::Value(ConstValue::Scalar(Const::String(value))) if **value == full
+    ));
+    assert_literal_limit(&source, &format!("\"{full}a\""));
+}
+
+#[test]
+fn a_comparison_reports_the_literal_over_16_mib_at_the_literal() {
+    let literal = format!("\"{}\"", "a".repeat(MAX_STRING_BYTES + 1));
+    let text = format!("const Same: bool = {literal} == \"\";\n");
+    let source = checked_in(TestDb::isolated(), &text);
+    assert_literal_limit(&source, &literal);
+}
+
+fn assert_literal_limit(source: &Source, literal: &str) {
+    let errors = source.reported();
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
+    assert_eq!(error.code, "MR0461");
+    assert!(error.message.len() < 100);
+    assert_eq!(
+        error.message,
+        "a string of 16777217 bytes, more than a constant can hold"
+    );
+    assert_eq!(error.at.len(), literal.len());
+    assert!(error.at == literal);
+    assert_eq!(error.label.as_deref(), Some("evaluated at compile time"));
+}
+
+#[test]
+fn run_refuses_a_string_literal_over_16_mib() {
+    let value = Const::String("a".repeat(MAX_STRING_BYTES + 1).into());
+    let mut body = hand_built(
+        1,
+        vec![block(
+            vec![to_return(Rvalue::Use(Operand::Const(value)))],
+            TerminatorKind::Return,
+        )],
+    );
+    body.locals[0].ty = LocalTy::Value(Ty::String);
+    assert!(matches!(
+        run_hand_built(&body).map_err(|failure| failure.cause),
+        Err(Cause::Value(ValueError::String(16_777_217)))
+    ));
+}
+
+#[test]
+#[should_panic(expected = "internal error evaluating Hand: a switch on a string")]
+fn a_switch_on_an_oversized_string_literal_is_an_internal_error() {
+    let discr = Operand::Const(Const::String("a".repeat(MAX_STRING_BYTES + 1).into()));
+    let body = hand_built(
+        1,
+        vec![
+            block(
+                Vec::new(),
+                TerminatorKind::Switch {
+                    discr,
+                    targets: Vec::new(),
+                    otherwise: BlockId(1),
+                },
+            ),
+            block(
+                vec![to_return(Rvalue::Use(int_operand(0)))],
+                TerminatorKind::Return,
+            ),
+        ],
+    );
+    let _ = run_hand_built(&body);
+}
+
+#[test]
+fn a_runtime_function_can_return_a_string_literal_over_16_mib() {
+    let long = "a".repeat(MAX_STRING_BYTES + 1);
+    let source = checked_in(TestDb::isolated(), &format!("F(): string => \"{long}\";\n"));
+    assert_eq!(source.reported(), []);
+}
+
+#[test]
+fn run_refuses_an_aggregate_over_the_string_byte_budget() {
+    let half = Operand::Const(Const::String("a".repeat(MAX_STRING_BYTES / 2).into()));
+    let body = hand_built(
+        1,
+        vec![block(
+            vec![to_return(Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![
+                    half.clone(),
+                    half,
+                    Operand::Const(Const::String("x".into())),
+                ],
+            ))],
+            TerminatorKind::Return,
+        )],
+    );
+    let Err(failure) = run_hand_built(&body) else {
+        panic!("the tuple exceeds the string byte budget");
+    };
+    assert_eq!(failure.cause, Cause::Value(ValueError::Bytes(16_777_217)));
 }
 
 #[test]
@@ -1493,8 +1706,13 @@ fn run_gives_the_lengths_of_a_concatenation_too_long_to_keep() {
     let Err(failure) = run_hand_built(&body) else {
         panic!("the concatenation fails");
     };
-    assert_eq!(failure.error, ArithError::TooLong(MAX_STRING_BYTES + 1));
-    assert_eq!(failure.operation, "<16777215 bytes> + <2 bytes>");
+    assert_eq!(
+        failure.cause,
+        Cause::Arith {
+            error: ArithError::TooLong(MAX_STRING_BYTES + 1),
+            operation: "<16777215 bytes> + <2 bytes>".to_owned(),
+        }
+    );
 }
 
 impl Source {
@@ -1571,9 +1789,11 @@ fn a_failed_operation_is_its_own_error() {
     let at = source.range_of("A * 2");
     let failure = Failure {
         range: at,
-        error: ArithError::Overflow,
         ty: Ty::Primitive(Primitive::Int),
-        operation: "2000000000 * 2".to_owned(),
+        cause: Cause::Arith {
+            error: ArithError::Overflow,
+            operation: "2000000000 * 2".to_owned(),
+        },
     };
     assert_eq!(
         source.evaluated(b),
@@ -1671,7 +1891,7 @@ fn a_struct_constant_takes_its_initializers() {
     let p = source.item("P");
     assert_eq!(
         source.evaluated(source.constant("C")),
-        &Evaluated::Value(ConstValue::Aggregate(
+        &Evaluated::Value(aggregate(
             AggregateKind::Struct(p),
             vec![int(3, Primitive::Int), int(4, Primitive::Int)]
         ))
@@ -2597,6 +2817,339 @@ fn a_waiting_key_names_the_milestone_of_its_own_text() {
 }
 
 #[test]
+fn a_read_from_another_project_names_the_library_and_uses_one_operand() {
+    let (source, _) = using_util(
+        "public struct P { public A: int; public B: int; }\n\
+         public const C: P = new P { A = 1, B = 2 };\n",
+        "F(): Util.P => Util.C;\n",
+    );
+    let owner = BodyOwner::Item(source.item("F").item);
+    let mir = crate::mir(&source.db, source.project, source.file, owner);
+    assert_eq!(crate::validate(&source.db, mir), Ok(()));
+    assert_eq!(source.code("F"), ["_0 = read Util.C;", "return;"]);
+}
+
+#[test]
+fn a_read_from_another_file_in_the_same_project_keeps_the_short_name() {
+    let db = TestDb::new();
+    let project = app(
+        &db,
+        &[
+            ("src/Values.mr", "const C: (int, int) = (1, 2);\n"),
+            ("src/Program.mr", "F(): (int, int) => C;\n"),
+        ],
+    );
+    let file = file_named(&db, project, "src/Program.mr");
+    let source = Source { db, project, file };
+    assert_eq!(source.code("F"), ["_0 = read C;", "return;"]);
+}
+
+#[test]
+fn a_read_of_a_struct_constant_is_one_operand() {
+    let mut text = doubling_constants(14);
+    text.push_str("F(): P14 => C14;\n");
+    let code = checked(&text).code("F");
+    assert_eq!(
+        code.iter().filter(|line| line.contains("{struct ")).count(),
+        0
+    );
+    assert_eq!(code, ["_0 = read C14;", "return;"]);
+}
+
+#[test]
+fn a_left_out_struct_default_is_one_operand_per_call() {
+    let mut text = doubling_constants(14);
+    text.push_str(
+        "F(in p: P14 = new P14 { A = C13, B = C13 }): int => 1;\n\
+         G() { F(); F(); F(); }\n",
+    );
+    let code = checked(&text).code("G");
+    let count = |needle: &str| code.iter().filter(|line| line.contains(needle)).count();
+    assert_eq!(count("{struct "), 0);
+    assert_eq!(count(" = read the default value of p in F;"), 3);
+    assert_eq!(count(" = &in _"), 3);
+}
+
+fn too_many_parts(at: &str, count: usize) -> Reported {
+    reported(
+        "MR0461",
+        &format!("`{at}` makes a value of {count} values, more than a constant can hold"),
+        at,
+        "evaluated at compile time",
+        FAILED_NOTE,
+    )
+}
+
+fn string_at_half_the_limit() -> String {
+    let mut text = String::from("const S0: string = \"é\";\n");
+    for n in 1..=22 {
+        let m = n - 1;
+        let _ = writeln!(text, "const S{n}: string = S{m} + S{m};");
+    }
+    text
+}
+
+#[test]
+fn a_value_of_16_mib_of_string_bytes_is_kept_and_one_more_is_mr0461() {
+    let mut text = string_at_half_the_limit();
+    text.push_str(
+        "const Pair: (string, string) = (S22, S22);\n\
+         struct R { public A: (string, string); public B: string; }\n\
+         const K: R = new R { A = Pair, B = \"x\" };\n",
+    );
+    let source = checked(&text);
+    assert!(matches!(
+        source.evaluated(source.constant("Pair")),
+        Evaluated::Value(_)
+    ));
+    assert_eq!(
+        source.reported(),
+        [reported(
+            "MR0461",
+            "`new R { A = Pair, B = \"x\" }` makes a value of 16777217 string bytes, more than a constant can hold",
+            "new R { A = Pair, B = \"x\" }",
+            "evaluated at compile time",
+            FAILED_NOTE,
+        )]
+    );
+}
+
+#[test]
+fn a_creation_reports_the_value_limits_in_order() {
+    let chain = struct_chain_with_initializers(256).replace('P', "D");
+    let mut text = doubling_constants(14);
+    text.push_str(&chain);
+    text.push_str(
+        "struct R { public A: D255; public B: P14; }\n\
+         const K: R = new R { A = new D255 {}, B = C14 };\n",
+    );
+    assert_eq!(
+        checked(&text).reported(),
+        [too_many_parts("new R { A = new D255 {}, B = C14 }", 65_793)]
+    );
+
+    let mut text = string_at_half_the_limit();
+    text.push_str(&chain);
+    text.push_str(
+        "struct R { public A: D255; public B: (string, string); public C: string; }\n\
+         const Pair: (string, string) = (S22, S22);\n\
+         const K: R = new R { A = new D255 {}, B = Pair, C = \"x\" };\n",
+    );
+    let at = "new R { A = new D255 {}, B = Pair, C = \"x\" }";
+    assert_eq!(
+        checked(&text).reported(),
+        [reported(
+            "MR0461",
+            &format!("`{at}` makes a value nested 257 levels deep, more than a constant can hold"),
+            at,
+            "evaluated at compile time",
+            FAILED_NOTE,
+        )]
+    );
+}
+
+#[test]
+fn a_value_of_65536_parts_is_kept_and_one_more_is_mr0461() {
+    let mut text = doubling_constants(14);
+    text.push_str(
+        "struct Q {\n    public A: P14;\n}\n\
+         struct R {\n    public A: P14;\n    public B: int;\n}\n\
+         const K: Q = new Q { A = C14 };\n\
+         const L: R = new R { A = C14, B = 1 };\n",
+    );
+    let source = checked(&text);
+    assert_eq!(
+        source.reported(),
+        [too_many_parts("new R { A = C14, B = 1 }", 65_537)]
+    );
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+}
+
+#[test]
+fn a_value_of_field_initializers_over_the_budget_is_mr0461() {
+    let mut text = doubling_initializers(14);
+    text.push_str(
+        "struct Q {\n    public A: P14 = new P14 {};\n}\n\
+         struct R {\n    public A: P14 = new P14 {};\n    public B: int = 1;\n}\n\
+         const K: Q = new Q {};\n\
+         const L: R = new R {};\n",
+    );
+    let source = checked(&text);
+    assert_eq!(source.reported(), [too_many_parts("new R {}", 65_537)]);
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+}
+
+#[test]
+fn doubling_constants_stop_at_the_budget() {
+    let source = checked(&doubling_constants(30));
+    assert_eq!(
+        source.reported(),
+        [too_many_parts("new P15 { A = C14, B = C14 }", 131_071)]
+    );
+}
+
+#[test]
+fn doubling_initializers_stop_at_the_budget() {
+    let mut text = doubling_initializers(30);
+    text.push_str("const C: P30 = new P30 {};\n");
+    let source = checked(&text);
+    let error = || too_many_parts("new P15 {}", 131_071);
+    assert_eq!(source.reported(), [error(), error()]);
+    let ranges: Vec<_> = crate::diagnostics(&source.db, source.project)
+        .iter()
+        .map(|error| error.primary.span.range)
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            source.range_in("A: P15 = new P15 {}", "new P15 {}"),
+            source.range_in("B: P15 = new P15 {}", "new P15 {}"),
+        ]
+    );
+}
+
+#[test]
+fn an_empty_struct_and_unit_each_count_once_at_different_depths() {
+    let source = checked("struct S {}\nconst K: S = new S {};\nconst U: () = ();\n");
+    for (name, depth) in [("K", 1), ("U", 0)] {
+        let Evaluated::Value(value) = source.evaluated(source.constant(name)) else {
+            panic!("no value for {name}");
+        };
+        assert_eq!(value.size().parts(), 1);
+        assert_eq!(value.size().depth(), depth);
+    }
+}
+
+#[test]
+fn each_struct_is_looked_into_once_per_project() {
+    const COUNT: usize = 200;
+    let mut text = struct_chain_with_initializers(COUNT);
+    let _ = writeln!(text, "const K: P{0} = new P{0} {{}};", COUNT - 1);
+    for n in 0..COUNT {
+        let _ = writeln!(text, "F{n}(x: P{n}, y: P{n}): bool => x == y;");
+    }
+    let source = checked(&text);
+    STRUCT_VISITS.set(0);
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+    for n in 0..COUNT {
+        let owner = BodyOwner::Item(source.item(&format!("F{n}")).item);
+        assert!(crate::waiting(&source.db, source.project, source.file, owner).is_none());
+    }
+    let visits = STRUCT_VISITS.replace(0);
+    assert_eq!(visits, COUNT);
+}
+
+fn check_initializer_chain(count: usize) -> usize {
+    let mut text = struct_chain_with_initializers(count);
+    let _ = writeln!(text, "const K: P{0} = new P{0} {{}};", count - 1);
+    STRUCT_VISITS.set(0);
+    let source = checked(&text);
+    if count > 256 {
+        assert_eq!(source.reported(), [depth_error()]);
+    } else {
+        assert_eq!(source.reported(), []);
+        assert!(matches!(
+            source.evaluated(source.constant("K")),
+            Evaluated::Value(_)
+        ));
+    }
+    let visits = STRUCT_VISITS.replace(0);
+    assert_eq!(visits, count);
+    visits
+}
+
+fn depth_error() -> Reported {
+    reported(
+        "MR0461",
+        "`new P256 {}` makes a value nested 257 levels deep, more than a constant can hold",
+        "new P256 {}",
+        "evaluated at compile time",
+        FAILED_NOTE,
+    )
+}
+
+#[test]
+fn a_constant_nested_10000_levels_reports_mr0461_without_overflowing() {
+    on_a_small_stack(|| {
+        check_initializer_chain(10_000);
+    });
+}
+
+/// In three debug runs on 2026-12-22 (load averages 58 to 66), checking
+/// 128 and 256 structs took at most 0.33 and 0.95 seconds, and 1,000 and
+/// 2,000 at most 3.0 and 5.9 seconds. The clock allows ten times that on
+/// slow hosts and six times more under coverage. The visit count checks
+/// growth independently of the clock.
+fn check_linear_growth(small: usize, seconds: u64) {
+    let limit = std::time::Duration::from_secs(if cfg!(coverage) { 6 * seconds } else { seconds });
+    let measure = |count| {
+        let started = std::time::Instant::now();
+        let visits = check_initializer_chain(count);
+        let elapsed = started.elapsed();
+        assert!(elapsed < limit, "{count} structs took {elapsed:?}");
+        visits
+    };
+    let visits = measure(small);
+    assert!(measure(2 * small) <= 2 * visits);
+}
+
+#[test]
+fn a_chain_of_structs_is_refused_in_linear_time() {
+    check_linear_growth(1_000, 60);
+}
+
+#[test]
+fn a_chain_at_the_depth_limit_evaluates_in_linear_time() {
+    check_linear_growth(128, 10);
+}
+
+#[test]
+fn a_value_nested_256_levels_is_kept_and_257_is_mr0461() {
+    let mut text = struct_chain_with_initializers(257);
+    text.push_str("const K: P255 = new P255 {};\nconst L: P256 = new P256 {};\n");
+    let source = checked(&text);
+    assert_eq!(source.reported(), [depth_error()]);
+    assert!(matches!(
+        source.evaluated(source.constant("K")),
+        Evaluated::Value(_)
+    ));
+}
+
+#[test]
+fn a_value_at_the_depth_limit_is_read_compared_dumped_and_dropped_on_a_bounded_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            let mut text = struct_chain_with_initializers(256);
+            text.push_str(
+                "const K: P255 = new P255 {};\nconst E: bool = K == K;\nF(): P255 => K;\n",
+            );
+            let source = checked_in(TestDb::isolated(), &text);
+            assert_eq!(source.reported(), []);
+            assert_eq!(
+                source.evaluated(source.constant("E")),
+                &Evaluated::Value(boolean(true))
+            );
+            assert!(source.code("F").iter().any(|line| line == "return;"));
+            let dump = crate::mir_dump(&source.db, source.project, source.file);
+            assert!(dump.contains("const UsersApi.K: P255 = UsersApi.P255"));
+            assert!(dump.contains("UsersApi.P0{struct UsersApi.P0}(())"));
+        })
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+}
+
+#[test]
 fn a_failed_constant_is_reported_once() {
     let source = checked(
         "const A: int = 2_000_000_000;\nconst B: int = A * 2;\nconst C: int = B;\n\
@@ -2645,13 +3198,6 @@ fn a_constant_that_waits_reports_nothing() {
     assert_eq!(source.reported(), []);
 }
 
-/// 256 KiB is enough for the front end and for evaluation one key at a
-/// time, and far too little for 2,000 nested evaluations.
-const SMALL_STACK: usize = 256 * 1024;
-
-/// The length of the long chains of constants.
-const CHAIN: usize = 2_000;
-
 /// A chain of `CHAIN` constants, `C0` to `C1999`, each but `C0` reading the
 /// one before it, the last one first in the text; each declared with
 /// `modifier` in front.
@@ -2666,16 +3212,6 @@ fn reversed_chain(modifier: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Runs `test` on a thread with [`SMALL_STACK`].
-fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(SMALL_STACK)
-        .spawn(test)
-        .expect("a thread")
-        .join()
-        .expect("no overflow");
 }
 
 #[test]
@@ -2803,9 +3339,11 @@ fn an_initializer_error_names_the_creation_that_leaves_its_field_out() {
 fn each_failed_operation_has_its_message() {
     let failure = |error| Failure {
         range: TextRange::empty(TextSize::new(0)),
-        error,
         ty: Ty::Primitive(Primitive::Int),
-        operation: "1 / 0".to_owned(),
+        cause: Cause::Arith {
+            error,
+            operation: "1 / 0".to_owned(),
+        },
     };
     let messages: Vec<String> = [
         ArithError::Overflow,
