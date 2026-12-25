@@ -25,7 +25,7 @@ mod platform;
 mod platform;
 
 use platform::Entries;
-pub(crate) use platform::{Directory, FolderId};
+pub(crate) use platform::{Directory, EntryId};
 
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
@@ -73,7 +73,7 @@ impl Directory {
     /// write the parent can see the private name.
     /// A tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
     /// anything below that depth is touched.
-    pub(crate) fn remove_tree(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+    pub(crate) fn remove_tree(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
         let folder = self.open_dir(name)?;
         if folder.id()? != id {
             return Err(replaced());
@@ -88,7 +88,7 @@ impl Directory {
         &self,
         name: &OsStr,
         folder: Directory,
-        id: FolderId,
+        id: EntryId,
         depth: usize,
     ) -> io::Result<()> {
         let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
@@ -304,7 +304,7 @@ pub(crate) fn discover_with_identity(
     db: &mut Database,
     root: &Path,
     manifest: FileId,
-) -> Result<(Discovery, BTreeMap<String, FolderId>), ProjectIoError> {
+) -> Result<(Discovery, BTreeMap<String, EntryId>), ProjectIoError> {
     discover_with_limit(db, root, manifest, MAX_ENTRIES)
 }
 
@@ -313,7 +313,7 @@ fn discover_with_limit(
     root: &Path,
     manifest: FileId,
     limit: usize,
-) -> Result<(Discovery, BTreeMap<String, FolderId>), ProjectIoError> {
+) -> Result<(Discovery, BTreeMap<String, EntryId>), ProjectIoError> {
     let show_io = |relative: &Path, source| ProjectIoError {
         path: root.join(relative),
         source,
@@ -427,7 +427,7 @@ fn read_source(
     dir: &Directory,
     name: &OsStr,
     limit: u64,
-) -> Result<(Vec<u8>, FolderId), ReadProblem> {
+) -> Result<(Vec<u8>, EntryId), ReadProblem> {
     let (file, metadata) = dir.open_file(name)?;
     let identity = platform::opened_id(&file, &metadata)?;
     let bytes = read_bounded(file, metadata.len(), limit)?;
@@ -435,7 +435,7 @@ fn read_source(
 }
 
 #[cfg(any(test, feature = "std-cache-fixture"))]
-pub(crate) fn file_identity(dir: &Directory, name: &OsStr) -> io::Result<FolderId> {
+pub(crate) fn file_identity(dir: &Directory, name: &OsStr) -> io::Result<EntryId> {
     let (file, metadata) = dir.open_file(name)?;
     platform::opened_id(&file, &metadata)
 }
@@ -496,12 +496,12 @@ mod replace {
     use std::path::Path;
 
     use super::{
-        COUNTER_TRIES, Directory, FolderId, OpenProblem, counter_name, make_unique,
+        COUNTER_TRIES, Directory, EntryId, OpenProblem, counter_name, make_unique,
         platform::TempFile,
     };
 
     pub(crate) struct Expected<'a> {
-        pub(crate) identity: FolderId,
+        pub(crate) identity: EntryId,
         pub(crate) bytes: &'a [u8],
     }
 

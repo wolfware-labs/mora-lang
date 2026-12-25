@@ -8,9 +8,7 @@ use std::path::Path;
 
 use super::{HeldLock, SETUP_LOCK, WORK_LOCK};
 use crate::cache::{MAX_ENTRY, Namespace, entropy, temporary_name};
-use crate::fs::{
-    Directory, FolderId, OpenProblem, ReadProblem, Refusal, make_unique, read_regular,
-};
+use crate::fs::{Directory, EntryId, OpenProblem, ReadProblem, Refusal, make_unique, read_regular};
 
 const ENTRY: &str = "entry";
 
@@ -104,7 +102,7 @@ pub(crate) struct Work {
     directory: Directory,
     /// The identity of the folder this reservation made, which its removal
     /// checks the name still refers to.
-    id: FolderId,
+    id: EntryId,
     name: String,
     lock: Option<HeldLock>,
 }

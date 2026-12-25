@@ -145,12 +145,12 @@ impl Directory {
 
     /// Removes the empty folder `name` if it is still the folder `id`, checked
     /// on the very handle that deletes it.
-    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
         self.delete_if(name, FILE_DIRECTORY_FILE, Some(id))
     }
 
     /// The identity of this folder.
-    pub(crate) fn id(&self) -> io::Result<FolderId> {
+    pub(crate) fn id(&self) -> io::Result<EntryId> {
         identity(&self.held.file)
     }
 
@@ -170,7 +170,7 @@ impl Directory {
 
     /// [`Directory::delete`], refusing a child that is not the object `id`
     /// when one is given.
-    fn delete_if(&self, name: &OsStr, options: u32, id: Option<FolderId>) -> io::Result<()> {
+    fn delete_if(&self, name: &OsStr, options: u32, id: Option<EntryId>) -> io::Result<()> {
         let opened = self.open_child_as(
             name,
             DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
@@ -340,7 +340,7 @@ fn open_problem(status: NTSTATUS) -> OpenProblem {
 /// What tells one file or folder from another: its volume's serial number
 /// and its file id there, 128 bits wide as ReFS keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FolderId {
+pub(crate) struct EntryId {
     volume: u64,
     index: u128,
 }
@@ -348,7 +348,7 @@ pub(crate) struct FolderId {
 /// The identity of the open `file`: its 128-bit file id where the system
 /// gives one (`FileIdInfo`), else the 64-bit file index, which ReFS may not
 /// keep unique.
-fn identity(file: &File) -> io::Result<FolderId> {
+fn identity(file: &File) -> io::Result<EntryId> {
     let handle = file.as_raw_handle();
     let mut wide = FILE_ID_INFO::default();
     // SAFETY: `wide` is a live local of the structure `FileIdInfo` names,
@@ -362,13 +362,13 @@ fn identity(file: &File) -> io::Result<FolderId> {
         )
     };
     if given != 0 {
-        return Ok(FolderId {
+        return Ok(EntryId {
             volume: wide.VolumeSerialNumber,
             index: u128::from_le_bytes(wide.FileId.Identifier),
         });
     }
     let info = file_information(file)?;
-    Ok(FolderId {
+    Ok(EntryId {
         volume: u64::from(info.dwVolumeSerialNumber),
         index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
     })
@@ -852,7 +852,7 @@ mod tests {
     }
 }
 
-pub(super) fn opened_id(file: &File, _: &Metadata) -> io::Result<FolderId> {
+pub(super) fn opened_id(file: &File, _: &Metadata) -> io::Result<EntryId> {
     identity(file)
 }
 
@@ -870,11 +870,11 @@ mod replace {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
 
     use super::{
-        DELETE, Directory, FILE_CREATE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        DELETE, Directory, EntryId, FILE_CREATE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
         FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, File, FolderId, IO_STATUS_BLOCK, NtSetInformationFile, OpenProblem, OsStr,
-        OsString, SHARE_ALL, SYNCHRONIZE, delete_on_close, ex_form_unsupported, file_information,
-        identity, io, plain_name, regular, status_error,
+        FILE_SHARE_READ, File, IO_STATUS_BLOCK, NtSetInformationFile, OpenProblem, OsStr, OsString,
+        SHARE_ALL, SYNCHRONIZE, delete_on_close, ex_form_unsupported, file_information, identity,
+        io, plain_name, regular, status_error,
     };
     use crate::fs::ReplaceProblem;
 
@@ -885,7 +885,7 @@ mod replace {
         pub(in crate::fs) fn open_to_replace(
             &self,
             name: &OsStr,
-        ) -> Result<(File, FolderId), ReplaceProblem> {
+        ) -> Result<(File, EntryId), ReplaceProblem> {
             let file = self
                 .open_child_as(
                     name,
@@ -916,7 +916,7 @@ mod replace {
             Ok((file, id))
         }
 
-        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<FolderId, ReplaceProblem> {
+        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<EntryId, ReplaceProblem> {
             match self.open_child_as(
                 name,
                 FILE_READ_ATTRIBUTES | SYNCHRONIZE,

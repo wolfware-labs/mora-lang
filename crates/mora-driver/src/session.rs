@@ -13,7 +13,7 @@ use mora_target::Target;
 
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
 use crate::compile::{analyze_loaded, check_project_name, debug_bundle, link_object};
-use crate::fs::{FolderId, discover_with_identity};
+use crate::fs::{EntryId, discover_with_identity};
 use crate::layout::{Launch, kept_under};
 use crate::{
     Artifact, BuildError, BuiltProject, Database, Layout, Loaded, ProfileName, ProjectInput,
@@ -54,7 +54,7 @@ pub struct BuildReport {
 pub struct Session {
     root: PathBuf,
     db: Database,
-    identities: BTreeMap<String, FolderId>,
+    identities: BTreeMap<String, EntryId>,
     loaded: Option<LoadedProject>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -62,7 +62,7 @@ pub struct Session {
 pub(crate) struct ProjectSource<'a> {
     pub(crate) path: &'a str,
     pub(crate) text: &'a str,
-    pub(crate) identity: FolderId,
+    pub(crate) identity: EntryId,
 }
 
 struct LoadedProject {

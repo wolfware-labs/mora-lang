@@ -9,7 +9,7 @@ use std::sync::Arc;
 use mora_target::{ObjectFormat, Target};
 
 use crate::compile::{Unrestored, check_project_name};
-use crate::fs::{COUNTER_TRIES, Directory, FolderId, Kind, counter_name, make_unique};
+use crate::fs::{COUNTER_TRIES, Directory, EntryId, Kind, counter_name, make_unique};
 use crate::{BuildError, ProfileName};
 
 #[cfg(unix)]
@@ -92,7 +92,7 @@ pub struct BuildDir {
     /// folder and not another renamed into its name; on Unix only an empty
     /// one swapped in at the final step could go instead
     /// ([`Directory::remove_tree`]).
-    id: FolderId,
+    id: EntryId,
     /// Whether the drop removes the folder.
     cleanup: bool,
     /// The folder's lock, held until the drop.
@@ -248,7 +248,7 @@ enum Removal<'a> {
         /// Its name in `parent`.
         name: &'a OsStr,
         /// The identity it must still have.
-        id: FolderId,
+        id: EntryId,
     },
 }
 
@@ -306,13 +306,13 @@ struct Placed {
     /// The identity the folder that held the name had just before it was
     /// moved aside, when it was a real folder: the backup is removed only
     /// while it is still that folder.
-    backup_id: Option<FolderId>,
+    backup_id: Option<EntryId>,
     /// Whether this build's own sidecar is in `destination`.
     installed: bool,
     /// The identity of the folder this build staged, read before it was moved
     /// into place: an undo removes `destination` only while it is still that
     /// folder.
-    installed_id: Option<FolderId>,
+    installed_id: Option<EntryId>,
 }
 
 impl Placed {
@@ -1008,7 +1008,7 @@ enum Found {
     /// No build holds it and it holds no backup: it is removed, as long as
     /// its name still refers to the folder judged, whose identity this holds
     /// (on Unix, save an empty folder swapped in at the final step).
-    Abandoned(FolderId),
+    Abandoned(EntryId),
     /// No build holds it and it holds a backup: it is kept and named.
     Backup,
     /// A build holds it, or its lock cannot be opened for a reason other than

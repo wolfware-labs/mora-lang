@@ -24,7 +24,7 @@ fn nested(root: &std::path::Path, name: &str, levels: usize) -> std::path::PathB
 
 /// The identity of the folder `name` of `dir`, as a caller that made or
 /// judged it holds it.
-fn id_of(dir: &Directory, name: &str) -> super::FolderId {
+fn id_of(dir: &Directory, name: &str) -> super::EntryId {
     dir.open_dir(name.as_ref()).unwrap().id().unwrap()
 }
 

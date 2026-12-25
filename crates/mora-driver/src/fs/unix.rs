@@ -21,7 +21,7 @@ pub(crate) struct Directory(File);
 
 /// The device and inode identify a file or folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FolderId {
+pub(crate) struct EntryId {
     device: u64,
     inode: u64,
 }
@@ -132,7 +132,7 @@ impl Directory {
     /// folder `id`. Unix removes a folder only by name, so an empty folder
     /// swapped in between the check and the removal is removed instead; one
     /// that holds anything is refused by the removal itself.
-    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
         if self.open_dir(name)?.id()? != id {
             return Err(replaced());
         }
@@ -140,8 +140,8 @@ impl Directory {
     }
 
     /// The identity of this folder.
-    pub(crate) fn id(&self) -> io::Result<FolderId> {
-        Ok(FolderId::of(&self.0.metadata()?))
+    pub(crate) fn id(&self) -> io::Result<EntryId> {
+        Ok(EntryId::of(&self.0.metadata()?))
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
@@ -163,7 +163,7 @@ impl Directory {
         })?;
         let file = File::from(fd);
         let current = file.metadata()?;
-        if !regular(&current) || FolderId::of(&current) != FolderId::from_stat(&before) {
+        if !regular(&current) || EntryId::of(&current) != EntryId::from_stat(&before) {
             return Err(OpenProblem::NonRegular);
         }
         Ok((file, current))
@@ -317,7 +317,7 @@ impl Directory {
     }
 }
 
-impl FolderId {
+impl EntryId {
     fn of(metadata: &Metadata) -> Self {
         Self {
             device: metadata.dev(),
@@ -337,8 +337,8 @@ impl FolderId {
     }
 }
 
-pub(super) fn opened_id(_: &File, metadata: &Metadata) -> io::Result<FolderId> {
-    Ok(FolderId::of(metadata))
+pub(super) fn opened_id(_: &File, metadata: &Metadata) -> io::Result<EntryId> {
+    Ok(EntryId::of(metadata))
 }
 
 pub(super) use replace::TempFile;
@@ -349,14 +349,14 @@ mod replace {
     use std::io;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    use super::{Directory, FolderId};
+    use super::{Directory, EntryId};
     use crate::fs::ReplaceProblem;
 
     impl Directory {
         pub(in crate::fs) fn open_to_replace(
             &self,
             name: &OsStr,
-        ) -> Result<(File, FolderId), ReplaceProblem> {
+        ) -> Result<(File, EntryId), ReplaceProblem> {
             let (file, metadata) = self.open_file(name)?;
             if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o200 == 0 {
                 return Err(ReplaceProblem::ReadOnly);
@@ -364,12 +364,12 @@ mod replace {
             if metadata.nlink() != 1 {
                 return Err(ReplaceProblem::Linked);
             }
-            Ok((file, FolderId::of(&metadata)))
+            Ok((file, EntryId::of(&metadata)))
         }
 
-        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<FolderId, ReplaceProblem> {
+        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<EntryId, ReplaceProblem> {
             match self.stat(name) {
-                Ok(stat) => Ok(FolderId::from_stat(&stat)),
+                Ok(stat) => Ok(EntryId::from_stat(&stat)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     Err(ReplaceProblem::Changed)
                 }
@@ -414,7 +414,7 @@ mod replace {
         }
 
         fn still_named(&self) -> Result<bool, ReplaceProblem> {
-            Ok(self.folder.child_id(&self.name)? == FolderId::of(&self.file.metadata()?))
+            Ok(self.folder.child_id(&self.name)? == EntryId::of(&self.file.metadata()?))
         }
     }
 
