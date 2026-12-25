@@ -124,9 +124,14 @@ impl Default for FixRequest {
     }
 }
 
-/// Outcomes in selection order and the last check, with its own source texts.
+/// Outcomes in selection order and the result of the last check.
 pub struct FixReport {
     pub outcomes: Vec<FixOutcome>,
+    pub last_check: Result<LastCheck, ProjectIoError>,
+}
+
+/// The check that ended the run, with its own source texts.
+pub struct LastCheck {
     pub session: Session,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -143,11 +148,10 @@ pub struct FixOutcome {
 /// Applies eligible fixes to the root project's sources (§17.6).
 /// Call this on the compiler stack.
 ///
-/// # Errors
-///
-/// Returns an error if a check cannot read the project. A write failure is
-/// reported on each affected fix and leaves other files eligible.
-pub fn fix(root: &Path, request: FixRequest) -> Result<FixReport, ProjectIoError> {
+/// A check that cannot read the project in any round ends the run with
+/// the error in [`FixReport::last_check`]. A write failure is reported
+/// on each affected fix and leaves other files eligible.
+pub fn fix(root: &Path, request: FixRequest) -> FixReport {
     fix_with(root, request, Session::check)
 }
 
@@ -155,7 +159,7 @@ fn fix_with(
     root: &Path,
     request: FixRequest,
     mut check: impl FnMut(&Session) -> Vec<Diagnostic>,
-) -> Result<FixReport, ProjectIoError> {
+) -> FixReport {
     let filter = FixFilter {
         level: request.level,
         codes: request.codes.into_iter().collect(),
@@ -163,16 +167,26 @@ fn fix_with(
     let mut outcomes = Vec::new();
     let mut applied = 0;
     loop {
-        let session = Session::open(root)?;
+        let session = match Session::open(root) {
+            Ok(session) => session,
+            Err(error) => {
+                return FixReport {
+                    outcomes,
+                    last_check: Err(error),
+                };
+            }
+        };
         let diagnostics = check(&session);
         if applied == APPLYING_ROUNDS
             || !apply_round(root, &session, &diagnostics, &filter, &mut outcomes)
         {
-            return Ok(FixReport {
+            return FixReport {
                 outcomes,
-                session,
-                diagnostics,
-            });
+                last_check: Ok(LastCheck {
+                    session,
+                    diagnostics,
+                }),
+            };
         }
         applied += 1;
     }

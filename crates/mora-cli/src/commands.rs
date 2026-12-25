@@ -170,13 +170,14 @@ fn compile<'a>(
             return Ok(output.checked(&session, &session.check(), false)?);
         }
         ProjectCommand::Fix(request) => {
-            let report = fix(&root, request.clone())?;
+            let report = fix(&root, request.clone());
             let mut write_failed = false;
             for outcome in &report.outcomes {
                 write_failed |= matches!(outcome.result, Err(NotApplied::Io(_)));
                 output.fix_outcome(outcome)?;
             }
-            return Ok(output.checked(&report.session, &report.diagnostics, write_failed)?);
+            let last = report.last_check?;
+            return Ok(output.checked(&last.session, &last.diagnostics, write_failed)?);
         }
         ProjectCommand::Build {
             profile,

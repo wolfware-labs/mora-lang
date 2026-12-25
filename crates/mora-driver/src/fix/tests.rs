@@ -232,6 +232,65 @@ mod rounds {
     }
 
     #[test]
+    fn an_unreadable_first_round_has_no_outcomes() {
+        let root = Scratch::in_temp("fix-no-manifest");
+        let report = fix(&root, FixRequest::default());
+        assert!(report.outcomes.is_empty());
+        let Err(error) = report.last_check else {
+            panic!("the first round read a missing manifest");
+        };
+        assert_eq!(error.path, root.join("mora.toml"));
+        assert_eq!(error.source.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_that_cannot_be_read_in_a_later_round_keeps_the_written_outcomes() {
+        use std::io::ErrorKind;
+
+        if nix::unistd::Uid::effective().is_root() {
+            return;
+        }
+        let root = project("fix-later-read");
+        let other = root.join("src/Other.mr");
+        let snapshot = || {
+            [root.path().to_owned(), root.join("src")]
+                .into_iter()
+                .flat_map(|dir| fs::read_dir(dir).unwrap())
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    let bytes = entry
+                        .file_type()
+                        .unwrap()
+                        .is_file()
+                        .then(|| fs::read(&path).unwrap());
+                    (path, bytes)
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut expected = BTreeMap::new();
+        let mut mode = None;
+        let report = fix_with(&root, FixRequest::default(), |_| {
+            assert!(mode.is_none());
+            fs::write(&other, "untouched").unwrap();
+            expected = snapshot();
+            expected.insert(root.join(MAIN), Some(b"xabc".to_vec()));
+            mode = Some(mora_test_support::ModeGuard::set(&other, 0o000));
+            vec![offer(first(), "x")]
+        });
+        drop(mode);
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].result, Ok(()));
+        let Err(error) = report.last_check else {
+            panic!("the second round read the inaccessible file");
+        };
+        assert_eq!(error.path, other);
+        assert_eq!(error.source.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(snapshot(), expected);
+    }
+
+    #[test]
     fn four_applying_rounds_end_with_a_fifth_check() {
         let root = project("fix-four");
         let mut seen = Vec::new();
@@ -239,8 +298,7 @@ mod rounds {
             seen.push(session.sources().text(first()).to_owned());
             assert!(seen.len() <= 5);
             vec![offer(first(), "x")]
-        })
-        .unwrap();
+        });
         assert_eq!(seen, ["abc", "xabc", "xxabc", "xxxabc", "xxxxabc"]);
         assert_eq!(report.outcomes.len(), 4);
         for outcome in report.outcomes {
@@ -249,8 +307,9 @@ mod rounds {
             assert_eq!(outcome.message, "insert");
             assert_eq!(outcome.result, Ok(()));
         }
-        assert_eq!(report.diagnostics, [offer(first(), "x")]);
-        assert_eq!(report.session.sources().text(first()), "xxxxabc");
+        let last = report.last_check.unwrap();
+        assert_eq!(last.diagnostics, [offer(first(), "x")]);
+        assert_eq!(last.session.sources().text(first()), "xxxxabc");
         assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"xxxxabc");
     }
 
@@ -263,8 +322,8 @@ mod rounds {
             assert_eq!(session.sources().path(manifest()), "mora.toml");
             assert!(!session.sources().text(FileId::new(0)).is_empty());
             vec![offer(FileId::new(0), "x"), offer(manifest(), "x")]
-        })
-        .unwrap();
+        });
+        report.last_check.unwrap();
         assert_eq!(checks, 1);
         assert_eq!(report.outcomes.len(), 2);
         for outcome in report.outcomes {
@@ -284,8 +343,8 @@ mod rounds {
         let report = fix_with(&root, FixRequest::default(), |session| {
             assert_eq!(session.sources().path(first()), MAIN);
             vec![offer(first(), "x")]
-        })
-        .unwrap();
+        });
+        report.last_check.unwrap();
         assert_eq!(report.outcomes.len(), 1);
         assert_eq!(report.outcomes[0].result, Err(NotApplied::NotProjectSource));
         assert_eq!(fs::read(root.join(MAIN)).unwrap(), [0xff]);
@@ -318,8 +377,8 @@ mod rounds {
             fs::rename(root.join("src"), root.join("moved")).unwrap();
             mora_test_support::junction(&root.join("src"), &outside.join("src"));
             vec![offer(first(), "x")]
-        })
-        .unwrap();
+        });
+        report.last_check.unwrap();
         assert_eq!(report.outcomes.len(), 1);
         assert_eq!(report.outcomes[0].result, Err(NotApplied::NonRegular));
         assert_eq!(fs::read(outside.join(MAIN)).unwrap(), b"abc");
@@ -340,8 +399,8 @@ mod rounds {
             fs::write(root.join("save"), checked).unwrap();
             fs::rename(root.join("save"), root.join(MAIN)).unwrap();
             vec![offer(first(), "x")]
-        })
-        .unwrap();
+        });
+        report.last_check.unwrap();
         assert_eq!(report.outcomes.len(), 1);
         assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
         assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"abc");
@@ -366,8 +425,8 @@ mod rounds {
                 assert_eq!(session.sources().text(second), "ysecond");
                 Vec::new()
             }
-        })
-        .unwrap();
+        });
+        report.last_check.unwrap();
         assert_eq!(checks, 2);
         assert_eq!(report.outcomes.len(), 2);
         assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
@@ -385,8 +444,8 @@ mod rounds {
             let mut later = offer(first(), "z");
             later.fixes[0].edits[0] = TextEdit::insert(first(), 3.into(), "z");
             vec![later, offer(first(), "x"), offer(first(), "y")]
-        })
-        .unwrap();
+        });
+        report.last_check.unwrap();
         assert_eq!(report.outcomes.len(), 3);
         assert_eq!(report.outcomes[0].result, Ok(()));
         assert_eq!(report.outcomes[1].result, Err(NotApplied::Waits));

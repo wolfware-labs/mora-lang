@@ -407,17 +407,18 @@ fn fix_project(c: &mut Criterion) {
     let restore = || fs::write(&path, &source).unwrap();
     let apply = || {
         on_compiler_stack(|| {
-            let report = fix(&root, FixRequest::default()).unwrap();
-            report
+            let report = fix(&root, FixRequest::default());
+            let applied = report
                 .outcomes
                 .iter()
                 .filter(|outcome| outcome.result.is_ok())
-                .count()
+                .count();
+            (applied, report.last_check.is_ok())
         })
         .unwrap()
     };
     restore();
-    assert_eq!(apply(), 50);
+    assert_eq!(apply(), (50, true));
     c.bench_function("fix/project", |b| {
         b.iter_batched(restore, |()| apply(), BatchSize::PerIteration);
     });
