@@ -171,11 +171,7 @@ fn compile<'a>(
         }
         ProjectCommand::Fix(request) => {
             let report = fix(&root, request.clone());
-            let mut write_failed = false;
-            for outcome in &report.outcomes {
-                write_failed |= matches!(outcome.result, Err(NotApplied::Io(_)));
-                output.fix_outcome(outcome)?;
-            }
+            let write_failed = output.fix_outcomes(&report.outcomes)?;
             let last = report.last_check?;
             return Ok(output.checked(&last.session, &last.diagnostics, write_failed)?);
         }
@@ -352,6 +348,15 @@ impl CommandOutput<'_> {
                 Outcome::Success
             },
         )
+    }
+
+    fn fix_outcomes(&mut self, outcomes: &[FixOutcome]) -> io::Result<bool> {
+        let mut write_failed = false;
+        for outcome in outcomes {
+            write_failed |= matches!(outcome.result, Err(NotApplied::Io(_)));
+            self.fix_outcome(outcome)?;
+        }
+        Ok(write_failed)
     }
 
     fn fix_outcome(&mut self, outcome: &FixOutcome) -> io::Result<()> {

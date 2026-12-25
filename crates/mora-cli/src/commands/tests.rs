@@ -144,6 +144,52 @@ fn a_plain_error_quotes_line_separators_and_zero_width_characters() {
 }
 
 #[test]
+fn fix_outcomes_report_only_io_failures_as_failed_writes() {
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    let outcome = |result| FixOutcome {
+        file: "src/Program.mr".into(),
+        code: mora_diag::codes::MR0111,
+        message: "remove the keyword".into(),
+        result,
+    };
+    let skipped = [
+        outcome(Err(NotApplied::Changed)),
+        outcome(Err(NotApplied::Waits)),
+        outcome(Ok(())),
+    ];
+    assert!(!output.fix_outcomes(&skipped).unwrap());
+    let failed = [
+        outcome(Err(NotApplied::Io("write failed".into()))),
+        outcome(Ok(())),
+    ];
+    assert!(output.fix_outcomes(&failed).unwrap());
+    assert_eq!(String::from_utf8(written).unwrap().lines().count(), 5);
+}
+
+#[test]
+fn fix_write_failure_sets_the_exit_status_without_diagnostics() {
+    let root = project("cli-fix-write-status");
+    let session = Session::open(&root).unwrap();
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    assert!(matches!(
+        output.checked(&session, &[], true).unwrap(),
+        Outcome::Diagnostics
+    ));
+    assert!(matches!(
+        output.checked(&session, &[], false).unwrap(),
+        Outcome::Success
+    ));
+}
+
+#[test]
 fn the_note_on_a_kept_folder_quotes_hidden_characters_in_its_path() {
     let mut written = Vec::new();
     let mut output = CommandOutput {
