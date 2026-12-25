@@ -458,6 +458,133 @@ fn wire_preserves_every_scalar_and_operator_without_narrowing() {
     );
 }
 
+const READS: &str = "
+    public const Pair: (int, int) = (1, 2);
+    public const Other: (int, bool) = (1, true);
+    public Pick(p: (int, int) = (3, 4)): (int, int) => p;
+    public Get(): (int, int) => Pair;
+    public Omit(): (int, int) => Pick();
+";
+
+fn reading(probe: &Probe, key: crate::eval::ConstKey) -> Mir {
+    use crate::{ConstRead, LocalId, Operand, Place, Rvalue, StatementKind};
+    let ty = probe.mir().bodies[0].locals[0].ty.ty().clone();
+    let read = ConstRead {
+        project: probe.project,
+        key,
+        ty,
+    };
+    probe.replacing_first_statement(StatementKind::Assign(
+        Place::local(LocalId::RETURN),
+        Rvalue::Use(Operand::ConstRead(Box::new(read))),
+    ))
+}
+
+#[test]
+fn a_cached_body_keeps_its_constant_read() {
+    use crate::eval::ConstKey;
+    let probe = Probe::new(READS, "Get");
+    let file = probe.file;
+    let owner = BodyOwner::Item(probe.item("Pick").item);
+    let default = body(&probe.db, file, owner).defaults[0].1;
+    let ids = StdIds::new(&probe.db, probe.project).unwrap();
+    let context = validate::Owner::new(&probe.db, &ids, probe.project, file, probe.owner);
+    let shapes = context.shapes().unwrap();
+    for key in [
+        ConstKey::Constant {
+            file,
+            owner: BodyOwner::Item(probe.item("Pair").item),
+        },
+        ConstKey::Default {
+            file,
+            owner,
+            default,
+        },
+    ] {
+        let expected = reading(&probe, key);
+        let bytes = probe.encode(&expected).unwrap();
+        let mut input = Decoder::new(&bytes, 4096).unwrap();
+        let decoded = decode::mir(&context, &shapes, &mut input).unwrap();
+        input.finish().unwrap();
+        assert_eq!(decoded, expected);
+        assert_eq!(probe.check(&decoded, VALIDATION_BUDGET), Ok(()));
+    }
+    let second = TestDb::isolated();
+    second.file("src/Before.mr", "");
+    let consumer = second.std_project(&[("src/Fixture.mr", READS)]);
+    assert_rebound(&probe.db, probe.project, &second, consumer);
+}
+
+#[test]
+fn a_cached_constant_read_of_another_body_is_refused() {
+    use crate::eval::ConstKey;
+    let probe = Probe::new(READS, "Get");
+    let file = probe.file;
+    let ids = StdIds::new(&probe.db, probe.project).unwrap();
+    let context = validate::Owner::new(&probe.db, &ids, probe.project, file, probe.owner);
+    let shapes = context.shapes().unwrap();
+    let owner = BodyOwner::Item(probe.item("Pick").item);
+    let hir = body(&probe.db, file, owner);
+    let other_type = ConstKey::Constant {
+        file,
+        owner: BodyOwner::Item(probe.item("Other").item),
+    };
+    assert_eq!(
+        probe.check(&reading(&probe, other_type), VALIDATION_BUDGET),
+        Err(CodecError::Invalid)
+    );
+    for key in [
+        ConstKey::Constant {
+            file,
+            owner: BodyOwner::Item(probe.item("Pair").item),
+        },
+        ConstKey::Default {
+            file,
+            owner,
+            default: hir.defaults[0].1,
+        },
+    ] {
+        let bytes = probe.encode(&reading(&probe, key)).unwrap();
+        let mut prefix = Encoder::new(64);
+        prefix.byte(3).unwrap();
+        prefix
+            .byte(u8::from(matches!(key, ConstKey::Default { .. })))
+            .unwrap();
+        ids.write_file(&mut prefix, file).unwrap();
+        StdIds::write_owner(&mut prefix, key.owner(&probe.db)).unwrap();
+        let prefix = prefix.finish();
+        let start = bytes
+            .windows(prefix.len())
+            .position(|part| part == prefix)
+            .unwrap();
+        let end = start + prefix.len();
+        let mut altered = bytes.clone();
+        let mut other = Encoder::new(64);
+        StdIds::write_owner(&mut other, probe.owner).unwrap();
+        let other = other.finish();
+        altered[end - other.len()..end].copy_from_slice(&other);
+        let invalid = |payload: &[u8]| {
+            let mut input = Decoder::new(payload, 4096).unwrap();
+            assert_eq!(
+                decode::mir(&context, &shapes, &mut input),
+                Err(CodecError::Invalid)
+            );
+        };
+        invalid(&altered);
+        altered[end - 4..end].fill(255);
+        invalid(&altered);
+        if matches!(key, ConstKey::Default { .. }) {
+            let mut bad = bytes;
+            let mut expr = Encoder::new(64);
+            StdIds::write_expr(&mut expr, hir, hir.root.unwrap()).unwrap();
+            bad[end..end + 4].copy_from_slice(&expr.finish());
+            invalid(&bad);
+            bad[end..end + 4].fill(255);
+            invalid(&bad);
+        }
+    }
+}
+
 #[test]
 fn program_cache_rejects_evaluation_reads_and_invalid_checked_references() {
     use mora_hir::Ty;

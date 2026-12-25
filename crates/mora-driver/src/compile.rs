@@ -826,6 +826,29 @@ mod tests {
         );
     }
 
+    /// P14 has 65,535 parts and takes 8 * 2^14 bytes. At one copy per
+    /// call, floor((2^30 - 2^16) / 131,072) + 1 = 8,192 calls exceed
+    /// the space for stack slots after reserving 64 KiB.
+    #[test]
+    fn aggregate_reads_that_overflow_the_frame_report_one_error_at_the_body() {
+        let db = TestDb::new();
+        let mut text = mora_hir::test_support::doubling_constants(14);
+        text.push_str("F(p: P14): int => 1;\nMain(): int {\n");
+        text.push_str(&"    F(C14);\n".repeat(8_192));
+        text.push_str("    return 0;\n}\n");
+        let project = program(&db, &text);
+        assert_eq!(check(&db, project), []);
+        let error = jit(&db, &Loaded::for_test(project), &Profile::dev()).err();
+        let message = "the stack frame of `UsersApi.Main` would take more than 2^30 bytes";
+        assert!(
+            matches!(&error, Some(BuildError::Program(found))
+                if codes(found) == ["MR0156"]
+                    && found[0].message == message
+                    && &text[std::ops::Range::<usize>::from(found[0].primary.span.range)] == "Main"),
+            "{error:?}"
+        );
+    }
+
     #[test]
     fn a_frame_too_large_is_the_program_s_error() {
         let db = TestDb::new();
@@ -953,6 +976,32 @@ mod tests {
             waiting_messages(&found)[0].contains(&milestone),
             "{milestone} in {found:?}"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid MIR: a read without a constant value")]
+    fn a_read_without_a_constant_value_is_an_internal_error() {
+        use mora_codegen::BodyKey;
+        use mora_hir::BodyOwner;
+        use mora_hir::test_support::source_text;
+        use mora_mir::Mir;
+        use salsa::Setter;
+
+        struct Stale(Mir);
+
+        impl BodySource for Stale {
+            fn body<'a>(&'a self, _: &'a dyn Db, _: BodyKey) -> Result<&'a Mir, Waiting> {
+                Ok(&self.0)
+            }
+        }
+
+        let mut db = TestDb::isolated();
+        let project = program(&db, "const P: (int, int) = (1, 2);\nlet p = P;\n");
+        let file = project.files(&db)[0];
+        let stale = Stale(mora_mir::mir(&db, project, file, BodyOwner::TopLevel).clone());
+        file.set_text(&mut db).to(source_text("return 0;\n"));
+        let program = Program::collect(&db, project, &stale).unwrap();
+        Cranelift.jit(&program, &Profile::dev().settings).unwrap();
     }
 
     #[test]

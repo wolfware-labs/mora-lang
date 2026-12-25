@@ -15,8 +15,8 @@ use mora_span::Db;
 use crate::lower::consts::key_ty;
 use crate::types::param_ty;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, Callee, CastKind, Const, ConstRead, LocalId,
-    LocalTy, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, UnOp,
+    AggregateKind, BinOp, Block, BlockId, Body, Callee, CastKind, Const, ConstKey, ConstRead,
+    LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind, UnOp,
 };
 
 /// Checks every body of `mir` and returns every problem found, ordered by
@@ -24,8 +24,8 @@ use crate::{
 /// names its place as `fn <body> bb<block>[<statement>]`, or `[term]` for
 /// the terminator.
 ///
-/// An [`Operand::ConstRead`] is a problem too: only a body lowered for
-/// constant evaluation holds one.
+/// Program bodies read only struct and nonempty tuple constants and
+/// defaults through [`Operand::ConstRead`].
 pub fn validate(db: &dyn Db, mir: &Mir) -> Result<(), Vec<String>> {
     check(db, mir, LoweredFor::Program)
 }
@@ -54,7 +54,7 @@ pub(crate) fn debug_validate_evaluation(db: &dyn Db, mir: &Mir) {
 /// [`Operand::ConstRead`] is valid in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoweredFor {
-    /// The program, where a read of a constant is its value.
+    /// The program, where only aggregates are read by key.
     Program,
     /// Constant evaluation, where a read of a constant may be an
     /// [`Operand::ConstRead`].
@@ -89,6 +89,25 @@ fn debug_check(db: &dyn Db, mir: &Mir, lowered: LoweredFor) {
     {
         panic!("invalid MIR:\n{}", problems.join("\n"));
     }
+}
+
+/// Whether a program may read this aggregate constant or default by key.
+pub(crate) fn program_read_allowed(db: &dyn Db, read: &ConstRead) -> bool {
+    let aggregate = matches!(read.ty, Ty::Struct(_))
+        || matches!(&read.ty, Ty::Tuple(parts) if !parts.is_empty());
+    aggregate
+        && match read.key {
+            ConstKey::Constant { file, owner } => {
+                mora_hir::body(db, file, owner).root.is_some()
+                    && crate::eval::is_constant(db, file, owner)
+            }
+            ConstKey::Default {
+                file,
+                owner,
+                default,
+            } => crate::eval::default_param(mora_hir::body(db, file, owner), default).is_some(),
+            ConstKey::Initializer { .. } => false,
+        }
 }
 
 /// The checks of one body.
@@ -366,12 +385,14 @@ impl Checker<'_> {
         }
     }
 
-    /// The type of the value `read` reads, after reporting the read in a
-    /// body that is not lowered for constant evaluation, and a type that is
-    /// not that of the value its key gives ([`key_ty`]).
+    /// Checks that the key is allowed here and gives the stated type.
     fn const_read(&mut self, at: &str, read: &ConstRead) -> Ty {
-        if self.lowered == LoweredFor::Program {
-            self.error(at, "a read of a constant outside constant evaluation");
+        if self.lowered == LoweredFor::Program && !program_read_allowed(self.db, read) {
+            self.error(
+                at,
+                "a program may read only aggregate constants and defaults by key",
+            );
+            return read.ty.clone();
         }
         let expected = key_ty(self.db, read.project, read.key);
         if !expected.as_ref().is_some_and(|ty| same(ty, &read.ty)) {
@@ -798,13 +819,26 @@ impl PathStorage {
 }
 
 /// The locals one block of a path ends, and those the blocks before it
-/// end. Paths that share blocks share these.
+/// end. Paths that share blocks share these. A body can add one node per
+/// block, so drop the list iteratively up to the first shared node.
 #[derive(Debug)]
 struct Ended {
     /// The locals the block ends.
     locals: Vec<LocalId>,
     /// What the blocks before it end.
     earlier: Option<Rc<Ended>>,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let mut earlier = self.earlier.take();
+        while let Some(node) = earlier {
+            let Ok(mut ended) = Rc::try_unwrap(node) else {
+                break;
+            };
+            earlier = ended.earlier.take();
+        }
+    }
 }
 
 /// Whether `a` and `b` are one type of local: both values, or both
@@ -1242,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_read_of_a_constant_only_for_constant_evaluation() {
+    fn accepts_a_read_of_an_initializer_only_for_constant_evaluation() {
         let fx = fx();
         let read = Operand::ConstRead(Box::new(ConstRead {
             project: fx.p.project,
@@ -1255,10 +1289,35 @@ mod tests {
         let mir = with_stmt(assign(place(2), Rvalue::Use(read)));
         assert_eq!(
             errors(&fx, &mir),
-            ["fn F bb0[0]: a read of a constant outside constant evaluation"]
+            ["fn F bb0[0]: a program may read only aggregate constants and defaults by key"]
         );
         assert_eq!(check(&fx.db, &mir, LoweredFor::Evaluation), Ok(()));
         debug_validate_evaluation(&fx.db, &mir);
+    }
+
+    #[test]
+    fn a_program_cannot_read_an_aggregate_initializer() {
+        let db = TestDb::new();
+        let text = "struct S { public Pair: (int, int) = (1, 2); }\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let key = ConstKey::Initializer {
+            item: item_named(&db, project, file, "S"),
+            field: 0,
+        };
+        let ty = super::key_ty(&db, project, key).unwrap();
+        let read = Operand::ConstRead(Box::new(ConstRead {
+            project,
+            key,
+            ty: ty.clone(),
+        }));
+        let mut mir = with_stmt(assign(place(2), Rvalue::Use(read)));
+        mir.bodies[0].locals[2] = val(ty);
+        assert_eq!(check(&db, &mir, LoweredFor::Evaluation), Ok(()));
+        assert_eq!(
+            validate(&db, &mir).unwrap_err(),
+            ["fn F bb0[0]: a program may read only aggregate constants and defaults by key"]
+        );
     }
 
     #[test]
@@ -2793,6 +2852,28 @@ mod tests {
                 "fn F bb2[term]: return while _2 is live",
             ]
         );
+    }
+
+    #[test]
+    fn a_body_of_many_blocks_validates_on_a_small_stack() {
+        mora_hir::test_support::on_a_small_stack(|| {
+            let count = 100_000;
+            let locals = (0..=count).map(|_| val(int())).collect();
+            let blocks = (1..=count)
+                .map(|local| {
+                    let next = if local == count {
+                        TerminatorKind::Return
+                    } else {
+                        TerminatorKind::Goto(BlockId(local))
+                    };
+                    block(vec![live(local), dead(local)], next)
+                })
+                .collect();
+            let mir = Mir {
+                bodies: vec![body("F", 0, locals, blocks)],
+            };
+            assert_eq!(validate(&TestDb::new(), &mir), Ok(()));
+        });
     }
 
     #[test]

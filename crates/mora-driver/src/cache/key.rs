@@ -48,7 +48,7 @@ impl KeyLocation {
         Self::select(home.as_deref(), cache.as_deref())
     }
 
-    /// An absolute `XDG_CACHE_HOME`, else `~/.cache`; both must be absolute.
+    /// An absolute `XDG_CACHE_HOME`, else `~/.cache` under an absolute home.
     #[cfg(not(target_os = "macos"))]
     fn select(home: Option<&Path>, xdg: Option<&Path>) -> Option<Self> {
         if let Some(base) = xdg.filter(|path| path.is_absolute()) {

@@ -524,9 +524,8 @@ pub(crate) struct Owner<'a> {
     functions: Vec<local::LocalFn<'a>>,
     /// The type of `this`, in a method of a struct.
     this_ty: Option<Ty>,
-    /// Whether its bodies are lowered for constant evaluation, where a
-    /// read of a constant is an [`Operand::ConstRead`] instead of its
-    /// value.
+    /// Whether its bodies are lowered for constant evaluation, where even
+    /// scalar constants are read through [`Operand::ConstRead`].
     evaluation: bool,
 }
 

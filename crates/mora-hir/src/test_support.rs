@@ -267,9 +267,53 @@ pub fn doubling_from(fields: &str, last: usize) -> String {
     text
 }
 
+/// Each struct after P0 holds two copies of the preceding constant.
+pub fn doubling_constants(last: usize) -> String {
+    let mut text = String::from(
+        "struct P0 {\n    public A: int;\n    public B: int;\n}\n\
+         const C0: P0 = new P0 { A = 1, B = 2 };\n",
+    );
+    for n in 1..=last {
+        let prev = n - 1;
+        let _ = writeln!(
+            text,
+            "struct P{n} {{\n    public A: P{prev};\n    public B: P{prev};\n}}\n\
+             const C{n}: P{n} = new P{n} {{ A = C{prev}, B = C{prev} }};"
+        );
+    }
+    text
+}
+
+/// The same values as [`doubling_constants`], built by leaving out fields.
+pub fn doubling_initializers(last: usize) -> String {
+    let mut text = String::from("struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n");
+    for n in 1..=last {
+        let prev = n - 1;
+        let _ = writeln!(
+            text,
+            "struct P{n} {{\n    public A: P{prev} = new P{prev} {{}};\n    public B: P{prev} = new P{prev} {{}};\n}}"
+        );
+    }
+    text
+}
+
 /// How many structs [`struct_chain`] declares in the tests that a walk
 /// recursing into each field would overflow the stack of a test thread with.
 pub const CHAIN: usize = 2_000;
+
+/// Runs a test on a 256 KiB stack to catch recursive walks of long chains.
+///
+/// # Panics
+///
+/// If the thread cannot start or the test panics.
+pub fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(test)
+        .unwrap_or_else(|error| panic!("could not start the test thread: {error}"))
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
 
 /// A chain like [`struct_chain`] whose last field has type `last`.
 pub fn struct_chain_ending(count: usize, last: &str) -> String {
@@ -286,6 +330,24 @@ pub fn struct_chain_ending(count: usize, last: &str) -> String {
 /// next in its one field `X`, and a last struct `S{count}` holding an `int`.
 pub fn struct_chain(count: usize) -> String {
     struct_chain_ending(count, "int")
+}
+
+/// The text of `count` nested structs. Each omitted field constructs the
+/// preceding struct, down to the unit value in `P0`.
+pub fn struct_chain_with_initializers(count: usize) -> String {
+    let mut text = String::new();
+    for n in 0..count {
+        if n == 0 {
+            text.push_str("struct P0 {\n    public A: () = ();\n}\n");
+        } else {
+            let prev = n - 1;
+            let _ = writeln!(
+                text,
+                "struct P{n} {{\n    public A: P{prev} = new P{prev} {{}};\n}}"
+            );
+        }
+    }
+    text
 }
 
 /// The chain of structs `S0` to `S{count}` with the last holding `S0`.
@@ -371,6 +433,8 @@ fn line_index(text: &str) -> LineIndex {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use salsa::Setter;
 
     use super::*;
@@ -431,6 +495,62 @@ mod tests {
             doubling_from("", 1),
             "struct S0 {\n}\nstruct S1 {\n    public A: S0;\n    public B: S0;\n}\n"
         );
+    }
+
+    #[test]
+    fn doubling_constants_writes_each_level_from_the_one_before() {
+        assert_eq!(
+            doubling_constants(1),
+            "struct P0 {\n    public A: int;\n    public B: int;\n}\n\
+             const C0: P0 = new P0 { A = 1, B = 2 };\n\
+             struct P1 {\n    public A: P0;\n    public B: P0;\n}\n\
+             const C1: P1 = new P1 { A = C0, B = C0 };\n"
+        );
+    }
+
+    #[test]
+    fn doubling_initializers_writes_each_level_from_the_one_before() {
+        assert_eq!(
+            doubling_initializers(1),
+            "struct P0 {\n    public A: int = 1;\n    public B: int = 2;\n}\n\
+             struct P1 {\n    public A: P0 = new P0 {};\n    public B: P0 = new P0 {};\n}\n"
+        );
+    }
+
+    #[test]
+    fn struct_chain_with_initializers_starts_at_unit_and_chains() {
+        assert!(struct_chain_with_initializers(0).is_empty());
+        assert_eq!(
+            struct_chain_with_initializers(2),
+            "struct P0 {\n    public A: () = ();\n}\n\
+             struct P1 {\n    public A: P0 = new P0 {};\n}\n"
+        );
+    }
+
+    #[test]
+    fn on_a_small_stack_runs_the_test_once() {
+        let caller = std::thread::current().id();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&runs);
+        on_a_small_stack(move || {
+            assert_ne!(std::thread::current().id(), caller);
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn on_a_small_stack_gives_its_test_256_kib() {
+        on_a_small_stack(|| {
+            let buffer = [0_u8; 192 * 1024];
+            std::hint::black_box(&buffer);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the test's own message")]
+    fn on_a_small_stack_passes_the_test_s_panic_on() {
+        on_a_small_stack(|| panic!("the test's own message"));
     }
 
     #[test]

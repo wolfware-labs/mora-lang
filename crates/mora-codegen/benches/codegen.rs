@@ -11,6 +11,7 @@
 //!   profiles ask for; `object-no-debug-info` is `object-debug` with line
 //!   tables off. `object-debug-macos` is `object-debug` for `aarch64-macos`,
 //!   the Mach-O unwind and DWARF sections.
+//! - `size/struct-chain` checks the layouts of 1,000 nested structs.
 //! - `program/collect` times `Program::collect` on the same project, once its
 //!   queries have run: the walk over the bodies and the check that no two
 //!   functions share a symbol.
@@ -34,7 +35,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use mora_codegen::{Backend, Cranelift, Optimize, Program, Settings};
-use mora_hir::test_support::{TestDb, app};
+use mora_hir::test_support::{TestDb, app, struct_chain};
 use mora_span::Project;
 use mora_target::Target;
 use object::Object as _;
@@ -291,6 +292,17 @@ fn macos_object(c: &mut Criterion, name: &str, program: &Program<'_>) {
     group.finish();
 }
 
+fn sizes(c: &mut Criterion) {
+    let db = TestDb::isolated();
+    let text = struct_chain(999);
+    let project = app(&db, &[("src/Program.mr", &text)]);
+    let target = Target::host().unwrap();
+    mora_codegen::check_sizes(&db, project, &target).unwrap();
+    c.bench_function("size/struct-chain", |b| {
+        b.iter(|| mora_codegen::check_sizes(&db, black_box(project), &target).unwrap());
+    });
+}
+
 fn cold(c: &mut Criterion) {
     // The entry, the free functions of each file, and the two methods of
     // the one struct of each file that its helpers create.
@@ -323,6 +335,6 @@ fn std_features(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = Criterion::default().measurement_time(Duration::from_secs(10));
-    targets = cold, std_features
+    targets = cold, std_features, sizes
 }
 criterion_main!(benches);

@@ -9,8 +9,8 @@ use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use mora_hir::{Milestone, Ty};
 use mora_mir::{
-    BlockId, Body, Callee, Const, LocalId, LocalTy, Operand, Place, Projection, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind,
+    BlockId, Body, Callee, Const, ConstRead, LocalId, LocalTy, Operand, Place, Projection, Rvalue,
+    Statement, StatementKind, Terminator, TerminatorKind,
 };
 use mora_rt::{AbiKind, AbiReturn};
 use mora_span::Span;
@@ -311,6 +311,8 @@ pub(super) enum Source<'o> {
     Place(&'o Place),
     /// A constant.
     Const(&'o Const),
+    /// An aggregate constant or default in read-only data.
+    Read(&'o ConstRead),
 }
 
 /// The lowering of one body.
@@ -637,16 +639,11 @@ impl Lowering<'_, '_> {
     }
 
     /// What `operand` reads.
-    ///
-    /// # Panics
-    ///
-    /// With an internal error for the read of another constant, which only
-    /// a body lowered for constant evaluation holds.
     pub(super) fn source<'o>(&self, operand: &'o Operand) -> Source<'o> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => Source::Place(place),
             Operand::Const(constant) => Source::Const(constant),
-            Operand::ConstRead(_) => broken(self.body, "a read of another constant"),
+            Operand::ConstRead(read) => Source::Read(read),
         }
     }
 
@@ -656,6 +653,7 @@ impl Lowering<'_, '_> {
         match source {
             Source::Place(place) => self.locate(place).ty,
             Source::Const(constant) => Some(constant.ty()),
+            Source::Read(read) => Some(read.ty.clone()),
         }
     }
 
@@ -664,6 +662,7 @@ impl Lowering<'_, '_> {
         match source {
             Source::Place(place) => self.place_layout(place),
             Source::Const(constant) => self.layouts.of(&constant.ty()),
+            Source::Read(read) => self.layouts.of(&read.ty),
         }
     }
 
@@ -672,6 +671,7 @@ impl Lowering<'_, '_> {
         match source {
             Source::Place(place) => self.read(place),
             Source::Const(constant) => self.constant(constant),
+            Source::Read(_) => None,
         }
     }
 
@@ -815,24 +815,18 @@ impl Lowering<'_, '_> {
 
     /// The value of a scalar constant; `None` for `()`.
     fn constant(&mut self, constant: &Const) -> Option<Value> {
-        // The bits of the value: an integer in two's complement, a real as
-        // the bits of an `f64`.
-        let bits = match constant {
-            Const::Int(value, _) => *value as i64,
-            Const::Real(bits, _) => *bits as i64,
-            Const::Bool(value) => i64::from(*value),
-            Const::Char(value) => i64::from(u32::from(*value)),
-            Const::Unit => return None,
-            Const::String(_) => broken(self.body, "a string constant in a scalar"),
-        };
+        if matches!(constant, Const::String(_)) {
+            broken(self.body, "a string constant in a scalar");
+        }
+        let bits = super::constants::scalar_bits(constant)?;
         let ty = self.value_type(&self.layouts.of(&constant.ty()))?;
         let ins = self.builder.ins();
         Some(if ty == types::F32 {
-            ins.f32const(Ieee32::with_float(f64::from_bits(bits as u64) as f32))
+            ins.f32const(Ieee32::with_bits(bits as u32))
         } else if ty == types::F64 {
-            ins.f64const(Ieee64::with_bits(bits as u64))
+            ins.f64const(Ieee64::with_bits(bits))
         } else {
-            ins.iconst(ty, bits)
+            ins.iconst(ty, bits as i64)
         })
     }
 }
@@ -1141,6 +1135,7 @@ pub(in crate::cranelift) mod tests {
             path,
             path_len: "src/Program.mr".len(),
             strings: &strings,
+            constants: &Default::default(),
             colocated: true,
             big_endian: false,
             file,

@@ -1,0 +1,99 @@
+// expect: 255
+// expect: -9223372036854775808
+// expect: true
+// expect: 界
+// expect: -128
+// expect: -32768
+// expect: 65535
+// expect: -2147483648
+// expect: 4294967295
+// expect: 18446744073709551615
+// expect: -7
+// expect: 7
+// expect: -0
+// expect: -0
+// expect: true
+// expect: true
+// expect: café
+// expect: longer than fifteen bytes
+// expect: true
+// expect: 42
+// expect: longer than fifteen bytes
+// expect: true
+struct Inner {
+    public B: int;
+}
+
+struct Record {
+    public Tag: byte;
+    public Wide: long;
+    public Flag: bool;
+    public Letter: char;
+    public Tiny: sbyte;
+    public Narrow: short;
+    public Positive: ushort;
+    public Signed: int;
+    public Unsigned: uint;
+    public Large: ulong;
+    public Native: nint;
+    public Size: nuint;
+    public Zero: float;
+    public OtherZero: double;
+    public Single: float;
+    public Real: double;
+    public ShortText: string;
+    public LongText: string;
+    public Pair: (int, (bool, string));
+    public A: Inner;
+}
+
+const Pair: (int, (bool, string)) = (3, (true, "longer than fifteen bytes"));
+const C: Record = new Record {
+    Tag = 255,
+    Wide = -9223372036854775808,
+    Flag = true,
+    Letter = '界',
+    Tiny = -128,
+    Narrow = -32768,
+    Positive = 65535,
+    Signed = -2147483648,
+    Unsigned = 4294967295,
+    Large = 18446744073709551615,
+    Native = -7,
+    Size = 7,
+    Zero = -0.0f,
+    OtherZero = -0.0,
+    Single = 0.0f / 0.0f,
+    Real = 0.0 / 0.0,
+    ShortText = "café",
+    LongText = "longer than fifteen bytes",
+    Pair = Pair,
+    A = new Inner { B = 42 }
+};
+
+DefaultText(p: Record = C): string => p.LongText;
+Matches(move p: (int, (bool, string)) = Pair): bool => p == Pair;
+
+let r = C;
+Console.WriteLine(r.Tag);
+Console.WriteLine(r.Wide);
+Console.WriteLine(r.Flag);
+Console.WriteLine(r.Letter);
+Console.WriteLine(r.Tiny);
+Console.WriteLine(r.Narrow);
+Console.WriteLine(r.Positive);
+Console.WriteLine(r.Signed);
+Console.WriteLine(r.Unsigned);
+Console.WriteLine(r.Large);
+Console.WriteLine(r.Native);
+Console.WriteLine(r.Size);
+Console.WriteLine(r.Zero);
+Console.WriteLine(r.OtherZero);
+Console.WriteLine(r.Single != r.Single);
+Console.WriteLine(r.Real != r.Real);
+Console.WriteLine(r.ShortText);
+Console.WriteLine(r.LongText);
+Console.WriteLine(r.Pair == (3, (true, "longer than fifteen bytes")));
+Console.WriteLine(C.A.B);
+Console.WriteLine(DefaultText());
+Console.WriteLine(Matches());
