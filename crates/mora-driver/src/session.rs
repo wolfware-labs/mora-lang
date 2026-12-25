@@ -123,7 +123,7 @@ impl Session {
             .map_or(0, |loaded| loaded.loaded.project().files(&self.db).len())
     }
 
-    /// Checks the project without preparing an output directory.
+    /// Checks the project without preparing an output folder.
     pub fn check(&self) -> Vec<Diagnostic> {
         self.analysis().0
     }

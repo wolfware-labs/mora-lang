@@ -344,7 +344,7 @@ impl Placed {
 }
 
 impl BuildFolders {
-    /// Prepares the output folder and work folders beneath `root`.
+    /// Prepares its output folder and the folders under `target/mora/` beneath `root`.
     /// Every directory component must be a real directory. `target`,
     /// `target/mora`, `target/mora/tmp` and `target/mora/locks` are made or
     /// opened each through the handle of the one above; the last two are then
