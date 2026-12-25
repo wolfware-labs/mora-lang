@@ -3,10 +3,12 @@
 //! The harness follows no links in the test tree. A link or a special file
 //! (a FIFO, say) at the name of a case or a snapshot, and a link on the way
 //! from the root to a suite, is refused when the harness looks at it, and a
-//! link at a snapshot's name is never written through. A test tree changed
-//! while a suite runs (a folder swapped for a link after the walk, a FIFO
-//! put at a case's name after its check) is outside what the harness
-//! defends against.
+//! link at a snapshot's name is never written through. A misplaced link
+//! could send `--bless` outside the tree, and opening a FIFO could hang the
+//! run. The test tree belongs to this repository and falls outside the
+//! protections in §17.11. The harness does not guard against changes to the
+//! tree while a suite runs, such as a folder swapped for a link after the
+//! walk or a FIFO put at a case's name after its check.
 
 use std::any::Any;
 use std::fmt::Write as _;
@@ -150,7 +152,7 @@ pub fn ui_suite(
 /// A link or special file at `file` is refused when the snapshot is read
 /// ([`check_regular`]), before any write or removal. The write
 /// ([`write_snapshot`]) and the removal never go through a link at `file`.
-/// The module doc says what the harness does not defend against.
+/// The module doc says why.
 fn snapshot(file: &Path, actual: &str, bless: bool) -> Vec<String> {
     let snapshot = match check_regular(file).and_then(|()| fs::read_to_string(file)) {
         Ok(snapshot) => Some(snapshot),
@@ -374,8 +376,8 @@ const LINK_PROBLEM: &str = "it is a link; the harness follows no links";
 /// [`collect`]); callers run it before they open, write or remove the file.
 /// Opening a FIFO blocks until the other end comes, and a link, dangling or
 /// not, may lead outside the tree, where `--bless` would write. A missing
-/// file keeps its `NotFound`. An entry swapped after this check is outside
-/// what the harness defends against.
+/// file keeps its `NotFound`. An entry swapped after this check is not
+/// guarded (module doc).
 fn check_regular(file: &Path) -> io::Result<()> {
     let kind = fs::symlink_metadata(file)?.file_type();
     let problem = if kind.is_symlink() {
