@@ -295,11 +295,12 @@ fn skip_reason(problem: &NotApplied) -> &str {
         NotApplied::Changed => "file changed since the check",
         NotApplied::Io(message) => message,
         NotApplied::SeveralFiles => "fix edits more than one file",
+        NotApplied::Waits => "touches a fix applied earlier in this round",
         NotApplied::Edit(problem) => match problem {
             EditProblem::OutOfBounds => "edit outside the file",
             EditProblem::SplitCharacter => "edit splits a character",
             EditProblem::InvalidCharacter(_) => "replacement contains a disallowed character",
-            EditProblem::OverlappingRanges => "edits overlap or touch",
+            EditProblem::OverlappingRanges => "edits overlap",
             EditProblem::LoneCarriageReturn => "edit leaves a carriage return without a line feed",
             EditProblem::TooLarge => "resulting file is too large",
         },

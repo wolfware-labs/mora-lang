@@ -31,6 +31,7 @@ pub enum NotApplied {
     Changed,
     Io(String),
     SeveralFiles,
+    Waits,
     Edit(EditProblem),
 }
 
@@ -74,6 +75,8 @@ pub(crate) fn select_fixes<'a>(
 
 /// Accepted ranges are disjoint. Only the last start at or before an
 /// edit's end can meet it. Reserve nothing until every edit passes.
+/// A fix touching a range reserved earlier in the round returns `Waits`,
+/// and the next check offers it again if the diagnostic remains.
 fn reserve(
     fix: &Fix,
     file: FileId,
@@ -93,7 +96,7 @@ fn reserve(
             .next_back()
             && end >= range.start()
         {
-            return Err(NotApplied::Edit(EditProblem::OverlappingRanges));
+            return Err(NotApplied::Waits);
         }
     }
     for edit in edits {

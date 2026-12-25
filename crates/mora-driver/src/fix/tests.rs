@@ -93,16 +93,36 @@ mod select {
             .iter()
             .map(|(_, fix, result)| (fix.message.as_str(), result.clone()))
             .collect();
-        let overlap = Err(NotApplied::Edit(EditProblem::OverlappingRanges));
         assert_eq!(
             results,
             [
                 ("first", Ok(a)),
-                ("touch", overlap.clone()),
-                ("overlap", overlap),
+                ("touch", Err(NotApplied::Waits)),
+                ("overlap", Err(NotApplied::Waits)),
                 ("gap", Ok(a)),
                 ("other", Ok(b))
             ]
+        );
+    }
+
+    #[test]
+    fn a_fix_that_touches_an_earlier_selection_waits() {
+        let mut files = Files::new();
+        let a = files.add("src/a.mr", "abc");
+        let b = files.add("src/b.mr", "abc");
+        let diagnostics = [
+            diagnostic(codes::MR0111, Fix::safe("first", vec![edit(a, 1, 2)])),
+            diagnostic(codes::MR0112, Fix::safe("touch", vec![edit(a, 2, 3)])),
+            diagnostic(
+                codes::MR0113,
+                Fix::safe("invalid", vec![edit(b, 0, 2), edit(b, 1, 3)]),
+            ),
+        ];
+        let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
+        assert_eq!(picks[1].2, Err(NotApplied::Waits));
+        assert_eq!(
+            picks[2].2,
+            Err(NotApplied::Edit(EditProblem::OverlappingRanges))
         );
     }
 
@@ -118,10 +138,7 @@ mod select {
         assert_eq!(picks.len(), 2);
         assert_eq!(picks[0].1.message, "first");
         assert_eq!(picks[0].2, Ok(a));
-        assert_eq!(
-            picks[1].2,
-            Err(NotApplied::Edit(EditProblem::OverlappingRanges))
-        );
+        assert_eq!(picks[1].2, Err(NotApplied::Waits));
     }
 
     #[test]
@@ -156,10 +173,7 @@ mod select {
         ];
         let picks = select_fixes(&diagnostics, &files, &filter(Applicability::Safe));
         assert_eq!(picks[0].2, Ok(a));
-        assert_eq!(
-            picks[1].2,
-            Err(NotApplied::Edit(EditProblem::OverlappingRanges))
-        );
+        assert_eq!(picks[1].2, Err(NotApplied::Waits));
     }
 
     #[test]
@@ -375,10 +389,7 @@ mod rounds {
         .unwrap();
         assert_eq!(report.outcomes.len(), 3);
         assert_eq!(report.outcomes[0].result, Ok(()));
-        assert_eq!(
-            report.outcomes[1].result,
-            Err(NotApplied::Edit(EditProblem::OverlappingRanges))
-        );
+        assert_eq!(report.outcomes[1].result, Err(NotApplied::Waits));
         assert_eq!(report.outcomes[2].result, Ok(()));
         assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"xabcz");
     }
