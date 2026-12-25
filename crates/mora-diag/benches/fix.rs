@@ -20,6 +20,7 @@ fn apply(c: &mut Criterion) {
         })
         .collect();
     assert_eq!(edits.len(), 100);
+    let edits: Vec<_> = edits.iter().collect();
     assert_eq!(
         apply_edits(&text, &edits).unwrap(),
         text.replace("Store", "Shop")

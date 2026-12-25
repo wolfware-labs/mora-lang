@@ -383,12 +383,13 @@ pub struct Fixed {
 ///
 /// When the diagnostics offer invalid or overlapping edits.
 pub fn apply_fixes(text: &str, diagnostics_of: impl Fn(&str) -> Vec<Diagnostic>) -> Fixed {
-    let mut edits: Vec<_> = diagnostics_of(text)
-        .into_iter()
-        .flat_map(|d| d.fixes)
-        .flat_map(|fix| fix.edits)
+    let diagnostics = diagnostics_of(text);
+    let mut edits: Vec<_> = diagnostics
+        .iter()
+        .flat_map(|d| &d.fixes)
+        .flat_map(|fix| &fix.edits)
         .collect();
-    edits.sort_by_key(|edit| (edit.span.range.start(), !edit.span.range.is_empty()));
+    mora_diag::sort_edits(&mut edits);
     let fixed = mora_diag::apply_edits(text, &edits)
         .unwrap_or_else(|problem| panic!("invalid fixes: {problem:?}"));
     let line_of = |index: &LineIndex, offset| index.line_col(offset).map(|at| at.line);

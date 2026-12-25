@@ -12,7 +12,9 @@ use crate::support::{has, messages, node, top_level_kinds};
 
 fn apply_fix(text: &str, error: &mora_syntax::SyntaxError) -> String {
     let diagnostic = error.to_diagnostic(mora_span::FileId::new(0));
-    mora_diag::apply_edits(text, &diagnostic.fixes[0].edits).unwrap()
+    let mut edits: Vec<_> = diagnostic.fixes[0].edits.iter().collect();
+    mora_diag::sort_edits(&mut edits);
+    mora_diag::apply_edits(text, &edits).unwrap()
 }
 
 fn class_members(text: &str) -> Vec<String> {

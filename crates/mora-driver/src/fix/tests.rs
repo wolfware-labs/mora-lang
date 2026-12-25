@@ -457,6 +457,26 @@ mod rounds {
     }
 
     #[test]
+    fn edits_listed_out_of_order_are_applied_in_range_order() {
+        let root = project("fix-range-order");
+        let report = fix_with(&root, FixRequest::default(), |session| {
+            if session.sources().text(first()) != "abc" {
+                return Vec::new();
+            }
+            let replace = |start: u32, text| {
+                let range = mora_span::TextRange::at(start.into(), 1.into());
+                TextEdit::replace(Span::new(first(), range), text)
+            };
+            let edits = vec![replace(2, "Z"), replace(0, "A")];
+            let diagnostic =
+                Diagnostic::error(codes::MR0111, "problem", Label::unlabeled(edits[0].span));
+            vec![diagnostic.with_fix(Fix::safe("replace", edits))]
+        });
+        report.last_check.unwrap();
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"AbZ");
+    }
+
+    #[test]
     fn disjoint_fixes_share_the_original_offsets_in_one_write() {
         let root = project("fix-group");
         let report = fix_with(&root, FixRequest::default(), |session| {

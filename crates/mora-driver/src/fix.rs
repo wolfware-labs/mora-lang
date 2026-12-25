@@ -10,8 +10,8 @@ use crate::{
 };
 
 use mora_diag::{
-    Applicability, Code, Diagnostic, EditProblem, Fix, Sources, TextEdit, apply_edits, check_edits,
-    sort_for_output,
+    Applicability, Code, Diagnostic, EditProblem, Fix, Sources, apply_edits, check_edits,
+    sort_edits, sort_for_output,
 };
 use mora_span::{FileId, TextSize};
 
@@ -87,7 +87,7 @@ fn reserve(
         return Err(NotApplied::SeveralFiles);
     }
     let mut edits: Vec<_> = fix.edits.iter().collect();
-    edits.sort_by_key(|edit| edit_order(edit));
+    sort_edits(&mut edits);
     check_edits(sources.text(file), &edits).map_err(NotApplied::Edit)?;
     for edit in &edits {
         let range = edit.span.range;
@@ -257,11 +257,8 @@ fn write_fixes(
         identity,
         bytes: text.as_bytes(),
     };
-    let mut edits: Vec<_> = fixes
-        .iter()
-        .flat_map(|(_, fix)| fix.edits.iter().cloned())
-        .collect();
-    edits.sort_by_key(edit_order);
+    let mut edits: Vec<_> = fixes.iter().flat_map(|(_, fix)| &fix.edits).collect();
+    sort_edits(&mut edits);
     let new = apply_edits(text, &edits).map_err(NotApplied::Edit)?;
     let mut folder = Directory::root(root).map_err(ReplaceProblem::from)?;
     let (parent, name) = path.rsplit_once('/').ok_or(NotApplied::NotProjectSource)?;
@@ -272,10 +269,6 @@ fn write_fixes(
     }
     folder.replace_unchanged(name.as_ref(), &expected, new.as_bytes())?;
     Ok(())
-}
-
-fn edit_order(edit: &TextEdit) -> (TextSize, bool) {
-    (edit.span.range.start(), !edit.span.range.is_empty())
 }
 
 impl From<ReplaceProblem> for NotApplied {
