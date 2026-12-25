@@ -490,15 +490,15 @@ impl BuildFolders {
         launch: Launch,
     ) -> Result<BuiltProject, BuildError> {
         check_project_name(project)?;
-        // Builds of one project for other profiles or targets share its
-        // `target/mora/tmp`, so a path check would accept their work folders;
-        // the held handle belongs to this build alone.
+        // Every build of one project shares its `target/mora/tmp`, the same
+        // profile and target included, so a path check would accept another
+        // build's work folder; the held handle belongs to this build alone.
         if !Arc::ptr_eq(&work.parent, &self.tmp) {
             return Err(write_error(
                 work.path(),
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "work folder was reserved for another output folder",
+                    "work folder was reserved by another build",
                 ),
             ));
         }

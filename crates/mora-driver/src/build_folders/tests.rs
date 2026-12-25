@@ -150,25 +150,32 @@ fn publishing_rejects_foreign_work_and_executable_sidecars() {
         mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-foreign-work");
     let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     let other = BuildFolders::prepare(&another, ProfileName::Dev, None).unwrap();
-    // The same project's release and explicit-target builds share its
-    // `target/mora/tmp`, but publish into other output folders.
+    // Every other build of the same project shares its `target/mora/tmp`:
+    // one for the release profile, one for an explicit target, and one with
+    // the same profile and target, which publishes into the same output folder.
     let release = BuildFolders::prepare(&root, ProfileName::Release, None).unwrap();
     let targeted = BuildFolders::prepare(&root, ProfileName::Dev, Some("custom")).unwrap();
+    let same = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
     for (work, sidecar, expected) in [
         (
             other.work_folder().unwrap(),
             Sidecars::default(),
-            "work folder was reserved for another output folder",
+            "work folder was reserved by another build",
         ),
         (
             release.work_folder().unwrap(),
             Sidecars::default(),
-            "work folder was reserved for another output folder",
+            "work folder was reserved by another build",
         ),
         (
             targeted.work_folder().unwrap(),
             Sidecars::default(),
-            "work folder was reserved for another output folder",
+            "work folder was reserved by another build",
+        ),
+        (
+            same.work_folder().unwrap(),
+            Sidecars::default(),
+            "work folder was reserved by another build",
         ),
         (
             folders.work_folder().unwrap(),
