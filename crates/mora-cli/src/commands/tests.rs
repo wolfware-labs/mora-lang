@@ -165,9 +165,10 @@ fn fix_outcomes_report_only_io_failures_as_failed_writes() {
     let failed = [
         outcome(Err(NotApplied::Io("write failed".into()))),
         outcome(Ok(())),
+        outcome(Err(NotApplied::Io("another write failed".into()))),
     ];
     assert!(output.fix_outcomes(&failed).unwrap());
-    assert_eq!(String::from_utf8(written).unwrap().lines().count(), 5);
+    assert_eq!(String::from_utf8(written).unwrap().lines().count(), 6);
 }
 
 #[test]
