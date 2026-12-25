@@ -843,6 +843,309 @@ fn holes_nest() {
     assert!(errors(text).is_empty());
 }
 
+fn lexer_files() -> Vec<(std::path::PathBuf, String)> {
+    let root = mora_test_support::repo_root();
+    let dirs = ["tests", "std", "crates/mora-syntax/tests", "xtask/fixtures"];
+    crate::test_files::mr_files(dirs.map(|d| root.join(d)).to_vec())
+}
+
+#[test]
+fn a_lexer_past_its_budget_takes_the_rest_into_one_error() {
+    let text = "$\"{x} café\"";
+    assert!(lex(text).errors.is_empty());
+    let stopped = lex_within(text, 2);
+    assert_lossless(text, &stopped);
+    let rest = TextRange::new(TextSize::new(3), to_text_size(text.len()));
+    assert_eq!(stopped.tokens.len(), 3);
+    assert_eq!(
+        stopped.tokens[2],
+        Token {
+            kind: K::Unknown,
+            range: rest
+        }
+    );
+    assert_eq!(
+        stopped.errors,
+        [SyntaxError::new(
+            codes::MR0110,
+            rest,
+            "internal error: the lexer stopped making progress here, and the rest of the file is not checked",
+        )]
+    );
+}
+
+#[test]
+fn a_lexer_within_its_budget_reports_nothing_more() {
+    assert_eq!(step_budget(5), 12);
+    let text = "let a = 1;\n";
+    let lexed = lex_within(text, step_budget(text.len()));
+    assert!(lexed.errors.is_empty());
+    assert_lossless(text, &lexed);
+}
+
+#[test]
+fn metering_preserves_tokens_and_errors() {
+    for (path, text) in lexer_files() {
+        assert_eq!(lex_counted(&text, None).0, lex(&text), "{}", path.display());
+    }
+}
+
+fn scan_steps_scale_linearly(make: impl Fn(usize) -> String) {
+    let text = make(8);
+    let (lexed, mut steps) = lex_counted(&text, None);
+    assert_eq!(lexed, lex(&text), "{text:?}");
+    // Limit each scan as it runs, including the first large input.
+    for n in [32, 128, 512, 2_000, 8_000] {
+        assert!(steps > 0, "no scan steps before size {n}");
+        steps = lex_counted(&make(n), Some(5 * steps)).1;
+    }
+}
+
+fn nested_raw(n: usize, newline: &str) -> String {
+    format!(
+        "{}a{}",
+        format!("$`{newline}{{").repeat(n),
+        format!("}}{newline}`").repeat(n)
+    )
+}
+
+fn nested_raw_shared(n: usize) -> String {
+    format!(
+        "{}a\n{}{}",
+        "$`\n{".repeat(n),
+        " ".repeat(n),
+        "}`".repeat(n)
+    )
+}
+
+#[test]
+fn nested_raw_shared_line() {
+    scan_steps_scale_linearly(nested_raw_shared);
+}
+
+#[test]
+fn plain_brace_runs() {
+    for n in 1..=6 {
+        let open = "{".repeat(n);
+        let close = "}".repeat(n);
+        let mut expected = vec![(K::InterpStart, "$\"")];
+        let pairs = &open[..n / 2 * 2];
+        if !pairs.is_empty() {
+            expected.push((K::InterpText, pairs));
+        }
+        let tail = if n % 2 == 1 {
+            expected.extend([(K::HoleOpen, "{"), (K::Ident, "x"), (K::HoleClose, "}")]);
+            "x}"
+        } else {
+            ""
+        };
+        expected.push((K::InterpEnd, "\""));
+        let text = format!("$\"{open}{tail}\"");
+        assert_eq!(tokens(&text), expected, "{text}");
+        assert!(errors(&text).is_empty(), "{text}");
+
+        let text = format!("$\"{close}\"");
+        assert_eq!(
+            tokens(&text),
+            [
+                (K::InterpStart, "$\""),
+                (K::InterpText, close.as_str()),
+                (K::InterpEnd, "\""),
+            ],
+            "{text}"
+        );
+        if n % 2 == 1 {
+            assert_eq!(errors(&text), [(codes::MR0016, "}")], "{text}");
+            assert_eq!(lex(&text).errors[0].range.start(), to_text_size(n + 1));
+        } else {
+            assert!(errors(&text).is_empty(), "{text}");
+        }
+    }
+}
+
+#[test]
+fn plain_brace_pairs_open() {
+    scan_steps_scale_linearly(|n| format!("$\"{}\"", "{{".repeat(n)));
+}
+
+#[test]
+fn plain_brace_pairs_close() {
+    scan_steps_scale_linearly(|n| format!("$\"{}\"", "}}".repeat(n)));
+}
+
+#[test]
+fn short_closing_brace_tokens() {
+    for n in 1..=4 {
+        let text = format!("$$$$$`{}{}", "{".repeat(5), "}".repeat(n));
+        let mut expected = vec![(K::InterpStart, "$$$$$`"), (K::HoleOpen, "{{{{{")];
+        expected.extend(std::iter::repeat_n((K::RBrace, "}"), n));
+        assert_eq!(tokens(&text), expected, "{text}");
+        assert_eq!(errors(&text), [(codes::MR0012, "$$$$$`")], "{text}");
+    }
+}
+
+#[test]
+fn short_closing_brace_run() {
+    scan_steps_scale_linearly(|n| {
+        format!("{}`{}{}", "$".repeat(n), "{".repeat(n), "}".repeat(n - 1))
+    });
+}
+
+#[test]
+fn raw_holes() {
+    scan_steps_scale_linearly(|n| format!("$`\n{}`", "{a}\n".repeat(n)));
+}
+
+#[test]
+fn nested_raw_lines() {
+    scan_steps_scale_linearly(|n| nested_raw(n, "\n"));
+}
+
+#[test]
+fn nested_raw_inline() {
+    scan_steps_scale_linearly(|n| nested_raw(n, ""));
+}
+
+impl Lexer<'_, Unmetered> {
+    fn scanned_raw(
+        &mut self,
+        open: usize,
+        delim_len: usize,
+        close: usize,
+        holes: &[(usize, usize)],
+    ) {
+        let content_start = open + delim_len;
+        let content = &self.text[content_start..close];
+        let Some(first_newline) = content.find('\n') else {
+            return;
+        };
+        // Multi-line: the opening line holds nothing but whitespace.
+        let first_line = content[..first_newline].trim_end_matches('\r');
+        if !first_line.chars().all(char::is_whitespace) {
+            self.error(
+                codes::MR0016,
+                open..content_start,
+                "a multi-line raw string starts its content on the line after the opening delimiter",
+            );
+            return;
+        }
+        let last_newline = content.rfind('\n').unwrap_or(first_newline);
+        let indent = &content[last_newline + 1..];
+        if !indent.chars().all(char::is_whitespace) {
+            self.error(
+                codes::MR0016,
+                close..close + delim_len,
+                "the closing delimiter of a multi-line raw string goes on its own line",
+            );
+            return;
+        }
+        let mut line_start = content_start + first_newline + 1;
+        for text in content[first_newline + 1..=last_newline].split_inclusive('\n') {
+            let line = text.trim_end_matches(['\n', '\r']);
+            let in_hole = holes
+                .iter()
+                .any(|&(a, b)| a < line_start && line_start <= b);
+            if !in_hole && !line.chars().all(char::is_whitespace) && !line.starts_with(indent) {
+                self.error(
+                    codes::MR0016,
+                    line_start..line_start + (line.len() - line.trim_start().len()).max(1),
+                    "this line does not start with the indentation of the closing delimiter",
+                );
+            }
+            line_start += text.len();
+        }
+    }
+}
+
+fn compare_raw_errors(text: &str) {
+    let mut lexer = lex_all(text, &UNMETERED, None);
+    let lexed = std::mem::take(&mut lexer.out);
+    let mut strings = Vec::new();
+    let mut holes = Vec::new();
+    let mut open_holes = Vec::new();
+    for token in &lexed.tokens {
+        let piece = &text[token.range];
+        let start = usize::from(token.range.start());
+        let end = usize::from(token.range.end());
+        match token.kind {
+            K::RawString => {
+                let delim = run(piece, b'`');
+                let body = piece.strip_suffix("u8").unwrap_or(piece);
+                let close = body.trim_end_matches('`').len();
+                if close >= delim && body.len() - close == delim {
+                    lexer.scanned_raw(start, delim, start + close, &[]);
+                }
+            }
+            K::InterpStart if piece.ends_with('`') => {
+                let open = start + run(piece, b'$');
+                strings.push((open, end - open, holes.len()));
+            }
+            K::InterpEnd if piece.starts_with('`') => {
+                let (open, delim, first) = strings.pop().unwrap();
+                lexer.scanned_raw(open, delim, start, &holes[first..]);
+            }
+            K::HoleOpen => {
+                open_holes.push(holes.len());
+                holes.push((start, usize::MAX));
+            }
+            K::HoleClose => {
+                let hole = open_holes.pop().unwrap();
+                holes[hole].1 = end;
+            }
+            _ => {}
+        }
+    }
+    let actual: Vec<_> = lexed
+        .errors
+        .into_iter()
+        .filter(|error| {
+            matches!(
+                error.message.as_str(),
+                "a multi-line raw string starts its content on the line after the opening delimiter"
+                    | "the closing delimiter of a multi-line raw string goes on its own line"
+                    | "this line does not start with the indentation of the closing delimiter"
+            )
+        })
+        .collect();
+    assert_eq!(actual, lexer.out.errors, "{text:?}");
+}
+
+#[test]
+fn raw_line_errors_match_the_scan() {
+    for (_, text) in lexer_files() {
+        compare_raw_errors(&text);
+    }
+    for text in [
+        nested_raw(50, "\n"),
+        nested_raw(50, ""),
+        nested_raw_shared(8),
+        "`\r\n  ok\r\n bad\r\n  `u8".to_owned(),
+        "$$`\n  {{a:\nfmt}}\n bad\n  `".to_owned(),
+        "$`\n  {$`\n bad\n  `}\n bad\n  `".to_owned(),
+    ] {
+        compare_raw_errors(&text);
+    }
+}
+
+#[test]
+fn raw_lines_at_hole_boundaries() {
+    for (text, expected) in [
+        ("$`\n{x}\n  `", vec![(codes::MR0016, "{")]),
+        ("$`\n  {$`\n`\nx}\n  `", vec![]),
+        (
+            "$`\n  {$\"x\n}\nbad\n  `",
+            vec![(codes::MR0012, "$\""), (codes::MR0016, "b")],
+        ),
+        ("$`\r\n  {x}\r\n bad\r\n  `", vec![(codes::MR0016, " ")]),
+        ("$`x\ry`", vec![(codes::MR0017, "\r")]),
+        ("$`{x\n}\n`", vec![(codes::MR0016, "`")]),
+        ("$`\n{x\n}`", vec![(codes::MR0016, "`")]),
+    ] {
+        assert_eq!(errors(text), expected, "{text:?}");
+        compare_raw_errors(text);
+    }
+}
+
 #[test]
 fn raw_interpolated_strings() {
     let text = "$$`\n  {x} {{y}} {{{z}}}\n  `";
@@ -895,6 +1198,23 @@ fn interpolation_errors() {
         errors("$$`{{{{x}}}}`"),
         [(codes::MR0016, "{{{{"), (codes::MR0016, "}}"),]
     );
+}
+
+#[test]
+fn only_the_outer_string_is_reported_when_a_hole_ends_at_eof() {
+    for text in [r#"$"{$"{a}"#, r#"$`{$"{a}"#] {
+        let lexed = lex(text);
+        assert_lossless(text, &lexed);
+        assert_eq!(
+            lexed.errors,
+            [SyntaxError::new(
+                codes::MR0012,
+                TextRange::up_to(TextSize::new(2)),
+                "this interpolated string is not closed",
+            )],
+            "{text:?}"
+        );
+    }
 }
 
 #[test]
@@ -1165,6 +1485,7 @@ fn a_newline_ends_a_plain_interpolated_string() {
 #[test]
 fn raw_interpolated_string_error_ranges() {
     assert_eq!(errors("x = $`ab{{x}`"), [(codes::MR0016, "{{")]);
+    assert_eq!(errors("x = $`abc}}`"), [(codes::MR0016, "}}")]);
 }
 
 #[test]

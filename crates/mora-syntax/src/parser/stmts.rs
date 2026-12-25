@@ -2,7 +2,7 @@
 
 use super::exprs::{self, at_expr_start};
 use super::items::Declarators;
-use super::{Parser, items, patterns};
+use super::{Input, Parser, items, patterns};
 use crate::SyntaxKind;
 
 use SyntaxKind as K;
@@ -246,16 +246,48 @@ fn statement_inner(p: &mut Parser<'_>) {
     }
 }
 
+/// A nonempty run of local function modifiers. Each token takes at least
+/// one byte of a file under 4 GiB (§3.1), so the end fits in a u32.
+#[derive(Clone, Copy)]
+pub(super) struct ModifierRun {
+    /// Index just after the run.
+    end: u32,
+    /// Whether the run contains `extern`.
+    is_extern: bool,
+}
+
+impl ModifierRun {
+    pub(super) fn decode(self, at: usize) -> (usize, bool) {
+        (usize::try_from(self.end).unwrap_or(at), self.is_extern)
+    }
+}
+
+pub(super) fn modifier_runs(input: &Input<'_>) -> Vec<Option<ModifierRun>> {
+    let mut runs = vec![None; input.len()];
+    let mut end = input.len();
+    let mut is_extern = false;
+    for i in (0..input.len()).rev() {
+        match input.kind(i) {
+            K::StaticKw | K::AsyncKw => {}
+            K::ExternKw => is_extern = true,
+            _ => {
+                end = i;
+                is_extern = false;
+                continue;
+            }
+        }
+        runs[i] = u32::try_from(end)
+            .ok()
+            .map(|end| ModifierRun { end, is_extern });
+    }
+    runs
+}
+
 /// `Add(a: int, b: int): int => a + b;`, `static Max<T>(...)` or
 /// `extern Exit(code: int);` in a body.
 fn at_local_function(p: &Parser<'_>) -> bool {
     let input = p.input();
-    let mut at = p.pos();
-    let mut is_extern = false;
-    while matches!(input.kind(at), K::StaticKw | K::AsyncKw | K::ExternKw) {
-        is_extern |= input.kind(at) == K::ExternKw;
-        at += 1;
-    }
+    let (at, is_extern) = input.modifier_run(p.pos());
     items::at_function(input, at) || (is_extern && items::at_extern_function(input, at))
 }
 

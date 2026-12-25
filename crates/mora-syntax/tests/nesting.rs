@@ -748,7 +748,7 @@ fn the_parser_skips_only_what_is_too_deep() {
 
 #[test]
 fn a_type_past_the_limit_is_still_a_type() {
-    // The lookahead skips the rest of the type, whatever it is made of, so
+    // The lookahead recognizes the whole type without descending, so
     // `f<...>(1)` is a call and the pattern a type pattern.
     let generic = |inner: &str| format!("{}{inner}{}", "List<".repeat(300), ">".repeat(300));
     let inner = "Std.Map<(x: int, string), weak T?[]>, (int) => bool uses none, $t, $(f(1, 2))";
@@ -756,8 +756,7 @@ fn a_type_past_the_limit_is_still_a_type() {
     assert_eq!((too_deep(&text), count(&text, K::CallExpr)), (1, 1));
     let text = format!("let x = y is {};", generic(inner));
     assert_eq!((too_deep(&text), count(&text, K::TypePattern)), (1, 1));
-    // An element that is missing is not a type, even past the limit: the
-    // elements of the 256th list are the first that the lookahead skips.
+    // An element that is missing is not a type, even past the limit.
     let text = format!(
         "let x = f<{}int, , int{}>(1);",
         "List<".repeat(256),
@@ -774,6 +773,26 @@ fn a_type_past_the_limit_is_still_a_type() {
     // A short type ends where it ends: `u` is a binding.
     let text = "let ok = s is any IShape u;";
     assert_eq!((too_deep(text), count(text, K::DeclarationPattern)), (0, 1));
+}
+
+#[test]
+fn two_names_past_the_limit_do_not_make_a_type() {
+    for (prefix, depth) in [("List<", 300), ("any I<", 150), ("any I<", 300)] {
+        let text = format!(
+            "let x = f<{}a b{}>(1);",
+            prefix.repeat(depth),
+            ">".repeat(depth)
+        );
+        assert_eq!(count(&text, K::CallExpr), 0, "{prefix} at {depth}");
+        if prefix == "any I<" {
+            let parsed = parse(&text);
+            assert!(
+                parsed.errors().iter().any(|e| e.code == codes::MR0110),
+                "{:?}",
+                parsed.errors()
+            );
+        }
+    }
 }
 
 #[test]
