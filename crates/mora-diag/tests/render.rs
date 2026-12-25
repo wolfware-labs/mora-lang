@@ -87,18 +87,23 @@ fn color_adds_escape_codes_only() {
     assert_eq!(strip_sgr(&colored), render(&diagnostic, &files, false));
 }
 
-fn strip_sgr(mut text: &str) -> String {
-    let mut plain = String::new();
-    while let Some((before, after)) = text.split_once("\x1b[") {
-        plain.push_str(before);
-        let tail = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
-        let Some(rest) = tail.strip_prefix('m') else {
-            panic!("unexpected escape in {text:?}");
-        };
-        text = rest;
+/// Strip only SGR style codes so any other terminal control stays visible to the test.
+fn strip_sgr(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b'
+            && let Some(params) = chars.as_str().strip_prefix('[')
+            && let Some(rest) = params
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == ';')
+                .strip_prefix('m')
+        {
+            chars = rest.chars();
+        } else {
+            out.push(c);
+        }
     }
-    plain.push_str(text);
-    plain
+    out
 }
 
 #[test]
@@ -234,23 +239,86 @@ fn hidden_text_diagnostic(files: &mut Files) -> Diagnostic {
     ))
 }
 
+/// Every field `render` prints outside a source line holds characters a
+/// terminal acts on or a reader cannot see.
+fn hostile_text_diagnostic(files: &mut Files) -> Diagnostic {
+    let primary = "let a = 1;\n";
+    let secondary = "let b = 2;\n";
+    let edited = "let c = 3;\n";
+    let a = files.add(
+        "src/\u{1b}[31m\u{c9}vil\u{1b}[0m\u{7}\u{2028}\u{200b}.mr",
+        primary,
+    );
+    let b = files.add("lib/\u{1b}]0;pwned\u{7}\r\n\tB.mr", secondary);
+    let c = files.add(
+        "gen/\u{9b}2J\u{85}\u{7f}\u{202e}\u{2066}\u{2028}\u{2029}\u{200b}\u{200d}\u{feff}C.mr",
+        edited,
+    );
+    Diagnostic::error(
+        Code::new(201),
+        "cannot use `\u{1b}[2K\u{0}\u{e9}\u{2028}\u{200b}`",
+        Label::new(
+            span_of(a, primary, "a", 0),
+            "label \u{1b}[5m\u{8}\r\n\u{2028}\u{200b}",
+        ),
+    )
+    .with_secondary(Label::new(
+        span_of(b, secondary, "b", 0),
+        "second \u{1b}[1A\u{1b}[2K\u{2028}\u{200b}",
+    ))
+    .with_note("line one \u{1b}[8m\nline two\r\u{2029}\u{200b}\u{2028}")
+    .with_fix(Fix::review(
+        "fix \u{1b}[2J\u{9d}\u{202e}\n\u{2028}\u{200b}",
+        vec![
+            TextEdit::replace(span_of(a, primary, "1", 0), "2"),
+            TextEdit::replace(span_of(c, edited, "3", 0), "4"),
+        ],
+    ))
+}
+
 #[test]
-fn the_terminal_text_shows_no_line_separator_or_zero_width_character() {
+fn a_hostile_path_label_note_and_fix_message_render_escaped() {
+    const EXPECTED: &str = r"error[MR0201]: cannot use `\u{1b}[2K\0é\u{2028}\u{200b}`
+ --> src/\u{1b}[31mÉvil\u{1b}[0m\u{7}\u{2028}\u{200b}.mr:1:5
+  |
+1 | let a = 1;
+  |     ^ label \u{1b}[5m\u{8}\r\n\u{2028}\u{200b}
+  |
+ ::: lib/\u{1b}]0;pwned\u{7}\r\n\tB.mr:1:5
+  |
+1 | let b = 2;
+  |     - second \u{1b}[1A\u{1b}[2K\u{2028}\u{200b}
+  |
+  = note: line one \u{1b}[8m
+          line two\r\u{2029}\u{200b}\u{2028}
+help: fix \u{1b}[2J\u{9d}\u{202e}\n\u{2028}\u{200b}
+  |
+1 - let a = 1;
+1 + let a = 2;
+  |
+ --> gen/\u{9b}2J\u{85}\u{7f}\u{202e}\u{2066}\u{2028}\u{2029}\u{200b}\u{200d}\u{feff}C.mr:1:9
+  |
+1 - let c = 3;
+1 + let c = 4;
+  |";
     let mut files = Files::new();
-    let diagnostic = hidden_text_diagnostic(&mut files);
-    for color in [false, true] {
-        let rendered = render(&diagnostic, &files, color);
-        assert!(!rendered.contains(HIDDEN), "{rendered:?}");
-        for escaped in [
-            "m\\u{2028}y\\u{200b}",
-            "B\\u{2028}x\\u{200b}.mr",
-            "label\\u{2028}\\u{200b}",
-            "note\\u{2028}\\u{200b}",
-            "fix\\u{2028}\\u{200b}",
-        ] {
-            assert!(rendered.contains(escaped), "{escaped}: {rendered}");
-        }
-    }
+    let diagnostic = hostile_text_diagnostic(&mut files);
+    assert_eq!(render(&diagnostic, &files, false), EXPECTED);
+}
+
+#[test]
+fn color_adds_only_style_sequences_to_a_hostile_diagnostic() {
+    let mut files = Files::new();
+    let diagnostic = hostile_text_diagnostic(&mut files);
+    let colored = render(&diagnostic, &files, true);
+    assert!(colored.contains("\x1b["));
+    let stripped = strip_sgr(&colored);
+    let controls: Vec<_> = stripped
+        .chars()
+        .filter(|&c| c.is_control() && c != '\n')
+        .collect();
+    assert!(controls.is_empty(), "unexpected controls: {controls:?}");
+    assert_eq!(stripped, render(&diagnostic, &files, false));
 }
 
 #[test]
