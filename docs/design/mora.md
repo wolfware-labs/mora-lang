@@ -3175,7 +3175,7 @@ This section covers how the toolchain handles a project folder and the files aro
 
 A folder of row 5 that lies above the start folder, and the project folder when it is an ancestor of the start folder, are also checked as row 1 during the search. When the base does not exist yet, the nearest folder above it that exists is also checked as row 2 (owned by the user, not writable by others, group write and ACLs as row 2).
 
-**Reads and writes outside the project.** Item 1 refers to this table. Each row is one thing the toolchain reads or writes outside the project. A later milestone that makes a project command read or write anything else outside the project adds its row here first. Two places are still open: where M4.6 keeps cached expansions (§9.7), and where M3.14 puts a dependency's output and caches (§17.3).
+**Reads and writes outside the project.** Item 1 refers to this table. Each row is one thing the toolchain reads or writes outside the project. A later milestone that makes a project command read or write anything else outside the project adds its row here first. Four places are still open: where M4.6 keeps cached expansions (§9.7), where M3.14 puts a dependency's output and caches (§17.3), where `mora explain-cost --diff` reads the other revision (§17.1, D-76), and where `mora fetch` keeps the packages it downloads (§18.5).
 
 | | What | Read or written | Where | Rule |
 |---|---|---|---|---|
