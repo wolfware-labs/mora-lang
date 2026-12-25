@@ -172,6 +172,39 @@ fn fix_outcomes_report_only_io_failures_as_failed_writes() {
 }
 
 #[test]
+fn fix_report_prints_outcomes_before_the_last_check_error() {
+    use mora_driver::{FixReport, ProjectIoError};
+
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    let report = FixReport {
+        outcomes: vec![FixOutcome {
+            file: "src/Program.mr".into(),
+            code: mora_diag::codes::MR0111,
+            message: "remove the keyword".into(),
+            result: Ok(()),
+        }],
+        last_check: Err(ProjectIoError {
+            path: "src/Other.mr".into(),
+            source: io::ErrorKind::PermissionDenied.into(),
+        }),
+    };
+    let Err(error) = output.fix_report(report) else {
+        panic!("expected the last check to fail");
+    };
+    let error = error.downcast_ref::<ProjectIoError>().unwrap();
+    assert_eq!(error.path, Path::new("src/Other.mr"));
+    assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "src/Program.mr: applied MR0111: remove the keyword\n"
+    );
+}
+
+#[test]
 fn fix_write_failure_sets_the_exit_status_without_diagnostics() {
     let root = project("cli-fix-write-status");
     let session = Session::open(&root).unwrap();

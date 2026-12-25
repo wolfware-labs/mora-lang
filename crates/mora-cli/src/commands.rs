@@ -16,8 +16,8 @@ use mora_diag::{
 #[cfg(all(unix, test))]
 use mora_driver::test_support::CacheFixture;
 use mora_driver::{
-    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, FixOutcome, FixRequest, NotApplied,
-    ProfileName, Session, TargetChoice, find_project, fix, on_compiler_stack,
+    BuildError, BuiltProject, CacheReport, DiskBuild, Emit, FixOutcome, FixReport, FixRequest,
+    NotApplied, ProfileName, Session, TargetChoice, find_project, fix, on_compiler_stack,
 };
 use mora_link::Toolchain;
 use mora_target::Target;
@@ -169,12 +169,7 @@ fn compile<'a>(
             let session = output.open(&root)?;
             return Ok(output.checked(&session, &session.check(), false)?);
         }
-        ProjectCommand::Fix(request) => {
-            let report = fix(&root, request.clone());
-            let write_failed = output.fix_outcomes(&report.outcomes)?;
-            let last = report.last_check?;
-            return Ok(output.checked(&last.session, &last.diagnostics, write_failed)?);
-        }
+        ProjectCommand::Fix(request) => return output.fix_report(fix(&root, request.clone())),
         ProjectCommand::Build {
             profile,
             target,
@@ -348,6 +343,14 @@ impl CommandOutput<'_> {
                 Outcome::Success
             },
         )
+    }
+
+    /// Prints every outcome, then the last check's diagnostics, or returns its
+    /// error after the outcomes (§17.6).
+    fn fix_report(&mut self, report: FixReport) -> Result<Outcome<'static>, CommandError> {
+        let write_failed = self.fix_outcomes(&report.outcomes)?;
+        let last = report.last_check?;
+        Ok(self.checked(&last.session, &last.diagnostics, write_failed)?)
     }
 
     fn fix_outcomes(&mut self, outcomes: &[FixOutcome]) -> io::Result<bool> {
