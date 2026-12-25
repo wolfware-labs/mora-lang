@@ -168,28 +168,35 @@ fn build_and_run(c: &mut Criterion) {
     }
 }
 
-fn fix_safe(c: &mut Criterion) {
-    let root = Scratch::in_temp("mora-bench-cli-fix");
+fn fix_project(name: &str) -> Scratch {
+    let root = Scratch::in_temp(name);
     fs::create_dir(root.join("src")).unwrap();
     fs::write(
         root.join("mora.toml"),
         "[project]\nname = 'sample'\nkind = 'lib'\n",
     )
     .unwrap();
+    root
+}
+
+fn apply_fix(root: &Path, format: MessageFormat, output: &mut (dyn io::Write + Send)) -> i32 {
+    run_project(
+        root,
+        ProjectCommand::Fix(Default::default()),
+        OutputOptions {
+            format,
+            color: false,
+            verbose: false,
+        },
+        output,
+    )
+}
+
+fn fix_safe(c: &mut Criterion) {
+    let root = fix_project("mora-bench-cli-fix");
     let path = root.join("src/Program.mr");
     let restore = || fs::write(&path, "struct Q { public public X: int; }\n").unwrap();
-    let apply = || {
-        run_project(
-            root.path(),
-            ProjectCommand::Fix(Default::default()),
-            OutputOptions {
-                format: MessageFormat::Human,
-                color: false,
-                verbose: false,
-            },
-            &mut io::sink(),
-        )
-    };
+    let apply = || apply_fix(root.path(), MessageFormat::Human, &mut io::sink());
     restore();
     assert_eq!(apply(), 0);
     assert_eq!(
@@ -205,5 +212,35 @@ fn fix_safe(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, commands, build_and_run, fix_safe);
+fn fix_safe_waits(c: &mut Criterion) {
+    let root = fix_project("mora-bench-cli-fix-waits");
+    let path = root.join("src/Program.mr");
+    let restore = || fs::write(&path, "struct Q { public public public X: int; }\n").unwrap();
+    let apply = || apply_fix(root.path(), MessageFormat::Human, &mut io::sink());
+    restore();
+    let mut output = Vec::new();
+    assert_eq!(apply_fix(root.path(), MessageFormat::Json, &mut output), 0);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "struct Q { public X: int; }\n"
+    );
+    let waits = serde_json::Deserializer::from_slice(&output)
+        .into_iter::<serde_json::Value>()
+        .map(Result::unwrap)
+        .filter(|outcome| {
+            outcome["applied"] == false
+                && outcome["reason"] == "touches a fix applied earlier in this round"
+        })
+        .count();
+    assert_eq!(waits, 1);
+    c.bench_function("commands/fix-safe-waits", |b| {
+        b.iter_batched(
+            restore,
+            |()| assert_eq!(apply(), 0),
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+criterion_group!(benches, commands, build_and_run, fix_safe, fix_safe_waits);
 criterion_main!(benches);

@@ -348,9 +348,29 @@ fn select_fixes(c: &mut Criterion) {
             }
         })
         .collect();
-    assert_eq!(select_fixes_for_bench(&diagnostics, &files), 500);
+    assert_eq!(select_fixes_for_bench(&diagnostics, &files), (500, 0));
     c.bench_function("fix/select", |b| {
         b.iter(|| select_fixes_for_bench(black_box(&diagnostics), &files));
+    });
+
+    let touching: Vec<_> = (0u32..1_000)
+        .flat_map(|i| {
+            let start = TextSize::new(i * u32::from(line));
+            let span = Span::new(file, TextRange::at(start, TextSize::of("public ")));
+            let diagnostic = |message, edit: TextEdit| {
+                let label = Label::unlabeled(edit.span);
+                Diagnostic::error(codes::MR0111, "repeated modifier", label)
+                    .with_fix(Fix::safe(message, vec![edit]))
+            };
+            [
+                diagnostic("remove it", TextEdit::replace(span, "")),
+                diagnostic("insert", TextEdit::insert(file, span.range.end(), "x")),
+            ]
+        })
+        .collect();
+    assert_eq!(select_fixes_for_bench(&touching, &files), (1_000, 1_000));
+    c.bench_function("fix/select-waits", |b| {
+        b.iter(|| select_fixes_for_bench(black_box(&touching), &files));
     });
 }
 

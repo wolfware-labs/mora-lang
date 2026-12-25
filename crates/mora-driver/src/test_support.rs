@@ -41,20 +41,26 @@ pub fn replace_unchanged_for_bench(
         })
 }
 
-/// Counts the safe fixes a round would apply before opening any files.
+/// Counts the safe fixes selected and those waiting for the next round.
 #[cfg(feature = "std-cache-fixture")]
 pub fn select_fixes_for_bench(
     diagnostics: &[mora_diag::Diagnostic],
     sources: &dyn mora_diag::Sources,
-) -> usize {
+) -> (usize, usize) {
     let filter = crate::fix::FixFilter {
         level: mora_diag::Applicability::Safe,
         codes: Default::default(),
     };
-    crate::fix::select_fixes(diagnostics, sources, &filter)
-        .into_iter()
-        .filter(|(_, _, result)| result.is_ok())
-        .count()
+    let mut selected = 0;
+    let mut waiting = 0;
+    for (_, _, result) in crate::fix::select_fixes(diagnostics, sources, &filter) {
+        match result {
+            Ok(_) => selected += 1,
+            Err(crate::NotApplied::Waits) => waiting += 1,
+            Err(_) => {}
+        }
+    }
+    (selected, waiting)
 }
 
 #[cfg(test)]
