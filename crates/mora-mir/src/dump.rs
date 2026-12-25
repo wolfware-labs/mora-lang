@@ -132,6 +132,7 @@
 //!   extension block, as in `App.extension(int).Twice{extension
 //!   App.extension(int).Twice}`.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use mora_diag::line_column;
@@ -139,7 +140,7 @@ use mora_hir::{
     Constant, Ty, arena_index, escape_char, instance_fields, item_text, owner_name, real_text,
     ty_name,
 };
-use mora_span::{Db, FileId, LineIndex, SourceFile, line_index};
+use mora_span::{Db, FileId, LineIndex, Project, SourceFile, line_index};
 
 use crate::eval::ConstValue;
 use crate::{
@@ -192,6 +193,12 @@ pub fn write_mir(out: &mut String, db: &dyn Db, file: Option<SourceFile>, mir: &
         }
         .body();
     }
+}
+
+/// The files from which a read can omit this project's root namespace.
+#[salsa::tracked(returns(ref))]
+fn project_files(db: &dyn Db, project: Project) -> HashSet<FileId> {
+    project.files(db).iter().map(|file| file.id(db)).collect()
 }
 
 struct Printer<'a> {
@@ -408,7 +415,11 @@ impl Printer<'_> {
             Operand::Copy(place) => format!("copy {}", self.place(place)),
             Operand::Move(place) => format!("move {}", self.place(place)),
             Operand::Const(value) => constant(value),
-            Operand::ConstRead(read) => format!("read {}", read.key.name(self.db, read.project)),
+            Operand::ConstRead(read) => {
+                let local = project_files(self.db, read.project).contains(&self.body.span.file);
+                let name = read.key.display_name(self.db, read.project, !local);
+                format!("read {name}")
+            }
         }
     }
 
@@ -470,13 +481,13 @@ pub fn write_const(out: &mut String, db: &dyn Db, name: &str, ty: &Ty, value: &C
 fn const_value_text(db: &dyn Db, value: &ConstValue) -> String {
     let (kind, parts) = match value {
         ConstValue::Scalar(scalar) => return constant(scalar),
-        ConstValue::Aggregate(kind, parts) => (kind, parts),
+        ConstValue::Aggregate(value) => (value.kind(), value.parts()),
     };
     let parts: Vec<String> = parts
         .iter()
         .map(|part| const_value_text(db, part))
         .collect();
-    aggregate_text(db, *kind, &parts)
+    aggregate_text(db, kind, &parts)
 }
 
 /// An `Aggregate` of `kind` with the parts `parts`, written.

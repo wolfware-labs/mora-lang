@@ -12,11 +12,13 @@ pub(crate) mod graph;
 pub(crate) mod interp;
 mod report;
 pub(crate) mod scan;
+mod value;
 
 use std::collections::HashMap;
 use std::fmt::Display;
 
 pub use self::report::diagnostics;
+pub use self::value::{ConstAggregate, ConstValue, ValueSize};
 
 use mora_hir::{
     BodyOwner, BodyResolution, ExprId, ItemId, LocalId, Resolved, Target, ValueKind, body,
@@ -27,10 +29,10 @@ use mora_span::{Db, Project, SourceFile, TextRange, TextSize, transitive_depende
 use self::graph::const_graph;
 use self::interp::Failure;
 use self::scan::const_scan;
+use crate::ConstRead;
 use crate::lower::consts::eval_mir;
 use crate::lower::expr::constant;
 use crate::lower::later::{Later, evaluation_later, exprs_later};
-use crate::{AggregateKind, Const};
 
 /// A body that constant evaluation runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,16 +50,6 @@ pub(crate) enum ConstKey {
         owner: BodyOwner,
         default: ExprId,
     },
-}
-
-/// A value that constant evaluation computes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConstValue {
-    /// A scalar.
-    Scalar(Const),
-    /// A struct or a tuple, with the value of each field or element in
-    /// order.
-    Aggregate(AggregateKind, Vec<ConstValue>),
 }
 
 impl ConstKey {
@@ -109,18 +101,30 @@ impl ConstKey {
     /// When no parameter of a default's owner has it, which only a
     /// compiler bug can cause.
     pub(crate) fn name(self, db: &dyn Db, project: Project) -> String {
+        self.display_name(db, project, false)
+    }
+
+    /// As [`Self::name`], keeping the root namespace for reads from another project.
+    pub(crate) fn display_name(self, db: &dyn Db, project: Project, qualified: bool) -> String {
         let file = self.file();
         let owner = self.owner(db);
-        let full = owner_name(db, project, file, owner);
-        let prefix = format!("{}.", project.root_namespace(db));
-        let short = full.strip_prefix(&prefix).unwrap_or(&full).to_owned();
+        let mut name = owner_name(db, project, file, owner);
+        if !qualified {
+            let prefix = format!("{}.", project.root_namespace(db));
+            if let Some(short) = name.strip_prefix(&prefix) {
+                name = short.to_owned();
+            }
+        }
         let ConstKey::Default { default, .. } = self else {
-            return short;
+            return name;
         };
         let hir = body(db, file, owner);
-        let name = || format!("a default value in {short}");
-        let param = expect_evaluating(default_param(hir, default), name, "no parameter has it");
-        format!("the default value of {} in {short}", hir.locals[param].name)
+        let param = expect_evaluating(
+            default_param(hir, default),
+            || format!("a default value in {name}"),
+            "no parameter has it",
+        );
+        format!("the default value of {} in {name}", hir.locals[param].name)
     }
 
     /// The order keys are reported in: constants first, then initializers,
@@ -142,7 +146,7 @@ impl ConstKey {
 
 /// The parameter whose default value is `default`, among those of the
 /// body and of its local functions.
-fn default_param(hir: &mora_hir::Body, default: ExprId) -> Option<LocalId> {
+pub(crate) fn default_param(hir: &mora_hir::Body, default: ExprId) -> Option<LocalId> {
     all_defaults(hir)
         .find(|&(_, expr)| expr == default)
         .map(|(param, _)| param)
@@ -363,6 +367,14 @@ pub(crate) fn const_value(db: &dyn Db, project: Project, key: ConstKey) -> &Eval
         name,
         "a key outside the read graph",
     )
+}
+
+/// The value of a constant or default that evaluation computed for a program read.
+pub fn constant_value<'db>(db: &'db dyn Db, read: &ConstRead) -> Option<&'db ConstValue> {
+    match const_values(db, read.project).get(read.key)? {
+        Evaluated::Value(value) => Some(value),
+        Evaluated::Later(_) | Evaluated::Failed(_) => None,
+    }
 }
 
 /// A pass of [`const_values`] in progress.

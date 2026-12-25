@@ -1,0 +1,33 @@
+top-level {
+    let r#0: Record = C{value App.C};
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Tag);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Wide);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Flag);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Letter);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Tiny);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Narrow);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Positive);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Signed);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Unsigned);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Large);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Native);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Size);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Zero);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.OtherZero);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Single != r#0.Single);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Real != r#0.Real);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.ShortText);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.LongText);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(r#0.Pair == (3, (true, "longer than fifteen bytes")));
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(C{value App.C}.A.B);
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(DefaultText{fn App.DefaultText}());
+    Console{struct Std.Console}.WriteLine{overloads Std.Console.WriteLine}(Matches{fn App.Matches}());
+}
+
+init App.Pair => (3, (true, "longer than fifteen bytes"));
+
+init App.C => new Record { Tag = 255, Wide = -9223372036854775808, Flag = true, Letter = '界', Tiny = -128, Narrow = -32768, Positive = 65535, Signed = -2147483648, Unsigned = 4294967295, Large = 18446744073709551615, Native = -7, Size = 7, Zero = -0.0f, OtherZero = -0.0, Single = 0.0f / 0.0f, Real = 0.0 / 0.0{= NaN}, ShortText = "café", LongText = "longer than fifteen bytes", Pair = Pair{value App.Pair}, A = new Inner { B = 42 } };
+
+fn App.DefaultText(p#0 = C{value App.C}) => p#0.LongText;
+
+fn App.Matches(p#0 = Pair{value App.Pair}) => p#0 == Pair{value App.Pair};

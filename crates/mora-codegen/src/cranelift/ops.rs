@@ -159,7 +159,7 @@ impl Lowering<'_, '_> {
     ///
     /// # Panics
     ///
-    /// With an internal error when an operand is a constant.
+    /// With an internal error when an operand is a scalar constant.
     fn aggregates_compare(&mut self, op: BinOp, ty: &Ty, left: &Operand, right: &Operand) -> Value {
         let equal = if self.layouts.of(ty).size == 0 {
             self.builder.ins().iconst(types::I8, 1)
@@ -182,13 +182,14 @@ impl Lowering<'_, '_> {
 
     /// The address of the aggregate `operand` reads.
     fn aggregate_address(&mut self, operand: &Operand) -> Value {
-        let Source::Place(place) = self.source(operand) else {
-            broken(
+        match self.source(operand) {
+            Source::Place(place) => self.place_address(place),
+            Source::Read(read) => self.constant_address(read),
+            Source::Const(_) => broken(
                 self.body,
                 &format!("the comparison of `{operand:?}`, a constant aggregate"),
-            );
-        };
-        self.place_address(place)
+            ),
+        }
     }
 
     /// Whether the values of the struct or tuple type `ty` at `left` and

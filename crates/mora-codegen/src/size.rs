@@ -6,9 +6,7 @@
 //! and the whole frame once it is built, before it is compiled.
 
 use cranelift_codegen::ir;
-use mora_hir::{
-    BodyOwner, ItemId, ItemKind, Ty, is_generic_type, item_name_span, item_tree, ty_name,
-};
+use mora_hir::{BodyOwner, ItemId, Ty, is_generic_type, item_name_span, project_structs, ty_name};
 use mora_mir::{Rvalue, StatementKind};
 use mora_span::{Db, Project, Span};
 use mora_target::Target;
@@ -60,16 +58,9 @@ pub fn check_sizes_on_host(db: &dyn Db, project: Project) -> Result<(), CodegenE
 /// [`check_sizes`] with the layouts code generation uses.
 pub(crate) fn check_structs(layouts: &Layouts<'_>, project: Project) -> Result<(), CodegenError> {
     let db = layouts.db();
-    for &file in project.files(db) {
-        for (item, data) in item_tree(db, file).items() {
-            let id = ItemId {
-                project,
-                file,
-                item,
-            };
-            if data.kind == ItemKind::Struct && !is_generic_type(db, id) {
-                check(layouts, &Ty::Struct(id), None)?;
-            }
+    for id in project_structs(db, project) {
+        if !is_generic_type(db, id) {
+            check(layouts, &Ty::Struct(id), None)?;
         }
     }
     Ok(())
@@ -238,6 +229,21 @@ mod tests {
     fn text_at(db: &TestDb, project: Project, span: Span) -> String {
         let file = project.files(db)[0];
         file.text(db)[span.range].to_owned()
+    }
+
+    #[test]
+    fn the_first_oversized_struct_follows_path_order() {
+        let db = TestDb::default();
+        let first = doubling(29);
+        let second = first.replace('S', "T");
+        let project =
+            mora_hir::test_support::app(&db, &[("src/Z.mr", &second), ("src/A.mr", &first)]);
+        let result = check_sizes(&db, project, &x86_64());
+        assert!(
+            matches!(&result, Err(CodegenError::TypeTooLarge { name, span })
+                if name == "S29" && span.file == project.files(&db)[1].id(&db)),
+            "{result:?}"
+        );
     }
 
     #[test]

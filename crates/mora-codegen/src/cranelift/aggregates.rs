@@ -80,6 +80,10 @@ impl Lowering<'_, '_> {
                 let from = self.place_address(place);
                 self.copy(address, from, &layout);
             }
+            Source::Read(read) if layout.size != 0 => {
+                let from = self.constant_address(read);
+                self.copy(address, from, &layout);
+            }
             Source::Const(Const::String(text)) => self.store_literal(address, text),
             _ => {
                 if let Some(value) = self.source_value(source) {
@@ -328,6 +332,66 @@ mod tests {
              \x20   Bump(ref p.Y);\n    return p.X * 100 + p.Y;\n}\n\
              Run(1);\n");
         assert_eq!(func::<extern "C" fn(i32) -> i32>(&program, "Run")(3), 312);
+    }
+
+    #[test]
+    fn a_unit_field_in_constant_data_takes_no_bytes() {
+        let program = app("const Pair: ((), int) = ((), 42);\n\
+             F(n: int): bool => Pair == ((), n);\nF(42);\n");
+        let equal = func::<extern "C" fn(i32) -> bool>(&program, "F");
+        assert!(equal(42));
+        assert!(!equal(0));
+    }
+
+    #[test]
+    fn two_constants_of_the_same_type_have_distinct_values() {
+        let program = app("const A: (long, long) = (1, 2);\n\
+             const B: (long, long) = (30, 40);\n\
+             F(): bool { let a = A; let b = B; return a != b; }\nF();\n");
+        assert!(func::<extern "C" fn() -> bool>(&program, "F")());
+    }
+
+    #[test]
+    fn a_read_from_another_project_loads_the_named_field() {
+        use mora_hir::test_support::TestDb;
+        use mora_span::{Dependency, ProjectKind};
+
+        use crate::{Cranelift, JitBackend, MirSource, Program};
+
+        let db = TestDb::default();
+        let lib = "public struct P { public A: int; public B: int; }\n\
+                   public const C: P = new P { A = 1, B = 2 };\n";
+        let util = db.project("util", ProjectKind::Lib, &[("src/Lib.mr", lib)], Vec::new());
+        let project = db.project(
+            "users-api",
+            ProjectKind::App,
+            &[("src/Program.mr", "return Util.C.B;\n")],
+            vec![Dependency {
+                name: "Util".to_owned(),
+                project: util,
+            }],
+        );
+        let program = Program::collect(&db, project, &MirSource).unwrap();
+        let jit = Cranelift.jit(&program, &CHECKED_SETTINGS).unwrap();
+        assert_eq!(jit.run_main(), 2);
+    }
+
+    #[test]
+    fn a_constant_tuple_holding_nan_is_unequal_to_itself() {
+        let program = app("const Z: double = 0.0;\n\
+             const N: (double, int) = (Z / Z, 1);\n\
+             if (N == N) { return 1; }\n\
+             if (N != N) { return 0; }\n\
+             return 2;\n");
+        assert_eq!(program.run_main(), 0);
+    }
+
+    #[test]
+    fn zero_sized_constants_need_no_data_address() {
+        let program = app("struct Empty {}\nconst E: Empty = new Empty {};\n\
+             Get(): Empty => E;\n\
+             Read(): bool { let pair = (E, 1); return Get() == E && pair == (E, 1); }\nRead();\n");
+        assert!(func::<extern "C" fn() -> bool>(&program, "Read")());
     }
 
     #[test]

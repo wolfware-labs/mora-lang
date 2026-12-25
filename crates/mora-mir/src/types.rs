@@ -8,7 +8,7 @@ use mora_hir::{
 };
 use mora_span::{Db, Project, Span};
 
-use crate::eval::ConstKey;
+use crate::ConstKey;
 
 /// The MIR of one body owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,13 +204,12 @@ pub enum Operand {
     Move(Place),
     /// A constant.
     Const(Const),
-    /// The value of another constant, read by a body lowered for constant
-    /// evaluation, which takes it from the values it has computed. No
-    /// other body holds one: elsewhere a read of a constant is its value.
+    /// A value from the interpreter's table or the program's read-only data.
     ConstRead(Box<ConstRead>),
 }
 
-/// A read of a constant in a body lowered for constant evaluation.
+/// A read of a constant, field initializer or default value. Only the
+/// interpreter reads field initializers and scalars this way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstRead {
     /// The project of the constant.
@@ -219,6 +218,19 @@ pub struct ConstRead {
     pub(crate) key: ConstKey,
     /// The type of its value.
     pub ty: Ty,
+}
+
+/// The identity of a read of a constant's value with one type: the project,
+/// the key and the type it is read as. Two reads share code generation's
+/// read-only copy only when all three are equal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConstReadId(Project, ConstKey, Ty);
+
+impl ConstRead {
+    /// The identity of this read: its value and the type it reads it as.
+    pub fn id(&self) -> ConstReadId {
+        ConstReadId(self.project, self.key, self.ty.clone())
+    }
 }
 
 /// A constant value.

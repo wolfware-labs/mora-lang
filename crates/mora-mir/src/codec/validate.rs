@@ -346,7 +346,7 @@ impl References<'_> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.place(place, budget),
             Operand::Const(value) => self.constant(value, budget),
-            Operand::ConstRead(_) => Err(CodecError::Invalid),
+            Operand::ConstRead(read) => budget.charge(1, ty_weight(&read.ty, 0)?),
         }
     }
 

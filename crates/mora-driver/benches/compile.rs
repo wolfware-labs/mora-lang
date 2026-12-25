@@ -32,7 +32,7 @@
 //!   then the walk from the entry point, which meets that function and
 //!   reports it (`MR0508`) instead of generating code.
 //! - `cold/check-siblings` runs [`mora_driver::check`] on a fresh database
-//!   on the generated project, made to depend on [`SIBLINGS`] libraries
+//!   on the generated project, made to depend on `SIBLINGS` libraries
 //!   that each hold one generated file and a constant that runs the same
 //!   failing field initializer of one more library, `util`: the passes of
 //!   `cold/check` for the app and for each library, and the merge that
@@ -42,6 +42,15 @@
 //!   of `cold/check` and code generation, nearly all of them spent on the
 //!   part of the standard library the program uses, which every program
 //!   compiles from source until the cache of §14.15 (§20.6).
+//! - `cold/object-readers` emits an object for 1,000 reads of a struct
+//!   constant and a tuple containing both inline and long strings.
+//! - `const-budget/*` checks how constant evaluation handles the size
+//!   and depth limits, repeated reads, omitted defaults and equality.
+//!   `type-chain` checks nested parameter types without computing a value.
+//!   `string-equal` compares two 16 MiB values. `object-strings` writes
+//!   1,024 references to one long string. `mir_dump` writes values and
+//!   reads. `dependency-dump` includes a library name. The codec cases encode
+//!   and decode a standard library fixture with both kinds of read.
 //! - `project-name/<case>` runs [`mora_pkg::is_project_name`], the check
 //!   `mora_driver::build` makes before it names any file after the project:
 //!   on a short valid name, on a valid name of 64 bytes, the longest a
@@ -98,27 +107,35 @@ use std::time::Duration;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_diag::{Applicability, Sources};
 use mora_driver::{BuildError, Database, Loaded, Profile, ProjectFile, ProjectInput};
-use mora_hir::test_support::{TestDb, app, codes, doubling};
+use mora_hir::test_support::{
+    TestDb, app, codes, doubling, doubling_constants, doubling_from, doubling_initializers,
+    struct_chain, struct_chain_with_initializers,
+};
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceText};
 use mora_target::Target;
 
 /// The program of §2.1.
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
 
-/// The input for an app with [`HELLO`] as its only file.
-fn hello_input() -> ProjectInput {
+/// The input for an app whose only file is `src/Program.mr` holding `text`.
+fn single_file_input(text: &str) -> ProjectInput {
     input(vec![(
         "src/Program.mr".to_owned(),
-        HELLO.as_bytes().to_vec(),
+        text.as_bytes().to_vec(),
     )])
 }
 
-/// The app of [`HELLO`] in a fresh database.
-fn hello() -> (Database, Loaded) {
+/// The app of `text`, loaded into a fresh database through [`mora_driver::load()`].
+fn loaded_file(text: &str) -> (Database, Loaded) {
     let mut db = Database::new();
-    let program = hello_input();
-    let loaded = mora_driver::load(&mut db, program).unwrap();
+    let loaded = mora_driver::load(&mut db, single_file_input(text)).unwrap();
     (db, loaded)
+}
+
+fn single_file(text: &str) -> (TestDb, Project) {
+    let db = TestDb::isolated();
+    let project = app(&db, &[("src/Program.mr", text)]);
+    (db, project)
 }
 
 /// Files of structs, constants and functions in the generated project.
@@ -400,6 +417,18 @@ fn cold(c: &mut Criterion) {
             );
         });
     }
+    let mut text = readers("F(p: P14): int => 1;", "F(C14);");
+    text.push_str(
+        "const Text: (string, string) = (\"short\", \"longer than fifteen bytes\");\n\
+         Same(move pair: (string, string) = Text): bool => pair == Text;\nSame();\n",
+    );
+    group.bench_function("object-readers", |b| {
+        b.iter_batched(
+            || loaded_file(&text),
+            |input| emit_object(&target, input),
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("check-siblings", |b| {
         b.iter_batched(
             siblings,
@@ -412,7 +441,7 @@ fn cold(c: &mut Criterion) {
     });
     group.bench_function("hello", |b| {
         b.iter_batched(
-            hello,
+            || loaded_file(HELLO),
             |(db, loaded)| {
                 black_box(mora_driver::jit(&db, black_box(&loaded), &Profile::dev()).is_ok());
                 (db, loaded)
@@ -436,6 +465,159 @@ fn cold(c: &mut Criterion) {
             );
         });
     }
+    group.finish();
+}
+
+fn emit_object(target: &Target, (db, loaded): (Database, Loaded)) -> (Database, Loaded) {
+    let bytes = mora_driver::object(&db, black_box(&loaded), target, &Profile::dev())
+        .expect("the constant readers build");
+    black_box(bytes.len());
+    (db, loaded)
+}
+
+fn dump_reads((db, project): (TestDb, Project)) -> (TestDb, Project) {
+    let dump = mora_mir::mir_dump(&db, project, project.files(&db)[0]);
+    black_box(dump.len());
+    (db, project)
+}
+
+fn library_reader() -> (TestDb, Project) {
+    let db = TestDb::isolated();
+    let util = db.project(
+        "util",
+        ProjectKind::Lib,
+        &[("src/Lib.mr", "public const C: (int, int) = (1, 2);\n")],
+        Vec::new(),
+    );
+    let project = db.project(
+        "users-api",
+        ProjectKind::App,
+        &[("src/Program.mr", "F(): (int, int) => Util.C;\nF();\n")],
+        vec![Dependency {
+            name: "Util".into(),
+            project: util,
+        }],
+    );
+    (db, project)
+}
+
+fn readers(function: &str, call: &str) -> String {
+    let mut text = doubling_constants(14);
+    let _ = writeln!(text, "{function}");
+    for _ in 0..1_000 {
+        let _ = writeln!(text, "{call}");
+    }
+    text
+}
+
+fn deep_chain(count: usize) -> String {
+    let mut text = struct_chain_with_initializers(count);
+    let _ = writeln!(text, "const C: P{0} = new P{0} {{}};", count - 1);
+    text
+}
+
+/// Each S10 holds 1,024 copies of a 16 KiB string, exactly 16 MiB.
+/// Use separate allocations for the two sides of the comparison.
+fn string_constants(names: &[&str]) -> String {
+    let mut text = doubling_from("    public A: string;\n", 10);
+    let literal = "a".repeat(1 << 14);
+    for name in names {
+        let _ = writeln!(text, "const {name}0: S0 = new S0 {{ A = \"{literal}\" }};");
+        for i in 1..=10 {
+            let prev = i - 1;
+            let _ = writeln!(
+                text,
+                "const {name}{i}: S{i} = new S{i} {{ A = {name}{prev}, B = {name}{prev} }};"
+            );
+        }
+    }
+    text
+}
+
+fn const_budgets(c: &mut Criterion) {
+    let mut group = c.benchmark_group("const-budget");
+    let mut initializers = doubling_initializers(30);
+    initializers.push_str("const C: P30 = new P30 {};\n");
+    let mut string_equal = string_constants(&["L", "R"]);
+    string_equal.push_str("const Same: bool = L10 == R10;\n");
+    let mut equal = doubling_constants(14);
+    for i in 0..100 {
+        let _ = writeln!(equal, "const E{i}: bool = C14 == C14;");
+    }
+    // The entry point reaches the signatures of all its local functions.
+    let mut types = struct_chain(999);
+    types.push_str("Main(): int {\n");
+    for i in 0..1_000 {
+        let _ = writeln!(types, "    F{i}(p: S{i}): int => 1;");
+    }
+    types.push_str("    return 0;\n}\n");
+
+    let reads = readers("F(p: P14): int => 1;", "F(C14);");
+    for (name, text, errors) in [
+        ("doubling-refused", doubling_constants(30), 1),
+        ("initializers-refused", initializers, 2),
+        ("deep-chain-refused", deep_chain(1_000), 1),
+        ("deep-chain-kept", deep_chain(256), 0),
+        ("readers", reads.clone(), 0),
+        (
+            "default-readers",
+            readers("F(in p: P14 = C14): int => 1;", "F();"),
+            0,
+        ),
+        ("equal", equal, 0),
+        ("string-equal", string_equal, 0),
+        ("type-chain", types, 0),
+    ] {
+        let (db, project) = single_file(&text);
+        let found = mora_driver::check(&db, project);
+        assert_eq!(codes(&found), vec!["MR0461"; errors], "{name}: {found:#?}");
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || single_file(&text),
+                |(db, project)| {
+                    black_box(mora_driver::check(&db, black_box(project)).len());
+                    (db, project)
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+    let mut strings = string_constants(&["K"]);
+    strings.push_str("Get(): S10 => K10;\nGet();\n");
+    let target = Target::host().unwrap();
+    group.bench_function("object-strings", |b| {
+        b.iter_batched(
+            || loaded_file(&strings),
+            |input| emit_object(&target, input),
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("dependency-dump", |b| {
+        b.iter_batched(library_reader, dump_reads, BatchSize::LargeInput);
+    });
+    group.bench_function("mir_dump", |b| {
+        b.iter_batched(|| single_file(&reads), dump_reads, BatchSize::LargeInput);
+    });
+
+    // The embedded library has no aggregate constants or defaults yet.
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Pair.mr",
+        "public const Pair: (int, int) = (1, 2);\n\
+         public Pick(p: (int, int) = Pair): (int, int) => p;\n\
+         public Get(): (int, int) => Pair;\n\
+         public Omit(): (int, int) => Pick();\n",
+    )]);
+    let found = mora_driver::check(&db, project);
+    assert!(found.is_empty(), "{found:#?}");
+    let encode = || mora_mir::StdBodies::encode(&db, project, 1024 * 1024).unwrap();
+    let payload = encode();
+    group.bench_function("encode-reads", |b| b.iter(encode));
+    group.bench_function("decode-reads", |b| {
+        b.iter(|| {
+            mora_mir::StdBodies::decode(&db, project, black_box(&payload), 1024 * 1024).unwrap()
+        });
+    });
     group.finish();
 }
 
@@ -531,7 +713,7 @@ fn not_utf8_input() -> ProjectInput {
 }
 
 fn load(c: &mut Criterion) {
-    let program = hello_input();
+    let program = single_file_input(HELLO);
     let written = |namespace: &str| ProjectInput {
         namespace: Some(namespace.to_owned()),
         ..program.clone()
@@ -625,7 +807,7 @@ fn check_generated(_: &mut Criterion) {
     }
     let found = mora_driver::check(&db, project);
     assert_eq!(codes(&found), ["MR0460"], "{found:#?}");
-    let (db, loaded) = hello();
+    let (db, loaded) = loaded_file(HELLO);
     let found = mora_driver::check(&db, loaded.project());
     assert!(found.is_empty(), "{found:#?}");
     if let Err(error) = mora_driver::jit(&db, &loaded, &Profile::dev()) {
@@ -661,6 +843,6 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .measurement_time(Duration::from_secs(10));
-    targets = check_generated, cold, project_name, database, sources, load
+    targets = check_generated, cold, const_budgets, project_name, database, sources, load
 }
 criterion_main!(benches);

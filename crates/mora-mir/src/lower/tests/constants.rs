@@ -9,34 +9,21 @@ fn a_constant_declared_in_a_namespace_is_its_value() {
 }
 
 #[test]
-fn a_read_of_a_struct_constant_is_an_aggregate() {
+fn a_read_of_a_struct_field_projects_from_a_copy() {
     let lowered = lowered(
         "struct P {\n    public X: int;\n    public Y: int;\n}\n\
          const O: P = new P { X = 1, Y = 2 };\nF(): int => O.Y;\n",
     );
-    assert_in_order(
-        &lowered.code("F"),
-        &[
-            "_1 = UsersApi.P{struct UsersApi.P}(1, 2);",
-            "_0 = copy _1.Y;",
-        ],
-    );
+    assert_in_order(&lowered.code("F"), &["_1 = read O;", "_0 = copy _1.Y;"]);
 }
 
 #[test]
-fn a_read_of_a_nested_aggregate_builds_the_inner_one_first() {
+fn a_read_of_a_nested_aggregate_keeps_its_key() {
     let lowered = lowered(
         "struct P {\n    public X: int;\n    public T: (int, string);\n}\n\
          const O: P = new P { X = 1, T = (2, \"a\") };\nF(): P => O;\n",
     );
-    assert_in_order(
-        &lowered.code("F"),
-        &[
-            "_1 = (2, \"a\");",
-            "_2 = UsersApi.P{struct UsersApi.P}(1, copy _1);",
-            "_0 = copy _2;",
-        ],
-    );
+    assert_eq!(lowered.code("F"), ["_0 = read O;", "return;"]);
 }
 
 #[test]
