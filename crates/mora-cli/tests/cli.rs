@@ -1055,6 +1055,51 @@ fn fix_default_applies_only_safe_edits_before_reporting_remaining_errors() {
 }
 
 #[test]
+fn fix_reports_a_waiting_fix_in_human_and_json() {
+    let source = "struct Q { public public public X: int; }\n";
+    let fixed = "struct Q { public X: int; }\n";
+    let root = project(
+        "cli-fix-waits",
+        &format!("{MANIFEST}kind = 'lib'\n"),
+        source,
+    );
+    let path = root.join("src/Program.mr");
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let lines: Vec<serde_json::Value> = stderr(&run)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let applied = serde_json::json!({
+        "schema":"mora.fix/1", "file":"src/Program.mr", "code":"MR0111",
+        "message":"remove the repeated `public`", "applied":true
+    });
+    let waiting = serde_json::json!({
+        "schema":"mora.fix/1", "file":"src/Program.mr", "code":"MR0111",
+        "message":"remove the repeated `public`", "applied":false,
+        "reason":"waits for a fix selected earlier in this round"
+    });
+    assert_eq!(lines, [applied.clone(), waiting, applied]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), fixed);
+
+    std::fs::write(&path, source).unwrap();
+    let run = project_command(&root).arg("fix").output().unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    assert_eq!(
+        stderr(&run).lines().nth(1),
+        Some(
+            "src/Program.mr: skipped MR0111: remove the repeated `public` (waits for a fix selected earlier in this round)"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), fixed);
+}
+
+#[test]
 fn fix_review_includes_safe_edits_and_repeated_code_filters_form_a_set() {
     let root = project(
         "cli-fix-review",

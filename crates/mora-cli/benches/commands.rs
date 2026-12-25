@@ -229,7 +229,7 @@ fn fix_safe_waits(c: &mut Criterion) {
         .map(Result::unwrap)
         .filter(|outcome| {
             outcome["applied"] == false
-                && outcome["reason"] == "touches a fix applied earlier in this round"
+                && outcome["reason"] == "waits for a fix selected earlier in this round"
         })
         .count();
     assert_eq!(waits, 1);

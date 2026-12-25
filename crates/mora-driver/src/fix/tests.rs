@@ -408,6 +408,28 @@ mod rounds {
     }
 
     #[test]
+    fn a_failed_earlier_write_leaves_a_waiting_fix_unapplied() {
+        let root = project("fix-wait-after-change");
+        let mut checks = 0;
+        let report = fix_with(&root, FixRequest::default(), |_| {
+            checks += 1;
+            fs::write(root.join(MAIN), "saved").unwrap();
+            let replace = |start: u32, end: u32| {
+                let span = Span::new(first(), mora_span::TextRange::new(start.into(), end.into()));
+                Diagnostic::error(codes::MR0111, "problem", Label::unlabeled(span))
+                    .with_fix(Fix::safe("replace", vec![TextEdit::replace(span, "x")]))
+            };
+            vec![replace(0, 1), replace(1, 2)]
+        });
+        report.last_check.unwrap();
+        assert_eq!(checks, 1);
+        assert_eq!(report.outcomes.len(), 2);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
+        assert_eq!(report.outcomes[1].result, Err(NotApplied::Waits));
+        assert_eq!(fs::read(root.join(MAIN)).unwrap(), b"saved");
+    }
+
+    #[test]
     fn a_racing_save_is_kept_and_the_next_round_reads_it() {
         let root = project("fix-racing");
         fs::write(root.join("src/Z.mr"), b"second").unwrap();

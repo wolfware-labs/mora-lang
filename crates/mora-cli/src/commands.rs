@@ -292,7 +292,7 @@ fn skip_reason(problem: &NotApplied) -> &str {
         NotApplied::Changed => "file changed since the check",
         NotApplied::Io(message) => message,
         NotApplied::SeveralFiles => "fix edits more than one file",
-        NotApplied::Waits => "touches a fix applied earlier in this round",
+        NotApplied::Waits => "waits for a fix selected earlier in this round",
         NotApplied::Edit(problem) => match problem {
             EditProblem::OutOfBounds => "edit outside the file",
             EditProblem::SplitCharacter => "edit splits a character",
