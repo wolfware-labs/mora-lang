@@ -110,7 +110,7 @@ fn invalid_joined_names_are_refused() {
 
 #[cfg(unix)]
 #[test]
-fn linked_output_directories_are_refused() {
+fn linked_output_folders_are_refused() {
     use std::os::unix::fs::symlink;
 
     for (name, link) in [
