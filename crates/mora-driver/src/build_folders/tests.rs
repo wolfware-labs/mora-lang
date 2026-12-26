@@ -333,6 +333,39 @@ fn preparing_a_child_reports_its_missing_parent() {
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
 }
 
+/// A file where a build folder goes is refused and left as it was, not taken
+/// for the folder.
+#[test]
+fn preparing_a_child_refuses_a_file_in_its_place() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-file-child");
+    fs::write(root.join("child"), b"kept").unwrap();
+    let made = make_directory(root.path(), "child");
+    let Err(BuildError::Write { path, source }) = made else {
+        panic!("a file in place of a folder should be refused: {made:?}");
+    };
+    assert_eq!(path, root.join("child"));
+    assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read(root.join("child")).unwrap(), b"kept");
+}
+
+/// A link where a build folder goes is refused, and nothing is made in the
+/// folder it points to.
+#[cfg(unix)]
+#[test]
+fn preparing_a_child_refuses_a_link_in_its_place() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-linked-child");
+    let outside =
+        mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-linked-child-outside");
+    std::os::unix::fs::symlink(outside.path(), root.join("child")).unwrap();
+    let made = make_directory(root.path(), "child");
+    let Err(BuildError::Write { path, source }) = made else {
+        panic!("a link in place of a folder should be refused: {made:?}");
+    };
+    assert_eq!(path, root.join("child"));
+    assert_eq!(source.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn publishing_does_not_lock_a_fifo() {
