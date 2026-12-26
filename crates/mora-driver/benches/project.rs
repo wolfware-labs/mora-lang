@@ -175,7 +175,7 @@ fn session(c: &mut Criterion) {
     let third = root.join("src/child/deeper");
     fs::create_dir_all(&third).unwrap();
     // The search climbs through a group-writable folder only for the user's
-    // private group (§17.1); an umask of 002 must not decide what it finds.
+    // private group (folder table row 1, §17.11); an umask of 002 must not decide what it finds.
     #[cfg(unix)]
     for folder in [root.path(), &root.join("src"), &root.join("src/child")] {
         use std::os::unix::fs::PermissionsExt;
@@ -195,7 +195,7 @@ fn session(c: &mut Criterion) {
 
     // A search through an ancestor its group can write asks whether the group
     // is the user's private group (the group and user databases) and, on
-    // Linux, whether the folder has an access ACL (§17.1). Either answer is
+    // Linux, whether the folder has an access ACL (folder table row 1, §17.11). Either answer is
     // fine here: the work of asking is what is measured.
     #[cfg(unix)]
     {

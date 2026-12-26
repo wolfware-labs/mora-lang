@@ -427,7 +427,7 @@ fn cache_home() -> std::path::PathBuf {
 
 /// Clears the group's write bit on `folder`, which an umask of 002 leaves
 /// set: the project search climbs through a group-writable folder only when
-/// the group is the user's private group (§17.1), which depends on the
+/// the group is the user's private group (folder table row 1, §17.11), which depends on the
 /// machine. A test that climbs to a project expects to get there.
 fn searchable(folder: &std::path::Path) {
     #[cfg(unix)]
@@ -1349,7 +1349,7 @@ fn project_search_stops_before_an_others_writable_ancestor() {
 }
 
 /// The search passes an ancestor its group can write only when that group is
-/// the user's private group and the folder has no access ACL (§17.1). Which
+/// the user's private group and the folder has no access ACL (folder table row 1, §17.11). Which
 /// one the test folder gets depends on the machine (a private group on most
 /// Linux systems, the shared `staff` on macOS), so the expectation is read the
 /// way the search reads it, and either outcome is asserted.
