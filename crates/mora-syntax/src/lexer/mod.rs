@@ -115,23 +115,6 @@ pub struct SyntaxFix {
     pub edits: Vec<(TextRange, String)>,
 }
 
-impl SyntaxFix {
-    /// `text` with the edits applied. The ranges must not overlap.
-    pub fn apply(&self, text: &str) -> String {
-        let mut edits: Vec<_> = self.edits.iter().collect();
-        edits.sort_by_key(|(range, _)| range.start());
-        let mut out = String::with_capacity(text.len());
-        let mut at = 0;
-        for (range, replacement) in edits {
-            out.push_str(&text[at..usize::from(range.start())]);
-            out.push_str(replacement);
-            at = usize::from(range.end());
-        }
-        out.push_str(&text[at..]);
-        out
-    }
-}
-
 /// The tokens of a text and the errors found while lexing it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lexed {

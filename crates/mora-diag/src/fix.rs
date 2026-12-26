@@ -1,4 +1,4 @@
-use mora_span::{is_allowed_in_source, newline_len};
+use mora_span::{LineIndex, is_allowed_in_source, newline_len};
 use serde::{Deserialize, Serialize};
 
 use crate::{Fix, Sources, TextEdit};
@@ -20,6 +20,7 @@ pub enum EditProblem {
     OverlappingRanges,
     InvalidCharacter(char),
     LoneCarriageReturn,
+    TooLarge,
 }
 
 /// Checks a single edit against the original text of its file.
@@ -32,9 +33,27 @@ pub fn check_edit(text: &str, edit: &TextEdit) -> Result<(), EditProblem> {
     check_edits(text, &[edit])
 }
 
+/// Sorts edits by file, start and end, keeping insertions at the same
+/// offset in their given order (§17.6).
+pub fn sort_edits(edits: &mut [&TextEdit]) {
+    edits.sort_by_key(|edit| {
+        let span = edit.span;
+        (span.file, span.range.start(), span.range.end())
+    });
+}
+
 /// Checks one file in range order. Touching replacements form one stream
 /// even when a deletion puts two distant characters next to each other.
-fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
+///
+/// # Errors
+///
+/// Returns the same range, ordering, replacement and size errors as [`apply_edits`].
+pub fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
+    check_edits_within(text, edits, LineIndex::MAX_LEN).map(|_| ())
+}
+
+fn check_edits_within(text: &str, edits: &[&TextEdit], limit: usize) -> Result<usize, EditProblem> {
+    let mut len = 0usize;
     let mut previous_end = 0;
     for edit in edits {
         let range = edit.span.range;
@@ -49,6 +68,10 @@ fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
         if start < previous_end {
             return Err(EditProblem::OverlappingRanges);
         }
+        len = len
+            .checked_add(start - previous_end)
+            .and_then(|n| n.checked_add(edit.replacement.len()))
+            .ok_or(EditProblem::TooLarge)?;
         previous_end = end;
     }
     for run in edits.chunk_by(|a, b| a.span.range.end() == b.span.range.start()) {
@@ -72,7 +95,30 @@ fn check_edits(text: &str, edits: &[&TextEdit]) -> Result<(), EditProblem> {
             }
         }
     }
-    Ok(())
+    len.checked_add(text.len() - previous_end)
+        .filter(|&n| n <= limit)
+        .ok_or(EditProblem::TooLarge)
+}
+
+/// Applies one file's edits in order of their original byte ranges (§17.6).
+/// The caller sorts the edits with [`sort_edits`] first.
+///
+/// # Errors
+///
+/// Returns the first invalid edit, overlap or ordering problem, or
+/// [`EditProblem::TooLarge`] if the resulting file would be too large.
+pub fn apply_edits(text: &str, edits: &[&TextEdit]) -> Result<String, EditProblem> {
+    let len = check_edits_within(text, edits, LineIndex::MAX_LEN)?;
+    let mut result = String::with_capacity(len);
+    let mut at = 0;
+    for edit in edits {
+        let range = edit.span.range;
+        result.push_str(&text[at..usize::from(range.start())]);
+        result.push_str(&edit.replacement);
+        at = usize::from(range.end());
+    }
+    result.push_str(&text[at..]);
+    Ok(result)
 }
 
 impl Fix {
@@ -81,10 +127,7 @@ impl Fix {
             return check_edit(sources.text(edit.span.file), edit).is_ok();
         }
         let mut edits: Vec<_> = self.edits.iter().collect();
-        edits.sort_by_key(|edit| {
-            let span = edit.span;
-            (span.file, span.range.start(), span.range.end())
-        });
+        sort_edits(&mut edits);
         edits
             .chunk_by(|a, b| a.span.file == b.span.file)
             .all(|file| check_edits(sources.text(file[0].span.file), file).is_ok())
@@ -95,6 +138,95 @@ impl Fix {
 mod tests {
     use super::*;
     use mora_span::{FileId, Span, TextRange};
+
+    fn file_edit(start: u32, end: u32, replacement: &str) -> TextEdit {
+        edit(FileId::new(0), start, end, replacement)
+    }
+
+    #[test]
+    fn sort_edits_orders_files_and_ranges_and_keeps_insertion_order() {
+        let other = edit(FileId::new(1), 0, 0, "other");
+        let long = file_edit(1, 3, "long");
+        let short = file_edit(1, 2, "short");
+        let first = file_edit(1, 1, "y");
+        let second = file_edit(1, 1, "x");
+        let earlier = file_edit(0, 1, "earlier");
+        let mut edits = [&other, &long, &first, &earlier, &second, &short];
+        sort_edits(&mut edits);
+        assert_eq!(edits, [&earlier, &first, &second, &short, &long, &other]);
+    }
+
+    #[test]
+    fn edits_use_original_byte_offsets_and_keep_the_rest_of_the_file() {
+        let text = "\u{feff}aébc\r\n";
+        let edits = [
+            &file_edit(3, 4, "alpha"),
+            &file_edit(6, 7, ""),
+            &file_edit(7, 7, "!"),
+        ];
+        assert_eq!(apply_edits(text, &edits).unwrap(), "\u{feff}alphaé!c\r\n");
+        assert_eq!(apply_edits(text, &[]).unwrap(), text);
+    }
+
+    #[test]
+    fn inserts_can_surround_a_replacement_or_sit_between_two() {
+        let edits = [
+            &file_edit(0, 0, "["),
+            &file_edit(0, 1, "x"),
+            &file_edit(1, 1, "]"),
+            &file_edit(1, 2, "y"),
+        ];
+        assert_eq!(apply_edits("ab", &edits).unwrap(), "[x]y");
+        let same = [&file_edit(1, 1, "x"), &file_edit(1, 1, "y")];
+        assert_eq!(apply_edits("abc", &same).unwrap(), "axybc");
+    }
+
+    #[test]
+    fn overlapping_or_unsorted_edits_are_refused() {
+        for edits in [
+            [&file_edit(0, 2, "x"), &file_edit(1, 3, "y")],
+            [&file_edit(0, 2, "x"), &file_edit(1, 1, "y")],
+            [&file_edit(1, 2, "x"), &file_edit(0, 1, "y")],
+            [&file_edit(0, 1, "x"), &file_edit(0, 0, "y")],
+        ] {
+            assert_eq!(
+                apply_edits("abc", &edits),
+                Err(EditProblem::OverlappingRanges),
+                "{edits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_edit_refuses_the_whole_change() {
+        for (bad, problem) in [
+            (file_edit(0, 4, ""), EditProblem::OutOfBounds),
+            (file_edit(1, 2, ""), EditProblem::SplitCharacter),
+            (
+                file_edit(0, 2, "\u{202e}"),
+                EditProblem::InvalidCharacter('\u{202e}'),
+            ),
+        ] {
+            assert_eq!(
+                apply_edits("é", &[&file_edit(0, 0, "a"), &bad]),
+                Err(problem)
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_final_size_in_bytes_counts_toward_the_limit() {
+        let edits = [&file_edit(0, 0, "é"), &file_edit(1, 3, "")];
+        assert_eq!(
+            check_edits_within("abc", &[&file_edit(0, 0, "x")], 3),
+            Err(EditProblem::TooLarge)
+        );
+        assert_eq!(check_edits_within("abc", &edits, 3), Ok(3));
+        assert_eq!(
+            check_edits_within("abc", &edits, 2),
+            Err(EditProblem::TooLarge)
+        );
+    }
 
     #[test]
     fn an_edit_needs_two_character_boundaries_in_the_file() {

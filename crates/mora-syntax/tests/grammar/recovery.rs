@@ -10,6 +10,13 @@ use mora_syntax::parse;
 use crate::common::assert_errors_hold_tokens;
 use crate::support::{has, messages, node, top_level_kinds};
 
+fn apply_fix(text: &str, error: &mora_syntax::SyntaxError) -> String {
+    let diagnostic = error.to_diagnostic(mora_span::FileId::new(0));
+    let mut edits: Vec<_> = diagnostic.fixes[0].edits.iter().collect();
+    mora_diag::sort_edits(&mut edits);
+    mora_diag::apply_edits(text, &edits).unwrap()
+}
+
 fn class_members(text: &str) -> Vec<String> {
     let parsed = parse(text);
     let file = parsed.tree();
@@ -939,7 +946,7 @@ fn an_error_on_a_joined_token_covers_the_rejected_text_inside_it() {
         (u32::from(error.range.start()), u32::from(error.range.end())),
         (10, 13)
     );
-    let fixed = error.fix.as_ref().unwrap().apply(text);
+    let fixed = apply_fix(text, error);
     assert_eq!(fixed, "F(x: int) => int { return x; }\n");
 }
 
@@ -1738,7 +1745,7 @@ fn a_thin_arrow_gets_a_fix_to_the_fat_arrow() {
             error.to_diagnostic(mora_span::FileId::new(0)).fixes[0].applicability,
             mora_diag::Applicability::Safe
         );
-        let fixed = error.fix.as_ref().unwrap().apply(text);
+        let fixed = apply_fix(text, error);
         assert_eq!(fixed, text.replace("->", "=>"));
         assert!(parse(&fixed).errors().is_empty(), "{fixed}");
     }
@@ -1768,7 +1775,7 @@ fn a_thin_arrow_body_or_arm_gets_the_fix() {
         for error in parsed.errors().iter().rev() {
             assert_eq!(error.message, "expected `=>`", "{text}");
             assert_eq!(&text[error.range], "->", "{text}");
-            fixed = error.fix.as_ref().unwrap().apply(&fixed);
+            fixed = apply_fix(&fixed, error);
         }
         assert_eq!(fixed, text.replace("->", "=>"));
         assert!(parse(&fixed).errors().is_empty(), "{fixed}");

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::{HeldLock, SETUP_LOCK, WORK_LOCK};
 use crate::cache::{MAX_ENTRY, Namespace, entropy, temporary_name};
-use crate::fs::{Directory, FolderId, OpenProblem, ReadProblem, Refusal, read_regular};
+use crate::fs::{Directory, EntryId, OpenProblem, ReadProblem, Refusal, make_unique, read_regular};
 
 const ENTRY: &str = "entry";
 
@@ -102,7 +102,7 @@ pub(crate) struct Work {
     directory: Directory,
     /// The identity of the folder this reservation made, which its removal
     /// checks the name still refers to.
-    id: FolderId,
+    id: EntryId,
     name: String,
     lock: Option<HeldLock>,
 }
@@ -130,35 +130,32 @@ impl Work {
         let parent = held(&mora, "tmp", true)?;
         let locks = held(&mora, "locks", false)?;
         let _setup = HeldLock::wait(locks.open_lock(SETUP_LOCK.as_ref(), true)?)?;
-        for _ in 0..8 {
-            let name = temporary_name("work", &fill)?;
-            // Private, unlike a build's work folder: it holds the entry.
-            let directory = match parent.create_private_dir(name.as_ref()) {
-                Ok(directory) => directory,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            };
-            // A folder whose identity cannot be read is left empty and
-            // without a lock, which the next build's clean-up removes.
-            let id = directory.id()?;
-            // From here the folder is removed when the work is dropped.
-            let mut work = Work {
-                parent: parent.try_clone()?,
-                directory,
-                id,
-                name,
-                lock: None,
-            };
-            work.directory.check_cache_parent()?;
-            let lock = work.directory.open_lock(WORK_LOCK.as_ref(), true)?;
-            work.lock = Some(HeldLock::wait(lock)?);
-            return Ok(work);
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "cannot reserve a cache workspace",
-        )
-        .into())
+        let (name, directory) = make_unique(
+            8,
+            || temporary_name("work", &fill),
+            |name| parent.create_private_dir(name),
+        )?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "cannot reserve a cache workspace",
+            )
+        })?;
+        // A folder whose identity cannot be read is left empty and
+        // without a lock, which the next build's clean-up removes.
+        let id = directory.id()?;
+        // From here the folder is removed when the work is dropped.
+        let mut work = Work {
+            parent: parent.try_clone()?,
+            directory,
+            id,
+            name,
+            lock: None,
+        };
+        work.directory.check_cache_parent()?;
+        let lock = work.directory.open_lock(WORK_LOCK.as_ref(), true)?;
+        work.lock = Some(HeldLock::wait(lock)?);
+        Ok(work)
     }
 
     #[cfg(test)]

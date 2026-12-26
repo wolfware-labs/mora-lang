@@ -73,25 +73,25 @@ exclude_re = [
     # same memory as `-1`.
     '^crates/mora-rt/src/stack_overflow/unix\.rs:638:17: delete - in AltStack::map$',
     # Lock-file flags of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:243:44: replace \| with \^ in create_or_open$',
-    '^crates/mora-driver/src/fs/unix\.rs:243:61: replace \| with \^ in create_or_open$',
+    '^crates/mora-driver/src/fs/unix\.rs:240:44: replace \| with \^ in create_or_open$',
+    '^crates/mora-driver/src/fs/unix\.rs:240:61: replace \| with \^ in create_or_open$',
     # The file is made with `O_CREAT` and `O_EXCL` beside the shared flags, all
     # of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:307:32: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:307:50: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:307:67: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:308:52: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:304:32: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:304:50: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:304:67: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:305:52: replace \| with \^ in Directory::make_file$',
     # An install that fails for another reason than a lost race also fails
     # the read of the key that follows, since no key was installed, so the
     # build stops either way; only which error it reports differs.
-    '^crates/mora-driver/src/cache/key\.rs:160:27: replace match guard error\.kind\(\) == io::ErrorKind::AlreadyExists with true in create_key$',
+    '^crates/mora-driver/src/cache/key\.rs:164:23: replace match guard error\.kind\(\) == io::ErrorKind::AlreadyExists with true in create_key$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a
     #   permission error: the two differ only where a file system fails the
     #   plain open and lets `O_PATH` through, as a FUSE file system whose
     #   `opendir` fails with `EIO`, which no test machine mounts.
-    '^crates/mora-driver/src/fs/unix\.rs:64:44: replace match guard error\.kind\(\) == io::ErrorKind::PermissionDenied with true in Directory::open_dir_to_pass_through$',
+    '^crates/mora-driver/src/fs/unix\.rs:70:44: replace match guard error\.kind\(\) == io::ErrorKind::PermissionDenied with true in Directory::open_dir_to_pass_through$',
     # - A test helper (feature `test-support`) answering yes for a folder its
     #   group can write: whether that is right depends on the machine's
     #   groups, so no test can make it say no everywhere. A folder its group

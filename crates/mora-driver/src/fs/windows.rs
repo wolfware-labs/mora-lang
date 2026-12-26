@@ -23,8 +23,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{
     ERROR_DELETE_PENDING, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
     STATUS_DELETE_PENDING, STATUS_FILE_IS_A_DIRECTORY, STATUS_INVALID_DEVICE_REQUEST,
-    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_NOT_A_DIRECTORY,
-    STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
+    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
+    STATUS_NOT_A_DIRECTORY, STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -145,12 +145,12 @@ impl Directory {
 
     /// Removes the empty folder `name` if it is still the folder `id`, checked
     /// on the very handle that deletes it.
-    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
         self.delete_if(name, FILE_DIRECTORY_FILE, Some(id))
     }
 
     /// The identity of this folder.
-    pub(crate) fn id(&self) -> io::Result<FolderId> {
+    pub(crate) fn id(&self) -> io::Result<EntryId> {
         identity(&self.held.file)
     }
 
@@ -170,7 +170,7 @@ impl Directory {
 
     /// [`Directory::delete`], refusing a child that is not the object `id`
     /// when one is given.
-    fn delete_if(&self, name: &OsStr, options: u32, id: Option<FolderId>) -> io::Result<()> {
+    fn delete_if(&self, name: &OsStr, options: u32, id: Option<EntryId>) -> io::Result<()> {
         let opened = self.open_child_as(
             name,
             DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
@@ -180,11 +180,7 @@ impl Directory {
         );
         let file = match opened {
             Ok(file) => file,
-            Err(OpenProblem::Io(error))
-                if error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32) =>
-            {
-                return Ok(());
-            }
+            Err(OpenProblem::Io(error)) if is_delete_pending(&error) => return Ok(()),
             Err(problem) => return Err(problem.into()),
         };
         if let Some(id) = id
@@ -192,16 +188,7 @@ impl Directory {
         {
             return Err(replaced());
         }
-        let status = match set_disposition(&file, true) {
-            STATUS_INVALID_PARAMETER
-            | STATUS_NOT_SUPPORTED
-            | STATUS_INVALID_DEVICE_REQUEST
-            | STATUS_NOT_IMPLEMENTED => set_disposition(&file, false),
-            status => status,
-        };
-        if status < 0 {
-            return Err(status_error(status));
-        }
+        delete_on_close(&file)?;
         // The delete happens as this handle closes.
         drop(file);
         Ok(())
@@ -257,20 +244,7 @@ impl Directory {
         disposition: u32,
         options: u32,
     ) -> Result<File, OpenProblem> {
-        let wide: Vec<u16> = name.encode_wide().collect();
-        // One plain name: no separator, drive or stream colon, `.` or `..`.
-        let plain = !wide.is_empty()
-            && wide
-                .iter()
-                .all(|&unit| !matches!(unit, 0 | 0x2f | 0x3a | 0x5c))
-            && wide != [0x2e]
-            && wide != [0x2e, 0x2e];
-        let length = u16::try_from(wide.len() * 2).ok().filter(|_| plain);
-        let Some(length) = length else {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "not a single file name").into(),
-            );
-        };
+        let (wide, length) = plain_name(name)?;
         let string = UNICODE_STRING {
             Length: length,
             MaximumLength: length,
@@ -315,30 +289,77 @@ impl Directory {
     }
 }
 
-/// Why opening a child failed with `status`. A pending delete keeps its own
-/// error: the system's conversion turns it into "access denied", which would
-/// hide a child that something else is already deleting, as the standard
-/// library notes for the same case.
+/// A single leaf name and its length in bytes for a folder-relative operation.
+fn plain_name(name: &OsStr) -> io::Result<(Vec<u16>, u16)> {
+    let wide: Vec<u16> = name.encode_wide().collect();
+    // One plain name: no separator, drive or stream colon, `.` or `..`.
+    let plain = !wide.is_empty()
+        && wide
+            .iter()
+            .all(|&unit| !matches!(unit, 0 | 0x2f | 0x3a | 0x5c))
+        && wide != [0x2e]
+        && wide != [0x2e, 0x2e];
+    let length = u16::try_from(wide.len() * 2).ok().filter(|_| plain);
+    let Some(length) = length else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a single file name",
+        ));
+    };
+    Ok((wide, length))
+}
+
+/// Whether the file system or the system lacks the extended operation.
+fn ex_form_unsupported(status: NTSTATUS) -> bool {
+    matches!(
+        status,
+        STATUS_INVALID_PARAMETER
+            | STATUS_NOT_SUPPORTED
+            | STATUS_INVALID_DEVICE_REQUEST
+            | STATUS_NOT_IMPLEMENTED
+            | STATUS_INVALID_INFO_CLASS
+    )
+}
+
+/// Why opening a child failed with `status`.
 fn open_problem(status: NTSTATUS) -> OpenProblem {
     match status {
         STATUS_NOT_A_DIRECTORY | STATUS_FILE_IS_A_DIRECTORY => OpenProblem::NonRegular,
-        STATUS_DELETE_PENDING => io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32).into(),
-        status => status_error(status).into(),
+        status => status_io_error(status).into(),
+    }
+}
+
+/// Preserve a pending delete on open and rename. The system's conversion
+/// would report it as access denied.
+fn status_io_error(status: NTSTATUS) -> io::Error {
+    match status {
+        STATUS_DELETE_PENDING => io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32),
+        status => status_error(status),
     }
 }
 
 /// What tells one file or folder from another: its volume's serial number
 /// and its file id there, 128 bits wide as ReFS keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FolderId {
+pub(crate) struct EntryId {
     volume: u64,
     index: u128,
+}
+
+/// Whether `error` says the entry is gone: missing, or (Windows) being deleted.
+/// Permission errors and links are not gone.
+pub(in crate::fs) fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || is_delete_pending(error)
+}
+
+fn is_delete_pending(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32)
 }
 
 /// The identity of the open `file`: its 128-bit file id where the system
 /// gives one (`FileIdInfo`), else the 64-bit file index, which ReFS may not
 /// keep unique.
-fn identity(file: &File) -> io::Result<FolderId> {
+fn identity(file: &File) -> io::Result<EntryId> {
     let handle = file.as_raw_handle();
     let mut wide = FILE_ID_INFO::default();
     // SAFETY: `wide` is a live local of the structure `FileIdInfo` names,
@@ -352,21 +373,37 @@ fn identity(file: &File) -> io::Result<FolderId> {
         )
     };
     if given != 0 {
-        return Ok(FolderId {
+        return Ok(EntryId {
             volume: wide.VolumeSerialNumber,
             index: u128::from_le_bytes(wide.FileId.Identifier),
         });
     }
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: `info` is a live local the call fills, and the handle stays
-    // open through `file`.
-    if unsafe { GetFileInformationByHandle(handle, &raw mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(FolderId {
+    let info = file_information(file)?;
+    Ok(EntryId {
         volume: u64::from(info.dwVolumeSerialNumber),
         index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
     })
+}
+
+fn file_information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `info` is a live local the call fills, and the handle stays
+    // open through `file`.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+fn delete_on_close(file: &File) -> io::Result<()> {
+    let status = match set_disposition(file, true) {
+        status if ex_form_unsupported(status) => set_disposition(file, false),
+        status => status,
+    };
+    if status < 0 {
+        return Err(status_error(status));
+    }
+    Ok(())
 }
 
 /// Marks the open `file` for deletion: a POSIX delete that ignores the
@@ -575,21 +612,40 @@ impl Iterator for Entries {
 }
 
 #[cfg(test)]
+pub(super) fn hold_for_delete(path: &Path) -> File {
+    let held = OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(SHARE_ALL)
+        .open(path)
+        .unwrap();
+    assert!(set_disposition(&held, false) >= 0);
+    held
+}
+
+#[cfg(test)]
+pub(super) fn editor_save(from: &Path, to: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let from = wide(from);
+    let to = wide(to);
+    // SAFETY: Both paths are terminated and live through the call.
+    let ok = unsafe { ReplaceFileW(to.as_ptr(), from.as_ptr(), null(), 0, null(), null()) };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+}
+
+#[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
 
-    /// Makes `link` a junction to the folder `target`.
-    fn junction(link: &Path, target: &Path) {
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
+    use mora_test_support::junction;
 
     #[test]
     fn a_child_swapped_for_a_junction_after_its_folder_was_held_is_refused() {
@@ -622,12 +678,7 @@ mod tests {
         let root = mora_test_support::Scratch::in_temp("windows-classic-delete");
         let path = root.join("file");
         fs::write(&path, "x").unwrap();
-        let file = OpenOptions::new()
-            .access_mode(DELETE)
-            .share_mode(SHARE_ALL)
-            .open(&path)
-            .unwrap();
-        assert!(set_disposition(&file, false) >= 0);
+        let file = hold_for_delete(&path);
         drop(file);
         assert!(!path.exists());
     }
@@ -640,12 +691,7 @@ mod tests {
         fs::write(&path, "x").unwrap();
         // Another handle marks the file for a classic delete and stays open,
         // so the file is still there and a new open of it is refused.
-        let pending = OpenOptions::new()
-            .access_mode(DELETE)
-            .share_mode(SHARE_ALL)
-            .open(&path)
-            .unwrap();
-        assert!(set_disposition(&pending, false) >= 0);
+        let pending = hold_for_delete(&path);
         let tree = Directory::root(&root)
             .unwrap()
             .open_dir("tree".as_ref())
@@ -653,6 +699,62 @@ mod tests {
         tree.remove_entry("file".as_ref()).unwrap();
         drop(pending);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_unsupported_extended_operations_allow_the_classic_delete() {
+        use windows_sys::Win32::Foundation::{STATUS_ACCESS_DENIED, STATUS_SHARING_VIOLATION};
+
+        for status in [
+            STATUS_INVALID_PARAMETER,
+            STATUS_NOT_SUPPORTED,
+            STATUS_INVALID_DEVICE_REQUEST,
+            STATUS_NOT_IMPLEMENTED,
+            STATUS_INVALID_INFO_CLASS,
+        ] {
+            assert!(ex_form_unsupported(status), "{status:#x}");
+        }
+        for status in [0, STATUS_ACCESS_DENIED, STATUS_SHARING_VIOLATION] {
+            assert!(!ex_form_unsupported(status), "{status:#x}");
+        }
+    }
+
+    #[test]
+    fn a_rename_request_names_one_leaf_under_the_held_folder() {
+        use std::mem::offset_of;
+
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
+        };
+
+        let root = mora_test_support::Scratch::in_temp("windows-rename-request");
+        let dir = Directory::root(&root).unwrap();
+        for name in ["a", "𝄞é.mr", "source-name.mr"] {
+            let wide: Vec<u16> = name.encode_utf16().collect();
+            let bytes = size_of_val(wide.as_slice());
+            let (buffer, length) = dir.rename_request(name.as_ref()).unwrap();
+            assert_eq!(
+                length as usize,
+                size_of::<FILE_RENAME_INFORMATION>() + bytes
+            );
+            assert_eq!(buffer.len(), (length as usize).div_ceil(size_of::<u64>()));
+            let start = offset_of!(FILE_RENAME_INFORMATION, FileName);
+            assert!(start + bytes <= length as usize);
+            let base = buffer.as_ptr().cast::<u8>();
+            // SAFETY: The u64 buffer aligns the header, and the checks above
+            // bound both the header and the UTF-16 name inside the buffer.
+            unsafe {
+                let info = &*base.cast::<FILE_RENAME_INFORMATION>();
+                assert_eq!(info.RootDirectory, dir.held.file.as_raw_handle());
+                assert_eq!(info.FileNameLength as usize, bytes);
+                assert_eq!(
+                    info.Anonymous.Flags,
+                    FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+                );
+                let leaf = std::slice::from_raw_parts(base.add(start).cast::<u16>(), wide.len());
+                assert_eq!(leaf, wide);
+            }
+        }
     }
 
     #[test]
@@ -669,11 +771,18 @@ mod tests {
             "inner/..",
             "a.mr:stream",
             "C:a.mr",
+            "a\0.mr",
+            &"x".repeat(32_768),
         ] {
             let name = OsStr::new(name);
             assert!(dir.open_dir(name).is_err(), "{name:?}");
             assert!(dir.open_file(name).is_err(), "{name:?}");
             assert!(dir.kind(name).is_err(), "{name:?}");
+            assert_eq!(
+                dir.rename_request(name).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{name:?}"
+            );
         }
     }
 
@@ -752,5 +861,186 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.mr", "inner"]);
+    }
+}
+
+pub(super) fn opened_id(file: &File, _: &Metadata) -> io::Result<EntryId> {
+    identity(file)
+}
+
+pub(super) use replace::{KeptMode, TempFile, check_replace_rules};
+
+mod replace {
+    use std::mem::offset_of;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS,
+        FileRenameInformationEx,
+    };
+    use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, STATUS_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+    use super::{
+        DELETE, Directory, EntryId, FILE_CREATE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, File, IO_STATUS_BLOCK, NtSetInformationFile, OpenProblem, OsStr, OsString,
+        SHARE_ALL, SYNCHRONIZE, delete_on_close, ex_form_unsupported, file_information, identity,
+        io, plain_name, regular, status_io_error,
+    };
+    use crate::fs::ReplaceProblem;
+
+    // Keep writers out while allowing a POSIX rename over the open source.
+    const SHARE_READ_DELETE: u32 = FILE_SHARE_READ | FILE_SHARE_DELETE;
+
+    #[derive(PartialEq, Eq)]
+    pub(in crate::fs) struct KeptMode;
+
+    pub(in crate::fs) fn check_replace_rules(source: &File) -> Result<KeptMode, ReplaceProblem> {
+        let info = file_information(source)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
+            return Err(ReplaceProblem::ReadOnly);
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err(ReplaceProblem::Linked);
+        }
+        Ok(KeptMode)
+    }
+
+    impl Directory {
+        pub(in crate::fs) fn open_to_replace(
+            &self,
+            name: &OsStr,
+        ) -> Result<(File, EntryId), ReplaceProblem> {
+            let file = self
+                .open_child_as(
+                    name,
+                    FILE_GENERIC_READ | DELETE,
+                    SHARE_READ_DELETE,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                )
+                .map_err(|problem| match problem {
+                    OpenProblem::Io(error)
+                        if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) =>
+                    {
+                        ReplaceProblem::Busy
+                    }
+                    other => other.into(),
+                })?;
+            if !regular(&file.metadata()?) {
+                return Err(ReplaceProblem::NonRegular);
+            }
+            let id = identity(&file)?;
+            Ok((file, id))
+        }
+
+        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<EntryId, ReplaceProblem> {
+            let file = self.open_child_as(
+                name,
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                SHARE_ALL,
+                FILE_OPEN,
+                0,
+            )?;
+            Ok(identity(&file)?)
+        }
+
+        pub(in crate::fs) fn make_file(&self, name: &OsStr) -> io::Result<File> {
+            self.open_child_as(
+                name,
+                FILE_GENERIC_WRITE | DELETE,
+                SHARE_READ_DELETE,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE,
+            )
+            .map_err(io::Error::from)
+        }
+
+        pub(super) fn rename_request(&self, name: &OsStr) -> io::Result<(Vec<u64>, u32)> {
+            let (wide, bytes) = plain_name(name)?;
+            let length = size_of::<FILE_RENAME_INFORMATION>() + usize::from(bytes);
+            let mut buffer = vec![0u64; length.div_ceil(size_of::<u64>())];
+            let base = buffer.as_mut_ptr().cast::<u8>();
+            let info = base.cast::<FILE_RENAME_INFORMATION>();
+            // SAFETY: The u64 buffer aligns the header and holds the entire name
+            // starting at FileName. The folder stays open through the rename.
+            unsafe {
+                (*info).Anonymous.Flags =
+                    FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+                (*info).RootDirectory = self.held.file.as_raw_handle();
+                (*info).FileNameLength = u32::from(bytes);
+                base.add(offset_of!(FILE_RENAME_INFORMATION, FileName))
+                    .cast::<u16>()
+                    .copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+            }
+            Ok((buffer, length as u32))
+        }
+
+        pub(in crate::fs) fn rename_temp_over(
+            &self,
+            mut temp: TempFile,
+            name: &OsStr,
+        ) -> Result<(), ReplaceProblem> {
+            if self.child_id(&temp.name)? != identity(&temp.file)? {
+                return Err(ReplaceProblem::Changed);
+            }
+            let (buffer, length) = self.rename_request(name)?;
+            let mut block = IO_STATUS_BLOCK::default();
+            // SAFETY: The request holds the header and leaf for FileRenameInformationEx.
+            // Both handles, the buffer and the status block live through this call.
+            let status = unsafe {
+                NtSetInformationFile(
+                    temp.file.as_raw_handle(),
+                    &raw mut block,
+                    buffer.as_ptr().cast(),
+                    length,
+                    FileRenameInformationEx,
+                )
+            };
+            if status == STATUS_SHARING_VIOLATION {
+                return Err(ReplaceProblem::Busy);
+            }
+            if ex_form_unsupported(status) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "this file system cannot replace a file that is open",
+                )
+                .into());
+            }
+            if status < 0 {
+                return Err(status_io_error(status).into());
+            }
+            temp.armed = false;
+            Ok(())
+        }
+    }
+
+    pub(in crate::fs) struct TempFile {
+        pub(in crate::fs) name: OsString,
+        pub(in crate::fs) file: File,
+        armed: bool,
+    }
+
+    impl TempFile {
+        pub(in crate::fs) fn new(_: &Directory, name: OsString, file: File) -> Self {
+            Self {
+                name,
+                file,
+                armed: true,
+            }
+        }
+
+        pub(in crate::fs) fn finish(&self, _: &KeptMode) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = delete_on_close(&self.file);
+            }
+        }
     }
 }

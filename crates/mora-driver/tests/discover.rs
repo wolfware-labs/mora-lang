@@ -9,6 +9,8 @@ use mora_diag::Sources;
 use mora_driver::{Database, ProjectInput, discover, load};
 use mora_span::{ProjectKind, SourceText};
 use mora_test_support::Scratch;
+#[cfg(windows)]
+use mora_test_support::junction;
 
 fn project(name: &str) -> Scratch {
     Scratch::new(env!("CARGO_TARGET_TMPDIR"), name)
@@ -184,18 +186,6 @@ fn a_non_unicode_source_name_is_reported_without_opening_it() {
     assert!(names.is_empty());
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].0, "MR0507");
-}
-
-/// Makes `link` a junction to the folder `target`.
-#[cfg(windows)]
-fn junction(link: &Path, target: &Path) {
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .status()
-        .unwrap();
-    assert!(status.success());
 }
 
 #[cfg(windows)]

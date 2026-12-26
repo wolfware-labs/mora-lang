@@ -342,5 +342,137 @@ fn bench_mir_body(c: &mut Criterion, name: &str, source: &str, expected: &[&str]
     c.bench_function(name, |b| b.iter(|| black_box(dump())));
 }
 
-criterion_group!(benches, sources, output, session, mir_artifact);
+fn select_fixes(c: &mut Criterion) {
+    use mora_diag::{Diagnostic, Files, Fix, Label, TextEdit, codes};
+    use mora_driver::test_support::select_fixes_for_bench;
+    use mora_span::{Span, TextRange, TextSize};
+
+    let mut files = Files::new();
+    let declaration = "public public class A {}\n";
+    let file = files.add("src/Main.mr", declaration.repeat(1_000));
+    let line = TextSize::of(declaration);
+    let diagnostics: Vec<_> = (0u32..1_000)
+        .map(|i| {
+            let start = TextSize::new(i * u32::from(line));
+            let span = Span::new(file, TextRange::at(start, TextSize::of("public ")));
+            let diagnostic =
+                Diagnostic::error(codes::MR0111, "repeated modifier", Label::unlabeled(span));
+            if i % 2 == 0 {
+                diagnostic.with_fix(Fix::safe("remove it", vec![TextEdit::replace(span, "")]))
+            } else {
+                diagnostic
+            }
+        })
+        .collect();
+    assert_eq!(select_fixes_for_bench(&diagnostics, &files), (500, 0));
+    c.bench_function("fix/select", |b| {
+        b.iter(|| select_fixes_for_bench(black_box(&diagnostics), &files));
+    });
+
+    let touching: Vec<_> = (0u32..1_000)
+        .flat_map(|i| {
+            let start = TextSize::new(i * u32::from(line));
+            let span = Span::new(file, TextRange::at(start, TextSize::of("public ")));
+            let diagnostic = |message, edit: TextEdit| {
+                let label = Label::unlabeled(edit.span);
+                Diagnostic::error(codes::MR0111, "repeated modifier", label)
+                    .with_fix(Fix::safe(message, vec![edit]))
+            };
+            [
+                diagnostic("remove it", TextEdit::replace(span, "")),
+                diagnostic("insert", TextEdit::insert(file, span.range.end(), "x")),
+            ]
+        })
+        .collect();
+    assert_eq!(select_fixes_for_bench(&touching, &files), (1_000, 1_000));
+    c.bench_function("fix/select-waits", |b| {
+        b.iter(|| select_fixes_for_bench(black_box(&touching), &files));
+    });
+}
+
+fn replace_unchanged(c: &mut Criterion) {
+    use mora_driver::test_support::replace_unchanged_for_bench;
+
+    let root = Scratch::in_temp("mora-bench-replace");
+    let name = std::ffi::OsStr::new("main.mr");
+    let path = root.join(name);
+    let expected = HELLO.repeat(1_000);
+    let new = expected.replace("Hello", "Hi");
+    c.bench_function("fix/replace-unchanged", |b| {
+        b.iter_batched(
+            || fs::write(&path, &expected).unwrap(),
+            |()| {
+                replace_unchanged_for_bench(&root, name, expected.as_bytes(), new.as_bytes())
+                    .unwrap()
+            },
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+fn replace_missing(c: &mut Criterion) {
+    use mora_driver::test_support::CheckedSourceForBench;
+
+    let root = Scratch::in_temp("mora-bench-replace-missing");
+    let name = std::ffi::OsStr::new("main.mr");
+    let path = root.join(name);
+    let expected = HELLO.repeat(1_000);
+    let new = expected.replace("Hello", "Hi");
+    fs::write(&path, &expected).unwrap();
+    let checked = CheckedSourceForBench::of(&root, name, expected.as_bytes()).unwrap();
+    fs::remove_file(&path).unwrap();
+
+    let changed = checked.replace(&root, name, new.as_bytes()).unwrap_err();
+    assert_eq!(changed.to_string(), "Changed");
+    assert!(!path.exists());
+    c.bench_function("fix/replace-missing", |b| {
+        b.iter(|| {
+            checked
+                .replace(&root, black_box(name), black_box(new.as_bytes()))
+                .unwrap_err()
+        });
+    });
+}
+
+fn fix_project(c: &mut Criterion) {
+    use mora_driver::{FixRequest, fix};
+
+    let root = Scratch::in_temp("mora-bench-fix");
+    fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let path = root.join("src/Program.mr");
+    let source: String = (0..50)
+        .map(|i| format!("public public class C{i} {{}}\n"))
+        .collect();
+    let restore = || fs::write(&path, &source).unwrap();
+    let apply = || {
+        on_compiler_stack(|| {
+            let report = fix(&root, FixRequest::default());
+            let applied = report
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.result.is_ok())
+                .count();
+            (applied, report.last_check.is_ok())
+        })
+        .unwrap()
+    };
+    restore();
+    assert_eq!(apply(), (50, true));
+    c.bench_function("fix/project", |b| {
+        b.iter_batched(restore, |()| apply(), BatchSize::PerIteration);
+    });
+}
+
+criterion_group!(
+    benches,
+    sources,
+    output,
+    session,
+    mir_artifact,
+    select_fixes,
+    replace_unchanged,
+    replace_missing,
+    fix_project
+);
 criterion_main!(benches);

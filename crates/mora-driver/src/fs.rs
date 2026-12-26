@@ -1,9 +1,11 @@
 //! Bounded project input from regular files (§17.2, §17.3).
 
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_diag::{Diagnostic, Label, codes};
 use mora_pkg::Manifest;
@@ -23,7 +25,7 @@ mod platform;
 mod platform;
 
 use platform::Entries;
-pub(crate) use platform::{Directory, FolderId};
+pub(crate) use platform::{Directory, EntryId};
 
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
@@ -71,7 +73,7 @@ impl Directory {
     /// write the parent can see the private name.
     /// A tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
     /// anything below that depth is touched.
-    pub(crate) fn remove_tree(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+    pub(crate) fn remove_tree(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
         let folder = self.open_dir(name)?;
         if folder.id()? != id {
             return Err(replaced());
@@ -86,7 +88,7 @@ impl Directory {
         &self,
         name: &OsStr,
         folder: Directory,
-        id: FolderId,
+        id: EntryId,
         depth: usize,
     ) -> io::Result<()> {
         let names = folder.entries()?.collect::<io::Result<Vec<_>>>()?;
@@ -295,6 +297,14 @@ pub fn discover(
     root: &Path,
     manifest: FileId,
 ) -> Result<Discovery, ProjectIoError> {
+    discover_with_identity(db, root, manifest).map(|(found, _)| found)
+}
+
+pub(crate) fn discover_with_identity(
+    db: &mut Database,
+    root: &Path,
+    manifest: FileId,
+) -> Result<(Discovery, BTreeMap<String, EntryId>), ProjectIoError> {
     discover_with_limit(db, root, manifest, MAX_ENTRIES)
 }
 
@@ -303,21 +313,22 @@ fn discover_with_limit(
     root: &Path,
     manifest: FileId,
     limit: usize,
-) -> Result<Discovery, ProjectIoError> {
+) -> Result<(Discovery, BTreeMap<String, EntryId>), ProjectIoError> {
     let show_io = |relative: &Path, source| ProjectIoError {
         path: root.join(relative),
         source,
     };
     let mut found = Discovery::default();
+    let mut identities = BTreeMap::new();
     let src = match Directory::root(root).and_then(|dir| dir.open_dir("src".as_ref())) {
         Ok(dir) => dir,
         Err(OpenProblem::Io(source)) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok(found);
+            return Ok((found, identities));
         }
         Err(OpenProblem::Io(source)) => return Err(show_io(Path::new("src"), source)),
         Err(OpenProblem::NonRegular) => {
             found.diagnostics.push(not_regular(db.rejected_file("src")));
-            return Ok(found);
+            return Ok((found, identities));
         }
     };
     let mut pending =
@@ -360,17 +371,20 @@ fn discover_with_limit(
                 Err(problem) => Err(problem.into()),
             },
             Kind::Regular if text_name.ends_with(".mr") && !text_name.ends_with(".tests.mr") => {
-                read_regular(&parent.dir, &name, LineIndex::MAX_LEN as u64)
+                read_source(&parent.dir, &name, LineIndex::MAX_LEN as u64)
             }
             Kind::Regular => continue,
             Kind::Other => Err(ReadProblem::Refused(Refusal::NonRegular)),
         };
         match attempt {
-            Ok(bytes) => found.files.push(ProjectFile {
-                shown: relative.clone(),
-                path: relative,
-                bytes,
-            }),
+            Ok((bytes, identity)) => {
+                identities.insert(relative.clone(), identity);
+                found.files.push(ProjectFile {
+                    shown: relative.clone(),
+                    path: relative,
+                    bytes,
+                });
+            }
             Err(ReadProblem::Io(source)) => return Err(show_io(full, source)),
             Err(ReadProblem::Refused(problem)) => refused.push((relative, problem)),
         }
@@ -388,7 +402,7 @@ fn discover_with_limit(
                 }
             }
         }));
-    Ok(found)
+    Ok((found, identities))
 }
 
 /// A directory and its streaming iterator, kept on the traversal stack.
@@ -407,6 +421,23 @@ impl Walk {
             entries,
         })
     }
+}
+
+fn read_source(
+    dir: &Directory,
+    name: &OsStr,
+    limit: u64,
+) -> Result<(Vec<u8>, EntryId), ReadProblem> {
+    let (file, metadata) = dir.open_file(name)?;
+    let identity = platform::opened_id(&file, &metadata)?;
+    let bytes = read_bounded(file, metadata.len(), limit)?;
+    Ok((bytes, identity))
+}
+
+#[cfg(any(test, feature = "std-cache-fixture"))]
+pub(crate) fn file_identity(dir: &Directory, name: &OsStr) -> io::Result<EntryId> {
+    let (file, metadata) = dir.open_file(name)?;
+    platform::opened_id(&file, &metadata)
 }
 
 pub(crate) fn read_regular(
@@ -428,6 +459,223 @@ fn read_bounded(reader: impl Read, len: u64, limit: u64) -> Result<Vec<u8>, Read
         return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
     }
     Ok(bytes)
+}
+
+pub(crate) const COUNTER_TRIES: usize = 256;
+
+pub(crate) fn counter_name(prefix: &str, suffix: &str) -> OsString {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}{}-{index}{suffix}", std::process::id()).into()
+}
+
+/// Reserve a build folder or source temp under a counter name, or a cache
+/// key or workspace under a random name. Only a collision during creation
+/// retries. Each caller supplies its own bound and exhaustion error.
+pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
+    tries: usize,
+    mut name: impl FnMut() -> io::Result<N>,
+    mut create: impl FnMut(&OsStr) -> io::Result<T>,
+) -> io::Result<Option<(N, T)>> {
+    for _ in 0..tries {
+        let candidate = name()?;
+        match create(candidate.as_ref()) {
+            Ok(entry) => return Ok(Some((candidate, entry))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) use replace::{Expected, ReplaceProblem, SourceFolder};
+
+mod replace {
+    use std::ffi::{OsStr, OsString};
+    use std::fs::File;
+    use std::io::{self, Read, Seek, Write};
+    use std::path::{Path, PathBuf};
+
+    use super::{
+        COUNTER_TRIES, Directory, EntryId, OpenProblem, counter_name, make_unique,
+        platform::{self, KeptMode, TempFile, check_replace_rules},
+    };
+
+    pub(crate) struct Expected<'a> {
+        pub(crate) identity: EntryId,
+        pub(crate) bytes: &'a [u8],
+    }
+
+    pub(in crate::fs) enum ReplaceStep<'a> {
+        BeforeTemp,
+        BeforeFinalCheck(
+            #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))] &'a OsStr,
+        ),
+    }
+
+    #[derive(Debug)]
+    pub(crate) enum ReplaceProblem {
+        Io(io::Error),
+        NonRegular,
+        Changed,
+        ReadOnly,
+        Linked,
+        #[cfg(windows)]
+        Busy,
+    }
+
+    impl From<io::Error> for ReplaceProblem {
+        fn from(error: io::Error) -> Self {
+            if platform::is_gone(&error) {
+                Self::Changed
+            } else {
+                Self::Io(error)
+            }
+        }
+    }
+
+    impl From<OpenProblem> for ReplaceProblem {
+        fn from(problem: OpenProblem) -> Self {
+            match problem {
+                OpenProblem::Io(error) => error.into(),
+                OpenProblem::NonRegular => Self::NonRegular,
+            }
+        }
+    }
+
+    pub(crate) struct SourceFolder {
+        root: PathBuf,
+        parts: Vec<OsString>,
+        held: EntryId,
+        folder: Directory,
+    }
+
+    impl SourceFolder {
+        pub(crate) fn open(root: &Path, parts: &[&OsStr]) -> Result<Self, ReplaceProblem> {
+            let mut folder = Directory::root(root)?;
+            for part in parts {
+                folder = folder.open_dir(part)?;
+            }
+            Ok(Self {
+                root: root.to_owned(),
+                parts: parts.iter().map(|part| part.to_os_string()).collect(),
+                held: folder.id()?,
+                folder,
+            })
+        }
+
+        #[cfg(any(test, feature = "std-cache-fixture"))]
+        pub(in crate::fs) fn folder(&self) -> &Directory {
+            &self.folder
+        }
+
+        #[cfg(feature = "std-cache-fixture")]
+        pub(crate) fn file_identity(&self, name: &OsStr) -> io::Result<EntryId> {
+            super::file_identity(self.folder(), name)
+        }
+
+        /// Checks that the path from the project folder, followed without links,
+        /// still leads to the folder the writer holds (§17.6). The rename goes
+        /// through that held folder, so where the fix lands depends only on that
+        /// folder: a folder above it renamed or replaced while the path still
+        /// leads to it changes nothing, and a missing folder, a link or another
+        /// folder at the end of the path refuses the fix.
+        fn still_held(&self) -> Result<(), ReplaceProblem> {
+            let mut folder = Directory::root(&self.root)?;
+            for part in &self.parts {
+                folder = folder.open_dir(part)?;
+            }
+            if folder.id()? != self.held {
+                return Err(ReplaceProblem::Changed);
+            }
+            Ok(())
+        }
+
+        /// Replaces one regular file in this folder only if its identity and bytes
+        /// still match at the final check. A save between that check and the
+        /// rename can still be lost (§17.6).
+        pub(crate) fn replace_unchanged(
+            &self,
+            name: &OsStr,
+            expected: &Expected<'_>,
+            new: &[u8],
+        ) -> Result<(), ReplaceProblem> {
+            self.replace_unchanged_with(name, expected, new, |_| {})
+        }
+
+        pub(in crate::fs) fn replace_unchanged_with(
+            &self,
+            name: &OsStr,
+            expected: &Expected<'_>,
+            new: &[u8],
+            mut pause: impl FnMut(ReplaceStep<'_>),
+        ) -> Result<(), ReplaceProblem> {
+            if Path::new(name).file_name() != Some(name) {
+                return Err(ReplaceProblem::NonRegular);
+            }
+            let (mut source, identity) = self.folder.open_to_replace(name)?;
+            let mode = check_source(identity, &source, expected)?;
+
+            pause(ReplaceStep::BeforeTemp);
+            let (candidate, file) = reserve_temp(|candidate| self.folder.make_file(candidate))?;
+            let temp = TempFile::new(&self.folder, candidate, file);
+            (&temp.file).write_all(new)?;
+            temp.finish(&mode)?;
+            temp.file.sync_all()?;
+            pause(ReplaceStep::BeforeFinalCheck(&temp.name));
+
+            source.rewind()?;
+            if check_source(self.folder.child_id(name)?, &source, expected)? != mode {
+                return Err(ReplaceProblem::Changed);
+            }
+            self.still_held()?;
+            self.folder.rename_temp_over(temp, name)
+        }
+    }
+
+    fn check_source(
+        current: EntryId,
+        source: &File,
+        expected: &Expected<'_>,
+    ) -> Result<KeptMode, ReplaceProblem> {
+        if current != expected.identity {
+            return Err(ReplaceProblem::Changed);
+        }
+        let mode = check_replace_rules(source)?;
+        if !same_bytes(source, expected.bytes)? {
+            return Err(ReplaceProblem::Changed);
+        }
+        Ok(mode)
+    }
+
+    pub(super) fn reserve_temp<T>(
+        create: impl FnMut(&OsStr) -> io::Result<T>,
+    ) -> io::Result<(OsString, T)> {
+        make_unique(
+            COUNTER_TRIES,
+            || Ok(counter_name(".mora-fix-", ".tmp")),
+            create,
+        )?
+        .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Reads at most one byte past the expected length, even if the source grows.
+    pub(super) fn same_bytes(mut reader: impl Read, mut expected: &[u8]) -> io::Result<bool> {
+        let mut buffer = [0; 8192];
+        loop {
+            let limit = buffer.len().min(expected.len() + 1);
+            let read = match reader.read(&mut buffer[..limit]) {
+                Ok(0) => return Ok(expected.is_empty()),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            let Some(rest) = expected.strip_prefix(&buffer[..read]) else {
+                return Ok(false);
+            };
+            expected = rest;
+        }
+    }
 }
 
 #[cfg(test)]

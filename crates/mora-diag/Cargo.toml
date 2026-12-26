@@ -30,5 +30,9 @@ mora-span = { workspace = true, features = ["test-support"] }
 pulldown-cmark.workspace = true
 
 [[bench]]
+name = "fix"
+harness = false
+
+[[bench]]
 name = "render"
 harness = false
