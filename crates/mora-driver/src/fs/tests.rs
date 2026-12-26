@@ -731,6 +731,29 @@ mod replace {
         }
 
         #[test]
+        fn a_read_only_attribute_set_before_the_final_check_is_read_only() {
+            let (root, folder, expected) = source("late-readonly");
+            let path = root.join(NAME);
+            let original = fs::metadata(&path).unwrap().permissions();
+            let result = folder.replace_unchanged_with(
+                NAME.as_ref(),
+                &expected,
+                b"new",
+                before_final_check(|_| {
+                    let mut readonly = original.clone();
+                    readonly.set_readonly(true);
+                    fs::set_permissions(&path, readonly).unwrap();
+                }),
+            );
+            let current = fs::metadata(&path).unwrap().permissions();
+            fs::set_permissions(&path, original).unwrap();
+            refused(result, ReplaceProblem::ReadOnly);
+            assert!(current.readonly());
+            assert_eq!(fs::read(path).unwrap(), b"old");
+            no_temp(&root);
+        }
+
+        #[test]
         fn a_read_only_file_keeps_its_bytes_and_attribute() {
             let (root, folder, expected) = source("readonly");
             let path = root.join(NAME);
@@ -981,13 +1004,15 @@ mod replace {
         no_temp(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_at_the_name_is_non_regular() {
         let (root, folder, expected) = source("link-at-name");
         let (outside, _, _) = source("link-at-name-out");
         fs::remove_file(root.join(NAME)).unwrap();
+        #[cfg(unix)]
         symlink(outside.join(NAME), root.join(NAME)).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(outside.join(NAME), root.join(NAME)).unwrap();
         refused(
             folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
             ReplaceProblem::NonRegular,
@@ -1295,11 +1320,93 @@ mod replace {
 
     #[cfg(unix)]
     #[test]
+    fn a_write_bit_cleared_before_the_final_check_is_read_only() {
+        let (root, folder, expected) = source("late-write-bit");
+        let mut mode = None;
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                mode = Some(mora_test_support::ModeGuard::set(root.join(NAME), 0o444));
+            }),
+        );
+        drop(mode);
+        refused(result, ReplaceProblem::ReadOnly);
+        assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+        no_temp(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_changed_before_the_final_check_is_changed() {
+        let (root, folder, expected) = source("late-mode");
+        let path = root.join(NAME);
+        let _initial = mora_test_support::ModeGuard::set(&path, 0o600);
+        assert_ne!(fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
+        let mut mode = None;
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                mode = Some(mora_test_support::ModeGuard::set(&path, 0o640));
+            }),
+        );
+        let current = fs::metadata(&path).unwrap().mode() & 0o777;
+        drop(mode);
+        refused(result, ReplaceProblem::Changed);
+        assert_eq!(current, 0o640);
+        assert_eq!(fs::read(path).unwrap(), b"old");
+        no_temp(&root);
+    }
+
+    #[test]
+    fn a_link_added_before_the_final_check_is_linked() {
+        let (root, folder, expected) = source("late-link");
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                fs::hard_link(root.join(NAME), root.join("other")).unwrap();
+            }),
+        );
+        refused(result, ReplaceProblem::Linked);
+        assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+        assert_eq!(fs::read(root.join("other")).unwrap(), b"old");
+        no_temp(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_changed_before_the_final_check_is_read_only() {
+        if !geteuid().is_root() {
+            return;
+        }
+        let (root, folder, expected) = source("late-owner");
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                chown(root.join(NAME).as_path(), Some(Uid::from_raw(1)), None).unwrap();
+            }),
+        );
+        refused(result, ReplaceProblem::ReadOnly);
+        assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+        no_temp(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn group_write_does_not_replace_the_owner_write_bit() {
         let (root, folder, expected) = source("write-bit");
         fs::set_permissions(root.join(NAME), fs::Permissions::from_mode(0o460)).unwrap();
         refused(
-            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
+            folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+                panic!("reached BeforeTemp")
+            }),
             ReplaceProblem::ReadOnly,
         );
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
@@ -1327,7 +1434,9 @@ mod replace {
         let (root, folder, expected) = source("hardlink");
         fs::hard_link(root.join(NAME), root.join("other")).unwrap();
         refused(
-            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
+            folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
+                panic!("reached BeforeTemp")
+            }),
             ReplaceProblem::Linked,
         );
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");

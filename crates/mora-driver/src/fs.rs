@@ -492,12 +492,13 @@ pub(crate) use replace::{Expected, ReplaceProblem, SourceFolder};
 
 mod replace {
     use std::ffi::{OsStr, OsString};
+    use std::fs::File;
     use std::io::{self, Read, Seek, Write};
     use std::path::{Path, PathBuf};
 
     use super::{
         COUNTER_TRIES, Directory, EntryId, OpenProblem, counter_name, make_unique,
-        platform::{self, TempFile},
+        platform::{self, KeptMode, TempFile, check_replace_rules},
     };
 
     pub(crate) struct Expected<'a> {
@@ -613,25 +614,38 @@ mod replace {
                 return Err(ReplaceProblem::NonRegular);
             }
             let (mut source, identity) = self.folder.open_to_replace(name)?;
-            if identity != expected.identity || !same_bytes(&source, expected.bytes)? {
-                return Err(ReplaceProblem::Changed);
-            }
+            let mode = check_source(identity, &source, expected)?;
 
             pause(ReplaceStep::BeforeTemp);
             let (candidate, file) = reserve_temp(|candidate| self.folder.make_file(candidate))?;
             let temp = TempFile::new(&self.folder, candidate, file);
             (&temp.file).write_all(new)?;
-            temp.finish(&source)?;
+            temp.finish(&mode)?;
             temp.file.sync_all()?;
             pause(ReplaceStep::BeforeFinalCheck(&temp.name));
 
             source.rewind()?;
-            if self.folder.child_id(name)? != identity || !same_bytes(&source, expected.bytes)? {
+            if check_source(self.folder.child_id(name)?, &source, expected)? != mode {
                 return Err(ReplaceProblem::Changed);
             }
             self.still_held()?;
             self.folder.rename_temp_over(temp, name)
         }
+    }
+
+    fn check_source(
+        current: EntryId,
+        source: &File,
+        expected: &Expected<'_>,
+    ) -> Result<KeptMode, ReplaceProblem> {
+        if current != expected.identity {
+            return Err(ReplaceProblem::Changed);
+        }
+        let mode = check_replace_rules(source)?;
+        if !same_bytes(source, expected.bytes)? {
+            return Err(ReplaceProblem::Changed);
+        }
+        Ok(mode)
     }
 
     pub(super) fn reserve_temp<T>(

@@ -347,7 +347,7 @@ pub(super) fn opened_id(_: &File, metadata: &Metadata) -> io::Result<EntryId> {
     Ok(EntryId::of(metadata))
 }
 
-pub(super) use replace::TempFile;
+pub(super) use replace::{KeptMode, TempFile, check_replace_rules};
 
 mod replace {
     use std::ffi::{OsStr, OsString};
@@ -358,18 +358,26 @@ mod replace {
     use super::{Directory, EntryId};
     use crate::fs::ReplaceProblem;
 
+    #[derive(PartialEq, Eq)]
+    pub(in crate::fs) struct KeptMode(u32);
+
+    pub(in crate::fs) fn check_replace_rules(source: &File) -> Result<KeptMode, ReplaceProblem> {
+        let metadata = source.metadata()?;
+        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o200 == 0 {
+            return Err(ReplaceProblem::ReadOnly);
+        }
+        if metadata.nlink() != 1 {
+            return Err(ReplaceProblem::Linked);
+        }
+        Ok(KeptMode(metadata.mode() & 0o777))
+    }
+
     impl Directory {
         pub(in crate::fs) fn open_to_replace(
             &self,
             name: &OsStr,
         ) -> Result<(File, EntryId), ReplaceProblem> {
             let (file, metadata) = self.open_file(name)?;
-            if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o200 == 0 {
-                return Err(ReplaceProblem::ReadOnly);
-            }
-            if metadata.nlink() != 1 {
-                return Err(ReplaceProblem::Linked);
-            }
             Ok((file, EntryId::of(&metadata)))
         }
 
@@ -408,9 +416,8 @@ mod replace {
             }
         }
 
-        pub(in crate::fs) fn finish(&self, source: &File) -> io::Result<()> {
-            let mode = source.metadata()?.mode() & 0o777;
-            self.file.set_permissions(Permissions::from_mode(mode))
+        pub(in crate::fs) fn finish(&self, mode: &KeptMode) -> io::Result<()> {
+            self.file.set_permissions(Permissions::from_mode(mode.0))
         }
 
         fn still_named(&self) -> Result<bool, ReplaceProblem> {

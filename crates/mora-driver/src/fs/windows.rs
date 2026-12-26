@@ -868,7 +868,7 @@ pub(super) fn opened_id(file: &File, _: &Metadata) -> io::Result<EntryId> {
     identity(file)
 }
 
-pub(super) use replace::TempFile;
+pub(super) use replace::{KeptMode, TempFile, check_replace_rules};
 
 mod replace {
     use std::mem::offset_of;
@@ -893,6 +893,20 @@ mod replace {
     // Keep writers out while allowing a POSIX rename over the open source.
     const SHARE_READ_DELETE: u32 = FILE_SHARE_READ | FILE_SHARE_DELETE;
 
+    #[derive(PartialEq, Eq)]
+    pub(in crate::fs) struct KeptMode;
+
+    pub(in crate::fs) fn check_replace_rules(source: &File) -> Result<KeptMode, ReplaceProblem> {
+        let info = file_information(source)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
+            return Err(ReplaceProblem::ReadOnly);
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err(ReplaceProblem::Linked);
+        }
+        Ok(KeptMode)
+    }
+
     impl Directory {
         pub(in crate::fs) fn open_to_replace(
             &self,
@@ -916,13 +930,6 @@ mod replace {
                 })?;
             if !regular(&file.metadata()?) {
                 return Err(ReplaceProblem::NonRegular);
-            }
-            let info = file_information(&file)?;
-            if info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
-                return Err(ReplaceProblem::ReadOnly);
-            }
-            if info.nNumberOfLinks != 1 {
-                return Err(ReplaceProblem::Linked);
             }
             let id = identity(&file)?;
             Ok((file, id))
@@ -1024,7 +1031,7 @@ mod replace {
             }
         }
 
-        pub(in crate::fs) fn finish(&self, _: &File) -> io::Result<()> {
+        pub(in crate::fs) fn finish(&self, _: &KeptMode) -> io::Result<()> {
             Ok(())
         }
     }
