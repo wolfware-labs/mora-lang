@@ -19,6 +19,51 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
     })
 }
 
+/// The identity and bytes of a source at the time of the check.
+#[cfg(feature = "std-cache-fixture")]
+#[doc(hidden)]
+pub struct CheckedSourceForBench {
+    identity: crate::fs::EntryId,
+    bytes: Vec<u8>,
+}
+
+#[cfg(feature = "std-cache-fixture")]
+#[doc(hidden)]
+impl CheckedSourceForBench {
+    /// Reads the identity of `name` and keeps the bytes supplied by the caller.
+    pub fn of(
+        folder: &std::path::Path,
+        name: &std::ffi::OsStr,
+        bytes: &[u8],
+    ) -> std::io::Result<Self> {
+        let folder = crate::fs::Directory::root(folder)?;
+        Ok(Self {
+            identity: crate::fs::file_identity(&folder, name)?,
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    /// Replaces `name` with `new` if its identity and bytes still match.
+    pub fn replace(
+        &self,
+        folder: &std::path::Path,
+        name: &std::ffi::OsStr,
+        new: &[u8],
+    ) -> std::io::Result<()> {
+        let folder = crate::fs::Directory::root(folder)?;
+        let expected = crate::fs::Expected {
+            identity: self.identity,
+            bytes: &self.bytes,
+        };
+        folder
+            .replace_unchanged(name, &expected, new)
+            .map_err(|problem| match problem {
+                crate::fs::ReplaceProblem::Io(error) => error,
+                other => std::io::Error::other(format!("{other:?}")),
+            })
+    }
+}
+
 /// Replaces a single source in the benchmark's scratch folder.
 #[cfg(feature = "std-cache-fixture")]
 #[doc(hidden)]
@@ -28,17 +73,7 @@ pub fn replace_unchanged_for_bench(
     expected: &[u8],
     new: &[u8],
 ) -> std::io::Result<()> {
-    let folder = crate::fs::Directory::root(folder)?;
-    let expected = crate::fs::Expected {
-        identity: crate::fs::file_identity(&folder, name)?,
-        bytes: expected,
-    };
-    folder
-        .replace_unchanged(name, &expected, new)
-        .map_err(|problem| match problem {
-            crate::fs::ReplaceProblem::Io(error) => error,
-            other => std::io::Error::other(format!("{other:?}")),
-        })
+    CheckedSourceForBench::of(folder, name, expected)?.replace(folder, name, new)
 }
 
 /// Counts the safe fixes selected and those waiting for the next round.
@@ -92,6 +127,24 @@ mod bench_helpers {
             ),
         ];
         assert_eq!(select_fixes_for_bench(&diagnostics, &files), (1, 1));
+    }
+
+    #[test]
+    fn checked_source_for_bench_reports_a_removed_source_as_changed() {
+        use std::ffi::OsStr;
+        use std::fs;
+
+        let root = mora_test_support::Scratch::in_temp("bench-replace-missing");
+        let name = OsStr::new("main.mr");
+        let path = root.join(name);
+        fs::write(&path, b"old").unwrap();
+        let checked = CheckedSourceForBench::of(&root, name, b"old").unwrap();
+        fs::remove_file(&path).unwrap();
+
+        let changed = checked.replace(&root, name, b"new").unwrap_err();
+        assert_eq!(changed.to_string(), "Changed");
+        assert!(!path.exists());
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
     }
 
     #[cfg(unix)]

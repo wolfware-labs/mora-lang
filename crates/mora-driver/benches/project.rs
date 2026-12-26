@@ -394,6 +394,30 @@ fn replace_unchanged(c: &mut Criterion) {
     });
 }
 
+fn replace_missing(c: &mut Criterion) {
+    use mora_driver::test_support::CheckedSourceForBench;
+
+    let root = Scratch::in_temp("mora-bench-replace-missing");
+    let name = std::ffi::OsStr::new("main.mr");
+    let path = root.join(name);
+    let expected = HELLO.repeat(1_000);
+    let new = expected.replace("Hello", "Hi");
+    fs::write(&path, &expected).unwrap();
+    let checked = CheckedSourceForBench::of(&root, name, expected.as_bytes()).unwrap();
+    fs::remove_file(&path).unwrap();
+
+    let changed = checked.replace(&root, name, new.as_bytes()).unwrap_err();
+    assert_eq!(changed.to_string(), "Changed");
+    assert!(!path.exists());
+    c.bench_function("fix/replace-missing", |b| {
+        b.iter(|| {
+            checked
+                .replace(&root, black_box(name), black_box(new.as_bytes()))
+                .unwrap_err()
+        });
+    });
+}
+
 fn fix_project(c: &mut Criterion) {
     use mora_driver::{FixRequest, fix};
 
@@ -432,6 +456,7 @@ criterion_group!(
     mir_artifact,
     select_fixes,
     replace_unchanged,
+    replace_missing,
     fix_project
 );
 criterion_main!(benches);
