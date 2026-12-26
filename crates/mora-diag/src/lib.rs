@@ -21,7 +21,7 @@ mod sources;
 
 pub use code::{Code, ParseCodeError};
 pub use diagnostic::{Diagnostic, Fix, Label, Severity, TextEdit};
-pub use fix::{Applicability, EditProblem, check_edit};
+pub use fix::{Applicability, EditProblem, apply_edits, check_edit, check_edits, sort_edits};
 pub use json::{
     JsonDiagnostic, JsonEdit, JsonFix, JsonLabel, JsonSpan, line_column, to_json_line,
     to_json_object,

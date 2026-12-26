@@ -144,6 +144,143 @@ fn a_plain_error_quotes_line_separators_and_zero_width_characters() {
 }
 
 #[test]
+fn skip_reason_names_every_refusal() {
+    use std::collections::BTreeSet;
+
+    let cases = [
+        (
+            NotApplied::NotProjectSource,
+            "outside the project's loaded sources",
+        ),
+        (
+            NotApplied::NonRegular,
+            "expected a regular file without links",
+        ),
+        (NotApplied::ReadOnly, "file is read-only"),
+        (NotApplied::Linked, "file has multiple hard links"),
+        (NotApplied::Busy, "file is open elsewhere"),
+        (NotApplied::Changed, "file changed since the check"),
+        (NotApplied::SeveralFiles, "fix edits more than one file"),
+        (
+            NotApplied::Waits,
+            "waits for a fix selected earlier in this round",
+        ),
+        (NotApplied::Io("disk full".into()), "disk full"),
+        (
+            NotApplied::Edit(EditProblem::OutOfBounds),
+            "edit outside the file",
+        ),
+        (
+            NotApplied::Edit(EditProblem::SplitCharacter),
+            "edit splits a character",
+        ),
+        (
+            NotApplied::Edit(EditProblem::InvalidCharacter('\u{202e}')),
+            "replacement contains a disallowed character",
+        ),
+        (
+            NotApplied::Edit(EditProblem::OverlappingRanges),
+            "edits overlap",
+        ),
+        (
+            NotApplied::Edit(EditProblem::LoneCarriageReturn),
+            "edit leaves a carriage return without a line feed",
+        ),
+        (
+            NotApplied::Edit(EditProblem::TooLarge),
+            "resulting file is too large",
+        ),
+    ];
+    let mut reasons = BTreeSet::new();
+    for (problem, expected) in &cases {
+        let reason = skip_reason(problem);
+        assert_eq!(reason, *expected, "{problem:?}");
+        reasons.insert(reason);
+    }
+    assert_eq!(reasons.len(), cases.len());
+}
+
+#[test]
+fn fix_outcomes_report_only_io_failures_as_failed_writes() {
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    let outcome = |result| FixOutcome {
+        file: "src/Program.mr".into(),
+        code: mora_diag::codes::MR0111,
+        message: "remove the keyword".into(),
+        result,
+    };
+    let skipped = [
+        outcome(Err(NotApplied::Changed)),
+        outcome(Err(NotApplied::Waits)),
+        outcome(Ok(())),
+    ];
+    assert!(!output.fix_outcomes(&skipped).unwrap());
+    let failed = [
+        outcome(Err(NotApplied::Io("write failed".into()))),
+        outcome(Ok(())),
+        outcome(Err(NotApplied::Io("another write failed".into()))),
+    ];
+    assert!(output.fix_outcomes(&failed).unwrap());
+    assert_eq!(String::from_utf8(written).unwrap().lines().count(), 6);
+}
+
+#[test]
+fn fix_report_prints_outcomes_before_the_last_check_error() {
+    use mora_driver::{FixReport, ProjectIoError};
+
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    let report = FixReport {
+        outcomes: vec![FixOutcome {
+            file: "src/Program.mr".into(),
+            code: mora_diag::codes::MR0111,
+            message: "remove the keyword".into(),
+            result: Ok(()),
+        }],
+        last_check: Err(ProjectIoError {
+            path: "src/Other.mr".into(),
+            source: io::ErrorKind::PermissionDenied.into(),
+        }),
+    };
+    let Err(error) = output.fix_report(report) else {
+        panic!("expected the last check to fail");
+    };
+    let error = error.downcast_ref::<ProjectIoError>().unwrap();
+    assert_eq!(error.path, Path::new("src/Other.mr"));
+    assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "src/Program.mr: applied MR0111: remove the keyword\n"
+    );
+}
+
+#[test]
+fn fix_write_failure_sets_the_exit_status_without_diagnostics() {
+    let root = project("cli-fix-write-status");
+    let session = Session::open(&root).unwrap();
+    let mut written = Vec::new();
+    let mut output = CommandOutput {
+        stderr: Some(&mut written),
+        options: verbose(),
+    };
+    assert!(matches!(
+        output.checked(&session, &[], true).unwrap(),
+        Outcome::Diagnostics
+    ));
+    assert!(matches!(
+        output.checked(&session, &[], false).unwrap(),
+        Outcome::Success
+    ));
+}
+
+#[test]
 fn the_note_on_a_kept_folder_quotes_hidden_characters_in_its_path() {
     let mut written = Vec::new();
     let mut output = CommandOutput {

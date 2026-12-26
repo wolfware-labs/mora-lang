@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, demangle, exit_code_of, run_project};
 use mora_test_support::Scratch;
 
@@ -115,6 +115,24 @@ fn build_and_run(c: &mut Criterion) {
             .args(args);
         command
     };
+    let repl = ["repl"];
+    let output = command(&repl).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.stderr,
+        b"error: `mora repl` is not implemented yet\n"
+    );
+    c.bench_function("commands/unimplemented", |b| {
+        b.iter(|| {
+            let status = command(black_box(&repl))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            black_box(status)
+        })
+    });
+
     let built = root.join("target/dev");
     for (case, args, artifact) in [
         ("commands/build-hello", &["build"][..], None),
@@ -168,5 +186,79 @@ fn build_and_run(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, commands, build_and_run);
+fn fix_project(name: &str) -> Scratch {
+    let root = Scratch::in_temp(name);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("mora.toml"),
+        "[project]\nname = 'sample'\nkind = 'lib'\n",
+    )
+    .unwrap();
+    root
+}
+
+fn apply_fix(root: &Path, format: MessageFormat, output: &mut (dyn io::Write + Send)) -> i32 {
+    run_project(
+        root,
+        ProjectCommand::Fix(Default::default()),
+        OutputOptions {
+            format,
+            color: false,
+            verbose: false,
+        },
+        output,
+    )
+}
+
+fn fix_safe(c: &mut Criterion) {
+    let root = fix_project("mora-bench-cli-fix");
+    let path = root.join("src/Program.mr");
+    let restore = || fs::write(&path, "struct Q { public public X: int; }\n").unwrap();
+    let apply = || apply_fix(root.path(), MessageFormat::Human, &mut io::sink());
+    restore();
+    assert_eq!(apply(), 0);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "struct Q { public X: int; }\n"
+    );
+    c.bench_function("commands/fix-safe", |b| {
+        b.iter_batched(
+            restore,
+            |()| assert_eq!(apply(), 0),
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+fn fix_safe_waits(c: &mut Criterion) {
+    let root = fix_project("mora-bench-cli-fix-waits");
+    let path = root.join("src/Program.mr");
+    let restore = || fs::write(&path, "struct Q { public public public X: int; }\n").unwrap();
+    let apply = || apply_fix(root.path(), MessageFormat::Human, &mut io::sink());
+    restore();
+    let mut output = Vec::new();
+    assert_eq!(apply_fix(root.path(), MessageFormat::Json, &mut output), 0);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "struct Q { public X: int; }\n"
+    );
+    let waits = serde_json::Deserializer::from_slice(&output)
+        .into_iter::<serde_json::Value>()
+        .map(Result::unwrap)
+        .filter(|outcome| {
+            outcome["applied"] == false
+                && outcome["reason"] == "waits for a fix selected earlier in this round"
+        })
+        .count();
+    assert_eq!(waits, 1);
+    c.bench_function("commands/fix-safe-waits", |b| {
+        b.iter_batched(
+            restore,
+            |()| assert_eq!(apply(), 0),
+            BatchSize::PerIteration,
+        );
+    });
+}
+
+criterion_group!(benches, commands, build_and_run, fix_safe, fix_safe_waits);
 criterion_main!(benches);

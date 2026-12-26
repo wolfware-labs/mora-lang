@@ -6,7 +6,7 @@ use std::panic;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use mora_cli::{MessageFormat, OutputOptions, ProjectCommand, run_project};
-use mora_diag::to_json_object;
+use mora_diag::{Applicability, Code, registry, to_json_object};
 use mora_driver::ProfileName;
 use mora_link::Toolchain;
 use mora_target::{Runtime, RuntimeBuild};
@@ -77,6 +77,22 @@ enum Emit {
     Clif,
 }
 
+/// Which fixes the command may apply.
+#[derive(Clone, Copy, ValueEnum)]
+enum FixLevel {
+    Safe,
+    Review,
+}
+
+fn registered_code(text: &str) -> Result<Code, String> {
+    let code = text.parse::<Code>().map_err(|error| error.to_string())?;
+    if registry::CODES.iter().any(|entry| entry.code == code) {
+        Ok(code)
+    } else {
+        Err(format!("unregistered diagnostic code {code}"))
+    }
+}
+
 #[derive(Subcommand)]
 #[expect(dead_code, reason = "each command reads its arguments once it exists")]
 enum Command {
@@ -114,6 +130,15 @@ enum Command {
     },
     /// Run every analysis and check, without generating code.
     Check,
+    /// Apply eligible fixes to this project's source files.
+    Fix {
+        /// Limit fixes to this diagnostic code. May be repeated.
+        #[arg(long, value_name = "MRnnnn", value_parser = registered_code)]
+        code: Vec<Code>,
+        /// Include fixes up to this level of review.
+        #[arg(long, value_enum, default_value_t = FixLevel::Safe)]
+        applicability: FixLevel,
+    },
     /// Build and run the project's tests.
     Test {
         /// Run only the tests whose name contains this.
@@ -143,24 +168,6 @@ enum Command {
     Version,
 }
 
-impl Command {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::New { .. } => "new",
-            Self::Build { .. } => "build",
-            Self::Run { .. } => "run",
-            Self::Check => "check",
-            Self::Test { .. } => "test",
-            Self::Fmt { .. } => "fmt",
-            Self::Repl => "repl",
-            Self::Explain { .. } => "explain",
-            Self::Lsp => "lsp",
-            Self::Demangle { .. } => "demangle",
-            Self::Version => "version",
-        }
-    }
-}
-
 fn main() {
     // The cache names the compiler by the image that runs, before anything else.
     mora_driver::pin_running_executable();
@@ -171,10 +178,11 @@ fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().collect();
     let color = color_option(&args);
     let mut command = Cli::command().color(color.into());
-    let cli = match command
-        .try_get_matches_from_mut(&args)
-        .and_then(|matches| Cli::from_arg_matches(&matches))
-    {
+    let matches = match command.try_get_matches_from_mut(&args) {
+        Ok(matches) => matches,
+        Err(error) => return clap_exit(&error.format(&mut command), color),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(error) => return clap_exit(&error.format(&mut command), color),
     };
@@ -192,6 +200,16 @@ fn run() -> i32 {
             return finish(write_stdout_bytes(&name), 0, cli.color);
         }
         Command::Check => ProjectCommand::Check,
+        Command::Fix {
+            code,
+            applicability,
+        } => ProjectCommand::Fix(mora_driver::FixRequest {
+            level: match applicability {
+                FixLevel::Safe => Applicability::Safe,
+                FixLevel::Review => Applicability::Review,
+            },
+            codes: code,
+        }),
         Command::Build {
             release,
             target,
@@ -209,8 +227,15 @@ fn run() -> i32 {
             profile: profile(release),
             args,
         },
-        command => {
-            let message = format!("`mora {}` is not implemented yet", command.name());
+        Command::New { .. }
+        | Command::Test { .. }
+        | Command::Fmt { .. }
+        | Command::Repl
+        | Command::Explain { .. }
+        | Command::Lsp => {
+            // Cli requires a subcommand, so every successful parse has a name.
+            let name = matches.subcommand_name().unwrap_or_default();
+            let message = format!("`mora {name}` is not implemented yet");
             report_error(&message, cli.color);
             return exit::USAGE;
         }

@@ -28,7 +28,9 @@
 // Benchmark code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::fmt::Write;
+mod common;
+
+use common::text;
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
@@ -36,31 +38,6 @@ use mora_diag::{
     Diagnostic, Files, Fix, Label, TextEdit, codes, render, sort_for_output, to_json_line,
 };
 use mora_span::{FileId, Span, TextRange, TextSize};
-
-/// About 1,000 lines of declarations, ending with the method the
-/// diagnostic points into.
-fn text() -> String {
-    let mut text = String::new();
-    for n in 0..100 {
-        writeln!(
-            text,
-            "/// Café n° {n}.\n\
-             public class Store{n} {{\n\
-             \x20   private _count: int;\n\
-             \n\
-             \x20   public Add(x: int): int {{\n\
-             \x20       _count = _count + x;\n\
-             \x20       return _count;\n\
-             \x20   }}\n\
-             }}"
-        )
-        .unwrap();
-    }
-    text.push_str(
-        "public class Pool {\n    public Return(conn: Connection) {\n        _idle.Add(conn);\n    }\n}\n",
-    );
-    text
-}
 
 fn span_of(file: FileId, text: &str, needle: &str) -> Span {
     let start = TextSize::try_from(text.rfind(needle).unwrap()).unwrap();

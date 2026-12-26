@@ -7,12 +7,11 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use mora_target::{ObjectFormat, Target};
 
 use crate::compile::{Unrestored, check_project_name};
-use crate::fs::{Directory, FolderId, Kind};
+use crate::fs::{COUNTER_TRIES, Directory, EntryId, Kind, counter_name, make_unique};
 use crate::{BuildError, ProfileName};
 
 #[cfg(unix)]
@@ -96,7 +95,7 @@ pub struct WorkFolder {
     /// folder and not another renamed into its name; on Unix only an empty
     /// one swapped in at the final step could go instead
     /// ([`Directory::remove_tree`]).
-    id: FolderId,
+    id: EntryId,
     /// Whether the drop removes the folder.
     cleanup: bool,
     /// The folder's lock, held until the drop.
@@ -252,7 +251,7 @@ enum Removal<'a> {
         /// Its name in `parent`.
         name: &'a OsStr,
         /// The identity it must still have.
-        id: FolderId,
+        id: EntryId,
     },
 }
 
@@ -310,13 +309,13 @@ struct Placed {
     /// The identity the folder that held the name had just before it was
     /// moved aside, when it was a real folder: the backup is removed only
     /// while it is still that folder.
-    backup_id: Option<FolderId>,
+    backup_id: Option<EntryId>,
     /// Whether this build's own sidecar is in `destination`.
     installed: bool,
     /// The identity of the folder this build staged, read before it was moved
     /// into place: an undo removes `destination` only while it is still that
     /// folder.
-    installed_id: Option<FolderId>,
+    installed_id: Option<EntryId>,
 }
 
 impl Placed {
@@ -431,27 +430,27 @@ impl BuildFolders {
         &self,
         mut create: impl FnMut(&Directory, &OsStr) -> io::Result<Directory>,
     ) -> Result<WorkFolder, BuildError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        const ATTEMPTS: usize = 256;
-
         let _setup = self.hold_setup()?;
-        for _ in 0..ATTEMPTS {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = OsString::from(format!("{}-{index}", std::process::id()));
-            let path = self.temp.join(&name);
-            match create(&self.tmp, &name) {
-                Ok(work) => return WorkFolder::hold(Arc::clone(&self.tmp), name, path, work),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(source) => return Err(write_error(&path, source)),
-            }
-        }
-        Err(write_error(
-            &self.temp,
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "cannot reserve a unique work folder",
-            ),
-        ))
+        let mut path = PathBuf::new();
+        let reserved = make_unique(
+            COUNTER_TRIES,
+            || Ok(counter_name("", "")),
+            |name| {
+                path = self.temp.join(name);
+                create(&self.tmp, name)
+            },
+        )
+        .map_err(|source| write_error(&path, source))?;
+        let Some((name, work)) = reserved else {
+            return Err(write_error(
+                &self.temp,
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "cannot reserve a unique work folder",
+                ),
+            ));
+        };
+        WorkFolder::hold(Arc::clone(&self.tmp), name, path, work)
     }
 
     /// Publishes the executable and its sidecars as one writer.
@@ -989,7 +988,7 @@ fn work_folders_in(
 /// did not run, because the build stopped before it or the clean-up could not
 /// take the setup lock or read the folders, reports these instead (§17.3).
 pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
-    let temp = root.join("target/mora/tmp");
+    let temp = root.join("target").join("mora").join("tmp");
     let held = Directory::root(root)
         .and_then(|root| root.open_dir("target".as_ref()))
         .and_then(|target| target.open_dir("mora".as_ref()))
@@ -1012,7 +1011,7 @@ enum Found {
     /// No build holds it and it holds no backup: it is removed, as long as
     /// its name still refers to the folder judged, whose identity this holds
     /// (on Unix, save an empty folder swapped in at the final step).
-    Abandoned(FolderId),
+    Abandoned(EntryId),
     /// No build holds it and it holds a backup: it is kept and named.
     Backup,
     /// A build holds it, or its lock cannot be opened for a reason other than

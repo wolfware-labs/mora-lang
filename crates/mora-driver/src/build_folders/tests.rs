@@ -506,6 +506,16 @@ fn prepare_says_its_clean_up_did_not_run_when_it_cannot_take_the_setup_lock() {
     assert!(kept.exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn a_scan_reports_the_native_windows_path_of_each_backup() {
+    let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-kept-path");
+    let kept = left_work_folder(&root, Some(b"previous object"));
+    let scan = kept_under(&root);
+    assert_eq!(scan.len(), 1);
+    assert_eq!(scan[0].as_os_str(), kept.as_os_str());
+}
+
 #[test]
 fn a_scan_for_kept_folders_names_what_prepare_names_and_changes_nothing() {
     let root = mora_test_support::Scratch::new(std::env::temp_dir(), "build-folders-kept-scan");

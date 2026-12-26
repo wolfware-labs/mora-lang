@@ -37,7 +37,8 @@ const COLORED_ERROR: &str = "\u{1b}[1;31merror\u{1b}[0m:";
 
 /// The MVP commands of §17.1.
 const COMMANDS: &[&str] = &[
-    "new", "build", "run", "check", "test", "fmt", "repl", "explain", "lsp", "demangle", "version",
+    "new", "build", "run", "check", "fix", "test", "fmt", "repl", "explain", "lsp", "demangle",
+    "version",
 ];
 
 #[test]
@@ -1017,6 +1018,282 @@ fn project_with_three_errors(name: &str) -> mora_test_support::Scratch {
     std::fs::write(root.join("src/B.mr"), "B(): int { return \"bad\"; }\n").unwrap();
     std::fs::write(root.join("src/A.mr"), "A() { let x = 1; x = 2; }\n").unwrap();
     root
+}
+
+const BOTH_FIXES: &str = "struct Q { public public X: int; const K: int => 1; }\n";
+const SAFE_FIXED: &str = "struct Q { public X: int; const K: int => 1; }\n";
+const BOTH_FIXED: &str = "struct Q { public X: int; K: int => 1; }\n";
+
+#[test]
+fn fix_default_applies_only_safe_edits_before_reporting_remaining_errors() {
+    let root = project("cli-fix-default", MANIFEST, BOTH_FIXES);
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let lines: Vec<serde_json::Value> = stderr(&run)
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        serde_json::json!({
+            "schema":"mora.fix/1", "file":"src/Program.mr", "code":"MR0111",
+            "message":"remove the repeated `public`", "applied":true
+        })
+    );
+    assert_eq!(lines[1]["schema"], "mora.diagnostic/1");
+    assert_eq!(lines[1]["code"], "MR0113");
+    assert_eq!(lines[1]["fixes"][0]["applicability"], "review");
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/Program.mr")).unwrap(),
+        SAFE_FIXED
+    );
+}
+
+#[test]
+fn fix_reports_a_waiting_fix_in_human_and_json() {
+    let source = "struct Q { public public public X: int; }\n";
+    let fixed = "struct Q { public X: int; }\n";
+    let root = project(
+        "cli-fix-waits",
+        &format!("{MANIFEST}kind = 'lib'\n"),
+        source,
+    );
+    let path = root.join("src/Program.mr");
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    let lines: Vec<serde_json::Value> = stderr(&run)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let applied = serde_json::json!({
+        "schema":"mora.fix/1", "file":"src/Program.mr", "code":"MR0111",
+        "message":"remove the repeated `public`", "applied":true
+    });
+    let waiting = serde_json::json!({
+        "schema":"mora.fix/1", "file":"src/Program.mr", "code":"MR0111",
+        "message":"remove the repeated `public`", "applied":false,
+        "reason":"waits for a fix selected earlier in this round"
+    });
+    assert_eq!(lines, [applied.clone(), waiting, applied]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), fixed);
+
+    std::fs::write(&path, source).unwrap();
+    let run = project_command(&root).arg("fix").output().unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
+    assert_eq!(
+        stderr(&run).lines().nth(1),
+        Some(
+            "src/Program.mr: skipped MR0111: remove the repeated `public` (waits for a fix selected earlier in this round)"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), fixed);
+}
+
+#[test]
+fn fix_review_includes_safe_edits_and_repeated_code_filters_form_a_set() {
+    let root = project(
+        "cli-fix-review",
+        &format!("{MANIFEST}kind = 'lib'\n"),
+        BOTH_FIXES,
+    );
+    let path = root.join("src/Program.mr");
+    for (args, expected, exit) in [
+        (&[][..], BOTH_FIXED, 0),
+        (&["--code", "MR0111", "--code", "MR0111"], SAFE_FIXED, 1),
+        (&["--code", "MR0113", "--code", "MR0111"], BOTH_FIXED, 0),
+    ] {
+        std::fs::write(&path, BOTH_FIXES).unwrap();
+        let run = project_command(&root)
+            .args(["fix", "--applicability", "review"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(exit), "{}", stderr(&run));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert!(run.stdout.is_empty());
+        let text = stderr(&run);
+        assert_eq!(text.matches("applied MR0111").count(), 1, "{text}");
+        assert_eq!(text.contains("applied MR0113"), exit == 0, "{text}");
+    }
+}
+
+#[test]
+fn fix_rejects_bad_or_unregistered_codes_and_unknown_levels_before_writing() {
+    let root = project("cli-fix-usage", MANIFEST, BOTH_FIXES);
+    for args in [
+        ["--code", "mr0111"],
+        ["--code", "MR111"],
+        ["--code", "MR11110"],
+        ["--code", "MR0111,MR0112"],
+        ["--code", "MR9999"],
+        ["--applicability", "placeholder"],
+    ] {
+        let run = project_command(&root)
+            .arg("fix")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&run).contains(args[1]), "{}", stderr(&run));
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/Program.mr")).unwrap(),
+            BOTH_FIXES
+        );
+    }
+}
+
+#[test]
+fn fix_writes_only_loaded_project_sources() {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut entries = BTreeMap::new();
+        let mut pending = vec![root.to_owned()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let data = if entry.file_type().unwrap().is_dir() {
+                    pending.push(path.clone());
+                    None
+                } else {
+                    Some(fs::read(&path).unwrap())
+                };
+                entries.insert(path, data);
+            }
+        }
+        entries
+    }
+
+    let parent = project("cli-fix-snapshot", MANIFEST, BOTH_FIXES);
+    let root = parent.join("app");
+    for folder in ["", "src", "src/lib", "tests", "target"] {
+        let dir = root.join(folder);
+        fs::create_dir(&dir).unwrap();
+        searchable(&dir);
+    }
+    fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+    fs::write(root.join("src/Program.mr"), HELLO).unwrap();
+    for path in [
+        "src/lib/Q.mr",
+        "src/More.tests.mr",
+        "src/data.txt",
+        "tests/Q.mr",
+        "target/Q.mr",
+        "Q.mr",
+    ] {
+        fs::write(root.join(path), BOTH_FIXES).unwrap();
+    }
+    let mut expected = snapshot(&parent);
+    expected.insert(
+        root.join("src/lib/Q.mr"),
+        Some(SAFE_FIXED.as_bytes().to_vec()),
+    );
+    let run = project_command(&root).arg("fix").output().unwrap();
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(snapshot(&parent), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn fix_refuses_a_source_link_and_keeps_the_outside_file() {
+    let outside = project("cli-fix-link-out", MANIFEST, BOTH_FIXES);
+    let root = project("cli-fix-link", MANIFEST, HELLO);
+    let path = root.join("src/Program.mr");
+    let target = outside.join("src/Program.mr");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(diagnostic_codes(&run).iter().any(|code| code == "MR0507"));
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read_to_string(target).unwrap(), BOTH_FIXES);
+}
+
+#[cfg(windows)]
+#[test]
+fn fix_reports_a_busy_file_and_leaves_the_source_alone() {
+    let root = project("cli-fix-busy", MANIFEST, BOTH_FIXES);
+    let path = root.join("src/Program.mr");
+    let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    drop(writer);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let output = stderr(&run);
+    let outcome: serde_json::Value = serde_json::from_str(output.lines().next().unwrap()).unwrap();
+    assert_eq!(outcome["schema"], "mora.fix/1");
+    assert_eq!(outcome["applied"], false);
+    assert_eq!(outcome["reason"], "file is open elsewhere");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), BOTH_FIXES);
+}
+
+#[cfg(windows)]
+#[test]
+fn fix_refuses_a_source_junction_and_keeps_the_outside_file() {
+    let outside = project("cli-fix-junction-out", MANIFEST, BOTH_FIXES);
+    let root = project("cli-fix-junction", MANIFEST, HELLO);
+    mora_test_support::junction(&root.join("src").join("lib"), &outside.join("src"));
+    let run = project_command(&root)
+        .args(["fix", "--message-format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(diagnostic_codes(&run).iter().any(|code| code == "MR0507"));
+    assert_eq!(
+        std::fs::read_to_string(outside.join("src/Program.mr")).unwrap(),
+        BOTH_FIXES
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fix_escapes_a_refused_file_in_human_and_json_outcomes() {
+    let root = project("cli-fix-escapes", MANIFEST, HELLO);
+    let file = "src/Q\u{1b}\u{2028}.mr";
+    let path = root.join(file);
+    std::fs::write(&path, BOTH_FIXES).unwrap();
+    let _mode = mora_test_support::ModeGuard::set(&path, 0o400);
+    for format in ["human", "json"] {
+        let run = project_command(&root)
+            .args(["fix", "--message-format", format])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        let text = stderr(&run);
+        assert!(!text.contains([ESC, '\u{2028}']));
+        let first = text.lines().next().unwrap();
+        if format == "json" {
+            let value: serde_json::Value = serde_json::from_str(first).unwrap();
+            assert_eq!(value["schema"], "mora.fix/1");
+            assert_eq!(value["applied"], false);
+            assert_eq!(value["code"], "MR0111");
+            assert_eq!(value["file"], file);
+            assert_eq!(value["reason"], "file is read-only");
+        } else {
+            assert!(first.contains("Q\\u{1b}\\u{2028}.mr"), "{text}");
+            assert!(first.contains("skipped MR0111"), "{text}");
+            assert!(first.contains("file is read-only"), "{text}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), BOTH_FIXES);
+    }
 }
 
 #[test]

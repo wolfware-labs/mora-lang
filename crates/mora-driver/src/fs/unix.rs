@@ -19,11 +19,17 @@ use super::{Kind, OpenProblem, replaced};
 #[derive(Debug)]
 pub(crate) struct Directory(File);
 
-/// What tells one folder from another: its device and inode.
+/// The device and inode identify a file or folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FolderId {
+pub(crate) struct EntryId {
     device: u64,
     inode: u64,
+}
+
+/// Whether `error` says the entry is gone: missing, or (Windows) being deleted.
+/// Permission errors and links are not gone.
+pub(in crate::fs) fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
 }
 
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
@@ -132,7 +138,7 @@ impl Directory {
     /// folder `id`. Unix removes a folder only by name, so an empty folder
     /// swapped in between the check and the removal is removed instead; one
     /// that holds anything is refused by the removal itself.
-    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: FolderId) -> io::Result<()> {
+    pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
         if self.open_dir(name)?.id()? != id {
             return Err(replaced());
         }
@@ -140,12 +146,8 @@ impl Directory {
     }
 
     /// The identity of this folder.
-    pub(crate) fn id(&self) -> io::Result<FolderId> {
-        let metadata = self.0.metadata()?;
-        Ok(FolderId {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
+    pub(crate) fn id(&self) -> io::Result<EntryId> {
+        Ok(EntryId::of(&self.0.metadata()?))
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> Result<(File, Metadata), OpenProblem> {
@@ -167,12 +169,7 @@ impl Directory {
         })?;
         let file = File::from(fd);
         let current = file.metadata()?;
-        #[allow(
-            clippy::unnecessary_cast,
-            reason = "stat field widths vary by Unix platform"
-        )]
-        let identity = (before.st_dev as u64, before.st_ino as u64);
-        if !regular(&current) || (current.dev(), current.ino()) != identity {
+        if !regular(&current) || EntryId::of(&current) != EntryId::from_stat(&before) {
             return Err(OpenProblem::NonRegular);
         }
         Ok((file, current))
@@ -323,6 +320,117 @@ impl Directory {
     ) -> io::Result<()> {
         nix::fcntl::renameat(&self.0, source, &destination_dir.0, destination)
             .map_err(io::Error::from)
+    }
+}
+
+impl EntryId {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "stat field widths vary by Unix platform"
+    )]
+    fn from_stat(stat: &nix::sys::stat::FileStat) -> Self {
+        Self {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino as u64,
+        }
+    }
+}
+
+pub(super) fn opened_id(_: &File, metadata: &Metadata) -> io::Result<EntryId> {
+    Ok(EntryId::of(metadata))
+}
+
+pub(super) use replace::{KeptMode, TempFile, check_replace_rules};
+
+mod replace {
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{File, Permissions};
+    use std::io;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use super::{Directory, EntryId};
+    use crate::fs::ReplaceProblem;
+
+    #[derive(PartialEq, Eq)]
+    pub(in crate::fs) struct KeptMode(u32);
+
+    pub(in crate::fs) fn check_replace_rules(source: &File) -> Result<KeptMode, ReplaceProblem> {
+        let metadata = source.metadata()?;
+        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o200 == 0 {
+            return Err(ReplaceProblem::ReadOnly);
+        }
+        if metadata.nlink() != 1 {
+            return Err(ReplaceProblem::Linked);
+        }
+        Ok(KeptMode(metadata.mode() & 0o777))
+    }
+
+    impl Directory {
+        pub(in crate::fs) fn open_to_replace(
+            &self,
+            name: &OsStr,
+        ) -> Result<(File, EntryId), ReplaceProblem> {
+            let (file, metadata) = self.open_file(name)?;
+            Ok((file, EntryId::of(&metadata)))
+        }
+
+        pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<EntryId, ReplaceProblem> {
+            Ok(EntryId::from_stat(&self.stat(name)?))
+        }
+
+        pub(in crate::fs) fn rename_temp_over(
+            &self,
+            mut temp: TempFile<'_>,
+            name: &OsStr,
+        ) -> Result<(), ReplaceProblem> {
+            if !temp.still_named()? {
+                return Err(ReplaceProblem::Changed);
+            }
+            self.replace_file(&temp.name, self, name)?;
+            temp.armed = false;
+            Ok(())
+        }
+    }
+
+    pub(in crate::fs) struct TempFile<'a> {
+        folder: &'a Directory,
+        pub(in crate::fs) name: OsString,
+        pub(in crate::fs) file: File,
+        armed: bool,
+    }
+
+    impl<'a> TempFile<'a> {
+        pub(in crate::fs) fn new(folder: &'a Directory, name: OsString, file: File) -> Self {
+            Self {
+                folder,
+                name,
+                file,
+                armed: true,
+            }
+        }
+
+        pub(in crate::fs) fn finish(&self, mode: &KeptMode) -> io::Result<()> {
+            self.file.set_permissions(Permissions::from_mode(mode.0))
+        }
+
+        fn still_named(&self) -> Result<bool, ReplaceProblem> {
+            Ok(self.folder.child_id(&self.name)? == EntryId::of(&self.file.metadata()?))
+        }
+    }
+
+    impl Drop for TempFile<'_> {
+        fn drop(&mut self) {
+            if self.armed && self.still_named().unwrap_or(false) {
+                let _ = self.folder.remove_entry(&self.name);
+            }
+        }
     }
 }
 
