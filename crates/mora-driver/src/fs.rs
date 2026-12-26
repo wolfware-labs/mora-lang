@@ -525,8 +525,9 @@ mod replace {
     impl From<OpenProblem> for ReplaceProblem {
         fn from(problem: OpenProblem) -> Self {
             match problem {
-                OpenProblem::NonRegular => Self::NonRegular,
+                OpenProblem::Io(error) if error.kind() == io::ErrorKind::NotFound => Self::Changed,
                 OpenProblem::Io(error) => Self::Io(error),
+                OpenProblem::NonRegular => Self::NonRegular,
             }
         }
     }

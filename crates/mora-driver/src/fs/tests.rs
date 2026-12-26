@@ -830,18 +830,43 @@ mod replace {
         assert_eq!(error.kind(), expected);
     }
 
+    #[test]
+    fn a_source_removed_since_the_check_is_changed() {
+        let (root, folder, expected) = source("missing-source");
+        fs::remove_file(root.join(NAME)).unwrap();
+        refused(
+            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
+            ReplaceProblem::Changed,
+        );
+        no_temp(&root);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_missing_source_is_an_io_error() {
+    fn a_link_at_the_name_is_non_regular() {
+        let (root, folder, expected) = source("link-at-name");
+        let (outside, _, _) = source("link-at-name-out");
+        fs::remove_file(root.join(NAME)).unwrap();
+        symlink(outside.join(NAME), root.join(NAME)).unwrap();
+        refused(
+            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
+            ReplaceProblem::NonRegular,
+        );
+        assert_eq!(fs::read(outside.join(NAME)).unwrap(), b"old");
+        no_temp(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_source_stays_an_io_error() {
         if geteuid().is_root() {
             return;
         }
-        let (root, folder, expected) = source("missing-source");
-        fs::remove_file(root.join(NAME)).unwrap();
-        io_failure(
-            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
-            io::ErrorKind::NotFound,
-        );
+        let (root, folder, expected) = source("unreadable-source");
+        let mode = mora_test_support::ModeGuard::set(root.join(NAME), 0o000);
+        let result = folder.replace_unchanged(NAME.as_ref(), &expected, b"new");
+        drop(mode);
+        io_failure(result, io::ErrorKind::PermissionDenied);
         no_temp(&root);
     }
 

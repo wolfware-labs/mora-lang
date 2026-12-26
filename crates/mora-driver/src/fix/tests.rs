@@ -313,6 +313,39 @@ mod rounds {
     }
 
     #[test]
+    fn a_source_removed_since_the_check_is_changed_in_a_round() {
+        let root = project("fix-missing-source");
+        let mut checks = 0;
+        let report = fix_with(&root, FixRequest::default(), |_| {
+            checks += 1;
+            if checks == 1 {
+                fs::remove_file(root.join(MAIN)).unwrap();
+                vec![offer(first(), "x")]
+            } else {
+                vec![]
+            }
+        });
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
+        report.last_check.unwrap();
+        assert!(checks <= 2);
+    }
+
+    #[test]
+    fn a_source_folder_removed_since_the_check_is_changed() {
+        let root = project("fix-missing-folder");
+        let moved = root.join("moved");
+        let report = fix_with(&root, FixRequest::default(), |_| {
+            fs::rename(root.join("src"), &moved).unwrap();
+            vec![offer(first(), "x")]
+        });
+        assert_eq!(report.outcomes.len(), 1);
+        assert_eq!(report.outcomes[0].result, Err(NotApplied::Changed));
+        report.last_check.unwrap();
+        assert_eq!(fs::read(moved.join("Program.mr")).unwrap(), b"abc");
+    }
+
+    #[test]
     fn four_applying_rounds_end_with_a_fifth_check() {
         let root = project("fix-four");
         let mut seen = Vec::new();
