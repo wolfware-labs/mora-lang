@@ -542,10 +542,6 @@ mod replace {
         }
     }
 
-    #[expect(
-        dead_code,
-        reason = "the final path check will use the recorded folders"
-    )]
     pub(crate) struct SourceFolder {
         root: PathBuf,
         parts: Vec<OsString>,
@@ -578,6 +574,20 @@ mod replace {
         #[cfg(feature = "std-cache-fixture")]
         pub(crate) fn file_identity(&self, name: &OsStr) -> io::Result<EntryId> {
             super::file_identity(self.folder(), name)
+        }
+
+        fn still_held(&self) -> Result<(), ReplaceProblem> {
+            let mut folder = Directory::root(&self.root)?;
+            if folder.id()? != self.ids[0] {
+                return Err(ReplaceProblem::Changed);
+            }
+            for (part, &id) in self.parts.iter().zip(&self.ids[1..]) {
+                folder = folder.open_dir(part)?;
+                if folder.id()? != id {
+                    return Err(ReplaceProblem::Changed);
+                }
+            }
+            Ok(())
         }
 
         /// Replaces one regular file in this folder only if its identity and bytes
@@ -619,6 +629,7 @@ mod replace {
             if self.folder.child_id(name)? != identity || !same_bytes(&source, expected.bytes)? {
                 return Err(ReplaceProblem::Changed);
             }
+            self.still_held()?;
             self.folder.rename_temp_over(temp, name)
         }
     }

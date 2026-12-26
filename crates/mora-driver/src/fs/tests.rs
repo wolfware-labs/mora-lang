@@ -521,9 +521,17 @@ mod replace {
     const NAME: &str = "main.mr";
 
     fn source(label: &str) -> (Scratch, SourceFolder, Expected<'static>) {
+        source_in(label, &[])
+    }
+
+    fn source_in(label: &str, parts: &[&OsStr]) -> (Scratch, SourceFolder, Expected<'static>) {
         let root = Scratch::in_temp(&format!("replace-{label}"));
-        fs::write(root.join(NAME), b"old").unwrap();
-        let folder = SourceFolder::open(&root, &[]).unwrap();
+        let dir = parts
+            .iter()
+            .fold(root.path().to_owned(), |dir, part| dir.join(part));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(NAME), b"old").unwrap();
+        let folder = SourceFolder::open(&root, parts).unwrap();
         let identity = crate::fs::file_identity(folder.folder(), NAME.as_ref()).unwrap();
         (
             root,
@@ -1100,6 +1108,98 @@ mod replace {
         }
         assert_eq!(fs::read(outside.join(NAME)).unwrap(), b"old");
         no_temp(&root);
+    }
+
+    fn replace_in(
+        label: &str,
+        parts: &[&OsStr],
+        mut change: impl FnMut(&Path),
+    ) -> (Scratch, Result<(), ReplaceProblem>) {
+        let (root, folder, expected) = source_in(label, parts);
+        let mut paused = false;
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                paused = true;
+                change(&root);
+            }),
+        );
+        assert!(paused);
+        (root, result)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_renamed_after_the_walk_is_changed() {
+        let (root, result) = replace_in("moved-parent", &["src".as_ref()], |root| {
+            fs::rename(root.join("src"), root.join("moved")).unwrap();
+        });
+        refused(result, ReplaceProblem::Changed);
+        assert_eq!(fs::read(root.join("moved/main.mr")).unwrap(), b"old");
+        no_temp(&root.join("moved"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_folder_renamed_after_the_walk_is_changed() {
+        let parts = ["src".as_ref(), "sub".as_ref()];
+        let (root, result) = replace_in("moved-nested", &parts, |root| {
+            fs::rename(root.join("src/sub"), root.join("src/other")).unwrap();
+        });
+        refused(result, ReplaceProblem::Changed);
+        assert_eq!(fs::read(root.join("src/other/main.mr")).unwrap(), b"old");
+        no_temp(&root.join("src/other"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_path_after_the_walk_still_replaces() {
+        let parts = ["src".as_ref(), "sub".as_ref()];
+        let (root, result) = replace_in("same-nested", &parts, |_| {});
+        result.unwrap();
+        assert_eq!(fs::read(root.join("src/sub/main.mr")).unwrap(), b"new");
+        no_temp(&root.join("src/sub"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_for_a_folder_after_the_walk_is_non_regular() {
+        let (root, result) = replace_in("linked-parent", &["src".as_ref()], |root| {
+            fs::rename(root.join("src"), root.join("moved")).unwrap();
+            symlink("moved", root.join("src")).unwrap();
+        });
+        refused(result, ReplaceProblem::NonRegular);
+        assert_eq!(fs::read(root.join("moved/main.mr")).unwrap(), b"old");
+        no_temp(&root.join("moved"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_replaced_after_the_walk_is_changed() {
+        let (root, result) = replace_in("new-parent", &["src".as_ref()], |root| {
+            fs::rename(root.join("src"), root.join("moved")).unwrap();
+            fs::create_dir(root.join("src")).unwrap();
+        });
+        refused(result, ReplaceProblem::Changed);
+        assert_eq!(fs::read(root.join("moved/main.mr")).unwrap(), b"old");
+        assert!(fs::read_dir(root.join("src")).unwrap().next().is_none());
+        no_temp(&root.join("moved"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_source_folder_cannot_be_renamed_after_the_walk() {
+        let parts = ["src".as_ref(), "sub".as_ref()];
+        for (path, parts) in [("src", &parts[..1]), ("src/sub", &parts[..])] {
+            let (root, result) = replace_in("held-parent", parts, |root| {
+                fs::rename(root.join("src"), root.join("moved")).unwrap_err();
+            });
+            result.unwrap();
+            assert_eq!(fs::read(root.join(path).join(NAME)).unwrap(), b"new");
+            no_temp(&root.join(path));
+        }
     }
 
     #[test]
