@@ -229,6 +229,17 @@ mod tests {
     }
 
     #[test]
+    fn the_size_counts_the_text_between_separated_edits() {
+        let text = "abcdef";
+        let edits = [&file_edit(1, 2, "X"), &file_edit(4, 5, "Y")];
+        assert_eq!(check_edits_within(text, &edits, 6), Ok(6));
+        assert_eq!(
+            check_edits_within(text, &edits, 5),
+            Err(EditProblem::TooLarge)
+        );
+    }
+
+    #[test]
     fn an_edit_needs_two_character_boundaries_in_the_file() {
         let replace = |start: u32, end: u32| {
             let span = Span::new(FileId::new(0), TextRange::new(start.into(), end.into()));
