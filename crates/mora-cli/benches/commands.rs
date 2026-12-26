@@ -115,6 +115,24 @@ fn build_and_run(c: &mut Criterion) {
             .args(args);
         command
     };
+    let repl = ["repl"];
+    let output = command(&repl).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.stderr,
+        b"error: `mora repl` is not implemented yet\n"
+    );
+    c.bench_function("commands/unimplemented", |b| {
+        b.iter(|| {
+            let status = command(black_box(&repl))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            black_box(status)
+        })
+    });
+
     let built = root.join("target/dev");
     for (case, args, artifact) in [
         ("commands/build-hello", &["build"][..], None),
