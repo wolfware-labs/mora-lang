@@ -514,6 +514,8 @@ mod replace {
     use mora_test_support::Scratch;
     #[cfg(unix)]
     use nix::unistd::{Uid, chown, geteuid, mkfifo};
+    #[cfg(windows)]
+    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
 
     use crate::fs::replace::{ReplaceProblem, ReplaceStep, reserve_temp, same_bytes};
     use crate::fs::{Expected, SourceFolder};
@@ -1012,7 +1014,22 @@ mod replace {
         #[cfg(unix)]
         symlink(outside.join(NAME), root.join(NAME)).unwrap();
         #[cfg(windows)]
-        std::os::windows::fs::symlink_file(outside.join(NAME), root.join(NAME)).unwrap();
+        if let Err(error) = std::os::windows::fs::symlink_file(outside.join(NAME), root.join(NAME))
+        {
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_PRIVILEGE_NOT_HELD as i32),
+                "cannot create the file symlink: {error}",
+            );
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must be able to create a file symlink: {error}",
+            );
+            eprintln!(
+                "skipped: creating a file symlink needs the symlink privilege or Developer Mode ({error})"
+            );
+            return;
+        }
         refused(
             folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
             ReplaceProblem::NonRegular,
