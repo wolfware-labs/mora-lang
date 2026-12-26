@@ -168,25 +168,6 @@ enum Command {
     Version,
 }
 
-impl Command {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::New { .. } => "new",
-            Self::Build { .. } => "build",
-            Self::Run { .. } => "run",
-            Self::Check => "check",
-            Self::Fix { .. } => "fix",
-            Self::Test { .. } => "test",
-            Self::Fmt { .. } => "fmt",
-            Self::Repl => "repl",
-            Self::Explain { .. } => "explain",
-            Self::Lsp => "lsp",
-            Self::Demangle { .. } => "demangle",
-            Self::Version => "version",
-        }
-    }
-}
-
 fn main() {
     // The cache names the compiler by the image that runs, before anything else.
     mora_driver::pin_running_executable();
@@ -197,10 +178,11 @@ fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().collect();
     let color = color_option(&args);
     let mut command = Cli::command().color(color.into());
-    let cli = match command
-        .try_get_matches_from_mut(&args)
-        .and_then(|matches| Cli::from_arg_matches(&matches))
-    {
+    let matches = match command.try_get_matches_from_mut(&args) {
+        Ok(matches) => matches,
+        Err(error) => return clap_exit(&error.format(&mut command), color),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(error) => return clap_exit(&error.format(&mut command), color),
     };
@@ -245,8 +227,15 @@ fn run() -> i32 {
             profile: profile(release),
             args,
         },
-        command => {
-            let message = format!("`mora {}` is not implemented yet", command.name());
+        Command::New { .. }
+        | Command::Test { .. }
+        | Command::Fmt { .. }
+        | Command::Repl
+        | Command::Explain { .. }
+        | Command::Lsp => {
+            // Cli requires a subcommand, so every successful parse has a name.
+            let name = matches.subcommand_name().unwrap_or_default();
+            let message = format!("`mora {name}` is not implemented yet");
             report_error(&message, cli.color);
             return exit::USAGE;
         }
