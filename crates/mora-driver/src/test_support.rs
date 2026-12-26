@@ -7,7 +7,7 @@ pub use crate::cache::{CacheFixture, StdCacheSample, executable_producer};
 use std::{fs, io, path::Path};
 
 /// Whether the project search lets the group write the ancestor `folder`
-/// (§17.1), asked the way the search asks it: the folder's group may not
+/// (folder table row 1, §17.11), asked the way the search asks it: the folder's group may not
 /// write it, or the group is the user's private group and the folder has no
 /// access ACL. A test whose outcome depends on the machine's groups reads its
 /// expectation here.

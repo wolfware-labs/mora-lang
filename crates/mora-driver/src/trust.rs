@@ -1,5 +1,5 @@
 //! Whether a folder of the user's may be written by another user (Unix): the
-//! rule a group-writable folder is judged by (§17.1).
+//! rule a group-writable folder is judged by (folder table rows 1 and 2, §17.11).
 
 use std::fs::{File, Metadata};
 use std::io;
@@ -58,13 +58,13 @@ pub(crate) fn access_acl_in(query: rustix::io::Result<usize>) -> io::Result<bool
 }
 
 /// macOS keeps extended ACLs outside the mode bits and the attributes, and
-/// they are not read here (§17.1).
+/// they are not read here (folder table row 1, §17.11).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn has_access_acl_at(_folder: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// See the Linux version: macOS extended ACLs are not read (§17.1).
+/// See the Linux version: macOS extended ACLs are not read (folder table row 2, §17.11).
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn has_access_acl(_folder: &File) -> io::Result<bool> {
     Ok(false)

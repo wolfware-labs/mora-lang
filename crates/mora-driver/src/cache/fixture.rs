@@ -8,8 +8,8 @@ use mora_mir::StdBodies;
 use mora_span::Project;
 
 use crate::Database;
+use crate::build_folders::{CacheDirectory, cache_directory};
 use crate::fs::Directory;
-use crate::layout::{CacheDirectory, cache_directory};
 
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
 use super::{CacheBuild, CacheContext, CacheReport, ProducerId, key};

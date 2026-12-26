@@ -11,12 +11,12 @@ use mora_pkg::Manifest;
 use mora_span::{FileId, ProjectKind};
 use mora_target::Target;
 
+use crate::build_folders::{Launch, kept_under};
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
 use crate::compile::{analyze_loaded, check_project_name, debug_bundle, link_object};
 use crate::fs::{EntryId, discover_with_identity};
-use crate::layout::{Launch, kept_under};
 use crate::{
-    Artifact, BuildError, BuiltProject, Database, Layout, Loaded, ProfileName, ProjectInput,
+    Artifact, BuildError, BuildFolders, BuiltProject, Database, Loaded, ProfileName, ProjectInput,
     ProjectIoError, Sidecars, load, read_manifest,
 };
 
@@ -149,7 +149,7 @@ impl Session {
             .map_or(0, |loaded| loaded.loaded.project().files(&self.db).len())
     }
 
-    /// Checks the project without preparing an output directory.
+    /// Checks the project without preparing an output folder.
     pub fn check(&self) -> Vec<Diagnostic> {
         self.analysis().0
     }
@@ -297,9 +297,9 @@ impl Session {
             Err(error) => return Err(BuildError::from_codegen(diagnostics, error)),
         };
         let name = &loaded.manifest.name;
-        let layout = Layout::prepare(&self.root, profile.name, target_name)?;
-        *cleaned_up = layout.kept_backups().map(<[PathBuf]>::to_vec);
-        let work = layout.work_dir()?;
+        let folders = BuildFolders::prepare(&self.root, profile.name, target_name)?;
+        *cleaned_up = folders.kept_backups().map(<[PathBuf]>::to_vec);
+        let work = folders.work_folder()?;
         let bundle = debug_bundle(target.object_format, profile.settings.line_tables);
         link_object(
             name,
@@ -326,7 +326,7 @@ impl Session {
             fs::write(&path, clif).map_err(|source| BuildError::Write { path, source })?;
         }
         let sidecars = Sidecars::new(artifact.into_iter().chain(bundle));
-        let built = layout.publish_as(work, name, target.object_format, sidecars, launch)?;
+        let built = folders.publish_as(work, name, target.object_format, sidecars, launch)?;
         Ok((built, diagnostics))
     }
 

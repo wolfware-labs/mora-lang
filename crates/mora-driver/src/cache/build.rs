@@ -8,9 +8,9 @@ use mora_mir::{Mir, StdBodies, StdBody, Waiting};
 use mora_span::{Db, Project};
 
 use crate::Database;
+use crate::build_folders::{CacheDirectory, cache_directory};
 use crate::compile::passes;
 use crate::fs::ReadProblem;
-use crate::layout::{CacheDirectory, cache_directory};
 
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
 use super::key::{self, KeyLocation};

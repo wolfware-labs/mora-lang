@@ -1,4 +1,4 @@
-//! Finding the nearest project in an allowed ancestor directory (§17.1).
+//! Finding the nearest project (§17.1) in an ancestor that folder table row 1 allows (§17.11).
 
 use std::fs;
 use std::io;
@@ -67,11 +67,11 @@ fn has_manifest(folder: &Path) -> Result<bool, ProjectIoError> {
     }
 }
 
-/// An ancestor that is a link is judged by its target (§17.1). A link there
+/// An ancestor that is a link is judged by its target (folder table row 1, §17.11). A link there
 /// adds no reach: the current directory lies below it, so its own path, which
 /// is searched unconditionally, already resolves through the same link.
 /// A group-writable ancestor qualifies only when the group is the user's
-/// private group and the folder has no access ACL (§17.1), the rule
+/// private group and the folder has no access ACL (folder table row 1, §17.11), the rule
 /// [`crate::trust::group_write_is_private`] states; an ACL that cannot be
 /// read is an error naming the folder.
 #[cfg(unix)]
