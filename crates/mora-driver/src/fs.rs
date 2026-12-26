@@ -505,6 +505,13 @@ mod replace {
         pub(crate) bytes: &'a [u8],
     }
 
+    pub(in crate::fs) enum ReplaceStep<'a> {
+        BeforeTemp,
+        BeforeFinalCheck(
+            #[cfg_attr(not(test), expect(dead_code, reason = "only the tests read it"))] &'a OsStr,
+        ),
+    }
+
     #[derive(Debug)]
     pub(crate) enum ReplaceProblem {
         Io(io::Error),
@@ -545,12 +552,12 @@ mod replace {
             self.replace_unchanged_with(name, expected, new, |_| {})
         }
 
-        pub(crate) fn replace_unchanged_with(
+        pub(in crate::fs) fn replace_unchanged_with(
             &self,
             name: &OsStr,
             expected: &Expected<'_>,
             new: &[u8],
-            pause: impl FnOnce(&OsStr),
+            mut pause: impl FnMut(ReplaceStep<'_>),
         ) -> Result<(), ReplaceProblem> {
             if Path::new(name).file_name() != Some(name) {
                 return Err(ReplaceProblem::NonRegular);
@@ -560,12 +567,13 @@ mod replace {
                 return Err(ReplaceProblem::Changed);
             }
 
+            pause(ReplaceStep::BeforeTemp);
             let (candidate, file) = reserve_temp(|candidate| self.make_file(candidate))?;
             let temp = TempFile::new(self, candidate, file);
             (&temp.file).write_all(new)?;
             temp.finish(&source)?;
             temp.file.sync_all()?;
-            pause(&temp.name);
+            pause(ReplaceStep::BeforeFinalCheck(&temp.name));
 
             source.rewind()?;
             if self.child_id(name)? != identity || !same_bytes(&source, expected.bytes)? {

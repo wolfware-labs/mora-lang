@@ -515,7 +515,7 @@ mod replace {
     #[cfg(unix)]
     use nix::unistd::{Uid, chown, geteuid, mkfifo};
 
-    use crate::fs::replace::{ReplaceProblem, reserve_temp, same_bytes};
+    use crate::fs::replace::{ReplaceProblem, ReplaceStep, reserve_temp, same_bytes};
     use crate::fs::{Directory, Expected};
 
     const NAME: &str = "main.mr";
@@ -533,6 +533,14 @@ mod replace {
                 bytes: b"old",
             },
         )
+    }
+
+    fn before_final_check(mut check: impl FnMut(&OsStr)) -> impl FnMut(ReplaceStep<'_>) {
+        move |step| {
+            if let ReplaceStep::BeforeFinalCheck(temp) = step {
+                check(temp);
+            }
+        }
     }
 
     fn refused(result: Result<(), ReplaceProblem>, expected: ReplaceProblem) {
@@ -596,31 +604,36 @@ mod replace {
         fn the_hold_refuses_writers_in_this_and_another_process() {
             let (root, folder, expected) = source("held");
             folder
-                .replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-                    let error = OpenOptions::new()
-                        .write(true)
-                        .open(root.join(NAME))
-                        .unwrap_err();
-                    let sharing = Some(ERROR_SHARING_VIOLATION as i32);
-                    assert_eq!(error.raw_os_error(), sharing);
-                    let child = Command::new(std::env::current_exe().unwrap())
-                        .args([
-                            "--ignored",
-                            "--exact",
-                            "fs::tests::replace::windows::open_source_for_writing",
-                        ])
-                        .current_dir(root.path())
-                        .output()
-                        .unwrap();
-                    assert_eq!(child.status.code(), sharing, "{child:?}");
-                    let editor = Command::new("cmd")
-                        .args(["/D", "/C", &format!("echo edited>{NAME}")])
-                        .current_dir(root.path())
-                        .output()
-                        .unwrap();
-                    assert_eq!(editor.status.code(), Some(1), "{editor:?}");
-                    assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
-                })
+                .replace_unchanged_with(
+                    NAME.as_ref(),
+                    &expected,
+                    b"new",
+                    before_final_check(|_| {
+                        let error = OpenOptions::new()
+                            .write(true)
+                            .open(root.join(NAME))
+                            .unwrap_err();
+                        let sharing = Some(ERROR_SHARING_VIOLATION as i32);
+                        assert_eq!(error.raw_os_error(), sharing);
+                        let child = Command::new(std::env::current_exe().unwrap())
+                            .args([
+                                "--ignored",
+                                "--exact",
+                                "fs::tests::replace::windows::open_source_for_writing",
+                            ])
+                            .current_dir(root.path())
+                            .output()
+                            .unwrap();
+                        assert_eq!(child.status.code(), sharing, "{child:?}");
+                        let editor = Command::new("cmd")
+                            .args(["/D", "/C", &format!("echo edited>{NAME}")])
+                            .current_dir(root.path())
+                            .output()
+                            .unwrap();
+                        assert_eq!(editor.status.code(), Some(1), "{editor:?}");
+                        assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+                    }),
+                )
                 .unwrap();
             assert_eq!(fs::read(root.join(NAME)).unwrap(), b"new");
             no_temp(&root);
@@ -631,9 +644,12 @@ mod replace {
             let (root, folder, expected) = source("early-edit");
             fs::write(root.join(NAME), b"edit").unwrap();
             refused(
-                folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-                    panic!("prepared a temp")
-                }),
+                folder.replace_unchanged_with(
+                    NAME.as_ref(),
+                    &expected,
+                    b"new",
+                    before_final_check(|_| panic!("prepared a temp")),
+                ),
                 ReplaceProblem::Changed,
             );
             assert_eq!(fs::read(root.join(NAME)).unwrap(), b"edit");
@@ -646,9 +662,12 @@ mod replace {
             let path = root.join(NAME);
             let check = |held: File| {
                 refused(
-                    folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-                        panic!("prepared a temp")
-                    }),
+                    folder.replace_unchanged_with(
+                        NAME.as_ref(),
+                        &expected,
+                        b"new",
+                        before_final_check(|_| panic!("prepared a temp")),
+                    ),
                     ReplaceProblem::Busy,
                 );
                 drop(held);
@@ -671,9 +690,14 @@ mod replace {
             let path = root.join(NAME);
             let save = root.join("save");
             fs::write(&save, b"edit").unwrap();
-            let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-                crate::fs::platform::editor_save(&save, &path);
-            });
+            let result = folder.replace_unchanged_with(
+                NAME.as_ref(),
+                &expected,
+                b"new",
+                before_final_check(|_| {
+                    crate::fs::platform::editor_save(&save, &path);
+                }),
+            );
             refused(result, ReplaceProblem::Changed);
             assert_eq!(fs::read(path).unwrap(), b"edit");
             no_temp(&root);
@@ -684,9 +708,14 @@ mod replace {
             let (root, folder, expected) = source("scanner");
             let mut scanner = None;
             folder
-                .replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
-                    scanner = Some(File::open(root.join(temp)).unwrap());
-                })
+                .replace_unchanged_with(
+                    NAME.as_ref(),
+                    &expected,
+                    b"new",
+                    before_final_check(|temp| {
+                        scanner = Some(File::open(root.join(temp)).unwrap());
+                    }),
+                )
                 .unwrap();
             drop(scanner.unwrap());
             assert_eq!(fs::read(root.join(NAME)).unwrap(), b"new");
@@ -767,7 +796,7 @@ mod replace {
                     NAME.as_ref(),
                     &Expected { bytes, ..expected },
                     b"new",
-                    |_| panic!("prepared a temp"),
+                    before_final_check(|_| panic!("prepared a temp")),
                 ),
                 ReplaceProblem::Changed,
             );
@@ -780,10 +809,15 @@ mod replace {
     #[test]
     fn an_in_place_edit_after_the_first_comparison_survives() {
         let (root, folder, expected) = source("in-place");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
-            assert_eq!(fs::read(root.join(temp)).unwrap(), b"new");
-            fs::write(root.join(NAME), b"edit").unwrap();
-        });
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|temp| {
+                assert_eq!(fs::read(root.join(temp)).unwrap(), b"new");
+                fs::write(root.join(NAME), b"edit").unwrap();
+            }),
+        );
         refused(result, ReplaceProblem::Changed);
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"edit");
         no_temp(&root);
@@ -792,10 +826,15 @@ mod replace {
     #[test]
     fn a_save_by_rename_after_the_first_comparison_survives() {
         let (root, folder, expected) = source("rename");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-            fs::write(root.join("save"), b"edit").unwrap();
-            fs::rename(root.join("save"), root.join(NAME)).unwrap();
-        });
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                fs::write(root.join("save"), b"edit").unwrap();
+                fs::rename(root.join("save"), root.join(NAME)).unwrap();
+            }),
+        );
         refused(result, ReplaceProblem::Changed);
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"edit");
         no_temp(&root);
@@ -805,15 +844,20 @@ mod replace {
     fn another_file_at_the_temp_name_is_neither_installed_nor_removed() {
         let (root, folder, expected) = source("swapped-temp");
         let mut taken = None;
-        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
-            let path = root.join(temp);
-            #[cfg(unix)]
-            fs::remove_file(&path).unwrap();
-            #[cfg(windows)]
-            fs::rename(&path, root.join("moved-temp")).unwrap();
-            fs::write(&path, b"other").unwrap();
-            taken = Some(path);
-        });
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|temp| {
+                let path = root.join(temp);
+                #[cfg(unix)]
+                fs::remove_file(&path).unwrap();
+                #[cfg(windows)]
+                fs::rename(&path, root.join("moved-temp")).unwrap();
+                fs::write(&path, b"other").unwrap();
+                taken = Some(path);
+            }),
+        );
         refused(result, ReplaceProblem::Changed);
         assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
         assert_eq!(fs::read(taken.unwrap()).unwrap(), b"other");
@@ -893,12 +937,17 @@ mod replace {
         }
         let (root, folder, expected) = source("stat-denied");
         let mut paused = None;
-        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
-            paused = Some((
-                root.join(temp),
-                mora_test_support::ModeGuard::set(root.path(), 0o600),
-            ));
-        });
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|temp| {
+                paused = Some((
+                    root.join(temp),
+                    mora_test_support::ModeGuard::set(root.path(), 0o600),
+                ));
+            }),
+        );
         let (temp, mode) = paused.unwrap();
         drop(mode);
         // The guard cannot remove the temp while the folder denies search.
@@ -913,12 +962,17 @@ mod replace {
     #[test]
     fn a_missing_name_is_not_recreated() {
         let (root, folder, expected) = source("missing");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-            #[cfg(unix)]
-            fs::remove_file(root.join(NAME)).unwrap();
-            #[cfg(windows)]
-            fs::rename(root.join(NAME), root.join("away")).unwrap();
-        });
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                #[cfg(unix)]
+                fs::remove_file(root.join(NAME)).unwrap();
+                #[cfg(windows)]
+                fs::rename(root.join(NAME), root.join("away")).unwrap();
+            }),
+        );
         refused(result, ReplaceProblem::Changed);
         assert!(!root.join(NAME).exists());
         no_temp(&root);
@@ -928,18 +982,23 @@ mod replace {
     fn a_link_swapped_in_after_the_check_is_left_alone() {
         let (root, folder, expected) = source("link");
         let (outside, _, _) = source("link-out");
-        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |_| {
-            #[cfg(unix)]
-            {
-                fs::remove_file(root.join(NAME)).unwrap();
-                symlink(outside.join(NAME), root.join(NAME)).unwrap();
-            }
-            #[cfg(windows)]
-            {
-                fs::rename(root.join(NAME), root.join("away")).unwrap();
-                fs::hard_link(outside.join(NAME), root.join(NAME)).unwrap();
-            }
-        });
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                #[cfg(unix)]
+                {
+                    fs::remove_file(root.join(NAME)).unwrap();
+                    symlink(outside.join(NAME), root.join(NAME)).unwrap();
+                }
+                #[cfg(windows)]
+                {
+                    fs::rename(root.join(NAME), root.join("away")).unwrap();
+                    fs::hard_link(outside.join(NAME), root.join(NAME)).unwrap();
+                }
+            }),
+        );
         refused(result, ReplaceProblem::Changed);
         #[cfg(unix)]
         assert!(root.join(NAME).is_symlink());
