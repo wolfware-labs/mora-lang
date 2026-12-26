@@ -115,6 +115,7 @@ mod bench_helpers {
         let a = files.add("src/a.mr", "abc");
         let b = files.add("src/b.mr", "def");
         let first = Span::new(a, TextRange::new(0.into(), 1.into()));
+        let second = Span::new(b, TextRange::new(1.into(), 2.into()));
         let diagnostic = |message, edits: Vec<TextEdit>| {
             Diagnostic::error(codes::MR0111, "problem", Label::unlabeled(edits[0].span))
                 .with_fix(Fix::safe(message, edits))
@@ -122,6 +123,7 @@ mod bench_helpers {
         let diagnostics = [
             diagnostic("replace", vec![TextEdit::replace(first, "x")]),
             diagnostic("touch", vec![TextEdit::insert(a, first.range.end(), "y")]),
+            diagnostic("independent", vec![TextEdit::replace(second, "q")]),
             diagnostic(
                 "two files",
                 vec![
@@ -130,7 +132,7 @@ mod bench_helpers {
                 ],
             ),
         ];
-        assert_eq!(select_fixes_for_bench(&diagnostics, &files), (1, 1));
+        assert_eq!(select_fixes_for_bench(&diagnostics, &files), (2, 1));
     }
 
     #[test]
