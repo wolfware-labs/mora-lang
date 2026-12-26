@@ -142,11 +142,11 @@
 //! let _ = Loaded { project: loaded.project(), diagnostics: Vec::new() };
 //! ```
 
+mod build_folders;
 mod cache;
 mod compile;
 mod db;
 mod fs;
-mod layout;
 mod load;
 mod profile;
 mod project_root;
@@ -158,13 +158,13 @@ pub mod test_support;
 #[cfg(unix)]
 mod trust;
 
+pub use build_folders::{Artifact, BuildFolders, BuiltProject, Sidecars, WorkFolder};
 pub use cache::{CacheReport, pin_running_executable};
 pub use compile::{
     BuildError, Unrestored, build, check, check_loaded, jit, object, std_dependency,
 };
 pub use db::Database;
 pub use fs::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};
-pub use layout::{Artifact, BuildDir, BuiltProject, Layout, Sidecars};
 pub use load::{Loaded, ProjectFile, ProjectInput, load};
 pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;

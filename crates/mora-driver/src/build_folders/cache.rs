@@ -120,7 +120,7 @@ impl Work {
         project: &Directory,
         fill: impl Fn(&mut [u8]) -> io::Result<()>,
     ) -> Result<Self, ReadProblem> {
-        // The build's own folders, made or opened as `Layout::prepare` does.
+        // The build's own folders, made or opened as `BuildFolders::prepare` does.
         let held = |parent: &Directory, name: &str, pass_through| {
             parent.make_or_open_dir(name.as_ref(), Directory::create_dir, pass_through)
         };

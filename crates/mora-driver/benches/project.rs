@@ -1,4 +1,4 @@
-//! Project discovery, layout and a fresh driver session for one small app.
+//! Project discovery, build folders and a fresh driver session for one small app.
 
 #![allow(clippy::unwrap_used)]
 
@@ -8,7 +8,7 @@ use std::path::Path;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_driver::{
-    Artifact, BuildError, Database, DiskBuild, Layout, ProfileName, Session, Sidecars,
+    Artifact, BuildError, BuildFolders, Database, DiskBuild, ProfileName, Session, Sidecars,
     TargetChoice, discover, find_project, on_compiler_stack,
 };
 use mora_link::Toolchain;
@@ -50,21 +50,21 @@ fn sources(c: &mut Criterion) {
     group.finish();
 }
 
-/// `Layout::publish` or `Layout::publish_for_run`.
+/// `BuildFolders::publish` or `BuildFolders::publish_for_run`.
 type Publish = fn(
-    &Layout,
-    mora_driver::BuildDir,
+    &BuildFolders,
+    mora_driver::WorkFolder,
     &str,
     ObjectFormat,
     Sidecars,
 ) -> Result<mora_driver::BuiltProject, mora_driver::BuildError>;
 
 fn output(c: &mut Criterion) {
-    let root = Scratch::in_temp("mora-bench-layout");
-    let prepare = || Layout::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
-    let layout = prepare();
+    let root = Scratch::in_temp("mora-bench-build-folders");
+    let prepare = || BuildFolders::prepare(black_box(root.path()), ProfileName::Dev, None).unwrap();
+    let folders = prepare();
     let setup = |emitted: &[Artifact]| {
-        let work = layout.work_dir().unwrap();
+        let work = folders.work_folder().unwrap();
         let executable = Artifact::Executable(ObjectFormat::Elf);
         fs::write(
             work.path().join(executable.file_name("sample")),
@@ -84,7 +84,7 @@ fn output(c: &mut Criterion) {
     };
     let publish = |publish: Publish, work, emitted: &[Artifact]| {
         publish(
-            &layout,
+            &folders,
             work,
             black_box("sample"),
             ObjectFormat::Elf,
@@ -93,10 +93,10 @@ fn output(c: &mut Criterion) {
         .unwrap()
     };
 
-    c.bench_function("layout/prepare", |b| b.iter(|| black_box(prepare())));
+    c.bench_function("build_folders/prepare", |b| b.iter(|| black_box(prepare())));
     // The build's own prune: each iteration finds eight work folders left by
     // killed builds, as a run interrupted several times would leave.
-    c.bench_function("layout/prepare-abandoned-work", |b| {
+    c.bench_function("build_folders/prepare-abandoned-work", |b| {
         b.iter_batched(
             || {
                 for index in 0..8 {
@@ -114,7 +114,7 @@ fn output(c: &mut Criterion) {
     assert_eq!(prepare().kept_backups(), Some(&[][..]));
     // The same prune when eight folders hold a backup, which it keeps and
     // names on every build until the user removes them (§17.3).
-    let kept_root = Scratch::in_temp("mora-bench-layout-kept");
+    let kept_root = Scratch::in_temp("mora-bench-build-folders-kept");
     for index in 0..8 {
         let work = kept_root.join(format!("target/mora/tmp/999999-{index}"));
         fs::create_dir_all(&work).unwrap();
@@ -122,27 +122,43 @@ fn output(c: &mut Criterion) {
         fs::write(work.join(".previous"), b"replaced output").unwrap();
     }
     let prepare_kept =
-        || Layout::prepare(black_box(kept_root.path()), ProfileName::Dev, None).unwrap();
+        || BuildFolders::prepare(black_box(kept_root.path()), ProfileName::Dev, None).unwrap();
     assert_eq!(prepare_kept().kept_backups().map(<[_]>::len), Some(8));
-    c.bench_function("layout/prepare-kept-backups", |b| {
+    c.bench_function("build_folders/prepare-kept-backups", |b| {
         b.iter(|| black_box(prepare_kept()));
     });
     for (name, emitted, how) in [
-        ("layout/publish", &[][..], Layout::publish as Publish),
-        ("layout/publish-obj", &[Artifact::Object], Layout::publish),
-        ("layout/publish-mir", &[Artifact::Mir], Layout::publish),
-        ("layout/publish-for-run", &[], Layout::publish_for_run),
+        (
+            "build_folders/publish",
+            &[][..],
+            BuildFolders::publish as Publish,
+        ),
+        (
+            "build_folders/publish-obj",
+            &[Artifact::Object],
+            BuildFolders::publish,
+        ),
+        (
+            "build_folders/publish-mir",
+            &[Artifact::Mir],
+            BuildFolders::publish,
+        ),
+        (
+            "build_folders/publish-for-run",
+            &[],
+            BuildFolders::publish_for_run,
+        ),
         // Two sidecars, one a folder, each replacing the last build's.
         (
-            "layout/publish-two-sidecars",
+            "build_folders/publish-two-sidecars",
             &[Artifact::Object, Artifact::Debug],
-            Layout::publish,
+            BuildFolders::publish,
         ),
         // The debug folder is copied beside the run's copy of the executable.
         (
-            "layout/publish-for-run-debug",
+            "build_folders/publish-for-run-debug",
             &[Artifact::Debug],
-            Layout::publish_for_run,
+            BuildFolders::publish_for_run,
         ),
     ] {
         let published = publish(how, setup(emitted), emitted);
@@ -218,7 +234,7 @@ fn session(c: &mut Criterion) {
         b.iter(|| black_box(check(black_box(root.path()))))
     });
 
-    // A build that stops on a program error before it prepares the layout,
+    // A build that stops on a program error before it prepares the folders,
     // with eight work folders that hold a backup: it still finds and names
     // them, with a scan that changes nothing (§17.3).
     let failing = Scratch::in_temp("mora-bench-session-kept");
