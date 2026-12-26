@@ -21,6 +21,28 @@ mod select {
     }
 
     #[test]
+    fn replace_refusals_map_to_their_outcomes() {
+        use std::io;
+
+        use crate::fs::ReplaceProblem;
+
+        for (problem, expected) in [
+            (
+                ReplaceProblem::Io(io::Error::other("disk full")),
+                NotApplied::Io("disk full".into()),
+            ),
+            (ReplaceProblem::NonRegular, NotApplied::NonRegular),
+            (ReplaceProblem::Changed, NotApplied::Changed),
+            (ReplaceProblem::ReadOnly, NotApplied::ReadOnly),
+            (ReplaceProblem::Linked, NotApplied::Linked),
+            #[cfg(windows)]
+            (ReplaceProblem::Busy, NotApplied::Busy),
+        ] {
+            assert_eq!(NotApplied::from(problem), expected);
+        }
+    }
+
+    #[test]
     fn review_accepts_safe_and_review_but_never_a_placeholder() {
         let mut files = Files::new();
         let a = files.add("src/a.mr", "abcdef");
