@@ -488,12 +488,12 @@ pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
     Ok(None)
 }
 
-pub(crate) use replace::{Expected, ReplaceProblem};
+pub(crate) use replace::{Expected, ReplaceProblem, SourceFolder};
 
 mod replace {
     use std::ffi::{OsStr, OsString};
     use std::io::{self, Read, Seek, Write};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{
         COUNTER_TRIES, Directory, EntryId, OpenProblem, counter_name, make_unique,
@@ -542,7 +542,44 @@ mod replace {
         }
     }
 
-    impl Directory {
+    #[expect(
+        dead_code,
+        reason = "the final path check will use the recorded folders"
+    )]
+    pub(crate) struct SourceFolder {
+        root: PathBuf,
+        parts: Vec<OsString>,
+        ids: Vec<EntryId>,
+        folder: Directory,
+    }
+
+    impl SourceFolder {
+        pub(crate) fn open(root: &Path, parts: &[&OsStr]) -> Result<Self, ReplaceProblem> {
+            let mut folder = Directory::root(root)?;
+            let mut ids = Vec::with_capacity(parts.len() + 1);
+            ids.push(folder.id()?);
+            for part in parts {
+                folder = folder.open_dir(part)?;
+                ids.push(folder.id()?);
+            }
+            Ok(Self {
+                root: root.to_owned(),
+                parts: parts.iter().map(|part| part.to_os_string()).collect(),
+                ids,
+                folder,
+            })
+        }
+
+        #[cfg(any(test, feature = "std-cache-fixture"))]
+        pub(in crate::fs) fn folder(&self) -> &Directory {
+            &self.folder
+        }
+
+        #[cfg(feature = "std-cache-fixture")]
+        pub(crate) fn file_identity(&self, name: &OsStr) -> io::Result<EntryId> {
+            super::file_identity(self.folder(), name)
+        }
+
         /// Replaces one regular file in this folder only if its identity and bytes
         /// still match at the final check. A save between that check and the
         /// rename can still be lost (§17.6).
@@ -565,24 +602,24 @@ mod replace {
             if Path::new(name).file_name() != Some(name) {
                 return Err(ReplaceProblem::NonRegular);
             }
-            let (mut source, identity) = self.open_to_replace(name)?;
+            let (mut source, identity) = self.folder.open_to_replace(name)?;
             if identity != expected.identity || !same_bytes(&source, expected.bytes)? {
                 return Err(ReplaceProblem::Changed);
             }
 
             pause(ReplaceStep::BeforeTemp);
-            let (candidate, file) = reserve_temp(|candidate| self.make_file(candidate))?;
-            let temp = TempFile::new(self, candidate, file);
+            let (candidate, file) = reserve_temp(|candidate| self.folder.make_file(candidate))?;
+            let temp = TempFile::new(&self.folder, candidate, file);
             (&temp.file).write_all(new)?;
             temp.finish(&source)?;
             temp.file.sync_all()?;
             pause(ReplaceStep::BeforeFinalCheck(&temp.name));
 
             source.rewind()?;
-            if self.child_id(name)? != identity || !same_bytes(&source, expected.bytes)? {
+            if self.folder.child_id(name)? != identity || !same_bytes(&source, expected.bytes)? {
                 return Err(ReplaceProblem::Changed);
             }
-            self.rename_temp_over(temp, name)
+            self.folder.rename_temp_over(temp, name)
         }
     }
 

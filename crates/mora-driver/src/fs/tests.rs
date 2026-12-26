@@ -516,15 +516,15 @@ mod replace {
     use nix::unistd::{Uid, chown, geteuid, mkfifo};
 
     use crate::fs::replace::{ReplaceProblem, ReplaceStep, reserve_temp, same_bytes};
-    use crate::fs::{Directory, Expected};
+    use crate::fs::{Expected, SourceFolder};
 
     const NAME: &str = "main.mr";
 
-    fn source(label: &str) -> (Scratch, Directory, Expected<'static>) {
+    fn source(label: &str) -> (Scratch, SourceFolder, Expected<'static>) {
         let root = Scratch::in_temp(&format!("replace-{label}"));
         fs::write(root.join(NAME), b"old").unwrap();
-        let folder = Directory::root(&root).unwrap();
-        let identity = crate::fs::file_identity(&folder, NAME.as_ref()).unwrap();
+        let folder = SourceFolder::open(&root, &[]).unwrap();
+        let identity = crate::fs::file_identity(folder.folder(), NAME.as_ref()).unwrap();
         (
             root,
             folder,
@@ -747,10 +747,10 @@ mod replace {
         fs::create_dir(&src).unwrap();
         let name = OsStr::new("A.mr");
         fs::write(src.join(name), b"old").unwrap();
-        let folder = Directory::root(&src).unwrap();
-        let (bytes, identity) = crate::fs::read_source(&folder, name, 3).unwrap();
+        let folder = SourceFolder::open(&root, &["src".as_ref()]).unwrap();
+        let (bytes, identity) = crate::fs::read_source(folder.folder(), name, 3).unwrap();
         fs::write(src.join("save"), &bytes).unwrap();
-        let saved = crate::fs::file_identity(&folder, OsStr::new("save")).unwrap();
+        let saved = crate::fs::file_identity(folder.folder(), OsStr::new("save")).unwrap();
         assert_ne!(identity, saved);
         fs::rename(src.join("save"), src.join(name)).unwrap();
         refused(
@@ -764,7 +764,10 @@ mod replace {
             ),
             ReplaceProblem::Changed,
         );
-        assert_eq!(crate::fs::file_identity(&folder, name).unwrap(), saved);
+        assert_eq!(
+            crate::fs::file_identity(folder.folder(), name).unwrap(),
+            saved
+        );
         assert_eq!(fs::read(src.join(name)).unwrap(), bytes);
         no_temp(&src);
     }
@@ -876,11 +879,11 @@ mod replace {
     #[cfg(unix)]
     #[test]
     fn gone_before_the_temp_is_changed() {
-        let (root, parent, expected) = source("gone-before-temp");
+        let (root, _, expected) = source("gone-before-temp");
         let dir = root.join("dir");
         fs::create_dir(&dir).unwrap();
         fs::rename(root.join(NAME), dir.join(NAME)).unwrap();
-        let folder = parent.open_dir("dir".as_ref()).unwrap();
+        let folder = SourceFolder::open(&root, &["dir".as_ref()]).unwrap();
         let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |step| {
             if let ReplaceStep::BeforeTemp = step {
                 fs::remove_file(dir.join(NAME)).unwrap();
@@ -1089,9 +1092,9 @@ mod replace {
         assert!(root.join(NAME).is_symlink());
         #[cfg(windows)]
         {
-            let other = Directory::root(&outside).unwrap();
+            let other = crate::fs::Directory::root(&outside).unwrap();
             assert_eq!(
-                crate::fs::file_identity(&folder, NAME.as_ref()).unwrap(),
+                crate::fs::file_identity(folder.folder(), NAME.as_ref()).unwrap(),
                 crate::fs::file_identity(&other, NAME.as_ref()).unwrap()
             );
         }
@@ -1101,7 +1104,7 @@ mod replace {
 
     #[test]
     fn a_link_in_place_of_a_source_folder_is_refused() {
-        let (root, folder, expected) = source("dir");
+        let (root, _, expected) = source("dir");
         let (outside, _, _) = source("dir-out");
         let src = root.join("src");
         fs::create_dir(&src).unwrap();
@@ -1111,9 +1114,7 @@ mod replace {
         symlink(outside.path(), &src).unwrap();
         #[cfg(windows)]
         mora_test_support::junction(&src, outside.path());
-        let result = folder
-            .open_dir("src".as_ref())
-            .map_err(ReplaceProblem::from)
+        let result = SourceFolder::open(&root, &["src".as_ref()])
             .and_then(|dir| dir.replace_unchanged(NAME.as_ref(), &expected, b"new"));
         refused(result, ReplaceProblem::NonRegular);
         assert_eq!(fs::read(outside.join(NAME)).unwrap(), b"old");

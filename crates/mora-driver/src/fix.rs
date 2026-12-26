@@ -9,7 +9,7 @@ use mora_diag::{
 };
 use mora_span::{FileId, TextSize};
 
-use crate::fs::{Directory, Expected, ReplaceProblem};
+use crate::fs::{Expected, ReplaceProblem, SourceFolder};
 use crate::session::ProjectSource;
 use crate::{ProjectIoError, Session};
 
@@ -258,14 +258,13 @@ fn write_fixes(
     let mut edits: Vec<_> = fixes.iter().flat_map(|(_, fix)| &fix.edits).collect();
     sort_edits(&mut edits);
     let new = apply_edits(text, &edits).map_err(NotApplied::Edit)?;
-    let mut folder = Directory::root(root).map_err(ReplaceProblem::from)?;
     let (parent, name) = path.rsplit_once('/').ok_or(NotApplied::NotProjectSource)?;
-    for part in parent.split('/') {
-        folder = folder
-            .open_dir(part.as_ref())
-            .map_err(ReplaceProblem::from)?;
-    }
-    folder.replace_unchanged(name.as_ref(), &expected, new.as_bytes())?;
+    let parent_parts: Vec<_> = parent.split('/').map(std::ffi::OsStr::new).collect();
+    SourceFolder::open(root, &parent_parts)?.replace_unchanged(
+        name.as_ref(),
+        &expected,
+        new.as_bytes(),
+    )?;
     Ok(())
 }
 

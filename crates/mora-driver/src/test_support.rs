@@ -36,9 +36,9 @@ impl CheckedSourceForBench {
         name: &std::ffi::OsStr,
         bytes: &[u8],
     ) -> std::io::Result<Self> {
-        let folder = crate::fs::Directory::root(folder)?;
+        let folder = crate::fs::SourceFolder::open(folder, &[]).map_err(Self::error)?;
         Ok(Self {
-            identity: crate::fs::file_identity(&folder, name)?,
+            identity: folder.file_identity(name)?,
             bytes: bytes.to_vec(),
         })
     }
@@ -50,17 +50,21 @@ impl CheckedSourceForBench {
         name: &std::ffi::OsStr,
         new: &[u8],
     ) -> std::io::Result<()> {
-        let folder = crate::fs::Directory::root(folder)?;
+        let folder = crate::fs::SourceFolder::open(folder, &[]).map_err(Self::error)?;
         let expected = crate::fs::Expected {
             identity: self.identity,
             bytes: &self.bytes,
         };
         folder
             .replace_unchanged(name, &expected, new)
-            .map_err(|problem| match problem {
-                crate::fs::ReplaceProblem::Io(error) => error,
-                other => std::io::Error::other(format!("{other:?}")),
-            })
+            .map_err(Self::error)
+    }
+
+    fn error(problem: crate::fs::ReplaceProblem) -> std::io::Error {
+        match problem {
+            crate::fs::ReplaceProblem::Io(error) => error,
+            other => std::io::Error::other(format!("{other:?}")),
+        }
     }
 }
 
