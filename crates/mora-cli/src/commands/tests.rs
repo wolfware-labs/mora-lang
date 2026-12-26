@@ -144,6 +144,63 @@ fn a_plain_error_quotes_line_separators_and_zero_width_characters() {
 }
 
 #[test]
+fn skip_reason_names_every_refusal() {
+    use std::collections::BTreeSet;
+
+    let cases = [
+        (
+            NotApplied::NotProjectSource,
+            "outside the project's loaded sources",
+        ),
+        (
+            NotApplied::NonRegular,
+            "expected a regular file without links",
+        ),
+        (NotApplied::ReadOnly, "file is read-only"),
+        (NotApplied::Linked, "file has multiple hard links"),
+        (NotApplied::Busy, "file is open elsewhere"),
+        (NotApplied::Changed, "file changed since the check"),
+        (NotApplied::SeveralFiles, "fix edits more than one file"),
+        (
+            NotApplied::Waits,
+            "waits for a fix selected earlier in this round",
+        ),
+        (NotApplied::Io("disk full".into()), "disk full"),
+        (
+            NotApplied::Edit(EditProblem::OutOfBounds),
+            "edit outside the file",
+        ),
+        (
+            NotApplied::Edit(EditProblem::SplitCharacter),
+            "edit splits a character",
+        ),
+        (
+            NotApplied::Edit(EditProblem::InvalidCharacter('\u{202e}')),
+            "replacement contains a disallowed character",
+        ),
+        (
+            NotApplied::Edit(EditProblem::OverlappingRanges),
+            "edits overlap",
+        ),
+        (
+            NotApplied::Edit(EditProblem::LoneCarriageReturn),
+            "edit leaves a carriage return without a line feed",
+        ),
+        (
+            NotApplied::Edit(EditProblem::TooLarge),
+            "resulting file is too large",
+        ),
+    ];
+    let mut reasons = BTreeSet::new();
+    for (problem, expected) in &cases {
+        let reason = skip_reason(problem);
+        assert_eq!(reason, *expected, "{problem:?}");
+        reasons.insert(reason);
+    }
+    assert_eq!(reasons.len(), cases.len());
+}
+
+#[test]
 fn fix_outcomes_report_only_io_failures_as_failed_writes() {
     let mut written = Vec::new();
     let mut output = CommandOutput {
