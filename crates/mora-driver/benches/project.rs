@@ -464,6 +464,42 @@ fn fix_project(c: &mut Criterion) {
     });
 }
 
+fn fix_project_rounds(c: &mut Criterion) {
+    use mora_diag::codes;
+    use mora_driver::{FixRequest, fix};
+
+    let root = Scratch::in_temp("mora-bench-fix-rounds");
+    fs::write(root.join("mora.toml"), MANIFEST).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let path = root.join("src/Program.mr");
+    let source = format!("struct Q {{ {}X: int; }}\n", "public ".repeat(17));
+    let restore = || fs::write(&path, &source).unwrap();
+    let apply = || {
+        on_compiler_stack(|| {
+            let report = fix(&root, FixRequest::default());
+            let applied = report
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.result.is_ok())
+                .count();
+            let remaining = report
+                .last_check
+                .unwrap()
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code == codes::MR0111)
+                .count();
+            (applied, remaining)
+        })
+        .unwrap()
+    };
+    restore();
+    assert_eq!(apply(), (15, 1));
+    c.bench_function("fix/project-rounds", |b| {
+        b.iter_batched(restore, |()| apply(), BatchSize::PerIteration);
+    });
+}
+
 criterion_group!(
     benches,
     sources,
@@ -473,6 +509,7 @@ criterion_group!(
     select_fixes,
     replace_unchanged,
     replace_missing,
-    fix_project
+    fix_project,
+    fix_project_rounds
 );
 criterion_main!(benches);

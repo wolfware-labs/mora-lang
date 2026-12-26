@@ -163,10 +163,9 @@ fn fix_with(
         codes: request.codes.into_iter().collect(),
     };
     let mut outcomes = Vec::new();
-    let mut applied = 0;
-    loop {
-        let session = match Session::open(root) {
-            Ok(session) => session,
+    for _ in 0..APPLYING_ROUNDS {
+        let round = match check_round(root, &mut check) {
+            Ok(round) => round,
             Err(error) => {
                 return FixReport {
                     outcomes,
@@ -174,20 +173,35 @@ fn fix_with(
                 };
             }
         };
-        let diagnostics = check(&session);
-        if applied == APPLYING_ROUNDS
-            || !apply_round(root, &session, &diagnostics, &filter, &mut outcomes)
-        {
+        if !apply_round(
+            root,
+            &round.session,
+            &round.diagnostics,
+            &filter,
+            &mut outcomes,
+        ) {
             return FixReport {
                 outcomes,
-                last_check: Ok(LastCheck {
-                    session,
-                    diagnostics,
-                }),
+                last_check: Ok(round),
             };
         }
-        applied += 1;
     }
+    FixReport {
+        last_check: check_round(root, &mut check),
+        outcomes,
+    }
+}
+
+fn check_round(
+    root: &Path,
+    check: &mut impl FnMut(&Session) -> Vec<Diagnostic>,
+) -> Result<LastCheck, ProjectIoError> {
+    let session = Session::open(root)?;
+    let diagnostics = check(&session);
+    Ok(LastCheck {
+        session,
+        diagnostics,
+    })
 }
 
 fn apply_round(
