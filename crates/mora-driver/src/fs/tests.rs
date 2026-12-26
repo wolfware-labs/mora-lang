@@ -821,6 +821,70 @@ mod replace {
         assert!(!root.join("moved-temp").exists());
     }
 
+    #[cfg(unix)]
+    fn io_failure(result: Result<(), ReplaceProblem>, expected: io::ErrorKind) {
+        let problem = result.unwrap_err();
+        let ReplaceProblem::Io(error) = problem else {
+            panic!("expected an I/O error, got {problem:?}");
+        };
+        assert_eq!(error.kind(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_source_is_an_io_error() {
+        if geteuid().is_root() {
+            return;
+        }
+        let (root, folder, expected) = source("missing-source");
+        fs::remove_file(root.join(NAME)).unwrap();
+        io_failure(
+            folder.replace_unchanged(NAME.as_ref(), &expected, b"new"),
+            io::ErrorKind::NotFound,
+        );
+        no_temp(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_refuses_the_temp_is_an_io_error() {
+        if geteuid().is_root() {
+            return;
+        }
+        let (root, folder, expected) = source("temp-denied");
+        let mode = mora_test_support::ModeGuard::set(root.path(), 0o555);
+        let result = folder.replace_unchanged(NAME.as_ref(), &expected, b"new");
+        drop(mode);
+        io_failure(result, io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+        no_temp(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_the_final_check_cannot_stat_is_an_io_error() {
+        if geteuid().is_root() {
+            return;
+        }
+        let (root, folder, expected) = source("stat-denied");
+        let mut paused = None;
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |temp| {
+            paused = Some((
+                root.join(temp),
+                mora_test_support::ModeGuard::set(root.path(), 0o600),
+            ));
+        });
+        let (temp, mode) = paused.unwrap();
+        drop(mode);
+        // The guard cannot remove the temp while the folder denies search.
+        if temp.try_exists().unwrap() {
+            fs::remove_file(temp).unwrap();
+        }
+        io_failure(result, io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(root.join(NAME)).unwrap(), b"old");
+        no_temp(&root);
+    }
+
     #[test]
     fn a_missing_name_is_not_recreated() {
         let (root, folder, expected) = source("missing");
@@ -973,6 +1037,20 @@ mod replace {
         });
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(names.len(), 256);
+    }
+
+    #[test]
+    fn comparison_reports_a_read_error() {
+        struct FailedRead;
+
+        impl Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::Other.into())
+            }
+        }
+
+        let error = same_bytes(FailedRead, b"old").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
     }
 
     #[test]
