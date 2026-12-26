@@ -7,6 +7,8 @@ use mora_test_support::Scratch;
 
 use super::*;
 
+/// A second damage restores the entry: the flip undoes itself, where setting
+/// the bit would leave it set.
 #[test]
 fn damaging_the_tag_flips_its_last_bit_and_nothing_else() {
     let scratch = Scratch::in_temp("cache-fixture-tag");
@@ -23,6 +25,8 @@ fn damaging_the_tag_flips_its_last_bit_and_nothing_else() {
     let (last, rest) = entry.bytes.split_last().unwrap();
     assert_eq!(rest, &undamaged[..undamaged.len() - 1]);
     assert_eq!(*last, undamaged[undamaged.len() - 1] ^ 1);
+    entry.damage_tag();
+    assert_eq!(entry.bytes, undamaged);
 }
 
 #[test]
