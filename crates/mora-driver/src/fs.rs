@@ -545,23 +545,20 @@ mod replace {
     pub(crate) struct SourceFolder {
         root: PathBuf,
         parts: Vec<OsString>,
-        ids: Vec<EntryId>,
+        held: EntryId,
         folder: Directory,
     }
 
     impl SourceFolder {
         pub(crate) fn open(root: &Path, parts: &[&OsStr]) -> Result<Self, ReplaceProblem> {
             let mut folder = Directory::root(root)?;
-            let mut ids = Vec::with_capacity(parts.len() + 1);
-            ids.push(folder.id()?);
             for part in parts {
                 folder = folder.open_dir(part)?;
-                ids.push(folder.id()?);
             }
             Ok(Self {
                 root: root.to_owned(),
                 parts: parts.iter().map(|part| part.to_os_string()).collect(),
-                ids,
+                held: folder.id()?,
                 folder,
             })
         }
@@ -576,16 +573,19 @@ mod replace {
             super::file_identity(self.folder(), name)
         }
 
+        /// Checks that the path from the project folder, followed without links,
+        /// still leads to the folder the writer holds (§17.6). The rename goes
+        /// through that held folder, so where the fix lands depends only on that
+        /// folder: a folder above it renamed or replaced while the path still
+        /// leads to it changes nothing, and a missing folder, a link or another
+        /// folder at the end of the path refuses the fix.
         fn still_held(&self) -> Result<(), ReplaceProblem> {
             let mut folder = Directory::root(&self.root)?;
-            if folder.id()? != self.ids[0] {
-                return Err(ReplaceProblem::Changed);
-            }
-            for (part, &id) in self.parts.iter().zip(&self.ids[1..]) {
+            for part in &self.parts {
                 folder = folder.open_dir(part)?;
-                if folder.id()? != id {
-                    return Err(ReplaceProblem::Changed);
-                }
+            }
+            if folder.id()? != self.held {
+                return Err(ReplaceProblem::Changed);
             }
             Ok(())
         }

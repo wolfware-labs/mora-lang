@@ -1188,6 +1188,47 @@ mod replace {
         no_temp(&root.join("moved"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_middle_folder_replaced_around_the_held_folder_still_replaces() {
+        let parts = ["src".as_ref(), "sub".as_ref()];
+        let (root, result) = replace_in("new-middle", &parts, |root| {
+            fs::rename(root.join("src"), root.join("old")).unwrap();
+            fs::create_dir(root.join("src")).unwrap();
+            fs::rename(root.join("old/sub"), root.join("src/sub")).unwrap();
+        });
+        result.unwrap();
+        assert_eq!(fs::read(root.join("src/sub/main.mr")).unwrap(), b"new");
+        no_temp(&root.join("src/sub"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_for_a_middle_folder_after_the_walk_is_non_regular() {
+        let parts = ["src".as_ref(), "sub".as_ref()];
+        let (root, result) = replace_in("linked-middle", &parts, |root| {
+            fs::rename(root.join("src"), root.join("moved")).unwrap();
+            symlink("moved", root.join("src")).unwrap();
+        });
+        refused(result, ReplaceProblem::NonRegular);
+        assert_eq!(fs::read(root.join("moved/sub/main.mr")).unwrap(), b"old");
+        no_temp(&root.join("moved/sub"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_folder_replaced_after_the_walk_is_changed() {
+        let moved = Scratch::in_temp("replace-project-moved");
+        let (root, result) = replace_in("project", &[], |root| {
+            fs::rename(root, moved.path()).unwrap();
+            fs::create_dir(root).unwrap();
+        });
+        refused(result, ReplaceProblem::Changed);
+        assert_eq!(fs::read(moved.join(NAME)).unwrap(), b"old");
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
+        no_temp(&moved);
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_held_source_folder_cannot_be_renamed_after_the_walk() {
