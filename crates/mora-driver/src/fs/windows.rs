@@ -180,11 +180,7 @@ impl Directory {
         );
         let file = match opened {
             Ok(file) => file,
-            Err(OpenProblem::Io(error))
-                if error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32) =>
-            {
-                return Ok(());
-            }
+            Err(OpenProblem::Io(error)) if is_delete_pending(&error) => return Ok(()),
             Err(problem) => return Err(problem.into()),
         };
         if let Some(id) = id
@@ -325,15 +321,20 @@ fn ex_form_unsupported(status: NTSTATUS) -> bool {
     )
 }
 
-/// Why opening a child failed with `status`. A pending delete keeps its own
-/// error: the system's conversion turns it into "access denied", which would
-/// hide a child that something else is already deleting, as the standard
-/// library notes for the same case.
+/// Why opening a child failed with `status`.
 fn open_problem(status: NTSTATUS) -> OpenProblem {
     match status {
         STATUS_NOT_A_DIRECTORY | STATUS_FILE_IS_A_DIRECTORY => OpenProblem::NonRegular,
-        STATUS_DELETE_PENDING => io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32).into(),
-        status => status_error(status).into(),
+        status => status_io_error(status).into(),
+    }
+}
+
+/// Preserve a pending delete on open and rename. The system's conversion
+/// would report it as access denied.
+fn status_io_error(status: NTSTATUS) -> io::Error {
+    match status {
+        STATUS_DELETE_PENDING => io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32),
+        status => status_error(status),
     }
 }
 
@@ -343,6 +344,16 @@ fn open_problem(status: NTSTATUS) -> OpenProblem {
 pub(crate) struct EntryId {
     volume: u64,
     index: u128,
+}
+
+/// Whether `error` says the entry is gone: missing, or (Windows) being deleted.
+/// Permission errors and links are not gone.
+pub(in crate::fs) fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || is_delete_pending(error)
+}
+
+fn is_delete_pending(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_DELETE_PENDING as i32)
 }
 
 /// The identity of the open `file`: its 128-bit file id where the system
@@ -601,6 +612,17 @@ impl Iterator for Entries {
 }
 
 #[cfg(test)]
+pub(super) fn hold_for_delete(path: &Path) -> File {
+    let held = OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(SHARE_ALL)
+        .open(path)
+        .unwrap();
+    assert!(set_disposition(&held, false) >= 0);
+    held
+}
+
+#[cfg(test)]
 pub(super) fn editor_save(from: &Path, to: &Path) {
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
@@ -656,12 +678,7 @@ mod tests {
         let root = mora_test_support::Scratch::in_temp("windows-classic-delete");
         let path = root.join("file");
         fs::write(&path, "x").unwrap();
-        let file = OpenOptions::new()
-            .access_mode(DELETE)
-            .share_mode(SHARE_ALL)
-            .open(&path)
-            .unwrap();
-        assert!(set_disposition(&file, false) >= 0);
+        let file = hold_for_delete(&path);
         drop(file);
         assert!(!path.exists());
     }
@@ -674,12 +691,7 @@ mod tests {
         fs::write(&path, "x").unwrap();
         // Another handle marks the file for a classic delete and stays open,
         // so the file is still there and a new open of it is refused.
-        let pending = OpenOptions::new()
-            .access_mode(DELETE)
-            .share_mode(SHARE_ALL)
-            .open(&path)
-            .unwrap();
-        assert!(set_disposition(&pending, false) >= 0);
+        let pending = hold_for_delete(&path);
         let tree = Directory::root(&root)
             .unwrap()
             .open_dir("tree".as_ref())
@@ -874,7 +886,7 @@ mod replace {
         FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
         FILE_SHARE_READ, File, IO_STATUS_BLOCK, NtSetInformationFile, OpenProblem, OsStr, OsString,
         SHARE_ALL, SYNCHRONIZE, delete_on_close, ex_form_unsupported, file_information, identity,
-        io, plain_name, regular, status_error,
+        io, plain_name, regular, status_io_error,
     };
     use crate::fs::ReplaceProblem;
 
@@ -917,19 +929,14 @@ mod replace {
         }
 
         pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<EntryId, ReplaceProblem> {
-            match self.open_child_as(
+            let file = self.open_child_as(
                 name,
                 FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                 SHARE_ALL,
                 FILE_OPEN,
                 0,
-            ) {
-                Ok(file) => Ok(identity(&file)?),
-                Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    Err(ReplaceProblem::Changed)
-                }
-                Err(problem) => Err(problem.into()),
-            }
+            )?;
+            Ok(identity(&file)?)
         }
 
         pub(in crate::fs) fn make_file(&self, name: &OsStr) -> io::Result<File> {
@@ -995,7 +1002,7 @@ mod replace {
                 .into());
             }
             if status < 0 {
-                return Err(status_error(status).into());
+                return Err(status_io_error(status).into());
             }
             temp.armed = false;
             Ok(())

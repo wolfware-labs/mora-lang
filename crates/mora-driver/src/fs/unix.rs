@@ -26,6 +26,12 @@ pub(crate) struct EntryId {
     inode: u64,
 }
 
+/// Whether `error` says the entry is gone: missing, or (Windows) being deleted.
+/// Permission errors and links are not gone.
+pub(in crate::fs) fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
 const DIR_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_NOFOLLOW)
@@ -368,13 +374,7 @@ mod replace {
         }
 
         pub(in crate::fs) fn child_id(&self, name: &OsStr) -> Result<EntryId, ReplaceProblem> {
-            match self.stat(name) {
-                Ok(stat) => Ok(EntryId::from_stat(&stat)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    Err(ReplaceProblem::Changed)
-                }
-                Err(error) => Err(error.into()),
-            }
+            Ok(EntryId::from_stat(&self.stat(name)?))
         }
 
         pub(in crate::fs) fn rename_temp_over(

@@ -497,7 +497,7 @@ mod replace {
 
     use super::{
         COUNTER_TRIES, Directory, EntryId, OpenProblem, counter_name, make_unique,
-        platform::TempFile,
+        platform::{self, TempFile},
     };
 
     pub(crate) struct Expected<'a> {
@@ -525,15 +525,18 @@ mod replace {
 
     impl From<io::Error> for ReplaceProblem {
         fn from(error: io::Error) -> Self {
-            Self::Io(error)
+            if platform::is_gone(&error) {
+                Self::Changed
+            } else {
+                Self::Io(error)
+            }
         }
     }
 
     impl From<OpenProblem> for ReplaceProblem {
         fn from(problem: OpenProblem) -> Self {
             match problem {
-                OpenProblem::Io(error) if error.kind() == io::ErrorKind::NotFound => Self::Changed,
-                OpenProblem::Io(error) => Self::Io(error),
+                OpenProblem::Io(error) => error.into(),
                 OpenProblem::NonRegular => Self::NonRegular,
             }
         }

@@ -865,13 +865,98 @@ mod replace {
         assert!(!root.join("moved-temp").exists());
     }
 
-    #[cfg(unix)]
     fn io_failure(result: Result<(), ReplaceProblem>, expected: io::ErrorKind) {
         let problem = result.unwrap_err();
         let ReplaceProblem::Io(error) = problem else {
             panic!("expected an I/O error, got {problem:?}");
         };
         assert_eq!(error.kind(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gone_before_the_temp_is_changed() {
+        let (root, parent, expected) = source("gone-before-temp");
+        let dir = root.join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::rename(root.join(NAME), dir.join(NAME)).unwrap();
+        let folder = parent.open_dir("dir".as_ref()).unwrap();
+        let result = folder.replace_unchanged_with(NAME.as_ref(), &expected, b"new", |step| {
+            if let ReplaceStep::BeforeTemp = step {
+                fs::remove_file(dir.join(NAME)).unwrap();
+                fs::remove_dir(&dir).unwrap();
+            }
+        });
+        refused(result, ReplaceProblem::Changed);
+        assert!(!dir.exists());
+        no_temp(&root);
+    }
+
+    #[test]
+    fn gone_is_only_missing_or_being_deleted() {
+        use crate::fs::platform::is_gone;
+
+        assert!(is_gone(&io::ErrorKind::NotFound.into()));
+        assert!(!is_gone(&io::ErrorKind::PermissionDenied.into()));
+        assert!(!is_gone(&io::ErrorKind::Other.into()));
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{ERROR_DELETE_PENDING, ERROR_PATH_NOT_FOUND};
+
+            for code in [ERROR_PATH_NOT_FOUND, ERROR_DELETE_PENDING] {
+                assert!(is_gone(&io::Error::from_raw_os_error(code as i32)));
+            }
+        }
+    }
+
+    #[test]
+    fn gone_errors_convert_to_changed() {
+        let convert = |error: io::Error| Err(ReplaceProblem::from(error));
+        refused(
+            convert(io::ErrorKind::NotFound.into()),
+            ReplaceProblem::Changed,
+        );
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+            io_failure(convert(kind.into()), kind);
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::ERROR_DELETE_PENDING;
+
+            let pending = io::Error::from_raw_os_error(ERROR_DELETE_PENDING as i32);
+            refused(convert(pending), ReplaceProblem::Changed);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gone_while_being_deleted_is_changed() {
+        let (root, folder, expected) = source("pending-open");
+        let held = crate::fs::platform::hold_for_delete(&root.join(NAME));
+        let result = folder.replace_unchanged(NAME.as_ref(), &expected, b"new");
+        drop(held);
+        refused(result, ReplaceProblem::Changed);
+        assert!(!root.join(NAME).exists());
+        no_temp(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gone_while_being_deleted_at_the_final_check_is_changed() {
+        let (root, folder, expected) = source("pending-check");
+        let mut held = None;
+        let result = folder.replace_unchanged_with(
+            NAME.as_ref(),
+            &expected,
+            b"new",
+            before_final_check(|_| {
+                held = Some(crate::fs::platform::hold_for_delete(&root.join(NAME)));
+            }),
+        );
+        drop(held.unwrap());
+        refused(result, ReplaceProblem::Changed);
+        assert!(!root.join(NAME).exists());
+        no_temp(&root);
     }
 
     #[test]
