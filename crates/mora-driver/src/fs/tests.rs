@@ -1478,15 +1478,17 @@ mod replace {
 
     #[test]
     fn comparison_reports_a_read_error() {
-        struct FailedRead;
+        struct FailedRead(bool);
 
         impl Read for FailedRead {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                assert!(!self.0, "read again after a real error");
+                self.0 = true;
                 Err(io::ErrorKind::Other.into())
             }
         }
 
-        let error = same_bytes(FailedRead, b"old").unwrap_err();
+        let error = same_bytes(FailedRead(false), b"old").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
     }
 
