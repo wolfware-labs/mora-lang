@@ -31,10 +31,10 @@ pub struct Expected {
 ///
 /// # Errors
 ///
-/// An unknown name gives an error that lists the profiles. An exit code
-/// must be a number and may appear only once per profile. Two plain
-/// `// exit:` lines or a plain one and one marked for the profile give
-/// two exit codes. The `// expect:` and `// stderr:` lines, plain or
+/// A line marked with a name that is not a profile (the error lists the
+/// names to write), an exit code that is not a number, and a second exit
+/// code for one profile: two plain `// exit:` lines, or a plain one and one
+/// marked for the profile. The `// expect:` and `// stderr:` lines, plain or
 /// marked, add up in order.
 pub fn expected(text: &str, profile: Profile) -> Result<Expected, String> {
     let mut stdout = String::new();
