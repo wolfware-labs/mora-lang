@@ -586,7 +586,7 @@ mod replace {
 
         use super::*;
 
-        /// Tells [`open_source_for_writing`] it runs in the child process.
+        /// Tells [`open_source_for_writing_in_a_child`] it runs in the child process.
         const HOLD_CHILD: &str = "MORA_FS_HOLD_TEST_CHILD";
 
         #[test]
@@ -608,7 +608,7 @@ mod replace {
 
         #[test]
         #[ignore = "runs in a child process"]
-        fn open_source_for_writing() {
+        fn open_source_for_writing_in_a_child() {
             mora_test_support::only_in_child(HOLD_CHILD, || {
                 let opened = OpenOptions::new().write(true).open(NAME);
                 std::process::exit(opened.map_or_else(|e| e.raw_os_error().unwrap_or(-1), |_| 0));
@@ -631,7 +631,7 @@ mod replace {
                         let sharing = Some(ERROR_SHARING_VIOLATION as i32);
                         assert_eq!(error.raw_os_error(), sharing);
                         let child = mora_test_support::child_test(
-                            "fs::tests::replace::windows::open_source_for_writing",
+                            "fs::tests::replace::windows::open_source_for_writing_in_a_child",
                             HOLD_CHILD,
                         )
                         .current_dir(root.path())
