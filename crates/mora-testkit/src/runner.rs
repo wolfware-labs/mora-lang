@@ -32,9 +32,7 @@ use mora_driver::Profile;
 use mora_target::RuntimeBuild;
 
 use crate::Aot;
-use crate::compiler::{
-    Analysis, Checked, FrontEnd, Output, error_free, profile_name, profile_named,
-};
+use crate::compiler::{Analysis, Checked, FrontEnd, Output, error_free, profile_named};
 use crate::harness::{panic_text, without_panic_output};
 use crate::ui::rendered;
 
@@ -67,7 +65,8 @@ pub const INTERNAL_ERROR_PREFIX: &str = "jit-runner: internal error: ";
 /// [`Runners::build`] builds.
 pub const DEBUG_RUNNER: &str = "jit-runner-debug";
 
-/// The runner of each profile, each linking that profile's runtime.
+/// The runner of each runtime; a program runs in the one that links its
+/// profile's runtime.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runners {
     /// `jit-runner`, with the release runtime.
@@ -77,9 +76,9 @@ pub struct Runners {
 }
 
 impl Runners {
-    /// The runner that runs programs built in `profile`.
-    pub fn of(&self, profile: Profile) -> &Path {
-        match profile.runtime {
+    /// The runner that links `runtime`.
+    pub fn of(&self, runtime: RuntimeBuild) -> &Path {
+        match runtime {
             RuntimeBuild::Debug => &self.debug,
             RuntimeBuild::Release => &self.release,
         }
@@ -213,7 +212,7 @@ pub fn main() -> ! {
         _ => None,
     };
     let Some((path, profile)) = parsed else {
-        fail("usage: jit-runner <path> <debug|release>, with the program on standard input")
+        fail("usage: jit-runner <path> <dev|release>, with the program on standard input")
     };
     let mut text = String::new();
     let built = match std::io::stdin().read_to_string(&mut text) {
@@ -238,7 +237,7 @@ fn runtime_problem(profile: Profile, debug_runtime: bool) -> Option<String> {
     (needed != debug_runtime).then(|| {
         format!(
             "the {} profile runs on the {} runtime, and this runner links the {} runtime",
-            profile_name(profile),
+            profile.name.as_str(),
             runtime(needed),
             runtime(debug_runtime)
         )
@@ -276,7 +275,7 @@ fn fail(reason: &str) -> ! {
     std::process::exit(INTERNAL_ERROR_EXIT)
 }
 
-/// Analyzes `text` as `path`, compiles it with the debug profile and runs it,
+/// Analyzes `text` as `path`, compiles it with the dev profile and runs it,
 /// returning its exit code. A panic of the compiler is an error, not a crash.
 #[cfg(test)]
 fn build_and_run(path: &str, text: &str) -> Result<i32, BuildError> {
@@ -493,7 +492,7 @@ fn runner_command(runner: &Path, path: &str, profile: Profile) -> Command {
     let overflow_checks = if overflow_checks { "true" } else { "false" };
     command.args([
         path,
-        profile_name(profile),
+        profile.name.as_str(),
         runtime,
         optimize,
         overflow_checks,
@@ -602,7 +601,7 @@ mod tests {
         assert_eq!(
             runtime_problem(Profile::dev(), false).as_deref(),
             Some(
-                "the debug profile runs on the debug runtime, and this runner links the release runtime"
+                "the dev profile runs on the debug runtime, and this runner links the release runtime"
             )
         );
         assert_eq!(
@@ -614,21 +613,21 @@ mod tests {
     }
 
     #[test]
-    fn profile_defaults_keep_the_runner_protocol_names() {
-        for (label, profile) in [("debug", Profile::dev()), ("release", Profile::release())] {
-            assert_eq!(crate::compiler::profile_name(profile), label);
+    fn the_runner_protocol_names_each_profile_as_the_manifest_does() {
+        for (label, profile) in [("dev", Profile::dev()), ("release", Profile::release())] {
+            assert_eq!(profile.name.as_str(), label);
             assert_eq!(crate::compiler::profile_named(label), Some(profile));
         }
     }
 
     #[test]
-    fn each_profile_has_its_runner() {
+    fn each_runtime_has_its_runner() {
         let runners = Runners {
             release: "r".into(),
             debug: "d".into(),
         };
-        assert_eq!(runners.of(Profile::dev()), Path::new("d"));
-        assert_eq!(runners.of(Profile::release()), Path::new("r"));
+        assert_eq!(runners.of(RuntimeBuild::Debug), Path::new("d"));
+        assert_eq!(runners.of(RuntimeBuild::Release), Path::new("r"));
     }
 
     #[test]
@@ -712,6 +711,15 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_runner_refuses_a_name_that_is_not_a_profile() {
+        let settings = ["debug", "none", "true"].map(str::to_owned);
+        for name in ["debug", "Dev", "fast", ""] {
+            assert!(RunnerProfile::parse(name, &[]).is_none(), "{name:?}");
+            assert!(RunnerProfile::parse(name, &settings).is_none(), "{name:?}");
         }
     }
 

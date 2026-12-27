@@ -616,7 +616,7 @@ fn a_skip_omits_only_the_matching_backend_in_both_profiles() {
     assert_eq!(
         partial.problems,
         [
-            "jit debug: exit code 2, expected 0",
+            "jit dev: exit code 2, expected 0",
             "jit release: exit code 2, expected 0",
         ]
     );
@@ -680,7 +680,7 @@ fn run_reports_a_stdout_mismatch_with_a_diff() {
     assert_eq!(
         failure(&report),
         "\
-jit debug: stdout differs (- expected, + actual):
+jit dev: stdout differs (- expected, + actual):
   one
 - two
 + 2
@@ -690,7 +690,7 @@ jit release: stdout differs (- expected, + actual):
 - two
 + 2
 
-aot debug: stdout differs (- expected, + actual):
+aot dev: stdout differs (- expected, + actual):
   one
 - two
 + 2
@@ -711,7 +711,7 @@ fn run_reports_a_stderr_mismatch_with_a_diff() {
     assert_eq!(
         failure(&report),
         "\
-jit debug: stderr differs (- expected, + actual):
+jit dev: stderr differs (- expected, + actual):
   one
 - two
 + 2
@@ -721,7 +721,7 @@ jit release: stderr differs (- expected, + actual):
 - two
 + 2
 
-aot debug: stderr differs (- expected, + actual):
+aot dev: stderr differs (- expected, + actual):
   one
 - two
 + 2
@@ -760,8 +760,8 @@ fn run_reports_an_exit_code_mismatch() {
     let report = run(&BOTH, &root);
     assert_eq!(
         failure(&report),
-        "jit debug: exit code 2, expected 1\njit release: exit code 2, expected 1\n\
-         aot debug: exit code 2, expected 1\naot release: exit code 2, expected 1"
+        "jit dev: exit code 2, expected 1\njit release: exit code 2, expected 1\n\
+         aot dev: exit code 2, expected 1\naot release: exit code 2, expected 1"
     );
 }
 
@@ -772,7 +772,7 @@ fn run_names_the_backend_that_disagrees() {
     let report = run(&BOTH, &root);
     let problems = failure(&report);
     assert!(
-        problems.starts_with("aot debug: stdout differs"),
+        problems.starts_with("aot dev: stdout differs"),
         "{problems}"
     );
     assert!(
@@ -791,7 +791,7 @@ fn run_compares_the_aot_build_with_the_jit() {
     let problems = failure(&run(&BOTH, &root)).to_owned();
     assert!(
         problems
-            .contains("aot debug: stdout differs from the JIT's (- JIT, + AOT):\n  a\n- b\n+ c\n"),
+            .contains("aot dev: stdout differs from the JIT's (- JIT, + AOT):\n  a\n- b\n+ c\n"),
         "{problems}"
     );
     assert!(
@@ -832,7 +832,7 @@ fn a_panic_in_a_debug_build_must_print_a_backtrace_with_frames() {
     let problems = failure(&run(&BOTH, &root)).to_owned();
     for backend in ["jit", "aot"] {
         assert!(
-            problems.contains(&format!("{backend} debug: no backtrace after the panic")),
+            problems.contains(&format!("{backend} dev: no backtrace after the panic")),
             "{problems}"
         );
     }
@@ -842,7 +842,7 @@ fn a_panic_in_a_debug_build_must_print_a_backtrace_with_frames() {
     let root = suite_dir("run-jit-no-backtrace", "run", &[("a.mr", text)]);
     let problems = failure(&run(&BOTH, &root)).to_owned();
     assert!(
-        problems.contains("jit debug: no backtrace after the panic"),
+        problems.contains("jit dev: no backtrace after the panic"),
         "{problems}"
     );
     assert!(!problems.contains("aot"), "{problems}");
@@ -853,7 +853,7 @@ fn a_panic_in_a_debug_build_must_print_a_backtrace_with_frames() {
     let problems = failure(&run(&BOTH, &root)).to_owned();
     for backend in ["jit", "aot"] {
         assert!(
-            problems.contains(&format!("{backend} debug: a backtrace with no frames")),
+            problems.contains(&format!("{backend} dev: a backtrace with no frames")),
             "{problems}"
         );
     }
@@ -920,7 +920,7 @@ fn run_compares_the_exit_code_of_the_aot_build_with_the_jit() {
     let root = suite_dir("run-aot-exit", "run", &[("a.mr", text)]);
     let problems = failure(&run(&BOTH, &root)).to_owned();
     assert!(
-        problems.contains("aot debug: exit code 2, the JIT's 1"),
+        problems.contains("aot dev: exit code 2, the JIT's 1"),
         "{problems}"
     );
 }
@@ -938,7 +938,8 @@ fn run_names_the_profile_that_disagrees() {
         problems.contains("aot release: stdout differs"),
         "{problems}"
     );
-    assert!(!problems.contains("debug"), "{problems}");
+    assert!(!problems.contains("jit dev"), "{problems}");
+    assert!(!problems.contains("aot dev"), "{problems}");
     // Marked for the release profile, the line holds there only.
     let text = "// expect: a\n// expect[release]: b\nprint a\nrelease-print b\n";
     let root = suite_dir("run-profiles-marked", "run", &[("a.mr", text)]);
@@ -947,11 +948,30 @@ fn run_names_the_profile_that_disagrees() {
 }
 
 #[test]
+fn a_line_marked_dev_holds_in_the_dev_profile_and_debug_is_refused() {
+    use mora_testkit::run::expected;
+
+    let line = |name: &str| format!("// exit[{name}]: 101\n");
+    assert_eq!(
+        expected(&line("dev"), Profile::dev()).map(|e| e.exit),
+        Ok(101)
+    );
+    assert_eq!(
+        expected(&line("dev"), Profile::release()).map(|e| e.exit),
+        Ok(0)
+    );
+    assert_eq!(
+        expected(&line("debug"), Profile::dev()),
+        Err("line 1: `debug` is not a profile; write `[dev]` or `[release]`".to_owned())
+    );
+}
+
+#[test]
 fn run_reports_a_line_marked_with_no_profile() {
     let root = suite_dir("run-bad-profile", "run", &[("a.mr", "// exit[fast]: 1\n")]);
     assert_eq!(
         failure(&run(&BOTH, &root)),
-        "line 1: `fast` is not a profile"
+        "line 1: `fast` is not a profile; write `[dev]` or `[release]`"
     );
 }
 

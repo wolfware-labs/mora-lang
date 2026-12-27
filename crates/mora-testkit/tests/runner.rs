@@ -10,7 +10,7 @@ use mora_hir::test_support::doubling;
 use mora_test_support::Scratch;
 use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile, Runners};
 
-/// The runner of each profile, the debug one built once for every test.
+/// The runner of each runtime, the debug one built once for every test.
 fn runners() -> Runners {
     static RUNNERS: OnceLock<Runners> = OnceLock::new();
     RUNNERS
@@ -283,8 +283,8 @@ fn a_runner_refuses_the_profile_of_the_other_runtime() {
     for (runner, profile, problem) in [
         (
             &runners.release,
-            "debug",
-            "the debug profile runs on the debug runtime, and this runner links the release runtime",
+            "dev",
+            "the dev profile runs on the debug runtime, and this runner links the release runtime",
         ),
         (
             &runners.debug,
@@ -301,7 +301,7 @@ fn a_runner_refuses_the_profile_of_the_other_runtime() {
     }
     // Each runs the profile of its runtime.
     assert_eq!(
-        runner_output(&runners.debug, "debug", b"return 3;\n")
+        runner_output(&runners.debug, "dev", b"return 3;\n")
             .status
             .code(),
         Some(3)
@@ -315,10 +315,21 @@ fn a_runner_without_a_path_is_a_usage_error() {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
+    assert_usage_error(output);
+}
+
+#[test]
+fn the_release_runner_refuses_debug_as_a_profile_name() {
+    let runners = runners();
+    let output = runner_output(&runners.release, "debug", b"return 0;\n");
+    assert_usage_error(output);
+}
+
+fn assert_usage_error(output: std::process::Output) {
     assert_eq!(output.status.code(), Some(70));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "jit-runner: internal error: usage: jit-runner <path> <debug|release>, with the program on \
+        "jit-runner: internal error: usage: jit-runner <path> <dev|release>, with the program on \
          standard input\n"
     );
 }
@@ -386,7 +397,7 @@ exec "$@"
     assert_eq!(output.stderr, "");
     assert_eq!(output.exit, 7);
     let exe = dir
-        .join(format!("build-0-debug-{}", std::process::id()))
+        .join(format!("build-0-dev-{}", std::process::id()))
         .join("app");
     assert_eq!(
         std::fs::read_to_string(dir.join("arguments")).unwrap(),
@@ -489,7 +500,7 @@ fn an_aot_build_that_runs_too_long_fails_its_case() {
 fn a_build_folder_left_by_another_run_is_not_in_the_way() {
     let dir = run_dir("aot-left");
     // This run's first build folder, without a process id and with another's.
-    let left = [dir.join("build-0-debug"), dir.join("build-0-debug-1")];
+    let left = [dir.join("build-0-dev"), dir.join("build-0-dev-1")];
     for folder in &left {
         std::fs::create_dir(folder).unwrap();
         std::fs::write(folder.join("kept"), "x").unwrap();
@@ -505,11 +516,11 @@ fn a_build_folder_left_by_another_run_is_not_in_the_way() {
 }
 
 #[test]
-#[should_panic(expected = "build-0-debug-")]
+#[should_panic(expected = "build-0-dev-")]
 fn a_build_folder_of_this_run_that_exists_is_not_reused() {
     let dir = run_dir("aot-taken");
     // The folder of the first build of this run's front end.
-    std::fs::create_dir(dir.join(format!("build-0-debug-{}", std::process::id()))).unwrap();
+    std::fs::create_dir(dir.join(format!("build-0-dev-{}", std::process::id()))).unwrap();
     let _ = with_aot(&dir).run("a.mr", "return 0;\n", Backend::Aot, Profile::dev());
 }
 

@@ -99,13 +99,13 @@ impl Compiler for Unbuilt {
 /// loading reported, then, when it loaded the project, what
 /// [`mora_driver::check`] reports for it. A
 /// case may describe several files (see [`crate::case`]). It
-/// has no backend, unless it was given the runner of each profile with
+/// has no backend, unless it was given the runner of each runtime with
 /// [`FrontEnd::with_runners`], to run programs through the JIT in a child
-/// process of the profile's runner, or a toolchain with
+/// process of the runner of the profile's runtime, or a toolchain with
 /// [`FrontEnd::with_aot`], to build them ahead of time and run the
 /// executable.
 pub struct FrontEnd {
-    /// The runner of each profile, when the front end runs programs through
+    /// The runner of each runtime, when the front end runs programs through
     /// the JIT.
     runners: Option<Runners>,
     /// What the AOT backend builds with, when the front end has it.
@@ -153,7 +153,8 @@ impl FrontEnd {
     }
 
     /// A front end that runs programs through the JIT, each in a child
-    /// process started from the runner of the profile it is built in.
+    /// process started from the runner that links the runtime of the
+    /// profile it is built in.
     pub fn with_runners(runners: Runners) -> FrontEnd {
         FrontEnd {
             runners: Some(runners),
@@ -287,11 +288,11 @@ impl Compiler for FrontEnd {
         }
     }
 
-    /// Runs the program in a process of its profile's runner, or builds it
-    /// ahead of time and runs the executable. Panics when the program runs
-    /// longer than the limit, when a signal ends it, or when it cannot be
-    /// built for a reason that is not the program's own, which fails only
-    /// the case.
+    /// Runs the program in a process of the runner of its profile's runtime,
+    /// or builds it ahead of time and runs the executable. Panics when the
+    /// program runs longer than the limit, when a signal ends it, or when
+    /// it cannot be built for a reason that is not the program's own,
+    /// which fails only the case.
     fn run(
         &self,
         path: &str,
@@ -330,7 +331,7 @@ impl Compiler for FrontEnd {
 }
 
 impl FrontEnd {
-    /// Runs the program in a process of the runner of `profile`.
+    /// Runs the program in a process of the runner of `profile`'s runtime.
     fn run_jit(
         &self,
         path: &str,
@@ -344,7 +345,13 @@ impl FrontEnd {
         let profile = self.analyzed(path, text, |analysis| {
             error_free(analysis).map(|analysis| analysis.profile(profile))
         })?;
-        match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
+        match crate::runner::run_child(
+            runners.of(profile.runtime),
+            path,
+            text,
+            profile,
+            self.timeout,
+        ) {
             Ok(output) => Ok((output, profile.runtime)),
             // The program has errors only code generation finds. The build
             // that finds them again here gives them as diagnostics.
@@ -467,20 +474,12 @@ pub enum Backend {
 /// The profiles a run test goes through, each with every backend (§20.1).
 pub(crate) const PROFILES: [Profile; 2] = [Profile::dev(), Profile::release()];
 
-/// The name of `profile`, as problems name it and as a run test marks a line
-/// that holds only for it, as in `// exit[debug]: 101`.
-pub(crate) fn profile_name(profile: Profile) -> &'static str {
-    match profile.name {
-        mora_driver::ProfileName::Dev => "debug",
-        mora_driver::ProfileName::Release => "release",
-    }
-}
-
-/// The profile [`profile_name`] names `name`; `None` for another name.
+/// Looks up a profile by [`mora_driver::ProfileName::as_str`], the name
+/// used in run-test markers, problem labels and the runner's arguments.
 pub(crate) fn profile_named(name: &str) -> Option<Profile> {
     PROFILES
         .into_iter()
-        .find(|&profile| profile_name(profile) == name)
+        .find(|profile| profile.name.as_str() == name)
 }
 
 impl Backend {

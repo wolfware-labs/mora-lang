@@ -13,7 +13,6 @@ use mora_target::Target;
 use mora_test_support::Scratch;
 
 use crate::Profile;
-use crate::compiler::profile_name;
 
 /// A requested guest and its emulator. `cargo xtask sysroot --guest <name>`
 /// rejects unpinned names and lists the guests it pins.
@@ -200,7 +199,7 @@ impl Aot {
     pub(crate) fn build_dir(&self, profile: Profile) -> Scratch {
         // Only distinct numbers matter, not their order with other memory.
         let n = self.builds.fetch_add(1, Ordering::Relaxed);
-        Scratch::new(&self.dir, &format!("build-{n}-{}", profile_name(profile)))
+        Scratch::new(&self.dir, &format!("build-{n}-{}", profile.name.as_str()))
     }
 }
 
@@ -420,8 +419,8 @@ mod tests {
         assert_eq!(
             [name(&first), name(&second), name(&release)],
             [
-                format!("build-0-debug-{pid}"),
-                format!("build-1-debug-{pid}"),
+                format!("build-0-dev-{pid}"),
+                format!("build-1-dev-{pid}"),
                 format!("build-2-release-{pid}"),
             ]
         );
