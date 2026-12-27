@@ -586,6 +586,9 @@ mod replace {
 
         use super::*;
 
+        /// Tells [`open_source_for_writing`] it runs in the child process.
+        const HOLD_CHILD: &str = "MORA_FS_HOLD_TEST_CHILD";
+
         #[test]
         fn a_reader_keeps_the_old_bytes_after_the_name_has_been_replaced() {
             let (root, folder, expected) = source("old-handle");
@@ -606,8 +609,10 @@ mod replace {
         #[test]
         #[ignore = "runs in a child process"]
         fn open_source_for_writing() {
-            let opened = OpenOptions::new().write(true).open(NAME);
-            std::process::exit(opened.map_or_else(|e| e.raw_os_error().unwrap_or(-1), |_| 0));
+            mora_test_support::only_in_child(HOLD_CHILD, || {
+                let opened = OpenOptions::new().write(true).open(NAME);
+                std::process::exit(opened.map_or_else(|e| e.raw_os_error().unwrap_or(-1), |_| 0));
+            });
         }
 
         #[test]
@@ -625,15 +630,13 @@ mod replace {
                             .unwrap_err();
                         let sharing = Some(ERROR_SHARING_VIOLATION as i32);
                         assert_eq!(error.raw_os_error(), sharing);
-                        let child = Command::new(std::env::current_exe().unwrap())
-                            .args([
-                                "--ignored",
-                                "--exact",
-                                "fs::tests::replace::windows::open_source_for_writing",
-                            ])
-                            .current_dir(root.path())
-                            .output()
-                            .unwrap();
+                        let child = mora_test_support::child_test(
+                            "fs::tests::replace::windows::open_source_for_writing",
+                            HOLD_CHILD,
+                        )
+                        .current_dir(root.path())
+                        .output()
+                        .unwrap();
                         assert_eq!(child.status.code(), sharing, "{child:?}");
                         let editor = Command::new("cmd")
                             .args(["/D", "/C", &format!("echo edited>{NAME}")])
