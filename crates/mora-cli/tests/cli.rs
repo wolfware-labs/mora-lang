@@ -450,7 +450,7 @@ fn project_command_of(program: impl AsRef<std::ffi::OsStr>, root: &std::path::Pa
         .current_dir(root)
         .env_remove("MORA_LIB")
         .env_remove("NO_COLOR")
-        .env_remove("MORA_BACKTRACE");
+        .env_remove(mora_rt::BACKTRACE_SETTING);
     #[cfg(unix)]
     command
         .env("HOME", cache_home())
@@ -711,7 +711,7 @@ fn a_windows_backtrace_reports_the_panic_place() {
         .unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
     let output = Command::new(root.join("target/dev/hello.exe"))
-        .env("MORA_BACKTRACE", "1")
+        .env(mora_rt::BACKTRACE_SETTING, "1")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(101), "{}", stderr(&output));
