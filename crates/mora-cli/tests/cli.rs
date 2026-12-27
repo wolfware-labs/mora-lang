@@ -709,17 +709,19 @@ fn a_backtrace_names_the_source_place_of_each_mora_frame() {
     }
 }
 
+/// On Windows a release program prints a backtrace only when the setting
+/// requests one (§11.4). This checks that the runtime reads it there.
 #[cfg(windows)]
 #[test]
 fn a_windows_backtrace_reports_the_panic_place() {
     let source = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
     let root = project("cli-windows-backtrace", MANIFEST, source);
     let built = project_command_with_runtime(&root)
-        .arg("build")
+        .args(["build", "--release"])
         .output()
         .unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
-    let output = Command::new(root.join("target/dev/hello.exe"))
+    let output = Command::new(root.join("target/release/hello.exe"))
         .env(mora_rt::BACKTRACE_SETTING, "1")
         .output()
         .unwrap();
