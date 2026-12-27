@@ -621,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn each_profile_has_its_runner() {
+    fn each_runtime_has_its_runner() {
         let runners = Runners {
             release: "r".into(),
             debug: "d".into(),
