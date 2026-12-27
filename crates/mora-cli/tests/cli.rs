@@ -450,7 +450,7 @@ fn project_command_of(program: impl AsRef<std::ffi::OsStr>, root: &std::path::Pa
         .current_dir(root)
         .env_remove("MORA_LIB")
         .env_remove("NO_COLOR")
-        .env_remove("MORA_BACKTRACE");
+        .env_remove(mora_rt::BACKTRACE_SETTING);
     #[cfg(unix)]
     command
         .env("HOME", cache_home())
@@ -463,6 +463,15 @@ fn project_command_with_runtime(root: &std::path::Path) -> Command {
     let mut command = project_command(root);
     command.env("MORA_LIB", lib);
     command
+}
+
+#[test]
+fn the_project_command_runs_without_the_developers_backtrace_setting() {
+    let command = project_command(std::path::Path::new("."));
+    let setting = mora_rt::BACKTRACE_SETTING;
+    let backtrace = command.get_envs().find(|(name, _)| *name == setting);
+    // Removed, so a project's exact stderr does not depend on it.
+    assert_eq!(backtrace, Some((setting.as_ref(), None)));
 }
 
 fn diagnostic_codes(output: &Output) -> Vec<String> {
@@ -700,18 +709,20 @@ fn a_backtrace_names_the_source_place_of_each_mora_frame() {
     }
 }
 
+/// On Windows a release program prints a backtrace only when the setting
+/// requests one (§11.4). This checks that the runtime reads it there.
 #[cfg(windows)]
 #[test]
 fn a_windows_backtrace_reports_the_panic_place() {
     let source = "F(): int => panic(\"boom\");\nMain(): int { return F(); }\n";
     let root = project("cli-windows-backtrace", MANIFEST, source);
     let built = project_command_with_runtime(&root)
-        .arg("build")
+        .args(["build", "--release"])
         .output()
         .unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
-    let output = Command::new(root.join("target/dev/hello.exe"))
-        .env("MORA_BACKTRACE", "1")
+    let output = Command::new(root.join("target/release/hello.exe"))
+        .env(mora_rt::BACKTRACE_SETTING, "1")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(101), "{}", stderr(&output));
