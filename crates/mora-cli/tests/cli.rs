@@ -465,6 +465,15 @@ fn project_command_with_runtime(root: &std::path::Path) -> Command {
     command
 }
 
+#[test]
+fn the_project_command_runs_without_the_developers_backtrace_setting() {
+    let command = project_command(std::path::Path::new("."));
+    let setting = mora_rt::BACKTRACE_SETTING;
+    let backtrace = command.get_envs().find(|(name, _)| *name == setting);
+    // Removed, so a project's exact stderr does not depend on it.
+    assert_eq!(backtrace, Some((setting.as_ref(), None)));
+}
+
 fn diagnostic_codes(output: &Output) -> Vec<String> {
     stderr(output)
         .lines()
