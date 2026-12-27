@@ -251,6 +251,19 @@ jobs:
       - name: test
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
+      # mora-driver's ignored tests are child tests: each runs in this test
+      # process here and must return without its marker. One that runs its
+      # body ends the test binary before its summary, and cargo can still
+      # exit 0, so the step checks for a passing summary of at least one
+      # test. Only mora-driver, only on Windows: the ignored child tests of
+      # mora-rt, mora-codegen, mora-link and mora-testkit, and the other
+      # systems, have no such step.
+      - name: test (mora-driver ignored, Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          cargo test -p mora-driver --lib --locked -- --ignored | tee "$RUNNER_TEMP/ignored.log"
+          grep -q '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/ignored.log"
       # The spec examples run on every host, not only in the linux job.
       - name: xtask spec-examples
         if: ${{ !cancelled() }}
