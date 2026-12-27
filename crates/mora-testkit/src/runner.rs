@@ -65,7 +65,8 @@ pub const INTERNAL_ERROR_PREFIX: &str = "jit-runner: internal error: ";
 /// [`Runners::build`] builds.
 pub const DEBUG_RUNNER: &str = "jit-runner-debug";
 
-/// The runner of each profile, each linking that profile's runtime.
+/// The runner of each runtime; a program runs in the one that links its
+/// profile's runtime.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runners {
     /// `jit-runner`, with the release runtime.
@@ -75,7 +76,7 @@ pub struct Runners {
 }
 
 impl Runners {
-    /// The runner that runs programs built in `profile`.
+    /// The runner that links `profile`'s runtime.
     pub fn of(&self, profile: Profile) -> &Path {
         match profile.runtime {
             RuntimeBuild::Debug => &self.debug,

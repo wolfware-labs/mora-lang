@@ -10,7 +10,7 @@ use mora_hir::test_support::doubling;
 use mora_test_support::Scratch;
 use mora_testkit::{Aot, Backend, Compiler, FrontEnd, Profile, Runners};
 
-/// The runner of each profile, the debug one built once for every test.
+/// The runner of each runtime, the debug one built once for every test.
 fn runners() -> Runners {
     static RUNNERS: OnceLock<Runners> = OnceLock::new();
     RUNNERS
