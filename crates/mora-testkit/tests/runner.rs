@@ -315,6 +315,17 @@ fn a_runner_without_a_path_is_a_usage_error() {
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
+    assert_usage_error(output);
+}
+
+#[test]
+fn the_release_runner_refuses_debug_as_a_profile_name() {
+    let runners = runners();
+    let output = runner_output(&runners.release, "debug", b"return 0;\n");
+    assert_usage_error(output);
+}
+
+fn assert_usage_error(output: std::process::Output) {
     assert_eq!(output.status.code(), Some(70));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),

@@ -714,6 +714,15 @@ mod tests {
     }
 
     #[test]
+    fn the_runner_refuses_a_name_that_is_not_a_profile() {
+        let settings = ["debug", "none", "true"].map(str::to_owned);
+        for name in ["debug", "Dev", "fast", ""] {
+            assert!(RunnerProfile::parse(name, &[]).is_none(), "{name:?}");
+            assert!(RunnerProfile::parse(name, &settings).is_none(), "{name:?}");
+        }
+    }
+
+    #[test]
     fn the_runner_refuses_incomplete_or_invalid_settings() {
         for settings in [
             &["debug"][..],
