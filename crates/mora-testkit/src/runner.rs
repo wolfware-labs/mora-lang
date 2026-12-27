@@ -76,9 +76,9 @@ pub struct Runners {
 }
 
 impl Runners {
-    /// The runner that links `profile`'s runtime.
-    pub fn of(&self, profile: Profile) -> &Path {
-        match profile.runtime {
+    /// The runner that links `runtime`.
+    pub fn of(&self, runtime: RuntimeBuild) -> &Path {
+        match runtime {
             RuntimeBuild::Debug => &self.debug,
             RuntimeBuild::Release => &self.release,
         }
@@ -626,8 +626,8 @@ mod tests {
             release: "r".into(),
             debug: "d".into(),
         };
-        assert_eq!(runners.of(Profile::dev()), Path::new("d"));
-        assert_eq!(runners.of(Profile::release()), Path::new("r"));
+        assert_eq!(runners.of(RuntimeBuild::Debug), Path::new("d"));
+        assert_eq!(runners.of(RuntimeBuild::Release), Path::new("r"));
     }
 
     #[test]

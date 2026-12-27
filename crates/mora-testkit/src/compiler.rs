@@ -345,7 +345,13 @@ impl FrontEnd {
         let profile = self.analyzed(path, text, |analysis| {
             error_free(analysis).map(|analysis| analysis.profile(profile))
         })?;
-        match crate::runner::run_child(runners.of(profile), path, text, profile, self.timeout) {
+        match crate::runner::run_child(
+            runners.of(profile.runtime),
+            path,
+            text,
+            profile,
+            self.timeout,
+        ) {
             Ok(output) => Ok((output, profile.runtime)),
             // The program has errors only code generation finds. The build
             // that finds them again here gives them as diagnostics.
