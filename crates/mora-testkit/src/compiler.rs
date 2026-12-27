@@ -467,20 +467,12 @@ pub enum Backend {
 /// The profiles a run test goes through, each with every backend (§20.1).
 pub(crate) const PROFILES: [Profile; 2] = [Profile::dev(), Profile::release()];
 
-/// The name of `profile`, as problems name it and as a run test marks a line
-/// that holds only for it, as in `// exit[debug]: 101`.
-pub(crate) fn profile_name(profile: Profile) -> &'static str {
-    match profile.name {
-        mora_driver::ProfileName::Dev => "debug",
-        mora_driver::ProfileName::Release => "release",
-    }
-}
-
-/// The profile [`profile_name`] names `name`; `None` for another name.
+/// Looks up a profile by [`mora_driver::ProfileName::as_str`], the name
+/// used in run-test markers, problem labels and the runner's arguments.
 pub(crate) fn profile_named(name: &str) -> Option<Profile> {
     PROFILES
         .into_iter()
-        .find(|&profile| profile_name(profile) == name)
+        .find(|profile| profile.name.as_str() == name)
 }
 
 impl Backend {

@@ -70,7 +70,7 @@ pub fn split_marker<'a>(line: &'a str, marker: &str) -> Option<(Option<&'a str>,
 }
 
 /// Whether `line` starts with the marker of a run expectation, plain or
-/// marked for a profile, as `// expect:` or `// exit[debug]:`. A name that
+/// marked for a profile, as `// expect:` or `// exit[dev]:`. A name that
 /// is not a profile counts too, so that the run harness reports it.
 pub fn is_expectation(line: &str) -> bool {
     let line = line.trim_start();
@@ -117,7 +117,7 @@ mod tests {
             "// expect: a",
             "// stderr: a",
             "// exit: 1",
-            "  // exit[debug]: 101",
+            "  // exit[dev]: 101",
             "// expect[release]: a",
             "// stderr[fast]: a",
         ] {
@@ -125,7 +125,7 @@ mod tests {
         }
         for line in [
             "// expected: a",
-            "// expect[debug] a",
+            "// expect[dev] a",
             "// error: MR0300",
             "let x = 1;",
         ] {
@@ -147,10 +147,10 @@ mod tests {
     fn split_marker_gives_the_profile_name_and_the_text_after_the_colon() {
         assert_eq!(split_marker("// exit: 3", EXIT), Some((None, " 3")));
         assert_eq!(
-            split_marker("// expect[debug]: a", EXPECT),
-            Some((Some("debug"), " a"))
+            split_marker("// expect[dev]: a", EXPECT),
+            Some((Some("dev"), " a"))
         );
         assert_eq!(split_marker("// expect: a", STDERR), None);
-        assert_eq!(split_marker("// expect[debug a", EXPECT), None);
+        assert_eq!(split_marker("// expect[dev a", EXPECT), None);
     }
 }

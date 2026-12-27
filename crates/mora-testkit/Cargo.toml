@@ -58,7 +58,7 @@ name = "jit-runner"
 path = "src/bin/jit-runner.rs"
 test = false
 
-# `jit-runner` with the debug runtime, for programs built in the debug
+# `jit-runner` with the debug runtime, for programs built in the dev
 # profile. `Runners::build` builds it with a cargo of its own: one build
 # gives `mora-rt` the same features throughout, so the feature cannot be on
 # for one runner and off for the other.

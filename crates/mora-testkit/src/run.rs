@@ -2,7 +2,7 @@
 //! output, one line each, `// stderr:` lines giving its standard error the
 //! same way (empty by default), and an optional `// exit:` line giving its
 //! exit code (0 by default). The program runs in both profiles, and a line
-//! written `// expect[debug]:`, `// stderr[release]:` and so on holds only
+//! written `// expect[dev]:`, `// stderr[release]:` and so on holds only
 //! for that profile.
 
 use std::collections::BTreeSet;
@@ -12,7 +12,7 @@ use mora_rt::panic::PANIC_EXIT_CODE;
 use mora_target::RuntimeBuild;
 
 use crate::Profile;
-use crate::compiler::{Backend, Compiler, Output, PROFILES, profile_name, profile_named};
+use crate::compiler::{Backend, Compiler, Output, PROFILES, profile_named};
 use crate::diff::diff;
 use crate::ui::rendered;
 
@@ -31,10 +31,11 @@ pub struct Expected {
 ///
 /// # Errors
 ///
-/// A line marked with a name that is not a profile, an exit code that is
-/// not a number, and a second exit code for one profile: two plain
-/// `// exit:` lines, or a plain one and one marked for the profile. The
-/// `// expect:` and `// stderr:` lines, plain or marked, add up in order.
+/// An unknown name gives an error that lists the profiles. An exit code
+/// must be a number and may appear only once per profile. Two plain
+/// `// exit:` lines or a plain one and one marked for the profile give
+/// two exit codes. The `// expect:` and `// stderr:` lines, plain or
+/// marked, add up in order.
 pub fn expected(text: &str, profile: Profile) -> Result<Expected, String> {
     let mut stdout = String::new();
     let mut stderr = String::new();
@@ -48,7 +49,7 @@ pub fn expected(text: &str, profile: Profile) -> Result<Expected, String> {
         } else if let Some(rest) = marked(line, EXIT, profile, number)? {
             if exit.is_some() {
                 let written = &line[..line.len() - rest.len()];
-                let profile = profile_name(profile);
+                let profile = profile.name.as_str();
                 return Err(format!(
                     "line {number}: `{written}` gives the {profile} profile a second exit code"
                 ));
@@ -88,7 +89,14 @@ fn marked<'a>(
     };
     match profile_named(name) {
         Some(named) => Ok((named.name == profile.name).then_some(rest)),
-        None => Err(format!("line {number}: `{name}` is not a profile")),
+        None => {
+            let profiles = PROFILES
+                .map(|profile| format!("`[{}]`", profile.name.as_str()))
+                .join(" or ");
+            Err(format!(
+                "line {number}: `{name}` is not a profile; write {profiles}"
+            ))
+        }
     }
 }
 
@@ -216,7 +224,7 @@ fn run_backends(
     let mut outputs = Vec::new();
     for &backend in backends {
         for (profile, expected) in expectations {
-            let name = format!("{} {}", backend.name(), profile_name(*profile));
+            let name = format!("{} {}", backend.name(), profile.name.as_str());
             let (output, runtime) = match compiler.run_with_runtime(path, text, backend, *profile) {
                 Ok(output) => output,
                 Err(checked) => {
@@ -355,7 +363,7 @@ fn is_frame(line: &str) -> bool {
 /// How the AOT build's output `aot` differs from the JIT's `jit` in
 /// `profile`, one problem for each of stdout, stderr and the exit code.
 fn disagreement(profile: Profile, jit: &Output, aot: &Output) -> Vec<String> {
-    let name = format!("{} {}", Backend::Aot.name(), profile_name(profile));
+    let name = format!("{} {}", Backend::Aot.name(), profile.name.as_str());
     let mut problems = Vec::new();
     for (stream, jit, aot) in [
         ("stdout", &jit.stdout, &aot.stdout),
@@ -470,7 +478,7 @@ mod tests {
         );
         for bad in [
             "// skip: x".to_owned(),
-            "// skip[debug]: x".to_owned(),
+            "// skip[dev]: x".to_owned(),
             "// skip[no-such-arch]: x".to_owned(),
             format!("// skip[{arch}]:  "),
             format!("// skip[{arch}] no colon"),
@@ -566,18 +574,18 @@ mod tests {
         );
         assert_eq!(
             expected("// exit: 1\n// exit: 2", Profile::dev()),
-            Err("line 2: `// exit:` gives the debug profile a second exit code".to_owned())
+            Err("line 2: `// exit:` gives the dev profile a second exit code".to_owned())
         );
     }
 
     #[test]
     fn a_marked_line_holds_only_for_its_profile() {
-        let text = "// expect: both\n// expect[debug]: debug\n// expect[release]: release\n\
-                    // stderr[debug]: panic\n// exit[debug]: 101\n// expect: last\n";
+        let text = "// expect: both\n// expect[dev]: dev\n// expect[release]: release\n\
+                    // stderr[dev]: panic\n// exit[dev]: 101\n// expect: last\n";
         assert_eq!(
             expected(text, Profile::dev()),
             Ok(Expected {
-                stdout: "both\ndebug\nlast\n".to_owned(),
+                stdout: "both\ndev\nlast\n".to_owned(),
                 stderr: "panic\n".to_owned(),
                 exit: 101,
             })
@@ -591,7 +599,7 @@ mod tests {
             })
         );
         // Not markers: no colon after the name.
-        let text = "// expect[debug] x\n// expected: y\n// expect[debug x\n";
+        let text = "// expect[dev] x\n// expected: y\n// expect[dev x\n";
         assert_eq!(expected(text, Profile::dev()).unwrap().stdout, "");
     }
 
@@ -601,7 +609,7 @@ mod tests {
             runtime: RuntimeBuild::Debug,
             ..Profile::release()
         };
-        let text = "// expect[debug]: dev\n// expect[release]: release\n";
+        let text = "// expect[dev]: dev\n// expect[release]: release\n";
         assert_eq!(expected(text, release).unwrap().stdout, "release\n");
     }
 
@@ -609,7 +617,7 @@ mod tests {
     fn a_marked_line_must_name_a_profile_and_one_exit_each() {
         assert_eq!(
             expected("// expect[fast]: x\n", Profile::release()),
-            Err("line 1: `fast` is not a profile".to_owned())
+            Err("line 1: `fast` is not a profile; write `[dev]` or `[release]`".to_owned())
         );
         let text = "// exit: 1\n// exit[release]: 2\n";
         assert_eq!(expected(text, Profile::dev()).map(|e| e.exit), Ok(1));
@@ -622,7 +630,7 @@ mod tests {
         );
         assert_eq!(
             expectations("// stderr[fast]: x\n"),
-            Err("line 1: `fast` is not a profile".to_owned())
+            Err("line 1: `fast` is not a profile; write `[dev]` or `[release]`".to_owned())
         );
     }
 }

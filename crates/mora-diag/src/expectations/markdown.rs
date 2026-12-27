@@ -372,7 +372,7 @@ F();
             "// expect: a",
             "// stderr: a",
             "// exit: 3",
-            "// exit[debug]: 101",
+            "// exit[dev]: 101",
             "// expect[release]: a",
         ] {
             assert_eq!(expects(first), Some(Expects::Output), "{first}");
