@@ -103,22 +103,29 @@ fn run_mutants_exclusions() -> CommandResult {
         &mut mutants_exclusions::version_command(&root),
     )?);
     let listing = tools::stdout_of(&mut mutants_exclusions::listing_command(&root))?;
-    let problems = mutants_exclusions::check(&entries, &listing);
-    if problems.is_empty() {
-        println!(
-            "{}",
-            mutants_exclusions::ok_summary(entries.len(), listing.lines().count(), &version)
-        );
-        Ok(ExitCode::SUCCESS)
-    } else {
-        for problem in &problems {
-            eprintln!("{problem}");
+    match mutants_exclusions::check(&entries, &listing) {
+        Err(unreadable) => {
+            eprintln!("{unreadable}");
+            eprintln!("{}", mutants_exclusions::unreadable_summary(&version));
+            Ok(ExitCode::FAILURE)
         }
-        eprintln!(
-            "{}",
-            mutants_exclusions::failed_summary(&problems, &version)
-        );
-        Ok(ExitCode::FAILURE)
+        Ok(problems) if problems.is_empty() => {
+            println!(
+                "{}",
+                mutants_exclusions::ok_summary(entries.len(), listing.lines().count(), &version)
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(problems) => {
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            eprintln!(
+                "{}",
+                mutants_exclusions::failed_summary(&problems, &version)
+            );
+            Ok(ExitCode::FAILURE)
+        }
     }
 }
 

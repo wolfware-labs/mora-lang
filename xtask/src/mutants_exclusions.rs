@@ -56,11 +56,29 @@ pub fn entries(text: &str) -> Result<Vec<Entry>, String> {
         .collect()
 }
 
-/// A listing the check cannot read, or a pattern that fails the check.
+const LISTING_ARGS: [&str; 5] = ["mutants", "--list", "--no-config", "--line-col", "true"];
+
+/// A listing that prevents the check from judging any entry.
+#[derive(Debug)]
+pub struct Unreadable {
+    /// Why the listing is empty or malformed.
+    reason: String,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cargo {} printed no listing this check can read: {}",
+            LISTING_ARGS.join(" "),
+            self.reason
+        )
+    }
+}
+
+/// A pattern that fails the check.
 #[derive(Debug)]
 pub enum Problem<'a> {
-    /// The listing is empty or a line has an unexpected form.
-    Listing { reason: String },
     /// The pattern did not compile.
     NotRegex {
         entry: &'a Entry,
@@ -75,15 +93,9 @@ pub enum Problem<'a> {
     },
 }
 
-const LISTING: &str = "cargo mutants --list --no-config --line-col true";
-
 impl fmt::Display for Problem<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Listing { reason } => write!(
-                f,
-                "{LISTING} printed no listing this check can read: {reason}"
-            ),
             Self::NotRegex { entry, error } => {
                 write!(
                     f,
@@ -122,21 +134,17 @@ fn unrecognized_line(listing: &str) -> Option<String> {
         return Some("it printed nothing".to_owned());
     }
     let form = Regex::new(r"^[^:\s][^:]*:[0-9]+:[0-9]+: .+$").unwrap();
-    listing.lines().enumerate().find_map(|(index, line)| {
-        (line.contains('\x1b') || !form.is_match(line)).then(|| {
-            format!(
-                "line {} is not <path>:<line>:<col>: <text>: {line:?}",
-                index + 1
-            )
-        })
+    (1usize..).zip(listing.lines()).find_map(|(number, line)| {
+        (line.contains('\x1b') || !form.is_match(line))
+            .then(|| format!("line {number} is not <path>:<line>:<col>: <text>: {line:?}"))
     })
 }
 
 /// Validate the listing before judging any pattern. Report all bad entries
 /// in configuration order.
-pub fn check<'a>(entries: &'a [Entry], listing: &'a str) -> Vec<Problem<'a>> {
+pub fn check<'a>(entries: &'a [Entry], listing: &'a str) -> Result<Vec<Problem<'a>>, Unreadable> {
     if let Some(reason) = unrecognized_line(listing) {
-        return vec![Problem::Listing { reason }];
+        return Err(Unreadable { reason });
     }
     let mut problems = Vec::new();
     for entry in entries {
@@ -157,14 +165,14 @@ pub fn check<'a>(entries: &'a [Entry], listing: &'a str) -> Vec<Problem<'a>> {
             _ => problems.push(Problem::Several { entry, mutants }),
         }
     }
-    problems
+    Ok(problems)
 }
 
 /// List the full names cargo-mutants filters, including the excluded ones.
 pub fn listing_command(root: &Path) -> Command {
     let mut command = Command::new(tools::cargo());
     command
-        .args(["mutants", "--list", "--no-config", "--line-col", "true"])
+        .args(LISTING_ARGS)
         .current_dir(root)
         .env("NO_COLOR", "1");
     command
@@ -196,20 +204,22 @@ pub fn ok_summary(entries: usize, mutants: usize, version: &str) -> String {
     )
 }
 
-/// The final line distinguishes a listing failure from entries to repoint.
+/// The final line when the check cannot read the listing.
+pub fn unreadable_summary(version: &str) -> String {
+    format!(
+        "mutants-exclusions: cargo-mutants printed no listing this check can read \
+         ({version}); check its version and environment, the entries were not judged"
+    )
+}
+
+/// The final line when one or more entries fail the check.
 pub fn failed_summary(problems: &[Problem<'_>], version: &str) -> String {
-    if matches!(problems, [Problem::Listing { .. }]) {
-        format!(
-            "mutants-exclusions: cargo-mutants printed no listing this check can read \
-             ({version}); check its version and environment, the entries were not judged"
-        )
-    } else {
-        format!(
-            "mutants-exclusions: {} problem(s) in {MUTANTS_CONFIG} ({version}); \
-             repoint each entry from `{LISTING}`",
-            problems.len()
-        )
-    }
+    format!(
+        "mutants-exclusions: {} problem(s) in {MUTANTS_CONFIG} ({version}); \
+         repoint each entry from `cargo {}`",
+        problems.len(),
+        LISTING_ARGS.join(" ")
+    )
 }
 
 #[cfg(test)]
@@ -230,14 +240,18 @@ mod tests {
     #[test]
     fn an_entry_naming_one_mutant_passes() {
         let entries = super::entries(&format!("exclude_re = ['{EXCLUSION}']")).unwrap();
-        assert!(super::check(&entries, &format!("{DWARF}\na.rs:2:3: other\n")).is_empty());
+        assert!(
+            super::check(&entries, &format!("{DWARF}\na.rs:2:3: other\n"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn an_entry_shifted_by_a_line_matches_no_mutant() {
         let entries = super::entries(&format!("exclude_re = [\n'{EXCLUSION}']")).unwrap();
         let listing = DWARF.replace(":68:", ":69:");
-        let problems = super::check(&entries, &listing);
+        let problems = super::check(&entries, &listing).unwrap();
         assert!(matches!(
             problems.as_slice(),
             [super::Problem::NoMatch { .. }]
@@ -252,7 +266,7 @@ mod tests {
     fn a_loose_entry_lists_every_mutant_it_matches() {
         let entries = super::entries("exclude_re = ['replace']").unwrap();
         let listing = "b.rs:2:1: replace b\nc.rs:3:1: delete c\na.rs:1:1: replace a";
-        let problems = super::check(&entries, listing);
+        let problems = super::check(&entries, listing).unwrap();
         assert!(matches!(
             problems.as_slice(),
             [super::Problem::Several { .. }]
@@ -270,7 +284,7 @@ mod tests {
     #[test]
     fn an_entry_that_is_no_regex_is_reported() {
         let entries = super::entries("exclude_re = ['^a(b$']").unwrap();
-        let problems = super::check(&entries, DWARF);
+        let problems = super::check(&entries, DWARF).unwrap();
         assert!(matches!(
             problems.as_slice(),
             [super::Problem::NotRegex { .. }]
@@ -291,13 +305,9 @@ mod tests {
             \x1b[38;5;13m<impl Writer for Section>::endian\x1b[0m \
             \x1b[35m-> LittleEndian\x1b[0m with \x1b[33mDefault::default()\x1b[0m";
         let entries = super::entries(&format!("exclude_re = ['{EXCLUSION}']")).unwrap();
-        let problems = super::check(&entries, line);
-        assert!(matches!(
-            problems.as_slice(),
-            [super::Problem::Listing { .. }]
-        ));
+        let error: super::Unreadable = super::check(&entries, line).unwrap_err();
         assert_eq!(
-            problems[0].to_string(),
+            error.to_string(),
             format!(
                 "cargo mutants --list --no-config --line-col true printed no listing \
                 this check can read: line 1 is not <path>:<line>:<col>: <text>: {line:?}"
@@ -308,13 +318,9 @@ mod tests {
     #[test]
     fn an_empty_listing_is_refused() {
         for listing in ["", "\n"] {
-            let problems = super::check(&[], listing);
-            assert!(matches!(
-                problems.as_slice(),
-                [super::Problem::Listing { .. }]
-            ));
+            let error = super::check(&[], listing).unwrap_err();
             assert_eq!(
-                problems[0].to_string(),
+                error.to_string(),
                 "cargo mutants --list --no-config --line-col true printed no listing \
                     this check can read: it printed nothing"
             );
@@ -325,10 +331,9 @@ mod tests {
     fn a_listing_line_without_a_position_is_refused() {
         let line = DWARF.replace(":68:9:", ":");
         let listing = format!("{DWARF}\n{line}");
-        let problems = super::check(&[], &listing);
-        assert_eq!(problems.len(), 1);
+        let error = super::check(&[], &listing).unwrap_err();
         assert_eq!(
-            problems[0].to_string(),
+            error.to_string(),
             format!(
                 "cargo mutants --list --no-config --line-col true printed no listing \
                 this check can read: line 2 is not <path>:<line>:<col>: <text>: {line:?}"
@@ -342,7 +347,14 @@ mod tests {
             "x:1:a: y",
             "",
         ] {
-            assert_eq!(super::check(&[], &format!("{DWARF}\n{bad}\n")).len(), 1);
+            let error = super::check(&[], &format!("{DWARF}\n{bad}\n")).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cargo mutants --list --no-config --line-col true printed no listing \
+                    this check can read: line 2 is not <path>:<line>:<col>: <text>: {bad:?}"
+                )
+            );
         }
     }
 
@@ -411,7 +423,7 @@ mod tests {
                 (cargo-mutants 27.1.0), ok"
         );
         let entries = super::entries("exclude_re = ['missing', 'replace', 'absent']").unwrap();
-        let problems = super::check(&entries, DWARF);
+        let problems = super::check(&entries, DWARF).unwrap();
         assert_eq!(problems.len(), 2);
         assert!(problems[0].to_string().ends_with(": missing"));
         assert!(problems[1].to_string().ends_with(": absent"));
@@ -420,8 +432,12 @@ mod tests {
             "mutants-exclusions: 2 problem(s) in .cargo/mutants.toml (cargo-mutants 27.1.0); \
                 repoint each entry from `cargo mutants --list --no-config --line-col true`"
         );
+    }
+
+    #[test]
+    fn the_unreadable_summary_names_the_version() {
         assert_eq!(
-            super::failed_summary(&super::check(&entries, ""), VERSION),
+            super::unreadable_summary(VERSION),
             "mutants-exclusions: cargo-mutants printed no listing this check can read \
                 (cargo-mutants 27.1.0); check its version and environment, \
                 the entries were not judged"
