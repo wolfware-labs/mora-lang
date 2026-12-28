@@ -14,6 +14,7 @@ mod codegen;
 mod error_codes;
 mod fuzz_lock;
 mod layers;
+mod mutants_exclusions;
 mod paths;
 mod runtime;
 mod sysroot;
