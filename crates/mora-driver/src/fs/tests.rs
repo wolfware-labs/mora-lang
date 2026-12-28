@@ -137,6 +137,26 @@ fn a_folder_renamed_into_the_name_is_not_removed_in_place_of_the_one_judged() {
 }
 
 #[test]
+fn an_empty_folder_renamed_into_the_name_is_not_removed_in_place_of_the_one_judged() {
+    let root = Scratch::in_temp("remove-empty-dir-if");
+    let dir = Directory::root(&root).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    let judged = id_of(&dir, "work");
+    fs::rename(root.join("work"), root.join("moved")).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    let error = dir
+        .remove_empty_dir_if("work".as_ref(), judged)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the name no longer refers to the folder that was checked"
+    );
+    assert!(root.join("work").exists());
+    dir.remove_empty_dir_if("moved".as_ref(), judged).unwrap();
+    assert!(!root.join("moved").exists());
+}
+
+#[test]
 fn a_tree_with_a_read_only_file_is_removed() {
     let root = Scratch::in_temp("remove-tree-read-only");
     let file = nested(&root, "tree", 1).join("file");
