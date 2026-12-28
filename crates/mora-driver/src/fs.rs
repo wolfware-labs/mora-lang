@@ -49,6 +49,15 @@ impl Directory {
         }
     }
 
+    /// Opens each child from the previous handle. An empty path keeps this folder.
+    pub(crate) fn open_path(self, parts: &[impl AsRef<OsStr>]) -> Result<Self, OpenProblem> {
+        let mut folder = self;
+        for part in parts {
+            folder = folder.open_dir(part.as_ref())?;
+        }
+        Ok(folder)
+    }
+
     /// Opens the child only if its name still refers to the folder `id`.
     pub(crate) fn open_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<Self> {
         let folder = self.open_dir(name)?;

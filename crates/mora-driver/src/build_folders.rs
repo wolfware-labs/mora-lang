@@ -983,10 +983,7 @@ fn work_folders_in(
 /// take the setup lock or read the folders, reports these instead (§17.3).
 pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
     let temp = root.join("target").join("mora").join("tmp");
-    let held = Directory::root(root)
-        .and_then(|root| root.open_dir("target".as_ref()))
-        .and_then(|target| target.open_dir("mora".as_ref()))
-        .and_then(|mora| mora.open_dir("tmp".as_ref()));
+    let held = Directory::root(root).and_then(|root| root.open_path(&["target", "mora", "tmp"]));
     let Ok(tmp) = held else {
         return Vec::new();
     };

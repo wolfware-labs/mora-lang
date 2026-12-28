@@ -61,10 +61,7 @@ pub(crate) struct SourceFolder {
 
 impl SourceFolder {
     pub(crate) fn open(root: &Path, parts: &[&OsStr]) -> Result<Self, ReplaceProblem> {
-        let mut folder = Directory::root(root)?;
-        for part in parts {
-            folder = folder.open_dir(part)?;
-        }
+        let folder = Directory::root(root)?.open_path(parts)?;
         Ok(Self {
             root: root.to_owned(),
             parts: parts.iter().map(|part| part.to_os_string()).collect(),
@@ -90,10 +87,7 @@ impl SourceFolder {
     /// leads to it changes nothing, and a missing folder, a link or another
     /// folder at the end of the path refuses the fix.
     fn still_held(&self) -> Result<(), ReplaceProblem> {
-        let mut folder = Directory::root(&self.root)?;
-        for part in &self.parts {
-            folder = folder.open_dir(part)?;
-        }
+        let folder = Directory::root(&self.root)?.open_path(&self.parts)?;
         if folder.id()? != self.held {
             return Err(ReplaceProblem::Changed);
         }

@@ -64,6 +64,34 @@ fn a_child_folder_opens_only_while_it_is_the_one_held() {
 }
 
 #[test]
+fn a_path_of_folders_opens_part_by_part() {
+    let root = Scratch::in_temp("open-path");
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    let open = |parts: &[&str]| Directory::root(&root).unwrap().open_path(parts);
+    let nested = Directory::root(&root.join("a/b")).unwrap();
+    assert_eq!(
+        open(&["a", "b"]).unwrap().id().unwrap(),
+        nested.id().unwrap()
+    );
+    let dir = Directory::root(&root).unwrap();
+    assert_eq!(open(&[]).unwrap().id().unwrap(), dir.id().unwrap());
+    assert!(matches!(
+        open(&["a", "missing"]),
+        Err(super::OpenProblem::Io(error)) if error.kind() == io::ErrorKind::NotFound
+    ));
+
+    #[cfg(unix)]
+    {
+        fs::rename(root.join("a"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", root.join("a")).unwrap();
+        assert!(matches!(
+            open(&["a", "b"]),
+            Err(super::OpenProblem::NonRegular)
+        ));
+    }
+}
+
+#[test]
 fn a_made_folder_is_handed_back_empty() {
     let root = Scratch::in_temp("create-dir-handle");
     let dir = Directory::root(&root).unwrap();
