@@ -403,6 +403,11 @@ mod tests {
     #[test]
     fn an_examine_re_is_refused_until_it_has_a_rule() {
         assert_eq!(
+            super::entries("examine_re = ['x']").unwrap_err(),
+            ".cargo/mutants.toml:1: examine_re is not checked; give it a rule in \
+                cargo xtask mutants-exclusions first"
+        );
+        assert_eq!(
             super::entries("exclude_re = ['x']\nexamine_re = ['x']").unwrap_err(),
             ".cargo/mutants.toml:2: examine_re is not checked; give it a rule in \
                 cargo xtask mutants-exclusions first"
@@ -453,6 +458,14 @@ mod tests {
         assert_eq!(super::version_line("cargo-mutants 27.1.0\nmore\n"), VERSION);
         assert_eq!(
             super::version_line(""),
+            "cargo-mutants (no version printed)"
+        );
+        assert_eq!(
+            super::version_line("\n"),
+            "cargo-mutants (no version printed)"
+        );
+        assert_eq!(
+            super::version_line("  \ncargo-mutants 27.1.0\n"),
             "cargo-mutants (no version printed)"
         );
     }
