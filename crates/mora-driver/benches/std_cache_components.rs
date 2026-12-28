@@ -39,6 +39,18 @@ mod unix {
         }
     }
 
+    fn unavailable_directory(std_sample: &StdCacheSample) -> Directories {
+        let dirs = Directories::new();
+        fs::write(dirs.project.join("target"), b"not a folder").unwrap();
+        let report = dirs.cache.read_entry(&dirs.project, std_sample);
+        assert_eq!(
+            report.unavailable,
+            Some("cache directory unavailable (expected a regular cache path)".to_owned())
+        );
+        assert_eq!((report.hits, report.misses, report.rejected), (0, 0, 0));
+        dirs
+    }
+
     pub(super) fn main() {
         let mut criterion = Criterion::default().configure_from_args();
         let mut group = criterion.benchmark_group("std-cache");
@@ -74,6 +86,12 @@ mod unix {
                 BatchSize::PerIteration,
             );
         });
+
+        let dirs = unavailable_directory(&std_sample);
+        group.bench_function("unavailable-directory", |b| {
+            b.iter(|| black_box(dirs.cache.read_entry(black_box(&dirs.project), &std_sample)));
+        });
+        drop(dirs);
 
         for (name, rejected) in [("read-valid", false), ("read-rejected", true)] {
             let dirs = Directories::new();
