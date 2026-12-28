@@ -96,37 +96,36 @@ pub enum Problem<'a> {
 impl fmt::Display for Problem<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRegex { entry, error } => {
-                write!(
-                    f,
-                    "{MUTANTS_CONFIG}:{}: exclude_re entry is not a valid regex: {}",
-                    entry.line, entry.pattern
-                )?;
-                for line in error.to_string().lines() {
-                    write!(f, "\n    {line}")?;
-                }
-                Ok(())
-            }
+            Self::NotRegex { entry, error } => write!(
+                f,
+                "{MUTANTS_CONFIG}:{}: exclude_re entry is not a valid regex: {}{}",
+                entry.line,
+                entry.pattern,
+                indented(error.to_string().lines())
+            ),
             Self::NoMatch { entry } => write!(
                 f,
                 "{MUTANTS_CONFIG}:{}: exclude_re entry matches no mutant: {}",
                 entry.line, entry.pattern
             ),
-            Self::Several { entry, mutants } => {
-                write!(
-                    f,
-                    "{MUTANTS_CONFIG}:{}: exclude_re entry matches {} mutants: {}",
-                    entry.line,
-                    mutants.len(),
-                    entry.pattern
-                )?;
-                for mutant in mutants {
-                    write!(f, "\n    {mutant}")?;
-                }
-                Ok(())
-            }
+            Self::Several { entry, mutants } => write!(
+                f,
+                "{MUTANTS_CONFIG}:{}: exclude_re entry matches {} mutants: {}{}",
+                entry.line,
+                mutants.len(),
+                entry.pattern,
+                indented(mutants)
+            ),
         }
     }
+}
+
+/// Each item on a line of its own after the message, indented by four spaces.
+fn indented<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
+    items
+        .into_iter()
+        .map(|item| format!("\n    {item}"))
+        .collect()
 }
 
 fn unrecognized_line(listing: &str) -> Option<String> {
@@ -297,6 +296,15 @@ mod tests {
         );
         assert!(error.contains("unclosed group"));
         assert!(error.lines().all(|line| line.starts_with("    ")));
+        let pattern = "^a(b$";
+        let detail = regex::Regex::new(pattern).unwrap_err().to_string();
+        let expected = std::iter::once(
+            ".cargo/mutants.toml:1: exclude_re entry is not a valid regex: ^a(b$".to_owned(),
+        )
+        .chain(detail.lines().map(|line| format!("    {line}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert_eq!(message, expected);
     }
 
     #[test]
