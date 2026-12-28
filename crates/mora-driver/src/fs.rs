@@ -1,17 +1,9 @@
 //! Bounded project input from regular files (§17.2, §17.3).
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-use mora_diag::{Diagnostic, Label, codes};
-use mora_pkg::Manifest;
-use mora_span::{FileId, LineIndex, SourceText, Span, TextError};
-
-use crate::{Database, ProjectFile};
 
 #[cfg(unix)]
 #[path = "fs/unix.rs"]
@@ -24,8 +16,7 @@ mod platform;
 #[path = "fs/windows.rs"]
 mod platform;
 
-use platform::Entries;
-pub(crate) use platform::{Directory, EntryId};
+pub(crate) use platform::{Directory, Entries, EntryId};
 
 pub(crate) fn real_directory(metadata: &Metadata) -> bool {
     platform::real_directory(metadata)
@@ -117,11 +108,6 @@ fn replaced() -> io::Error {
     io::Error::other("the name no longer refers to the folder to remove")
 }
 
-pub(crate) const MANIFEST: &str = "mora.toml";
-const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
-/// The most entries (files, folders, links and the rest) that discovery visits
-/// under `src/`. A tree of refused entries is bounded by it as well.
-const MAX_ENTRIES: usize = 65_536;
 /// How many levels of folders below the one it removes
 /// [`Directory::remove_tree`] goes down. A work folder the build makes holds
 /// `.run`, whose copy of the debug folder is one level deeper and holds the
@@ -130,32 +116,6 @@ const MAX_ENTRIES: usize = 65_536;
 /// made by hand, and the walk refuses it rather than recurse as deep as the
 /// tree goes.
 pub(crate) const MAX_TREE_DEPTH: usize = 16;
-
-/// A project path that the driver could not access.
-#[derive(Debug)]
-pub struct ProjectIoError {
-    pub path: PathBuf,
-    pub source: io::Error,
-}
-
-impl std::fmt::Display for ProjectIoError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cannot read {}: {}", self.path.display(), self.source)
-    }
-}
-
-impl std::error::Error for ProjectIoError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.source)
-    }
-}
-
-/// A project's sources in relative path order, and files discovery refused.
-#[derive(Debug, Default)]
-pub struct Discovery {
-    pub files: Vec<ProjectFile>,
-    pub diagnostics: Vec<Diagnostic>,
-}
 
 #[derive(Debug)]
 pub(crate) enum OpenProblem {
@@ -229,201 +189,7 @@ pub(crate) enum Kind {
     Other,
 }
 
-/// Registers the manifest in the analysis database and reads its settings.
-/// The manifest is not one of the project's Mora sources.
-pub fn parse_manifest(
-    db: &mut Database,
-    text: Result<SourceText, TextError>,
-) -> (FileId, Result<Manifest, Vec<Diagnostic>>) {
-    let text = match text {
-        Ok(text) if text.len() as u64 <= MAX_MANIFEST_LEN => text,
-        Ok(_) | Err(TextError::TooLarge { .. }) => {
-            let id = db.rejected_file(MANIFEST);
-            return (id, Err(vec![manifest_too_long(id)]));
-        }
-        Err(error) => {
-            let id = db.rejected_file(MANIFEST);
-            return (id, Err(vec![mora_syntax::text_diagnostic(id, error)]));
-        }
-    };
-    let file = db.file(MANIFEST, MANIFEST, text);
-    let id = file.id(db);
-    (id, Manifest::parse(file.text(db), id))
-}
-
-/// Reads and registers the root's regular manifest.
-pub fn read_manifest(
-    db: &mut Database,
-    root: &Path,
-) -> Result<(FileId, Result<Manifest, Vec<Diagnostic>>), ProjectIoError> {
-    let path = root.join(MANIFEST);
-    match Directory::root(root)
-        .map_err(ReadProblem::from)
-        .and_then(|dir| read_regular(&dir, MANIFEST.as_ref(), MAX_MANIFEST_LEN))
-    {
-        Ok(bytes) => Ok(parse_manifest(db, SourceText::from_bytes(bytes))),
-        Err(ReadProblem::Refused(Refusal::TooLong(_))) => {
-            let id = db.rejected_file(MANIFEST);
-            Ok((id, Err(vec![manifest_too_long(id)])))
-        }
-        Err(ReadProblem::Refused(Refusal::NonRegular)) => {
-            let id = db.rejected_file(MANIFEST);
-            Ok((id, Err(vec![not_regular(id)])))
-        }
-        Err(ReadProblem::Io(source)) => Err(ProjectIoError { path, source }),
-    }
-}
-
-fn manifest_too_long(file: FileId) -> Diagnostic {
-    Diagnostic::error(
-        codes::MR0506,
-        "the project manifest must be at most 1 MiB",
-        Label::unlabeled(Span::file_start(file)),
-    )
-}
-
-fn not_regular(file: FileId) -> Diagnostic {
-    Diagnostic::error(
-        codes::MR0507,
-        "project files and directories must be regular files or real directories",
-        Label::unlabeled(Span::file_start(file)),
-    )
-}
-
-/// Discovers the `.mr` files built with the project, refusing links and
-/// special files. Diagnostics use the same database as compilation.
-pub fn discover(
-    db: &mut Database,
-    root: &Path,
-    manifest: FileId,
-) -> Result<Discovery, ProjectIoError> {
-    discover_with_identity(db, root, manifest).map(|(found, _)| found)
-}
-
-pub(crate) fn discover_with_identity(
-    db: &mut Database,
-    root: &Path,
-    manifest: FileId,
-) -> Result<(Discovery, BTreeMap<String, EntryId>), ProjectIoError> {
-    discover_with_limit(db, root, manifest, MAX_ENTRIES)
-}
-
-fn discover_with_limit(
-    db: &mut Database,
-    root: &Path,
-    manifest: FileId,
-    limit: usize,
-) -> Result<(Discovery, BTreeMap<String, EntryId>), ProjectIoError> {
-    let show_io = |relative: &Path, source| ProjectIoError {
-        path: root.join(relative),
-        source,
-    };
-    let mut found = Discovery::default();
-    let mut identities = BTreeMap::new();
-    let src = match Directory::root(root).and_then(|dir| dir.open_dir("src".as_ref())) {
-        Ok(dir) => dir,
-        Err(OpenProblem::Io(source)) if source.kind() == io::ErrorKind::NotFound => {
-            return Ok((found, identities));
-        }
-        Err(OpenProblem::Io(source)) => return Err(show_io(Path::new("src"), source)),
-        Err(OpenProblem::NonRegular) => {
-            found.diagnostics.push(not_regular(db.rejected_file("src")));
-            return Ok((found, identities));
-        }
-    };
-    let mut pending =
-        vec![Walk::new(src, "src".to_owned()).map_err(|source| show_io(Path::new("src"), source))?];
-    let mut refused = Vec::new();
-    let mut visited = 0;
-    while let Some(parent) = pending.last_mut() {
-        let Some(entry) = parent.entries.next() else {
-            pending.pop();
-            continue;
-        };
-        let name = entry.map_err(|err| show_io(Path::new(&parent.relative), err))?;
-        if visited == limit {
-            found.diagnostics.push(Diagnostic::error(
-                codes::MR0509,
-                format!("a project may have at most {limit} files and folders under src"),
-                Label::unlabeled(Span::file_start(manifest)),
-            ));
-            break;
-        }
-        visited += 1;
-        let relative = format!("{}/{}", parent.relative, name.to_string_lossy());
-        let full = Path::new(&relative);
-        let Some(text_name) = name.to_str() else {
-            refused.push((relative, Refusal::NonRegular));
-            continue;
-        };
-        let kind = parent
-            .dir
-            .kind(&name)
-            .map_err(|source| show_io(full, source))?;
-        let attempt = match kind {
-            Kind::Directory => match parent.dir.open_dir(&name) {
-                Ok(dir) => {
-                    let walk =
-                        Walk::new(dir, relative.clone()).map_err(|source| show_io(full, source))?;
-                    pending.push(walk);
-                    continue;
-                }
-                Err(problem) => Err(problem.into()),
-            },
-            Kind::Regular if text_name.ends_with(".mr") && !text_name.ends_with(".tests.mr") => {
-                read_source(&parent.dir, &name, LineIndex::MAX_LEN as u64)
-            }
-            Kind::Regular => continue,
-            Kind::Other => Err(ReadProblem::Refused(Refusal::NonRegular)),
-        };
-        match attempt {
-            Ok((bytes, identity)) => {
-                identities.insert(relative.clone(), identity);
-                found.files.push(ProjectFile {
-                    shown: relative.clone(),
-                    path: relative,
-                    bytes,
-                });
-            }
-            Err(ReadProblem::Io(source)) => return Err(show_io(full, source)),
-            Err(ReadProblem::Refused(problem)) => refused.push((relative, problem)),
-        }
-    }
-    found.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    refused.sort_by(|a, b| a.0.cmp(&b.0));
-    found
-        .diagnostics
-        .extend(refused.into_iter().map(|(path, problem)| {
-            let id = db.rejected_file(path);
-            match problem {
-                Refusal::NonRegular => not_regular(id),
-                Refusal::TooLong(len) => {
-                    mora_syntax::text_diagnostic(id, TextError::TooLarge { len })
-                }
-            }
-        }));
-    Ok((found, identities))
-}
-
-/// A directory and its streaming iterator, kept on the traversal stack.
-struct Walk {
-    dir: Directory,
-    relative: String,
-    entries: Entries,
-}
-
-impl Walk {
-    fn new(dir: Directory, relative: String) -> io::Result<Self> {
-        let entries = dir.entries()?;
-        Ok(Self {
-            dir,
-            relative,
-            entries,
-        })
-    }
-}
-
-fn read_source(
+pub(crate) fn read_source(
     dir: &Directory,
     name: &OsStr,
     limit: u64,

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{ProjectIoError, fs::MANIFEST};
+use crate::{ProjectIoError, discover::MANIFEST};
 
 /// Finds a project from its current directory or a qualifying ancestor.
 /// The current directory is always searched, even when it could not be used
