@@ -14,7 +14,7 @@ use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat};
 use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
-use super::{Kind, OpenProblem, replaced};
+use super::{Kind, OpenProblem};
 
 #[derive(Debug)]
 pub(crate) struct Directory(File);
@@ -139,9 +139,7 @@ impl Directory {
     /// swapped in between the check and the removal is removed instead; one
     /// that holds anything is refused by the removal itself.
     pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
-        if self.open_dir(name)?.id()? != id {
-            return Err(replaced());
-        }
+        self.open_dir_if(name, id)?;
         unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
     }
 

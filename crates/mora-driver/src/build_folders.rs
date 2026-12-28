@@ -878,11 +878,7 @@ impl WorkFolder {
     /// still refers to the folder this build made: the handle the publish
     /// reads the staged folders' identities and removes backups through.
     fn open(&self) -> io::Result<Directory> {
-        let folder = self.parent.open_dir(&self.name)?;
-        if folder.id()? != self.id {
-            return Err(crate::fs::replaced());
-        }
-        Ok(folder)
+        self.parent.open_dir_if(&self.name, self.id)
     }
 
     /// Takes the lock of the folder `work` that was just created, held

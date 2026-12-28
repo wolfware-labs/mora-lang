@@ -49,6 +49,15 @@ impl Directory {
         }
     }
 
+    /// Opens the child only if its name still refers to the folder `id`.
+    pub(crate) fn open_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<Self> {
+        let folder = self.open_dir(name)?;
+        if folder.id()? != id {
+            return Err(replaced());
+        }
+        Ok(folder)
+    }
+
     /// Removes the folder `name` and everything in it, each entry through the
     /// handle of its own folder and never through a link: a link or junction
     /// in the tree is removed itself, and what it points at is left alone. It
@@ -66,10 +75,7 @@ impl Directory {
     /// A tree more than [`MAX_TREE_DEPTH`] folders deep is refused before
     /// anything below that depth is touched.
     pub(crate) fn remove_tree(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
-        let folder = self.open_dir(name)?;
-        if folder.id()? != id {
-            return Err(replaced());
-        }
+        let folder = self.open_dir_if(name, id)?;
         self.remove_opened(name, folder, id, MAX_TREE_DEPTH)
     }
 
@@ -105,7 +111,7 @@ impl Directory {
 }
 
 /// The error when a folder name refers to a different identity.
-pub(crate) fn replaced() -> io::Error {
+fn replaced() -> io::Error {
     io::Error::other("the name no longer refers to the folder that was checked")
 }
 

@@ -39,6 +39,31 @@ fn a_folder_has_one_identity_however_it_is_opened() {
 }
 
 #[test]
+fn a_child_folder_opens_only_while_it_is_the_one_held() {
+    let root = Scratch::in_temp("open-dir-if");
+    let dir = Directory::root(&root).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    let held = id_of(&dir, "work");
+    let open = |name: &str| dir.open_dir_if(name.as_ref(), held);
+    assert_eq!(open("work").unwrap().id().unwrap(), held);
+
+    fs::rename(root.join("work"), root.join("moved")).unwrap();
+    assert_eq!(open("work").unwrap_err().kind(), io::ErrorKind::NotFound);
+    fs::create_dir(root.join("work")).unwrap();
+    let error = open("work").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(
+        error.to_string(),
+        "the name no longer refers to the folder that was checked"
+    );
+    fs::write(root.join("file"), b"data").unwrap();
+    assert_eq!(
+        open("file").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
 fn a_made_folder_is_handed_back_empty() {
     let root = Scratch::in_temp("create-dir-handle");
     let dir = Directory::root(&root).unwrap();
