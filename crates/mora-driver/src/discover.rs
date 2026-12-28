@@ -14,7 +14,7 @@ use crate::fs::{
 use crate::{Database, ProjectFile};
 
 pub(crate) const MANIFEST: &str = "mora.toml";
-pub(crate) const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
+const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
 /// The most entries (files, folders, links and the rest) that discovery visits
 /// under `src/`. A tree of refused entries is bounded by it as well.
 const MAX_ENTRIES: usize = 65_536;

@@ -4,7 +4,6 @@ use std::io::{self, Read};
 use mora_test_support::Scratch;
 
 use super::{Directory, MAX_TREE_DEPTH, read_bounded};
-use crate::discover::MAX_MANIFEST_LEN;
 
 /// A chain of `levels` folders named `d` under `root/name`, with a file at
 /// the bottom; returns the bottom folder.
@@ -195,8 +194,8 @@ fn a_reader_is_not_read_at_all_when_metadata_is_over_the_limit() {
         )))
     ));
     assert!(matches!(
-        read_bounded(NeverRead, MAX_MANIFEST_LEN + 1, MAX_MANIFEST_LEN),
-        Err(super::ReadProblem::Refused(super::Refusal::TooLong(_)))
+        read_bounded(NeverRead, 1025, 1024),
+        Err(super::ReadProblem::Refused(super::Refusal::TooLong(1025)))
     ));
 }
 
