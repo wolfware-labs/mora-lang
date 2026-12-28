@@ -880,9 +880,7 @@ impl WorkFolder {
     fn open(&self) -> io::Result<Directory> {
         let folder = self.parent.open_dir(&self.name)?;
         if folder.id()? != self.id {
-            return Err(io::Error::other(
-                "the name no longer refers to the work folder",
-            ));
+            return Err(crate::fs::replaced());
         }
         Ok(folder)
     }

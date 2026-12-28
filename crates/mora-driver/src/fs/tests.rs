@@ -72,7 +72,11 @@ fn a_folder_renamed_into_the_name_is_not_removed_in_place_of_the_one_judged() {
     // The folder judged moves away, and another takes its name.
     fs::rename(root.join("work"), root.join("moved")).unwrap();
     let other = nested(&root, "work", 1);
-    assert!(dir.remove_tree("work".as_ref(), judged).is_err());
+    let error = dir.remove_tree("work".as_ref(), judged).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the name no longer refers to the folder that was checked"
+    );
     assert!(other.join("file").exists());
     // Under its own identity, the folder the name refers to is removed.
     let moved = id_of(&dir, "moved");

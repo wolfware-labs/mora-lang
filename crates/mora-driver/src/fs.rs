@@ -104,9 +104,9 @@ impl Directory {
     }
 }
 
-/// The error for a name that no longer refers to the folder to remove.
-fn replaced() -> io::Error {
-    io::Error::other("the name no longer refers to the folder to remove")
+/// The error when a folder name refers to a different identity.
+pub(crate) fn replaced() -> io::Error {
+    io::Error::other("the name no longer refers to the folder that was checked")
 }
 
 /// How many folder levels [`Directory::remove_tree`] descends below its root.
