@@ -514,7 +514,6 @@ mod cache_folder_tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::fs::{ReadProblem, Refusal};
 
     #[test]
     fn a_cache_root_is_an_absolute_path_without_parent_components() {
@@ -538,14 +537,5 @@ mod cache_folder_tests {
             let error = directory.check_cache_parent().unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
         }
-    }
-
-    #[test]
-    fn a_refused_read_becomes_an_error_that_says_why() {
-        let long = io::Error::from(ReadProblem::Refused(Refusal::TooLong(5)));
-        assert_eq!(long.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(long.to_string(), "cache entry is too large");
-        let irregular = io::Error::from(ReadProblem::Refused(Refusal::NonRegular));
-        assert_eq!(irregular.to_string(), "expected a regular cache path");
     }
 }

@@ -1,6 +1,7 @@
 //! The cache decision of one build, below the session.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -8,8 +9,10 @@ use mora_codegen::BodyKey;
 use mora_hir::{body, body_owners};
 use mora_test_support::Scratch;
 
+use super::build::read_error;
 use super::{CacheBuild, CacheContext, CacheReport};
 use crate::Database;
+use crate::fs::{ReadProblem, Refusal};
 
 fn counts(report: &CacheReport) -> [u8; 3] {
     [report.hits, report.misses, report.rejected]
@@ -168,4 +171,13 @@ fn an_owner_the_table_defers_is_answered_with_its_waiting_record() {
     };
     assert_eq!(warm.source().body(&db, key).err(), Some(wait));
     assert_eq!(counts(&warm.finish(&db, true)), [1, 0, 0]);
+}
+
+#[test]
+fn a_refused_read_becomes_an_error_that_says_why() {
+    let long = read_error(ReadProblem::Refused(Refusal::TooLong(5)));
+    assert_eq!(long.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(long.to_string(), "cache entry is too large");
+    let irregular = read_error(ReadProblem::Refused(Refusal::NonRegular));
+    assert_eq!(irregular.to_string(), "expected a regular cache path");
 }
