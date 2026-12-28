@@ -68,12 +68,12 @@ const WORK_LOCK: &str = ".lock";
 /// abandoned.
 const BACKUP: &str = ".previous";
 
-/// How many folders a debug folder may nest for the copy a run gets. The copy
-/// is `.run/<name>.dSYM` in the work folder, two levels below it, and the
-/// drop removes the work folder only down to
-/// [`MAX_TREE_DEPTH`](crate::fs::MAX_TREE_DEPTH) levels, so
-/// the copy may nest what is left of them: a deeper copy could not be
-/// removed. `dsymutil` makes a bundle a few levels deep.
+/// How many folders a debug folder may nest in the copy a run gets.
+/// Dropping the work folder removes at most
+/// [`MAX_TREE_DEPTH`](crate::fs::MAX_TREE_DEPTH) levels below it. The copy
+/// at `.run/<name>.dSYM` takes two of those levels, leaving the rest for
+/// the folders `dsymutil` made. The `.previous` folder uses one level
+/// above the entries it keeps, so the same bundle fits there too.
 const MAX_COPY_DEPTH: usize = crate::fs::MAX_TREE_DEPTH - 2;
 
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a

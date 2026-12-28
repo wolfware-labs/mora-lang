@@ -1,4 +1,5 @@
-//! Bounded project input from regular files (§17.2, §17.3).
+//! Open, create, read and remove children through held folder handles
+//! without following links (§17.3).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
@@ -108,13 +109,9 @@ fn replaced() -> io::Error {
     io::Error::other("the name no longer refers to the folder to remove")
 }
 
-/// How many levels of folders below the one it removes
-/// [`Directory::remove_tree`] goes down. A work folder the build makes holds
-/// `.run`, whose copy of the debug folder is one level deeper and holds the
-/// folders `dsymutil` made (the copy's own bound is derived from this one),
-/// and `.previous`, one level above the entries it keeps; a deeper tree was
-/// made by hand, and the walk refuses it rather than recurse as deep as the
-/// tree goes.
+/// How many folder levels [`Directory::remove_tree`] descends below its root.
+/// It refuses deeper trees to bound recursion. See `build_folders.rs` for
+/// how the build keeps its work folders within this limit.
 pub(crate) const MAX_TREE_DEPTH: usize = 16;
 
 #[derive(Debug)]

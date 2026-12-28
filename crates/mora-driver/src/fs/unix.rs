@@ -1,4 +1,4 @@
-//! Handle-relative project discovery on Unix.
+//! Unix file and folder operations relative to an open folder handle.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
