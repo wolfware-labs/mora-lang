@@ -10,14 +10,13 @@ mod tests;
 use std::collections::HashMap;
 
 use mora_hir::{
-    BodyOwner, CodecError, Decoder, Encoder, ItemId, ItemKind, Milestone, StdIds, body,
-    body_owners, instance_fields, item_tree,
+    BodyOwner, CodecError, Decoder, Encoder, ItemId, ItemKind, StdIds, body, body_owners,
+    instance_fields, item_tree,
 };
 use mora_span::{Db, Project, SourceFile};
 
 use crate::eval::{ConstKey, ConstValues, Evaluated, StdValues, const_values, constants};
 use crate::lower::consts::key_ty;
-use crate::lower::later::Later;
 use crate::{Mir, Waiting, mir, waiting};
 
 /// The longest `what` of a waiting record, in bytes.
@@ -79,26 +78,12 @@ impl StdBodies {
         for key in keys {
             ids.write_file(&mut writer, key.file())?;
             StdIds::write_owner(&mut writer, key.owner(db))?;
-            match values.get(key) {
-                Some(Evaluated::Later(later)) => {
-                    if later.what.is_empty() || later.what.len() > MAX_WAITING_WHAT {
-                        return Err(CodecError::Invalid);
-                    }
-                    writer.byte(0)?;
-                    writer.text(&later.what)?;
-                    writer.byte(later.milestone.phase)?;
-                    writer.byte(later.milestone.number)?;
-                }
-                Some(Evaluated::Value(value)) => {
-                    let ty = key_ty(db, project, key).ok_or(CodecError::Invalid)?;
-                    if !value.has_shape(db, &ty) {
-                        return Err(CodecError::Invalid);
-                    }
-                    writer.byte(1)?;
-                    encode::value(&ids, &mut writer, value)?;
-                }
-                _ => return Err(CodecError::Invalid),
-            }
+            encode::constant(
+                &ids,
+                &mut writer,
+                || key_ty(db, project, key),
+                values.get(key),
+            )?;
         }
         Ok(writer.finish())
     }
@@ -146,23 +131,7 @@ impl StdBodies {
                 return Err(CodecError::Invalid);
             }
             StdIds::read_owner(&mut reader, key.owner(db))?;
-            let evaluated = match reader.byte()? {
-                0 => {
-                    let what = reader.text()?;
-                    if what.is_empty() || what.len() > MAX_WAITING_WHAT {
-                        return Err(CodecError::Invalid);
-                    }
-                    Evaluated::Later(Later {
-                        what: what.to_owned(),
-                        milestone: Milestone::new(reader.byte()?, reader.byte()?),
-                    })
-                }
-                1 => {
-                    let ty = key_ty(db, project, key).ok_or(CodecError::Invalid)?;
-                    Evaluated::Value(decode::value(&ids, &mut reader, &ty, 0)?)
-                }
-                _ => return Err(CodecError::Invalid),
-            };
+            let evaluated = decode::constant(&ids, &mut reader, || key_ty(db, project, key))?;
             if values.insert(key, evaluated).is_some() {
                 return Err(CodecError::Invalid);
             }

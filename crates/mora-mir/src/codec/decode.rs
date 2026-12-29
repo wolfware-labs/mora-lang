@@ -9,7 +9,8 @@ use mora_span::FileId;
 
 use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
-use crate::eval::MAX_VALUE_DEPTH;
+use crate::eval::{Evaluated, MAX_VALUE_DEPTH};
+use crate::lower::later::Later;
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const,
     ConstAggregate, ConstValue, LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place,
@@ -21,17 +22,42 @@ pub(super) fn waiting(
     input: &mut Decoder<'_>,
     file: FileId,
 ) -> Result<Waiting, CodecError> {
-    let what = input.text()?;
-    let milestone = Milestone::new(input.byte()?, input.byte()?);
+    let Later { what, milestone } = later(input)?;
     let span = ids.read_span(input)?;
-    if span.file != file || what.is_empty() || what.len() > MAX_WAITING_WHAT {
+    if span.file != file {
         return Err(CodecError::Invalid);
     }
     Ok(Waiting {
-        what: what.to_owned(),
+        what,
         milestone,
         span,
     })
+}
+
+fn later(input: &mut Decoder<'_>) -> Result<Later, CodecError> {
+    let what = input.text()?;
+    if what.is_empty() || what.len() > MAX_WAITING_WHAT {
+        return Err(CodecError::Invalid);
+    }
+    Ok(Later {
+        what: what.to_owned(),
+        milestone: Milestone::new(input.byte()?, input.byte()?),
+    })
+}
+
+pub(super) fn constant(
+    ids: &StdIds<'_>,
+    input: &mut Decoder<'_>,
+    ty_of_key: impl FnOnce() -> Option<Ty>,
+) -> Result<Evaluated, CodecError> {
+    match input.byte()? {
+        0 => later(input).map(Evaluated::Later),
+        1 => {
+            let ty = ty_of_key().ok_or(CodecError::Invalid)?;
+            value(ids, input, &ty, 0).map(Evaluated::Value)
+        }
+        _ => Err(CodecError::Invalid),
+    }
 }
 
 pub(super) fn value(
@@ -69,7 +95,10 @@ pub(super) fn value(
             }
             AggregateKind::Tuple
         }
-        (2, Ty::Struct(item)) if ids.read_type(input)? == *ty => {
+        (2, Ty::Struct(item)) => {
+            if ids.read_type(input)? != *ty {
+                return Err(CodecError::Invalid);
+            }
             let count = input.count::<ConstValue>(2)?;
             let mut fields = instance_fields(ids.db(), *item);
             for _ in 0..count {

@@ -5,6 +5,8 @@ use mora_span::FileId;
 
 use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
+use crate::eval::Evaluated;
+use crate::lower::later::Later;
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstValue,
     LocalDecl, LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind,
@@ -17,13 +19,49 @@ pub(super) fn waiting(
     file: FileId,
     wait: &Waiting,
 ) -> Result<(), CodecError> {
-    if wait.span.file != file || wait.what.is_empty() || wait.what.len() > MAX_WAITING_WHAT {
+    if wait.span.file != file {
+        return Err(CodecError::Invalid);
+    }
+    later(
+        out,
+        &Later {
+            what: wait.what.clone(),
+            milestone: wait.milestone,
+        },
+    )?;
+    ids.write_span(out, wait.span)
+}
+
+fn later(out: &mut Encoder, wait: &Later) -> Result<(), CodecError> {
+    if wait.what.is_empty() || wait.what.len() > MAX_WAITING_WHAT {
         return Err(CodecError::Invalid);
     }
     out.text(&wait.what)?;
     out.byte(wait.milestone.phase)?;
-    out.byte(wait.milestone.number)?;
-    ids.write_span(out, wait.span)
+    out.byte(wait.milestone.number)
+}
+
+pub(super) fn constant(
+    ids: &StdIds<'_>,
+    out: &mut Encoder,
+    ty_of_key: impl FnOnce() -> Option<Ty>,
+    evaluated: Option<&Evaluated>,
+) -> Result<(), CodecError> {
+    match evaluated {
+        Some(Evaluated::Later(wait)) => {
+            out.byte(0)?;
+            later(out, wait)
+        }
+        Some(Evaluated::Value(part)) => {
+            let ty = ty_of_key().ok_or(CodecError::Invalid)?;
+            if !part.has_shape(ids.db(), &ty) {
+                return Err(CodecError::Invalid);
+            }
+            out.byte(1)?;
+            value(ids, out, part)
+        }
+        None | Some(Evaluated::Failed(_)) => Err(CodecError::Invalid),
+    }
 }
 
 pub(super) fn value(
