@@ -94,6 +94,9 @@ nix = "0.32.0"
 object = "0.41.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 reedline = "0.52.1"
+# xtask's mutants exclusion check: the default features, as cargo-mutants builds
+# it (unicode decides how the patterns match, perf keeps the matching fast).
+regex = "1.13.1"
 # `fs` and `std` only: mora-driver reads a folder's access ACL with
 # `getxattr`, by path (following links as the stat beside it does) or through
 # a `std::fs::File` handle; `std` gives the `Path` argument.

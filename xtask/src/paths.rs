@@ -27,6 +27,9 @@ pub const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 /// The fuzz crate's lockfile, relative to the repository root.
 pub const FUZZ_LOCK: &str = "fuzz/Cargo.lock";
 
+/// The cargo-mutants configuration, relative to the repository root.
+pub const MUTANTS_CONFIG: &str = ".cargo/mutants.toml";
+
 /// The repository root: the parent of this crate.
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")

@@ -75,7 +75,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-deny
+          tool: cargo-deny,cargo-mutants
       - name: Test CI scripts
         if: ${{ !cancelled() }}
         run: bash .github/scripts/test.sh
@@ -170,6 +170,13 @@ jobs:
       - name: xtask codegen
         if: ${{ !cancelled() }}
         run: cargo xtask codegen --check
+      # Each exclude_re entry must name exactly one mutant in the listing.
+      # The install-action commit pins cargo-mutants as in mutants-full.yml.
+      # If a bump changes its version, wait for the petri runner to move
+      # to the same version (currently 27.1.0).
+      - name: xtask mutants-exclusions
+        if: ${{ !cancelled() }}
+        run: cargo xtask mutants-exclusions
 
   riscv64:
     needs: [changes, linux]

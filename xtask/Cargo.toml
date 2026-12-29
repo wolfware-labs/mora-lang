@@ -14,6 +14,7 @@ cargo_metadata.workspace = true
 mora-diag = { workspace = true, features = ["markdown"] }
 mora-target.workspace = true
 object.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 toml.workspace = true

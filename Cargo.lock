@@ -2037,6 +2037,7 @@ dependencies = [
  "mora-target",
  "mora-test-support",
  "object 0.41.0",
+ "regex",
  "serde_json",
  "sha2",
  "toml",

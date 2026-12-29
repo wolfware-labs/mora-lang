@@ -1,9 +1,8 @@
-//! The environment names the programs the commands run. In tests, this module
-//! also runs a program and returns its output or the reason it failed.
+//! The environment names the programs the commands run. This module runs
+//! a program and returns its standard output or the reason it failed.
 
 use std::env;
 use std::ffi::OsString;
-#[cfg(test)]
 use std::process::Command;
 
 /// `$CARGO`, which cargo sets for the commands it runs, or `cargo`.
@@ -12,7 +11,6 @@ pub fn cargo() -> OsString {
 }
 
 /// The command's standard output, or the reason it failed.
-#[cfg(test)]
 pub fn stdout_of(command: &mut Command) -> Result<String, String> {
     let output = command
         .output()

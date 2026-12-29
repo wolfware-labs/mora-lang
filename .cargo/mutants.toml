@@ -21,6 +21,7 @@ exclude_globs = [
 # entry is one whole mutant name, file:line:col included: other mutations
 # at the same spot still run, and an edit that moves the code brings the
 # mutant back for review instead of hiding a new one with the same name.
+# `cargo xtask mutants-exclusions` checks that each entry names one mutant.
 exclude_re = [
     # LittleEndian is a unit struct. Its default is its only value.
     '^crates/mora-codegen/src/cranelift/dwarf\.rs:68:9: replace <impl Writer for Section>::endian -> LittleEndian with Default::default\(\)$',

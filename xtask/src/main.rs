@@ -1,9 +1,9 @@
-//! Repository tooling, run as `cargo xtask <command>`: the layering and
-//! error code checks, the spec example check (a test target of mora-testkit,
-//! which this command runs), code generation, the fuzz lockfile, the runtime
-//! and sysroot builds, and benchmark comparison. See [`USAGE`]. No command
-//! builds the compiler into xtask, so a generator bug that leaves the
-//! compiler unbuildable never locks `cargo xtask codegen` out.
+//! Run repository tools with `cargo xtask <command>`. They check layering,
+//! error codes, mutation exclusions and spec examples (a test target of
+//! mora-testkit). They also generate code, maintain the fuzz lockfile,
+//! build the runtime and sysroot, and compare benchmarks. See [`USAGE`].
+//! No command builds the compiler into xtask, so a generator bug that leaves
+//! the compiler unbuildable never locks `cargo xtask codegen` out.
 
 // Test and tooling code may unwrap (CONTRIBUTING.md, Code rules).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -14,6 +14,7 @@ mod codegen;
 mod error_codes;
 mod fuzz_lock;
 mod layers;
+mod mutants_exclusions;
 mod paths;
 mod runtime;
 mod sysroot;
@@ -28,7 +29,7 @@ use mora_diag::registry;
 
 use crate::paths::root;
 
-const USAGE: &str = "usage: cargo xtask <layers | error-codes | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot [--guest <target>]... | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
+const USAGE: &str = "usage: cargo xtask <layers | error-codes | mutants-exclusions | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot [--guest <target>]... | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
 
 /// What a command ends with: its exit code, or the reason it could not run,
 /// which `main` prints after the command's name.
@@ -90,6 +91,41 @@ fn run_error_codes() -> CommandResult {
     } else {
         eprintln!("error-codes: {} problem(s)", problems.len());
         Ok(ExitCode::FAILURE)
+    }
+}
+
+fn run_mutants_exclusions() -> CommandResult {
+    let root = root();
+    let config = Path::new(paths::MUTANTS_CONFIG);
+    let text = std::fs::read_to_string(root.join(config)).map_err(paths::error_at(config))?;
+    let entries = mutants_exclusions::entries(&text)?;
+    let version = mutants_exclusions::version_line(&tools::stdout_of(
+        &mut mutants_exclusions::version_command(&root),
+    )?);
+    let listing = tools::stdout_of(&mut mutants_exclusions::listing_command(&root))?;
+    match mutants_exclusions::check(&entries, &listing) {
+        Err(unreadable) => {
+            eprintln!("{unreadable}");
+            eprintln!("{}", mutants_exclusions::unreadable_summary(&version));
+            Ok(ExitCode::FAILURE)
+        }
+        Ok(problems) if problems.is_empty() => {
+            println!(
+                "{}",
+                mutants_exclusions::ok_summary(entries.len(), listing.lines().count(), &version)
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(problems) => {
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            eprintln!(
+                "{}",
+                mutants_exclusions::failed_summary(&problems, &version)
+            );
+            Ok(ExitCode::FAILURE)
+        }
     }
 }
 
@@ -306,6 +342,7 @@ fn main() -> ExitCode {
     let result = match (command, rest) {
         ("layers", []) => run_layers(),
         ("error-codes", []) => run_error_codes(),
+        ("mutants-exclusions", []) => run_mutants_exclusions(),
         ("spec-examples", []) => run_spec_examples(),
         ("codegen", []) => run_codegen(),
         ("codegen", ["--check"]) => run_codegen_check(),
