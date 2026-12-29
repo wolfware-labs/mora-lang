@@ -83,6 +83,9 @@ exclude_re = [
     '^crates/mora-driver/src/fs/unix\.rs:295:50: replace \| with \^ in Directory::make_file$',
     '^crates/mora-driver/src/fs/unix\.rs:295:67: replace \| with \^ in Directory::make_file$',
     '^crates/mora-driver/src/fs/unix\.rs:296:52: replace \| with \^ in Directory::make_file$',
+    # A fuzz seed's mode is 0 or `CONSTANTS_BIT`, so its bit 0 is clear
+    # and `|` and `^` set it alike.
+    '^crates/mora-driver/src/cache/fixture\.rs:252:21: replace \| with \^ in StdCacheSample::fuzz_seeds$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a
