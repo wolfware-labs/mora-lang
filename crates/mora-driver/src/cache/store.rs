@@ -4,15 +4,54 @@ use std::cmp::Reverse;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Duration;
 
-use super::{CacheContext, ProducerId, entropy, folder, temporary_name};
+use super::{CacheContext, ProducerId, folder};
 use crate::cache::MAX_ENTRY;
 use crate::fs::{Directory, Kind, ReadProblem, Refusal, make_unique, read_regular};
 
+/// The published entry and the other entries kept after removal (§14.15).
+const KEPT_ENTRIES: usize = 8;
+/// The most names a publication looks at for removal (§14.15).
+const MAX_LISTED: usize = 4096;
+/// The most attempts to reserve a temporary name for publication (§14.15).
+const TEMPORARY_TRIES: usize = 8;
+/// A temporary file must be older than this at publication (§14.15).
+const TEMPORARY_AGE: Duration = Duration::from_secs(3600);
+
+const TEMPORARY_PREFIX: &str = "tmp-";
+const TEMPORARY_DIGITS: usize = 2 * size_of::<u128>();
+
+/// The lowercase hexadecimal name of this producer's entry (§14.15).
 pub(super) fn entry_name(producer: ProducerId) -> String {
     blake3::Hash::from_bytes(producer.0).to_hex().to_string()
 }
 
+fn entropy(bytes: &mut [u8]) -> io::Result<()> {
+    getrandom::fill(bytes).map_err(io::Error::other)
+}
+
+fn temporary_name(fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<String> {
+    let mut bytes = [0; size_of::<u128>()];
+    fill(&mut bytes)?;
+    let value = u128::from_le_bytes(bytes);
+    Ok(format!("{TEMPORARY_PREFIX}{value:0TEMPORARY_DIGITS$x}"))
+}
+
+fn lowercase_hex(bytes: &[u8], digits: usize) -> bool {
+    bytes.len() == digits && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_entry_name(name: &[u8]) -> bool {
+    lowercase_hex(name, 2 * blake3::OUT_LEN)
+}
+
+fn is_temporary_name(name: &[u8]) -> bool {
+    name.strip_prefix(TEMPORARY_PREFIX.as_bytes())
+        .is_some_and(|suffix| lowercase_hex(suffix, TEMPORARY_DIGITS))
+}
+
+/// The open cache folder and the entry name for one producer.
 pub(super) struct EntryFolder {
     directory: Directory,
     name: String,
@@ -49,8 +88,8 @@ impl EntryFolder {
             return Err(ReadProblem::Refused(Refusal::TooLong(bytes.len() as u64)));
         }
         let (name, mut file) = make_unique(
-            8,
-            || temporary_name("tmp", &mut fill),
+            TEMPORARY_TRIES,
+            || temporary_name(&mut fill),
             |name| self.directory.make_file(name),
         )?
         .ok_or_else(|| {
@@ -73,8 +112,14 @@ impl EntryFolder {
         Ok(())
     }
 
+    /// Applies the removal rule of §14.15 to at most 4,096 names. Keeps
+    /// the published entry and the seven newest others, breaking ties by
+    /// name. Removes the remaining entries. A temporary file qualifies
+    /// only when it predates the publication by more than an hour. Only
+    /// regular files with matching names qualify. Removal by name can
+    /// take a concurrent replacement.
     fn evict(&self) {
-        const HOUR_NS: i128 = 3_600_000_000_000;
+        const TEMPORARY_AGE_NS: i128 = TEMPORARY_AGE.as_nanos() as i128;
         let Ok((Kind::Regular, published)) = self.directory.status(self.name.as_ref()) else {
             return;
         };
@@ -83,7 +128,7 @@ impl EntryFolder {
         };
         let mut entries = Vec::new();
         let mut expired = Vec::new();
-        for name in names.take(4096) {
+        for name in names.take(MAX_LISTED) {
             let Ok(name) = name else {
                 return;
             };
@@ -91,12 +136,8 @@ impl EntryFolder {
                 continue;
             }
             let bytes = name.as_encoded_bytes();
-            let temporary = bytes.strip_prefix(b"tmp-").is_some_and(|suffix| {
-                suffix.len() == 32 && suffix.iter().all(u8::is_ascii_hexdigit)
-            });
-            let entry =
-                bytes.len() == 64 && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-            if !entry && !temporary {
+            let entry = is_entry_name(bytes);
+            if !entry && !is_temporary_name(bytes) {
                 continue;
             }
             let Ok((Kind::Regular, modified)) = self.directory.status(&name) else {
@@ -104,12 +145,17 @@ impl EntryFolder {
             };
             if entry {
                 entries.push((Reverse(modified), name));
-            } else if published - modified > HOUR_NS {
+            } else if published - modified > TEMPORARY_AGE_NS {
                 expired.push(name);
             }
         }
         entries.sort_unstable();
-        expired.extend(entries.into_iter().skip(7).map(|(_, name)| name));
+        expired.extend(
+            entries
+                .into_iter()
+                .skip(KEPT_ENTRIES - 1)
+                .map(|(_, name)| name),
+        );
         for name in expired {
             let _ = self.directory.remove_entry(&name);
         }

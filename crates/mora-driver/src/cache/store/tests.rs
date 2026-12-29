@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use mora_test_support::Scratch;
 
-use super::super::{CacheContext, ProducerId, entropy};
-use super::{EntryFolder, entry_name};
+use super::super::{CacheContext, ProducerId};
+use super::{EntryFolder, entropy, entry_name, temporary_name};
 use crate::cache::MAX_ENTRY;
 use crate::fs::{Directory, ReadProblem, Refusal, counter_name};
 
@@ -118,6 +118,27 @@ fn evict_keeps_the_published_entry_and_the_seven_latest_others() {
     assert!(folder.is_dir());
     assert!(link.is_symlink());
     assert!(other.iter().all(|path| path.is_file()));
+}
+
+#[test]
+fn evict_leaves_a_temporary_name_in_uppercase_hex() {
+    use std::time::UNIX_EPOCH;
+
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let name = temporary_name(|bytes| {
+        bytes.fill(0xaa);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(name, format!("tmp-{}", "a".repeat(32)));
+    let uppercase = f.folder().join(name.replace('a', "A"));
+    fs::File::create(&uppercase)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    cache.publish(b"snapshot").unwrap();
+    assert!(uppercase.is_file());
 }
 
 #[test]
@@ -368,7 +389,8 @@ fn a_file_or_link_instead_of_std_is_left_in_place() {
 const UMASK_CHILD: &str = "MORA_CACHE_UMASK_CHILD";
 
 /// Under umask 002 a build's work folder and its locks are open to the group,
-/// as the build's other folders are, while the cache folders are the user's alone whatever the umask.
+/// as the build's other folders are, while the cache folders are the
+/// user's alone whatever the umask.
 #[test]
 fn build_folders_follow_the_umask_and_cache_folders_stay_private() {
     mora_test_support::assert_child_passes(&mut mora_test_support::child_test(

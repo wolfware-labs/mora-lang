@@ -99,19 +99,6 @@ fn unavailable(resource: &str, error: &std::io::Error) -> String {
     format!("{resource} unavailable ({error})")
 }
 
-fn entropy(bytes: &mut [u8]) -> std::io::Result<()> {
-    getrandom::fill(bytes).map_err(std::io::Error::other)
-}
-
-fn temporary_name(
-    prefix: &str,
-    fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>,
-) -> std::io::Result<String> {
-    let mut bytes = [0; 16];
-    fill(&mut bytes)?;
-    Ok(format!("{prefix}-{:032x}", u128::from_le_bytes(bytes)))
-}
-
 #[cfg(test)]
 mod build_tests;
 #[cfg(test)]
