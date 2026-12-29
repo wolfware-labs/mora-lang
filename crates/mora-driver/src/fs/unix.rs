@@ -100,8 +100,8 @@ impl Directory {
     }
 
     /// Makes the folder `name`, which must not exist, for its owner alone
-    /// whatever the umask, and returns it open: the cache's folders and the
-    /// key's (§14.15).
+    /// whatever the umask, and returns it open. Used for the private cache
+    /// folders (§14.15).
     pub(crate) fn create_private_dir(&self, name: &OsStr) -> io::Result<Self> {
         mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)?;
         self.open_created_dir(name)
@@ -189,7 +189,7 @@ impl Directory {
     }
 
     pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
-        Ok(kind(self.stat(name)?.st_mode))
+        self.status(name).map(|(kind, _)| kind)
     }
 
     pub(crate) fn entries(&self) -> io::Result<Entries> {
@@ -281,6 +281,14 @@ impl Directory {
 
     pub(crate) fn handle(&self) -> &File {
         &self.0
+    }
+
+    /// Kind and modification time in nanoseconds since the Unix epoch,
+    /// from one lookup without following a link.
+    pub(crate) fn status(&self, name: &OsStr) -> io::Result<(Kind, i128)> {
+        let stat = self.stat(name)?;
+        let modified = i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec);
+        Ok((kind(stat.st_mode), modified))
     }
 
     pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {

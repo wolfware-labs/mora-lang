@@ -79,10 +79,10 @@ exclude_re = [
     '^crates/mora-driver/src/fs/unix\.rs:238:61: replace \| with \^ in create_or_open$',
     # The file is made with `O_CREAT` and `O_EXCL` beside the shared flags, all
     # of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:287:32: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:287:50: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:287:67: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:288:52: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:295:32: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:295:50: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:295:67: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:296:52: replace \| with \^ in Directory::make_file$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a

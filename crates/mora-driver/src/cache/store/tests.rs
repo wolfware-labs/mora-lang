@@ -10,7 +10,7 @@ use mora_test_support::Scratch;
 use super::super::{CacheContext, ProducerId, entropy};
 use super::{EntryFolder, entry_name};
 use crate::cache::MAX_ENTRY;
-use crate::fs::{Directory, ReadProblem, Refusal};
+use crate::fs::{Directory, ReadProblem, Refusal, counter_name};
 
 struct Fixture {
     _scratch: Scratch,
@@ -20,7 +20,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let scratch = Scratch::in_temp("mora-cache-publication");
+        let name = counter_name("mora-cache-publication-", "");
+        let scratch = Scratch::in_temp(name.to_str().unwrap());
         let path = scratch.path().canonicalize().unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let root = path.join("app");
@@ -49,6 +50,112 @@ impl Fixture {
     fn entry(&self) -> PathBuf {
         self.folder().join(entry_name(ProducerId([1; 32])))
     }
+}
+
+#[test]
+fn evict_keeps_the_published_entry_and_the_seven_latest_others() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let published = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let place = |name: &str, modified| {
+        let path = f.folder().join(name);
+        fs::File::create(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        path
+    };
+    let entry = |id| entry_name(ProducerId([id; 32]));
+    let times = [10, 90, 20, 30, 80, 40, 50, 70, 60, 160];
+    for (id, seconds) in (2..).zip(times) {
+        place(
+            &entry(id),
+            published - Duration::from_secs(100) + Duration::from_secs(seconds),
+        );
+    }
+    let old = place(
+        &format!("tmp-{}", "a".repeat(32)),
+        published - Duration::from_secs(7200),
+    );
+    let young = place(
+        &format!("tmp-{}", "b".repeat(32)),
+        published - Duration::from_secs(60),
+    );
+    let hour = place(
+        &format!("tmp-{}", "c".repeat(32)),
+        published - Duration::from_secs(3600),
+    );
+    let other = [
+        "other".to_owned(),
+        "A".repeat(64),
+        "d".repeat(63),
+        "g".repeat(64),
+        format!("tmp-{}", "a".repeat(31)),
+        format!("tmp-{}", "z".repeat(32)),
+    ]
+    .map(|name| place(&name, UNIX_EPOCH));
+    let folder = f.folder().join(entry(12));
+    fs::create_dir(&folder).unwrap();
+    let link = f.folder().join(entry(13));
+    symlink(&other[0], &link).unwrap();
+
+    cache
+        .publish_with(b"snapshot", entropy, |file, bytes| {
+            file.write_all(bytes)?;
+            file.set_modified(published)
+        })
+        .unwrap();
+
+    assert_eq!(fs::read(f.entry()).unwrap(), b"snapshot");
+    for (id, seconds) in (2..).zip(times) {
+        assert_eq!(f.folder().join(entry(id)).exists(), seconds >= 40, "{id}");
+    }
+    assert!(!old.exists());
+    assert!(young.is_file());
+    assert!(hour.is_file());
+    assert!(folder.is_dir());
+    assert!(link.is_symlink());
+    assert!(other.iter().all(|path| path.is_file()));
+}
+
+#[test]
+fn evict_keeps_an_older_publication_and_breaks_ties_by_name() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let entry = |id| f.folder().join(entry_name(ProducerId([id; 32])));
+    cache.publish(b"first").unwrap();
+    fs::File::open(f.entry())
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    for id in (2..=10).rev() {
+        fs::File::create(entry(id))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+    }
+    cache.evict();
+    assert_eq!(fs::read(f.entry()).unwrap(), b"first");
+    for id in 2..=10 {
+        assert_eq!(entry(id).exists(), id <= 8, "{id}");
+    }
+}
+
+#[test]
+fn evict_limits_the_listing_to_4096_names() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    for id in 0..4097 {
+        fs::File::create(f.folder().join(format!("{id:064x}"))).unwrap();
+    }
+    cache.publish(b"kept").unwrap();
+    assert_eq!(fs::read(f.entry()).unwrap(), b"kept");
+    let count = fs::read_dir(f.folder()).unwrap().count();
+    assert!((9..=10).contains(&count), "{count}");
 }
 
 #[test]

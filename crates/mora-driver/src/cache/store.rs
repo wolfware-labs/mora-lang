@@ -1,12 +1,13 @@
 //! One standard library snapshot per producer in the user's cache.
 
+use std::cmp::Reverse;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
 use super::{CacheContext, ProducerId, entropy, folder, temporary_name};
 use crate::cache::MAX_ENTRY;
-use crate::fs::{Directory, ReadProblem, Refusal, make_unique, read_regular};
+use crate::fs::{Directory, Kind, ReadProblem, Refusal, make_unique, read_regular};
 
 pub(super) fn entry_name(producer: ProducerId) -> String {
     blake3::Hash::from_bytes(producer.0).to_hex().to_string()
@@ -68,7 +69,50 @@ impl EntryFolder {
             let _ = self.directory.remove_entry(name.as_ref());
             return Err(error.into());
         }
+        self.evict();
         Ok(())
+    }
+
+    fn evict(&self) {
+        const HOUR_NS: i128 = 3_600_000_000_000;
+        let Ok((Kind::Regular, published)) = self.directory.status(self.name.as_ref()) else {
+            return;
+        };
+        let Ok(names) = self.directory.entries() else {
+            return;
+        };
+        let mut entries = Vec::new();
+        let mut expired = Vec::new();
+        for name in names.take(4096) {
+            let Ok(name) = name else {
+                return;
+            };
+            if name == self.name.as_str() {
+                continue;
+            }
+            let bytes = name.as_encoded_bytes();
+            let temporary = bytes.strip_prefix(b"tmp-").is_some_and(|suffix| {
+                suffix.len() == 32 && suffix.iter().all(u8::is_ascii_hexdigit)
+            });
+            let entry =
+                bytes.len() == 64 && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !entry && !temporary {
+                continue;
+            }
+            let Ok((Kind::Regular, modified)) = self.directory.status(&name) else {
+                continue;
+            };
+            if entry {
+                entries.push((Reverse(modified), name));
+            } else if published - modified > HOUR_NS {
+                expired.push(name);
+            }
+        }
+        entries.sort_unstable();
+        expired.extend(entries.into_iter().skip(7).map(|(_, name)| name));
+        for name in expired {
+            let _ = self.directory.remove_entry(&name);
+        }
     }
 }
 
