@@ -34,18 +34,13 @@ fn a_hit_that_lacks_a_requested_record_is_rejected_and_rewritten() {
     }
     let db = Database::new();
     let std = db.unlisted()[0].project;
+    let entry = keys.join("mora/std").join("05".repeat(32));
     let context = CacheContext::fixture([5; 32], keys);
 
-    let cold = CacheBuild::begin(&db, &root, Some(&context)).finish(&db, true);
+    let cold = CacheBuild::begin(&db, &root, Some(&context)).finish(true);
     assert_eq!(counts(&cold), [0, 1, 0]);
     assert_eq!(cold.unavailable, None);
-    let [namespace]: [PathBuf; 1] = fs::read_dir(root.join("target/mora/std-cache"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
-    let entry = namespace.join("entry");
+    assert!(!root.join("target/mora/std-cache").exists());
     let stored = fs::metadata(&entry).unwrap().ino();
 
     // An owner without a body is not in the table, so the cached source has
@@ -73,12 +68,12 @@ fn a_hit_that_lacks_a_requested_record_is_rejected_and_rewritten() {
             },
         )
         .ok();
-    let report = warm.finish(&db, true);
+    let report = warm.finish(true);
     assert_eq!(counts(&report), [0, 0, 1]);
     assert_eq!(report.unavailable, None);
     assert_ne!(fs::metadata(&entry).unwrap().ino(), stored, "not rewritten");
 
-    let repaired = CacheBuild::begin(&db, &root, Some(&context)).finish(&db, true);
+    let repaired = CacheBuild::begin(&db, &root, Some(&context)).finish(true);
     assert_eq!(counts(&repaired), [1, 0, 0]);
 }
 
@@ -98,15 +93,15 @@ fn cache_fixture(name: &str) -> (Scratch, PathBuf, CacheContext) {
 fn a_database_that_is_still_loading_the_standard_library_uses_no_cache() {
     let (_scratch, root, context) = cache_fixture("cache-loading-std");
     let db = Database::on(salsa::Storage::default());
-    let report = CacheBuild::begin(&db, &root, Some(&context)).finish(&db, true);
+    let report = CacheBuild::begin(&db, &root, Some(&context)).finish(true);
     assert_eq!(counts(&report), [0, 0, 0]);
     assert_eq!(report.unavailable, None);
     assert!(!root.join("target").exists());
 }
 
 #[test]
-fn a_standard_library_that_fails_its_checks_is_not_published() {
-    let (_scratch, root, context) = cache_fixture("cache-broken-std");
+fn a_broken_callers_library_cannot_change_which_library_is_published() {
+    let (scratch, root, context) = cache_fixture("cache-broken-std");
     let storage = salsa::Storage::default();
     let db = Database::on(storage);
     let mut first = true;
@@ -126,17 +121,24 @@ fn a_standard_library_that_fails_its_checks_is_not_published() {
         )
     });
     let db = db.with_std(std);
-    let report = CacheBuild::begin(&db, &root, Some(&context)).finish(&db, true);
     assert_eq!(
-        report.unavailable.as_deref(),
-        Some("standard library source failed its checks")
+        CacheBuild::encode(&db, [5; 32]).unwrap_err(),
+        "standard library source failed its checks"
     );
+    let report = CacheBuild::begin(&db, &root, Some(&context)).finish(true);
+    assert_eq!(counts(&report), [0, 1, 0]);
+    assert_eq!(report.unavailable, None);
     assert!(!root.join("target/mora/std-cache").exists());
+    let entry = scratch.join("keys/mora/std").join("05".repeat(32));
+    assert_eq!(
+        fs::read(entry).unwrap(),
+        CacheBuild::encode(&Database::new(), [5; 32]).unwrap()
+    );
 }
 
 #[test]
 fn an_owner_the_table_defers_is_answered_with_its_waiting_record() {
-    let (_scratch, root, context) = cache_fixture("cache-waiting-owner");
+    use mora_mir::StdBodies;
     let db = Database::on(salsa::Storage::default());
     let file = mora_span::SourceFile::new(
         &db,
@@ -155,14 +157,13 @@ fn an_owner_the_table_defers_is_answered_with_its_waiting_record() {
         true,
     );
     let db = db.with_std(std);
-    let cold = CacheBuild::begin(&db, &root, Some(&context)).finish(&db, true);
-    assert_eq!(counts(&cold), [0, 1, 0]);
-    assert_eq!(cold.unavailable, None);
+    let bytes = StdBodies::encode(&db, std, 1024 * 1024).unwrap();
+    let decoded = StdBodies::decode(&db, std, &bytes, 1024 * 1024).unwrap();
     let owner = body_owners(&db, file)[0];
     let wait = mora_mir::waiting(&db, std, file, owner)
         .clone()
         .expect("the owner waits");
-    let warm = CacheBuild::begin(&db, &root, Some(&context));
+    let warm = CacheBuild::from_bodies(std, decoded);
     let key = BodyKey {
         project: std,
         file,
@@ -170,7 +171,7 @@ fn an_owner_the_table_defers_is_answered_with_its_waiting_record() {
         local: 0,
     };
     assert_eq!(warm.source().body(&db, key).err(), Some(wait));
-    assert_eq!(counts(&warm.finish(&db, true)), [1, 0, 0]);
+    assert_eq!(counts(&warm.finish(true)), [1, 0, 0]);
 }
 
 #[test]

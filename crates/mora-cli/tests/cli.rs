@@ -406,7 +406,7 @@ fn project(name: &str, manifest: &str, source: &str) -> mora_test_support::Scrat
 }
 
 /// A private folder that stands for the user's home and cache folder, so the
-/// builds of a test keep their cache key out of the real one. Each test gets
+/// builds of a test keep their entries out of the real one. Each test gets
 /// its own, made on first use and removed when the test's thread ends.
 #[cfg(unix)]
 fn cache_home() -> std::path::PathBuf {
@@ -417,7 +417,7 @@ fn cache_home() -> std::path::PathBuf {
     thread_local! {
         static HOME: mora_test_support::Scratch = {
             let key = NEXT.fetch_add(1, Ordering::Relaxed);
-            // Under the system temporary folder, whose parents the key store trusts.
+            // Under the system temporary folder, whose parents the cache trusts.
             let home = mora_test_support::Scratch::in_temp(&format!("cli-cache-home-{key}"));
             std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             home
@@ -589,7 +589,7 @@ fn a_windows_build_says_the_cache_is_not_available_on_this_platform() {
 
 #[cfg(unix)]
 #[test]
-fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
+fn each_compiler_executable_keeps_its_own_entry() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
@@ -615,10 +615,24 @@ fn a_different_compiler_executable_rejects_the_entry_and_replaces_it() {
     };
     let own = std::path::Path::new(env!("CARGO_BIN_EXE_mora"));
     assert_eq!(line(own), "std cache: 0 hit, 1 miss, 0 rejected");
-    assert_eq!(line(&other), "std cache: 0 hit, 0 miss, 1 rejected");
+    assert_eq!(line(&other), "std cache: 0 hit, 1 miss, 0 rejected");
     assert_eq!(line(&other), "std cache: 1 hit, 0 miss, 0 rejected");
-    assert_eq!(line(own), "std cache: 0 hit, 0 miss, 1 rejected");
     assert_eq!(line(own), "std cache: 1 hit, 0 miss, 0 rejected");
+    let base = if cfg!(target_os = "macos") {
+        cache_home().join("Library/Caches")
+    } else {
+        cache_home()
+    };
+    let entries = std::fs::read_dir(base.join("mora/std"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.file_type().unwrap().is_file())
+    );
 }
 
 #[test]

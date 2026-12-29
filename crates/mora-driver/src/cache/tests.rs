@@ -110,6 +110,14 @@ mod producer {
     use super::super::ProducerId;
 
     #[test]
+    fn the_entry_name_is_the_producer_in_lowercase_hex() {
+        use super::super::store::entry_name;
+
+        assert_eq!(entry_name(ProducerId([0xaf; 32])), "af".repeat(32));
+        assert_eq!(entry_name(ProducerId([1; 32])), "01".repeat(32));
+    }
+
+    #[test]
     fn the_producer_is_the_hash_of_the_executable_bytes() {
         let scratch = Scratch::in_temp("cache-producer");
         let write = |name: &str, bytes: &[u8]| {
@@ -254,7 +262,7 @@ mod producer {
 mod untrusted_entries {
     use super::super::StdCacheSample;
     use super::super::envelope::{MAX_PAYLOAD, write_entry};
-    use super::super::fixture::{FUZZ_KEY, FUZZ_PRODUCER};
+    use super::super::fixture::FUZZ_PRODUCER;
 
     #[test]
     fn the_fuzz_seeds_are_what_the_fuzz_reader_accepts() {
@@ -262,7 +270,7 @@ mod untrusted_entries {
         let payload = sample.encode().unwrap();
         let seeds = sample.fuzz_seeds().unwrap();
         // A payload to frame, then a whole entry, each after its mode byte.
-        let entry = write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).unwrap();
+        let entry = write_entry(FUZZ_PRODUCER, &payload).unwrap();
         assert_eq!(
             seeds,
             [[&[0][..], &payload].concat(), [&[1][..], &entry].concat()]
@@ -278,13 +286,13 @@ mod untrusted_entries {
         let payload = sample.encode().unwrap();
         let with_mode = |mode: u8, bytes: &[u8]| [&[mode], bytes].concat();
 
-        // An even first byte frames and authenticates the rest as a payload.
+        // An even first byte frames and hashes the rest as a payload.
         assert!(sample.accepts_entry_bytes(&with_mode(0, &payload)));
         assert!(!sample.accepts_entry_bytes(&with_mode(0, &payload[..payload.len() - 1])));
         assert!(!sample.accepts_entry_bytes(&with_mode(2, &[0, 0, 0])));
         assert!(!sample.accepts_entry_bytes(&with_mode(0, &vec![0; MAX_PAYLOAD + 1])));
         // An odd one reads the rest as the stored entry.
-        let entry = write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).unwrap();
+        let entry = write_entry(FUZZ_PRODUCER, &payload).unwrap();
         assert!(sample.accepts_entry_bytes(&with_mode(1, &entry)));
         let mut forged = entry;
         let last = forged.len() - 1;
@@ -321,7 +329,7 @@ mod fixture_entries {
         let (_scratch, project, cache) = private_folders("cache-fixture-entry");
         let sample = StdCacheSample::default();
         let payload = sample.encode().unwrap();
-        cache.prepare_key(&project).unwrap();
+        cache.prepare_folder(&project).unwrap();
         assert!(!cache.has_entry(&project).unwrap());
         cache
             .stage_entry(&project, &payload)

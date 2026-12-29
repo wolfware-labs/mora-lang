@@ -102,7 +102,7 @@ jobs:
           retention-days: 14
 
   # The standard library cache reader never panics, whatever bytes it is given
-  # as an entry or as an authenticated payload (§14.15), for 5 minutes of
+  # as an entry or as a framed payload (§14.15), for 5 minutes of
   # generated input.
   fuzz-std-cache:
     runs-on: ubuntu-latest

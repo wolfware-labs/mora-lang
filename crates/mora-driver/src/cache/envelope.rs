@@ -1,4 +1,4 @@
-//! Framing and authentication of one bounded, owned cache snapshot.
+//! Framing and integrity of one bounded, owned cache snapshot.
 
 use mora_hir::CodecError;
 
@@ -6,16 +6,7 @@ use mora_hir::CodecError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ProducerId(pub(super) [u8; 32]);
 
-/// The cache directory identity derived from the entry format version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Namespace(blake3::Hash);
-
-impl Namespace {
-    pub(crate) fn directory_component(self) -> String {
-        self.0.to_hex().to_string()
-    }
-}
-
+const CONTEXT: &str = "Mora checked standard library cache entry";
 const MAGIC: [u8; 8] = *b"MORA-ST\0";
 pub(super) const FORMAT_VERSION: u32 = 1;
 const HEADER_LEN: usize = 48;
@@ -26,27 +17,12 @@ pub(super) const MAX_PAYLOAD: usize = MAX_ENTRY - HEADER_LEN - TAG_LEN;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EntryError {
     Framing,
-    Namespace,
-    Authentication,
+    Identity,
+    Integrity,
     Payload(CodecError),
 }
 
-/// The directory of the entries of one format version. The producer is not
-/// part of it: it is inside the authenticated entry, so a different compiler
-/// rejects the entry and replaces it.
-pub(super) fn namespace(version: u32) -> Namespace {
-    let digest = blake3::derive_key(
-        "Mora checked standard library cache namespace",
-        &version.to_le_bytes(),
-    );
-    Namespace(blake3::Hash::from_bytes(digest))
-}
-
-pub(super) fn write_entry(
-    producer: ProducerId,
-    key: &[u8; blake3::KEY_LEN],
-    payload: &[u8],
-) -> Result<Vec<u8>, EntryError> {
+pub(super) fn write_entry(producer: ProducerId, payload: &[u8]) -> Result<Vec<u8>, EntryError> {
     if payload.len() > MAX_PAYLOAD {
         return Err(EntryError::Framing);
     }
@@ -57,14 +33,13 @@ pub(super) fn write_entry(
     buffer.extend_from_slice(&producer.0);
     buffer.extend_from_slice(&length.to_le_bytes());
     buffer.extend_from_slice(payload);
-    let tag = blake3::keyed_hash(key, &buffer);
-    buffer.extend_from_slice(tag.as_bytes());
+    let tag = blake3::derive_key(CONTEXT, &buffer);
+    buffer.extend_from_slice(&tag);
     Ok(buffer)
 }
 
 pub(super) fn read_entry<T>(
     producer: ProducerId,
-    key: &[u8; blake3::KEY_LEN],
     buffer: Vec<u8>,
     decode: impl FnOnce(&[u8]) -> Result<T, CodecError>,
 ) -> Result<T, EntryError> {
@@ -77,15 +52,14 @@ pub(super) fn read_entry<T>(
         return Err(EntryError::Framing);
     }
     if header[8..12] != FORMAT_VERSION.to_le_bytes() || header[12..44] != producer.0 {
-        return Err(EntryError::Namespace);
+        return Err(EntryError::Identity);
     }
     let length = u32::try_from(payload.len()).map_err(|_| EntryError::Framing)?;
     if header[44..48] != length.to_le_bytes() {
         return Err(EntryError::Framing);
     }
-    let tag = blake3::Hash::from_slice(tag).map_err(|_| EntryError::Framing)?;
-    if blake3::keyed_hash(key, message) != tag {
-        return Err(EntryError::Authentication);
+    if blake3::derive_key(CONTEXT, message) != tag {
+        return Err(EntryError::Integrity);
     }
     decode(payload).map_err(EntryError::Payload)
 }

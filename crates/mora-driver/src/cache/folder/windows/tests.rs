@@ -1,4 +1,4 @@
-//! Native security descriptors on key directory and file handles.
+//! Native security descriptors on cache directory and file handles.
 
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -52,8 +52,8 @@ fn set_dacl(file: &mut File, dacl: Option<&Acl>) {
 }
 
 #[test]
-fn only_private_non_null_descriptors_are_accepted_for_key_storage() {
-    let scratch = Scratch::new(std::env::temp_dir(), "mora-windows-key-descriptors");
+fn only_private_non_null_descriptors_are_accepted_for_cache_storage() {
+    let scratch = Scratch::new(std::env::temp_dir(), "mora-windows-cache-descriptors");
     let directory = scratch.path().join("directory");
     let file = scratch.path().join("file");
     fs::create_dir(&directory).unwrap();

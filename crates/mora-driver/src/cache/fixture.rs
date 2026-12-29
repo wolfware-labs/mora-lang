@@ -8,29 +8,27 @@ use mora_mir::StdBodies;
 use mora_span::Project;
 
 use crate::Database;
-use crate::build_folders::{CacheDirectory, cache_directory};
-use crate::fs::Directory;
 
 use super::build::read_error;
-use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
-use super::{CacheBuild, CacheContext, CacheReport, ProducerId, key};
+use super::envelope::{MAX_PAYLOAD, read_entry, write_entry};
+use super::store::EntryFolder;
+use super::{CacheBuild, CacheContext, CacheReport, ProducerId};
 
 /// The producer identity the cache takes from the executable at `path`.
 pub fn executable_producer(path: &Path) -> io::Result<[u8; 32]> {
     ProducerId::of_file(path).map(|producer| producer.0)
 }
 
-/// A fixture producer with an explicitly selected private key directory.
+/// A fixture producer with an explicitly selected private cache folder.
 pub struct CacheFixture(pub(crate) CacheContext);
 
 impl CacheFixture {
-    pub fn new(producer: [u8; 32], keys: PathBuf) -> Self {
-        Self(CacheContext::fixture(producer, keys))
+    pub fn new(producer: [u8; 32], base: PathBuf) -> Self {
+        Self(CacheContext::fixture(producer, base))
     }
 
-    pub fn prepare_key(&self, project: &Path) -> io::Result<()> {
-        let project = Directory::cache_root(project)?;
-        key::cache_key(&self.0.keys, &project).map(|_| ())
+    pub fn prepare_folder(&self, project: &Path) -> io::Result<()> {
+        self.directory(project).map(|_| ())
     }
 
     pub fn has_entry(&self, project: &Path) -> io::Result<bool> {
@@ -43,23 +41,22 @@ impl CacheFixture {
 
     pub fn stage_entry(&self, project: &Path, payload: &[u8]) -> io::Result<StagedEntry> {
         let directory = self.directory(project)?;
-        let key = key::cache_key(&self.0.keys, directory.project())?;
-        let bytes = write_entry(self.0.producer, &key, payload)
+        let bytes = write_entry(self.0.producer, payload)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry exceeds its bounds"))?;
         Ok(StagedEntry { directory, bytes })
     }
 
     pub fn read_entry(&self, project: &Path, sample: &StdCacheSample) -> CacheReport {
-        CacheBuild::begin(&sample.db, project, Some(&self.0)).finish(&sample.db, false)
+        CacheBuild::begin(&sample.db, project, Some(&self.0)).finish(false)
     }
 
-    fn directory(&self, project: &Path) -> io::Result<CacheDirectory> {
-        cache_directory(project, namespace(FORMAT_VERSION)).map_err(read_error)
+    fn directory(&self, project: &Path) -> io::Result<EntryFolder> {
+        EntryFolder::open(project, &self.0)
     }
 }
 
 pub struct StagedEntry {
-    directory: CacheDirectory,
+    directory: EntryFolder,
     bytes: Vec<u8>,
 }
 
@@ -75,9 +72,8 @@ impl StagedEntry {
     }
 }
 
-/// The producer and key under which fuzzing reads entries; both are public.
+/// The producer under which fuzzing reads entries.
 pub(super) const FUZZ_PRODUCER: ProducerId = ProducerId([0x46; 32]);
-pub(super) const FUZZ_KEY: [u8; 32] = [0x4b; 32];
 
 /// An independent database with the shipped standard library loaded.
 pub struct StdCacheSample {
@@ -107,28 +103,26 @@ impl StdCacheSample {
     /// whole entry for it, each after its mode byte.
     pub fn fuzz_seeds(&self) -> Result<[Vec<u8>; 2], CodecError> {
         let payload = self.encode()?;
-        let entry =
-            write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).map_err(|_| CodecError::Limit)?;
+        let entry = write_entry(FUZZ_PRODUCER, &payload).map_err(|_| CodecError::Limit)?;
         Ok([[&[0][..], &payload].concat(), [&[1][..], &entry].concat()])
     }
 
-    /// Reads `data` the way a build reads a stored entry, as a fixed producer
-    /// with a fixed key, and says whether it was accepted. An even first byte
-    /// frames and authenticates the rest as a payload, so that arbitrary
-    /// bytes reach the decoder; an odd one reads the rest as the entry.
+    /// Reads `data` the way a build reads a stored entry for a fixed producer.
+    /// An even first byte frames and hashes the rest as a payload so that
+    /// arbitrary bytes reach the decoder. An odd one reads the rest as the entry.
     pub fn accepts_entry_bytes(&self, data: &[u8]) -> bool {
         let Some((mode, rest)) = data.split_first() else {
             return false;
         };
         let entry = if mode % 2 == 0 {
-            match write_entry(FUZZ_PRODUCER, &FUZZ_KEY, rest) {
+            match write_entry(FUZZ_PRODUCER, rest) {
                 Ok(entry) => entry,
                 Err(_) => return false,
             }
         } else {
             rest.to_vec()
         };
-        read_entry(FUZZ_PRODUCER, &FUZZ_KEY, entry, |payload| {
+        read_entry(FUZZ_PRODUCER, entry, |payload| {
             StdBodies::decode(&self.db, self.project, payload, MAX_PAYLOAD)
         })
         .is_ok()

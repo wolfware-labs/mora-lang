@@ -30,17 +30,18 @@ fn damaging_the_tag_flips_its_last_bit_and_nothing_else() {
 }
 
 #[test]
-fn preparing_the_key_stores_it_for_the_user_alone() {
+fn preparing_the_folder_makes_it_for_the_user_alone() {
     let scratch = Scratch::in_temp("cache-fixture-prepare");
     fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
     let project = scratch.join("project");
     fs::create_dir(&project).unwrap();
     let keys = scratch.join("keys");
     DirBuilder::new().mode(0o700).create(&keys).unwrap();
-    let stored = keys.join("mora/cache-key");
+    let stored = keys.join("mora/std");
     let cache = CacheFixture::new([63; 32], keys);
     assert!(!stored.exists());
-    cache.prepare_key(&project).unwrap();
-    let key = fs::metadata(&stored).unwrap();
-    assert_eq!((key.len(), key.mode() & 0o777), (32, 0o600));
+    cache.prepare_folder(&project).unwrap();
+    let folder = fs::metadata(&stored).unwrap();
+    assert!(folder.is_dir());
+    assert_eq!(folder.mode() & 0o777, 0o700);
 }

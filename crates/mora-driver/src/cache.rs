@@ -11,13 +11,11 @@ mod platform;
 mod platform;
 
 #[cfg(unix)]
-pub(crate) use envelope::{MAX_ENTRY, Namespace};
+pub(crate) use envelope::MAX_ENTRY;
 pub use platform::pin_running_executable;
 pub(crate) use platform::{CacheBuild, CacheContext};
 #[cfg(all(unix, feature = "test-support"))]
 pub use platform::{CacheFixture, StdCacheSample, executable_producer};
-#[cfg(unix)]
-pub(crate) use platform::{entropy, temporary_name};
 
 /// Whether one disk build consulted and used the standard library cache.
 #[derive(Debug, Default, PartialEq, Eq)]

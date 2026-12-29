@@ -232,8 +232,8 @@ pub(crate) fn counter_name(prefix: &str, suffix: &str) -> OsString {
     format!("{prefix}{}-{index}{suffix}", std::process::id()).into()
 }
 
-/// Reserve a build folder or source temp under a counter name, or a cache
-/// key or workspace under a random name. Only a collision during creation
+/// Reserve a build folder or source temp under a counter name, or a
+/// temporary cache entry under a random name. Only a collision during creation
 /// retries. Each caller supplies its own bound and exhaustion error.
 pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
     tries: usize,

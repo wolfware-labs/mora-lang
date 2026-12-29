@@ -279,34 +279,14 @@ impl Directory {
         Self::root(path)
     }
 
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
-    }
-
     pub(crate) fn handle(&self) -> &File {
         &self.0
-    }
-
-    pub(crate) fn check_cache_parent(&self) -> io::Result<()> {
-        let metadata = self.0.metadata()?;
-        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "cache directory is shared",
-            ));
-        }
-        Ok(())
     }
 
     pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {
         let flags = FILE_FLAGS | OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
         openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR)
             .map(File::from)
-            .map_err(io::Error::from)
-    }
-
-    pub(crate) fn install_file(&self, source: &OsStr, destination: &OsStr) -> io::Result<()> {
-        nix::unistd::linkat(&self.0, source, &self.0, destination, AtFlags::empty())
             .map_err(io::Error::from)
     }
 
@@ -508,8 +488,6 @@ mod tests {
 
 #[cfg(test)]
 mod cache_folder_tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -521,19 +499,6 @@ mod cache_folder_tests {
                 matches!(&refused, Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::InvalidInput),
                 "{path}"
             );
-        }
-    }
-
-    #[test]
-    fn a_cache_parent_that_others_or_the_group_can_write_is_shared() {
-        let root = mora_test_support::Scratch::in_temp("cache-parent-mode");
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let directory = Directory::cache_root(root.path()).unwrap();
-        directory.check_cache_parent().unwrap();
-        for mode in [0o770, 0o707] {
-            fs::set_permissions(root.path(), fs::Permissions::from_mode(mode)).unwrap();
-            let error = directory.check_cache_parent().unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
         }
     }
 }

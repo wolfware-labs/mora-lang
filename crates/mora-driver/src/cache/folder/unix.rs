@@ -1,4 +1,4 @@
-//! Trust checks on the open directories and files of the Unix key store.
+//! Trust checks on the open folders of the Unix cache.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;

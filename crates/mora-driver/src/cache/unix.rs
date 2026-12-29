@@ -8,8 +8,10 @@ mod build;
 #[cfg(feature = "test-support")]
 #[path = "fixture.rs"]
 mod fixture;
-#[path = "key.rs"]
-mod key;
+#[path = "folder.rs"]
+mod folder;
+#[path = "store.rs"]
+mod store;
 
 pub(crate) use build::{CacheBuild, CacheContext};
 #[cfg(feature = "test-support")]
@@ -97,11 +99,11 @@ fn unavailable(resource: &str, error: &std::io::Error) -> String {
     format!("{resource} unavailable ({error})")
 }
 
-pub(crate) fn entropy(bytes: &mut [u8]) -> std::io::Result<()> {
+fn entropy(bytes: &mut [u8]) -> std::io::Result<()> {
     getrandom::fill(bytes).map_err(std::io::Error::other)
 }
 
-pub(crate) fn temporary_name(
+fn temporary_name(
     prefix: &str,
     fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>,
 ) -> std::io::Result<String> {
@@ -112,7 +114,5 @@ pub(crate) fn temporary_name(
 
 #[cfg(test)]
 mod build_tests;
-#[cfg(test)]
-mod storage_tests;
 #[cfg(test)]
 mod tests;

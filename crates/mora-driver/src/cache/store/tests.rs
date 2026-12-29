@@ -1,0 +1,308 @@
+//! Publication through a held standard library cache folder.
+
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+
+use mora_test_support::Scratch;
+
+use super::super::{CacheContext, ProducerId, entropy};
+use super::{EntryFolder, entry_name};
+use crate::cache::MAX_ENTRY;
+use crate::fs::{Directory, ReadProblem, Refusal};
+
+struct Fixture {
+    _scratch: Scratch,
+    root: PathBuf,
+    base: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let scratch = Scratch::in_temp("mora-cache-publication");
+        let path = scratch.path().canonicalize().unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = path.join("app");
+        let base = path.join("cache");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            _scratch: scratch,
+            root,
+            base,
+        }
+    }
+
+    fn open(&self, id: u8) -> io::Result<EntryFolder> {
+        EntryFolder::open(
+            &self.root,
+            &CacheContext::fixture([id; 32], self.base.clone()),
+        )
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.base.join("mora/std")
+    }
+
+    fn entry(&self) -> PathBuf {
+        self.folder().join(entry_name(ProducerId([1; 32])))
+    }
+}
+
+#[test]
+fn publish_replaces_only_this_producers_name() {
+    let f = Fixture::new();
+    let first = f.open(1).unwrap();
+    assert!(first.read().unwrap().is_none());
+    let second = f.open(2).unwrap();
+    second.publish(b"other").unwrap();
+    first.publish(b"first").unwrap();
+    let alias = f.base.join("hard-link");
+    fs::hard_link(f.entry(), &alias).unwrap();
+    first.publish(b"new").unwrap();
+    assert_eq!(fs::read(alias).unwrap(), b"first");
+    assert_eq!(first.read().unwrap().unwrap(), b"new");
+    assert_eq!(second.read().unwrap().unwrap(), b"other");
+    assert_eq!(fs::read_dir(f.folder()).unwrap().count(), 2);
+    assert!(!f.root.join("target").exists());
+}
+
+#[test]
+fn a_link_is_refused_then_replaced_without_writing_through_it() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let sentinel = f.root.join("original");
+    fs::write(&sentinel, b"kept").unwrap();
+    symlink(&sentinel, f.entry()).unwrap();
+    assert!(matches!(
+        cache.read(),
+        Err(ReadProblem::Refused(Refusal::NonRegular))
+    ));
+    cache.publish(b"snapshot").unwrap();
+    assert!(!f.entry().is_symlink());
+    assert_eq!(fs::read(f.entry()).unwrap(), b"snapshot");
+    assert_eq!(fs::read(sentinel).unwrap(), b"kept");
+}
+
+#[test]
+fn a_folder_at_the_name_is_reported_and_left_in_place() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    fs::create_dir(f.entry()).unwrap();
+    let sentinel = f.entry().join("sentinel");
+    fs::write(&sentinel, b"kept").unwrap();
+    assert!(matches!(
+        cache.read(),
+        Err(ReadProblem::Refused(Refusal::NonRegular))
+    ));
+    assert!(matches!(
+        cache.publish(b"snapshot"),
+        Err(ReadProblem::Io(_))
+    ));
+    assert_eq!(fs::read(sentinel).unwrap(), b"kept");
+    assert_eq!(fs::read_dir(f.folder()).unwrap().count(), 1);
+}
+
+#[test]
+fn the_entry_bound_is_inclusive_and_checked_before_writing() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let bytes = vec![1; MAX_ENTRY + 1];
+    let result = cache.publish_with(
+        &bytes,
+        |_| panic!("requested a name"),
+        |_, _| panic!("wrote bytes"),
+    );
+    assert!(matches!(
+        result,
+        Err(ReadProblem::Refused(Refusal::TooLong(67_108_865)))
+    ));
+    assert_eq!(fs::read_dir(f.folder()).unwrap().count(), 0);
+    cache.publish(&bytes[..MAX_ENTRY]).unwrap();
+    assert_eq!(fs::metadata(f.entry()).unwrap().len(), 67_108_864);
+    assert_eq!(cache.read().unwrap().unwrap().len(), 67_108_864);
+}
+
+#[test]
+fn partial_write_and_entropy_errors_leave_only_the_old_entry() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    cache.publish(b"old").unwrap();
+    let result = cache.publish_with(b"replacement", entropy, |file, bytes| {
+        file.write_all(&bytes[..4])?;
+        Err(io::Error::other("temporary file write failed"))
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(f.folder()).unwrap().count(), 1);
+    let result = cache.publish_with(
+        b"replacement",
+        |_| Err(io::Error::other("entropy unavailable")),
+        |_, _| panic!("wrote bytes"),
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(f.folder()).unwrap().count(), 1);
+    assert_eq!(cache.read().unwrap().unwrap(), b"old");
+}
+
+#[test]
+fn collisions_stop_after_eight_attempts_and_preserve_the_other_file() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let taken = f.folder().join(format!("tmp-{}", "07".repeat(16)));
+    fs::write(&taken, b"another process").unwrap();
+    let mut attempts = 0;
+    let result = cache.publish_with(
+        b"snapshot",
+        |bytes| {
+            attempts += 1;
+            bytes.fill(7);
+            Ok(())
+        },
+        |_, _| panic!("opened the existing file"),
+    );
+    let Err(ReadProblem::Io(error)) = result else {
+        panic!("expected a reservation error")
+    };
+    assert_eq!(attempts, 8);
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.to_string(), "cannot reserve a temporary cache entry");
+    assert_eq!(fs::read(&taken).unwrap(), b"another process");
+    assert!(!f.entry().exists());
+}
+
+#[test]
+fn a_failed_rename_or_unwritable_folder_reports_the_io_error() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let result = cache.publish_with(
+        b"snapshot",
+        |bytes| {
+            bytes.fill(7);
+            Ok(())
+        },
+        |file, bytes| {
+            file.write_all(bytes)?;
+            fs::remove_file(f.folder().join(format!("tmp-{}", "07".repeat(16))))
+        },
+    );
+    assert!(matches!(result, Err(ReadProblem::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+    if !nix::unistd::geteuid().is_root() {
+        let _mode = mora_test_support::ModeGuard::set(f.folder(), 0o500);
+        assert!(
+            matches!(cache.publish(b"snapshot"), Err(ReadProblem::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+    }
+}
+
+#[test]
+fn a_moved_folder_does_not_redirect_publication_or_cleanup() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let parent = Directory::cache_root(&f.base)
+        .unwrap()
+        .open_path(&["mora"])
+        .unwrap();
+    let checked = cache.directory.id().unwrap();
+    parent.open_dir_if("std".as_ref(), checked).unwrap();
+    let moved = f.base.join("moved");
+    cache
+        .publish_with(b"updated", entropy, |file, bytes| {
+            file.write_all(bytes)?;
+            fs::rename(f.folder(), &moved)?;
+            fs::create_dir(f.folder())?;
+            fs::write(f.entry(), b"untouched")
+        })
+        .unwrap();
+    assert!(parent.open_dir_if("std".as_ref(), checked).is_err());
+    assert_eq!(cache.read().unwrap().unwrap(), b"updated");
+    assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
+    assert_eq!(fs::read(f.entry()).unwrap(), b"untouched");
+}
+
+#[test]
+fn a_shared_folder_is_refused_before_publication() {
+    let f = Fixture::new();
+    f.open(1).unwrap();
+    for mode in [0o770, 0o707, 0o777, 0o720, 0o755] {
+        fs::set_permissions(f.folder(), fs::Permissions::from_mode(mode)).unwrap();
+        assert!(
+            matches!(f.open(1), Err(e) if e.kind() == io::ErrorKind::PermissionDenied),
+            "{mode:o}"
+        );
+        assert!(!f.entry().exists());
+    }
+}
+
+#[test]
+fn a_file_or_link_instead_of_std_is_left_in_place() {
+    for linked in [true, false] {
+        let f = Fixture::new();
+        let parent = f.base.join("mora");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        if linked {
+            symlink(&f.root, f.folder()).unwrap();
+        } else {
+            fs::write(f.folder(), b"kept").unwrap();
+        }
+        assert!(f.open(1).is_err());
+        assert_eq!(fs::read_dir(&f.root).unwrap().count(), 0);
+        if linked {
+            assert_eq!(fs::read_link(f.folder()).unwrap(), f.root);
+        } else {
+            assert_eq!(fs::read(f.folder()).unwrap(), b"kept");
+        }
+    }
+}
+
+/// Tells [`folder_modes_under_a_group_umask_in_child`] it runs in the child.
+const UMASK_CHILD: &str = "MORA_CACHE_UMASK_CHILD";
+
+/// Under umask 002 a build's work folder and its locks are open to the group,
+/// as the build's other folders are, while the cache folders are the user's alone whatever the umask.
+#[test]
+fn build_folders_follow_the_umask_and_cache_folders_stay_private() {
+    mora_test_support::assert_child_passes(&mut mora_test_support::child_test(
+        "cache::platform::store::tests::folder_modes_under_a_group_umask_in_child",
+        UMASK_CHILD,
+    ));
+}
+
+#[test]
+#[ignore = "runs in a child process"]
+fn folder_modes_under_a_group_umask_in_child() {
+    mora_test_support::only_in_child(UMASK_CHILD, || {
+        use crate::ProfileName;
+        use crate::build_folders::BuildFolders;
+        use nix::sys::stat::{Mode, umask};
+
+        // The child runs this test alone, so no other thread sees the umask.
+        umask(Mode::from_bits_truncate(0o002));
+        let mode =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-umask");
+        let root = scratch.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A build's work folder and its lock.
+        let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
+        let work = folders.work_folder().unwrap();
+        assert_eq!(mode(work.path()), 0o775, "build work folder");
+        assert_eq!(mode(&work.path().join(".lock")), 0o664, "build work lock");
+        assert_eq!(
+            mode(&root.join("target/mora/locks/work.lock")),
+            0o664,
+            "setup lock"
+        );
+        drop(work);
+
+        let f = Fixture::new();
+        f.open(1).unwrap().publish(b"snapshot").unwrap();
+        assert_eq!(mode(&f.base.join("mora")), 0o700);
+        assert_eq!(mode(&f.folder()), 0o700);
+        assert_eq!(mode(&f.entry()), 0o600);
+        assert!(!f.root.join("target").exists());
+    });
+}

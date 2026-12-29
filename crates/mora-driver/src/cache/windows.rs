@@ -29,7 +29,7 @@ impl CacheBuild {
         &mora_codegen::MirSource
     }
 
-    pub(crate) fn finish(self, _db: &crate::Database, _published: bool) -> CacheReport {
+    pub(crate) fn finish(self, _published: bool) -> CacheReport {
         CacheReport::default()
     }
 }
@@ -37,5 +37,5 @@ impl CacheBuild {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-#[path = "key/windows.rs"]
-mod windows_key;
+#[path = "folder/windows.rs"]
+mod windows_folder;

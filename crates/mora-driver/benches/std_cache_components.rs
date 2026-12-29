@@ -1,4 +1,4 @@
-//! Codec, key, authenticated read and atomic publication costs for the standard library cache.
+//! Codec, folder, checked read and atomic publication costs for the standard library cache.
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,7 +17,7 @@ mod unix {
     const RELEASE_EXECUTABLE_BYTES: usize = 16_445_032;
 
     struct Directories {
-        _scratch: Scratch,
+        scratch: Scratch,
         project: PathBuf,
         cache: CacheFixture,
     }
@@ -32,20 +32,25 @@ mod unix {
             DirBuilder::new().mode(0o700).create(&keys).unwrap();
             let cache = CacheFixture::new([63; 32], keys);
             Self {
-                _scratch: scratch,
+                scratch,
                 project,
                 cache,
             }
         }
     }
 
-    fn unavailable_directory(std_sample: &StdCacheSample) -> Directories {
+    fn unavailable_folder(std_sample: &StdCacheSample) -> Directories {
         let dirs = Directories::new();
-        fs::write(dirs.project.join("target"), b"not a folder").unwrap();
+        dirs.cache.prepare_folder(&dirs.project).unwrap();
+        fs::set_permissions(
+            dirs.scratch.join("keys/mora/std"),
+            Permissions::from_mode(0o750),
+        )
+        .unwrap();
         let report = dirs.cache.read_entry(&dirs.project, std_sample);
         assert_eq!(
             report.unavailable,
-            Some("cache directory unavailable (expected a regular cache path)".to_owned())
+            Some("cache folder unavailable (cache folder is not private)".to_owned())
         );
         assert_eq!((report.hits, report.misses, report.rejected), (0, 0, 0));
         dirs
@@ -73,22 +78,27 @@ mod unix {
             );
         });
 
-        let keys = Directories::new();
-        keys.cache.prepare_key(&keys.project).unwrap();
-        group.bench_function("read-private-key", |b| {
-            b.iter(|| keys.cache.prepare_key(black_box(&keys.project)).unwrap());
+        let existing = Directories::new();
+        existing.cache.prepare_folder(&existing.project).unwrap();
+        group.bench_function("open-cache-folder", |b| {
+            b.iter(|| {
+                existing
+                    .cache
+                    .prepare_folder(black_box(&existing.project))
+                    .unwrap()
+            });
         });
-        drop(keys);
-        group.bench_function("create-private-key", |b| {
+        drop(existing);
+        group.bench_function("create-cache-folder", |b| {
             b.iter_batched_ref(
                 Directories::new,
-                |dirs| dirs.cache.prepare_key(black_box(&dirs.project)).unwrap(),
+                |dirs| dirs.cache.prepare_folder(black_box(&dirs.project)).unwrap(),
                 BatchSize::PerIteration,
             );
         });
 
-        let dirs = unavailable_directory(&std_sample);
-        group.bench_function("unavailable-directory", |b| {
+        let dirs = unavailable_folder(&std_sample);
+        group.bench_function("unavailable-folder", |b| {
             b.iter(|| black_box(dirs.cache.read_entry(black_box(&dirs.project), &std_sample)));
         });
         drop(dirs);

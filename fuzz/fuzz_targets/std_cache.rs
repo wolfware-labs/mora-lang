@@ -1,9 +1,9 @@
 //! A cache entry the reader accepts decodes to a checked body table, and
 //! every other input is refused without a panic (spec §14.15, §20.1).
 //!
-//! The reader is the one a build uses, run as a fixed producer with a fixed
-//! public key, so that the first byte can ask for the rest to be framed and
-//! authenticated and arbitrary bytes reach the table decoder.
+//! The reader is the one a build uses, run as a fixed producer.
+//! The first byte can ask for the rest to be framed and hashed so arbitrary
+//! bytes reach the table decoder.
 
 #![no_main]
 

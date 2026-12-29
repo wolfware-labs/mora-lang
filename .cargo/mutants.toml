@@ -79,14 +79,10 @@ exclude_re = [
     '^crates/mora-driver/src/fs/unix\.rs:238:61: replace \| with \^ in create_or_open$',
     # The file is made with `O_CREAT` and `O_EXCL` beside the shared flags, all
     # of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:302:32: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:302:50: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:302:67: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:303:52: replace \| with \^ in Directory::make_file$',
-    # An install that fails for another reason than a lost race also fails
-    # the read of the key that follows, since no key was installed, so the
-    # build stops either way; only which error it reports differs.
-    '^crates/mora-driver/src/cache/key\.rs:167:23: replace match guard error\.kind\(\) == io::ErrorKind::AlreadyExists with true in create_key$',
+    '^crates/mora-driver/src/fs/unix\.rs:287:32: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:287:50: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:287:67: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:288:52: replace \| with \^ in Directory::make_file$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a
@@ -148,12 +144,12 @@ exclude_re = [
     '^crates/mora-driver/src/trust\.rs:64:5: replace has_access_acl_at -> io::Result<bool> with Ok\(true\)$',
     # - Hosts only, so the Linux run cannot reach them: the executable's
     #   image is pinned by path on other Unix hosts (Linux's procfs link names
-    #   the running inode at any time), macOS picks its key location
+    #   the running inode at any time), macOS picks its cache location
     #   differently, the Windows build has no cache, and macOS ACLs are not
     #   read. CI's `platforms` job runs these paths on each host.
-    '^crates/mora-driver/src/cache/unix\.rs:72:5: replace pin_running_executable with \(\)$',
-    '^crates/mora-driver/src/cache/unix\.rs:92:5: replace open_running_image -> std::io::Result<std::fs::File> with Ok\(Default::default\(\)\)$',
-    '^crates/mora-driver/src/cache/key\.rs:69:9: replace KeyLocation::select -> Option<Self> with None$',
-    '^crates/mora-driver/src/cache/key\.rs:69:9: replace KeyLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache/unix\.rs:74:5: replace pin_running_executable with \(\)$',
+    '^crates/mora-driver/src/cache/unix\.rs:94:5: replace open_running_image -> std::io::Result<std::fs::File> with Ok\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache/folder\.rs:56:9: replace KeyLocation::select -> Option<Self> with None$',
+    '^crates/mora-driver/src/cache/folder\.rs:56:9: replace KeyLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
     '^crates/mora-driver/src/trust\.rs:70:5: replace has_access_acl -> io::Result<bool> with Ok\(true\)$',
 ]
