@@ -90,6 +90,15 @@ fn cache_fixture(name: &str) -> (Scratch, PathBuf, CacheContext) {
 }
 
 #[test]
+fn encoding_without_a_standard_library_is_refused() {
+    let db = Database::on(salsa::Storage::default());
+    assert_eq!(
+        CacheBuild::encode(&db, [5; 32]),
+        Err("standard library source failed its checks".to_owned())
+    );
+}
+
+#[test]
 fn a_database_that_is_still_loading_the_standard_library_uses_no_cache() {
     let (_scratch, root, context) = cache_fixture("cache-loading-std");
     let db = Database::on(salsa::Storage::default());
