@@ -136,4 +136,5 @@ impl StdCacheSample {
 }
 
 #[cfg(test)]
+#[path = "fixture/tests.rs"]
 mod tests;

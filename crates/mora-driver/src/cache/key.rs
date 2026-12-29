@@ -1,8 +1,10 @@
 //! A per-user integrity key stored outside the project.
 
+#[path = "key/unix.rs"]
 mod unix;
 
 #[cfg(test)]
+#[path = "key/tests.rs"]
 mod tests;
 
 use std::ffi::{OsStr, OsString};
@@ -10,7 +12,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::fs::{Directory, make_unique};
+use crate::fs::{Directory, EntryId, make_unique};
 
 use super::{entropy, temporary_name};
 
@@ -91,6 +93,7 @@ fn cache_key_for(
     // A group that can write a folder from the base down could move the next
     // one away and put another folder of the user's in its place, holding a
     // key it knows.
+    let project_id = project.id()?;
     let (mut directory, missing) = unix::trusted_base(&location.base, project)?;
     unix::check_group_write(directory.handle(), &private_group)?;
     // The base's own missing folders, then the fixed ones below it, each made
@@ -100,11 +103,11 @@ fn cache_key_for(
         .map(OsString::as_os_str)
         .chain(location.children.iter().map(OsStr::new));
     for name in below {
-        directory = key_directory(&directory, name, project)?;
+        directory = key_directory(&directory, name, project_id)?;
         unix::check_user_folder(directory.handle())?;
         unix::check_group_write(directory.handle(), &private_group)?;
     }
-    let private = key_directory(&directory, OsStr::new("mora"), project)?;
+    let private = key_directory(&directory, OsStr::new("mora"), project_id)?;
     unix::check_private(private.handle(), 0o700)?;
     match read_key(&private) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -114,13 +117,13 @@ fn cache_key_for(
     }
 }
 
-fn key_directory(parent: &Directory, name: &OsStr, project: &Directory) -> io::Result<Directory> {
+fn key_directory(parent: &Directory, name: &OsStr, project_id: EntryId) -> io::Result<Directory> {
     let child = match parent.create_private_dir(name) {
         Ok(child) => child,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => parent.open_dir(name)?,
         Err(error) => return Err(error),
     };
-    if unix::same_directory(&child, project)? {
+    if child.id()? == project_id {
         return Err(untrusted());
     }
     Ok(child)

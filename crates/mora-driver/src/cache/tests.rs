@@ -79,8 +79,8 @@ fn conditional_compilation_is_detected_on_declarations() {
 /// table, and so the entry, is a pure function of the embedded source.
 #[test]
 fn the_published_table_is_a_pure_function_of_the_embedded_source() {
-    use super::envelope;
     use crate::Database;
+    use crate::cache::envelope;
 
     let encoded: Vec<_> = (0..3)
         .map(|_| {
@@ -174,7 +174,7 @@ mod producer {
         fs::hard_link(&exe, &copy).unwrap();
         let flag = scratch.join("renamed");
         let template = mora_test_support::child_test(
-            "cache::tests::producer::running_executable_producer_in_child",
+            "cache::platform::tests::producer::running_executable_producer_in_child",
             CHILD,
         );
         let mut command = Command::new(&copy);

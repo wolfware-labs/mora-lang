@@ -10,9 +10,10 @@ exclude_globs = [
     "xtask/src/main.rs",
     "xtask/src/bench_run.rs",
     "xtask/src/runtime.rs",
-    # Compiled only on Windows (`#[cfg(windows)] mod platform` in
-    # crates/mora-driver/src/fs.rs), so a mutant run on Linux cannot build
-    # or test it; its own tests run on CI's Windows legs (`platforms`).
+    # Compiled only on Windows (the platform modules of cache.rs and
+    # fs.rs), so a mutant run on Linux cannot build or test them.
+    # CI's Windows legs (`platforms`) run their tests.
+    "crates/mora-driver/src/cache/windows.rs",
     "crates/mora-driver/src/fs/windows.rs",
 ]
 
@@ -85,7 +86,7 @@ exclude_re = [
     # An install that fails for another reason than a lost race also fails
     # the read of the key that follows, since no key was installed, so the
     # build stops either way; only which error it reports differs.
-    '^crates/mora-driver/src/cache/key\.rs:164:23: replace match guard error\.kind\(\) == io::ErrorKind::AlreadyExists with true in create_key$',
+    '^crates/mora-driver/src/cache/key\.rs:167:23: replace match guard error\.kind\(\) == io::ErrorKind::AlreadyExists with true in create_key$',
 
     # Not equivalent, but no test here can reach the case:
     # - Retrying a failed plain open with `O_PATH` for any error, not only a
@@ -150,13 +151,9 @@ exclude_re = [
     #   the running inode at any time), macOS picks its key location
     #   differently, the Windows build has no cache, and macOS ACLs are not
     #   read. CI's `platforms` job runs these paths on each host.
-    '^crates/mora-driver/src/cache\.rs:94:5: replace pin_running_executable with \(\)$',
-    '^crates/mora-driver/src/cache\.rs:119:5: replace open_running_image -> std::io::Result<std::fs::File> with Ok\(Default::default\(\)\)$',
-    '^crates/mora-driver/src/cache\.rs:175:9: replace CacheContext::production -> Result<Self, String> with Ok\(Default::default\(\)\)$',
-    '^crates/mora-driver/src/cache\.rs:190:9: replace CacheBuild::begin -> Self with Default::default\(\)$',
-    '^crates/mora-driver/src/cache\.rs:194:9: replace CacheBuild::source -> &dyn mora_codegen::BodySource with Box::leak\(Box::new\(Default::default\(\)\)\)$',
-    '^crates/mora-driver/src/cache\.rs:198:9: replace CacheBuild::finish -> CacheReport with Default::default\(\)$',
-    '^crates/mora-driver/src/cache/key\.rs:67:9: replace KeyLocation::select -> Option<Self> with None$',
-    '^crates/mora-driver/src/cache/key\.rs:67:9: replace KeyLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache/unix\.rs:72:5: replace pin_running_executable with \(\)$',
+    '^crates/mora-driver/src/cache/unix\.rs:92:5: replace open_running_image -> std::io::Result<std::fs::File> with Ok\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache/key\.rs:69:9: replace KeyLocation::select -> Option<Self> with None$',
+    '^crates/mora-driver/src/cache/key\.rs:69:9: replace KeyLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
     '^crates/mora-driver/src/trust\.rs:70:5: replace has_access_acl -> io::Result<bool> with Ok\(true\)$',
 ]

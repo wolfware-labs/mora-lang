@@ -58,7 +58,8 @@ pub(super) fn trusted_base_for(
         return Err(untrusted());
     }
     let mut current = Directory::cache_root(Path::new("/"))?;
-    if same_directory(&current, project)? {
+    let project_id = project.id()?;
+    if current.id()? == project_id {
         return Err(untrusted());
     }
     let mut pending: VecDeque<OsString> = VecDeque::new();
@@ -119,8 +120,7 @@ pub(super) fn trusted_base_for(
         // Who owns the folder is judged when the walk goes on: the next step
         // checks the owner of the folder it leaves, and the last one is the
         // user's (`check_user_folder`).
-        if same_directory(&child, project)?
-            || (parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0)
+        if child.id()? == project_id || (parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0)
         {
             return Err(untrusted());
         }
@@ -128,12 +128,6 @@ pub(super) fn trusted_base_for(
     }
     check_user_folder(current.handle())?;
     Ok((current, missing))
-}
-
-pub(super) fn same_directory(first: &Directory, second: &Directory) -> io::Result<bool> {
-    let first = first.handle().metadata()?;
-    let second = second.handle().metadata()?;
-    Ok((first.dev(), first.ino()) == (second.dev(), second.ino()))
 }
 
 /// `folder` is the user's and no other user may write it; the group may.

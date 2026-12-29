@@ -276,11 +276,11 @@ fn an_entry_over_its_bound_is_refused_before_any_folder_is_made() {
     let version = envelope::FORMAT_VERSION;
     let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
     let Err(crate::fs::ReadProblem::Refused(crate::fs::Refusal::TooLong(length))) =
-        cache.publish(&vec![0; super::MAX_ENTRY + 1])
+        cache.publish(&vec![0; envelope::MAX_ENTRY + 1])
     else {
         panic!("an entry over the bound should be refused");
     };
-    assert_eq!(length, super::MAX_ENTRY as u64 + 1);
+    assert_eq!(length, envelope::MAX_ENTRY as u64 + 1);
     assert!(!root.join("target").exists());
 }
 
@@ -290,7 +290,7 @@ fn an_entry_of_exactly_its_bound_is_published_and_read_back() {
     let root = scratch.path().canonicalize().unwrap();
     let version = envelope::FORMAT_VERSION;
     let cache = cache_directory(&root, envelope::namespace(version)).unwrap();
-    cache.publish(&vec![1; super::MAX_ENTRY]).unwrap();
+    cache.publish(&vec![1; envelope::MAX_ENTRY]).unwrap();
     let stored = fs::metadata(directory(&root, version).join("entry")).unwrap();
     assert_eq!(stored.len(), 67_108_864);
     let again = cache_directory(&root, envelope::namespace(version)).unwrap();
@@ -376,7 +376,7 @@ const UMASK_CHILD: &str = "MORA_CACHE_UMASK_CHILD";
 #[test]
 fn build_folders_follow_the_umask_and_cache_folders_stay_private() {
     mora_test_support::assert_child_passes(&mut mora_test_support::child_test(
-        "cache::storage_tests::folder_modes_under_a_group_umask_in_child",
+        "cache::platform::storage_tests::folder_modes_under_a_group_umask_in_child",
         UMASK_CHILD,
     ));
 }

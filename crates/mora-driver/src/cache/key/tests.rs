@@ -339,7 +339,7 @@ fn cache_key_in_child() {
 fn concurrent_processes_share_one_complete_key() {
     let dirs = Fixture::new("concurrent");
     let start = || {
-        mora_test_support::child_test("cache::key::tests::cache_key_in_child", KEY_CHILD)
+        mora_test_support::child_test("cache::platform::key::tests::cache_key_in_child", KEY_CHILD)
             .env("MORA_KEY_TEST_BASE", &dirs.base)
             .env("MORA_KEY_TEST_PROJECT", &dirs.project)
             .stdout(Stdio::piped())
@@ -805,7 +805,7 @@ fn the_location_comes_from_the_home_and_cache_variables() {
     ];
     for (home, xdg, expected) in cases {
         let mut child = mora_test_support::child_test(
-            "cache::key::tests::from_environment_in_child",
+            "cache::platform::key::tests::from_environment_in_child",
             ENVIRONMENT_CHILD,
         );
         child.env_remove("HOME").env_remove("XDG_CACHE_HOME");
@@ -894,8 +894,8 @@ fn sixteen_links_in_a_row_are_followed_and_a_seventeenth_is_refused() {
 mod foreign_owner {
     use std::os::unix::fs::MetadataExt;
 
+    use super::super::unix::{check_user_folder, trusted_base_for};
     use super::*;
-    use crate::cache::key::unix::{check_user_folder, trusted_base_for};
 
     struct Walk {
         dirs: Fixture,

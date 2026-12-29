@@ -2,7 +2,19 @@
 
 use mora_hir::CodecError;
 
-use super::{Namespace, ProducerId};
+/// Identifies the compiler that produced an entry: the hash of its executable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ProducerId(pub(super) [u8; 32]);
+
+/// The cache directory identity derived from the entry format version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Namespace(blake3::Hash);
+
+impl Namespace {
+    pub(crate) fn directory_component(self) -> String {
+        self.0.to_hex().to_string()
+    }
+}
 
 const MAGIC: [u8; 8] = *b"MORA-ST\0";
 pub(super) const FORMAT_VERSION: u32 = 1;
