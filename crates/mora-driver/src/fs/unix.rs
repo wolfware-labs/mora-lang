@@ -428,6 +428,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn status_gives_the_modification_time_in_nanoseconds() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = mora_test_support::Scratch::in_temp("status-time");
+        let folder = Directory::root(&root).unwrap();
+        let name = OsStr::new("file");
+        folder
+            .make_file(name)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::new(1, 500_000_000))
+            .unwrap();
+        let (kind, modified) = folder.status(name).unwrap();
+        assert!(kind == Kind::Regular);
+        assert_eq!(modified, 1_500_000_000);
+
+        fs::create_dir(root.join("child")).unwrap();
+        let (kind, _) = folder.status(OsStr::new("child")).unwrap();
+        assert!(kind == Kind::Directory);
+    }
+
+    #[test]
     fn a_lock_file_that_vanishes_once_while_it_is_made_is_opened_on_a_later_try() {
         let root = mora_test_support::Scratch::in_temp("lock-create-race");
         let folder = Directory::root(&root).unwrap();
