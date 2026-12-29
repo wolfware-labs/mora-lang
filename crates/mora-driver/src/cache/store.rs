@@ -118,21 +118,27 @@ impl EntryFolder {
     /// entries. A temporary file qualifies only if it is older than
     /// [`TEMPORARY_AGE`] at publication.
     /// Only regular files with matching names qualify. Removal by name can
-    /// take a concurrent replacement.
+    /// take a concurrent replacement. If the published entry cannot be
+    /// read back or is no longer a regular file, removal still limits the
+    /// other entries but keeps every temporary file.
     fn evict(&self) {
         const TEMPORARY_AGE_NS: i128 = TEMPORARY_AGE.as_nanos() as i128;
-        let Ok((Kind::Regular, published)) = self.directory.status(self.name.as_ref()) else {
-            return;
-        };
-        let Ok(names) = self.directory.entries() else {
+        let published = self
+            .directory
+            .status(self.name.as_ref())
+            .ok()
+            .filter(|(kind, _)| *kind == Kind::Regular)
+            .map(|(_, time)| time);
+        let Ok(names) = self
+            .directory
+            .entries()
+            .and_then(|names| names.take(MAX_LISTED).collect::<io::Result<Vec<_>>>())
+        else {
             return;
         };
         let mut entries = Vec::new();
         let mut expired = Vec::new();
-        for name in names.take(MAX_LISTED) {
-            let Ok(name) = name else {
-                return;
-            };
+        for name in names {
             if name == self.name.as_str() {
                 continue;
             }
@@ -146,7 +152,7 @@ impl EntryFolder {
             };
             if entry {
                 entries.push((Reverse(modified), name));
-            } else if published - modified > TEMPORARY_AGE_NS {
+            } else if published.is_some_and(|time| time - modified > TEMPORARY_AGE_NS) {
                 expired.push(name);
             }
         }

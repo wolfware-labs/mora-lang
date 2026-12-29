@@ -166,6 +166,52 @@ fn evict_keeps_an_older_publication_and_breaks_ties_by_name() {
     }
 }
 
+fn plant_old_files(f: &Fixture) -> (Vec<PathBuf>, PathBuf) {
+    let entries: Vec<_> = (2..=10)
+        .map(|id| f.folder().join(entry_name(ProducerId([id; 32]))))
+        .collect();
+    let temporary = f.folder().join(format!("tmp-{}", "a".repeat(32)));
+    for path in entries.iter().chain([&temporary]) {
+        fs::File::create(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+    }
+    (entries, temporary)
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_publishes_and_removes_nothing() {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let (entries, temporary) = plant_old_files(&f);
+    {
+        let _mode = mora_test_support::ModeGuard::set(f.folder(), 0o300);
+        cache.publish(b"snapshot").unwrap();
+        assert!(entries.iter().all(|path| path.is_file()));
+        assert!(temporary.is_file());
+    }
+    assert_eq!(fs::read_dir(f.folder()).unwrap().count(), 11);
+    assert_eq!(fs::read(f.entry()).unwrap(), b"snapshot");
+}
+
+#[test]
+fn evict_without_a_regular_publication_keeps_temporaries_and_limits_entries() {
+    let f = Fixture::new();
+    let cache = f.open(1).unwrap();
+    let (entries, temporary) = plant_old_files(&f);
+    fs::create_dir(f.entry()).unwrap();
+    cache.evict();
+    assert!(f.entry().is_dir());
+    assert!(temporary.is_file());
+    for (index, path) in entries.iter().enumerate() {
+        assert_eq!(path.exists(), index < 7, "{}", path.display());
+    }
+}
+
 #[test]
 fn evict_limits_the_listing_to_4096_names() {
     let f = Fixture::new();
