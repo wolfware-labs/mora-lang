@@ -277,7 +277,9 @@ mod untrusted_entries {
         );
         for seed in &seeds {
             assert!(sample.accepts_entry_bytes(seed));
+            assert!(StdCacheSample::accepts_fuzz_input(seed));
         }
+        assert!(!StdCacheSample::accepts_fuzz_input(&[]));
     }
 
     #[test]
