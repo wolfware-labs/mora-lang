@@ -19,6 +19,26 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
     })
 }
 
+#[cfg(unix)]
+pub(crate) fn fixture_std(db: &mut crate::Database, source: &str) -> mora_span::Project {
+    let file = db.file(
+        "src/Nested.mr",
+        "fixture-std/Nested.mr",
+        mora_span::SourceText::new(source.to_owned())
+            .unwrap_or_else(|_| panic!("fixture Std exceeds the source limit")),
+    );
+    mora_span::Project::new(
+        db,
+        "std".to_owned(),
+        vec![file],
+        "Std".to_owned(),
+        mora_span::ProjectKind::Lib,
+        "src/Program.mr".to_owned(),
+        Vec::new(),
+        true,
+    )
+}
+
 /// The identity and bytes of a source at the time of the check.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

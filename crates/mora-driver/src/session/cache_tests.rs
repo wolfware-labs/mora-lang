@@ -12,6 +12,7 @@ use salsa::Database as _;
 
 use super::*;
 use crate::cache::{CacheContext, CacheReport};
+use crate::test_support::fixture_std;
 
 /// The cached build the tests of this module drive, with the build's result
 /// and what the cache did, as the production entry points return them apart.
@@ -685,24 +686,6 @@ fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
         let ran = executed(&session.db, &events, &[std, foreign]);
         assert_eq!(ran, [[expected[1] == 1; 3], [true; 3]]);
     }
-}
-
-fn fixture_std(db: &mut Database, source: &str) -> Project {
-    let file = db.file(
-        "src/Nested.mr",
-        "fixture-std/Nested.mr",
-        mora_span::SourceText::new(source.to_owned()).unwrap(),
-    );
-    Project::new(
-        db,
-        "std".to_owned(),
-        vec![file],
-        "Std".to_owned(),
-        ProjectKind::Lib,
-        "src/Program.mr".to_owned(),
-        Vec::new(),
-        true,
-    )
 }
 
 fn nested_std(db: &mut Database) -> Project {

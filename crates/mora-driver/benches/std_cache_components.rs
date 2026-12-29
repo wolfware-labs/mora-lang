@@ -37,6 +37,25 @@ mod unix {
                 cache,
             }
         }
+
+        fn with_old_entries() -> Self {
+            let dirs = Self::new();
+            dirs.cache.prepare_folder(&dirs.project).unwrap();
+            let folder = dirs.scratch.join("keys/mora/std");
+            for i in 0..32 {
+                fs::File::create(folder.join(format!("{i:064x}")))
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH)
+                    .unwrap();
+            }
+            for i in 0..4 {
+                let file = fs::File::create(folder.join(format!("tmp-{i:032x}"))).unwrap();
+                if i < 2 {
+                    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+                }
+            }
+            dirs
+        }
     }
 
     fn unavailable_folder(std_sample: &StdCacheSample) -> Directories {
@@ -74,6 +93,34 @@ mod unix {
             b.iter_batched_ref(
                 StdCacheSample::default,
                 |std| black_box(std.decode(black_box(&payload)).unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+
+        let (source, app) = StdCacheSample::constant_sources();
+        let constants = StdCacheSample::with_source(&source).encode().unwrap();
+        group.bench_function("encode-constants", |b| {
+            b.iter_batched_ref(
+                || StdCacheSample::with_source(&source),
+                |std| black_box(std.encode().unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+        group.bench_function("decode-constants", |b| {
+            b.iter_batched_ref(
+                || StdCacheSample::with_source(&source),
+                |std| black_box(std.decode(black_box(&constants)).unwrap()),
+                BatchSize::PerIteration,
+            );
+        });
+        group.bench_function("cached-constant-read", |b| {
+            b.iter_batched_ref(
+                || {
+                    StdCacheSample::with_source(&source)
+                        .prepare_consumer(&app, &constants)
+                        .unwrap()
+                },
+                |lower| black_box(lower().unwrap()),
                 BatchSize::PerIteration,
             );
         });
@@ -138,20 +185,27 @@ mod unix {
         });
         drop(executable);
 
-        group.bench_function("publish-entry", |b| {
-            b.iter_batched(
-                || {
-                    let dirs = Directories::new();
-                    let entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
-                    (dirs, entry)
-                },
-                |(dirs, entry)| {
-                    entry.publish().unwrap();
-                    dirs
-                },
-                BatchSize::PerIteration,
-            );
-        });
+        for (name, prepare) in [
+            ("publish-entry", Directories::new as fn() -> Directories),
+            ("publish-evicting", Directories::with_old_entries),
+        ] {
+            group.bench_function(name, |b| {
+                b.iter_batched(
+                    || {
+                        let dirs = prepare();
+                        let publish = dirs.cache.prepare_publish(&dirs.project, &std_sample);
+                        (dirs, publish)
+                    },
+                    |(dirs, publish)| {
+                        let report = publish();
+                        assert_eq!(report.unavailable, None);
+                        assert_eq!(report.misses, 1);
+                        dirs
+                    },
+                    BatchSize::PerIteration,
+                );
+            });
+        }
         group.finish();
         criterion.final_summary();
     }

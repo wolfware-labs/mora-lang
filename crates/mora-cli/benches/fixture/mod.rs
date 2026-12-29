@@ -48,7 +48,7 @@ impl Case {
 pub(super) fn main() {
     let mut criterion = Criterion::default().configure_from_args();
     // The compiler as shipped: its own identity hashes the executable, and
-    // its key is in a home folder of the bench's own.
+    // it uses a home folder of the bench's own.
     let executable = Path::new(env!("CARGO_BIN_EXE_mora"));
     let override_lib = env::var_os("MORA_LIB").filter(|path| !path.is_empty());
     let lib = crate::support::development_lib(override_lib.as_deref().map(Path::new)).unwrap();
@@ -110,8 +110,8 @@ impl Fixture {
         fixture
     }
 
-    /// The shipped `mora build`, with the production identity: the key in the
-    /// private home folder, or no home at all for the source-only case.
+    /// The shipped `mora build` with a private home folder, or no home at
+    /// all for the source-only case.
     fn compiler(&self, executable: &Path, lib: &Path, case: Case) -> Command {
         let mut command = Command::new(executable);
         command
@@ -130,14 +130,24 @@ impl Fixture {
         command
     }
 
-    /// Whether the project holds a standard library cache entry.
     fn has_entry(&self) -> bool {
-        let Ok(namespaces) = fs::read_dir(self.project.join("target/mora/std-cache")) else {
-            return false;
+        let base = if cfg!(target_os = "macos") {
+            self.home.join("Library/Caches")
+        } else {
+            self.home.join(".cache")
         };
-        namespaces
-            .map(|namespace| namespace.unwrap().path().join("entry"))
-            .any(|entry| entry.is_file())
+        let entries = match fs::read_dir(base.join("mora/std")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(error) => panic!("cannot list cache entries: {error}"),
+        };
+        entries.map(Result::unwrap).any(|entry| {
+            let name = entry.file_name();
+            let bytes = name.as_encoded_bytes();
+            bytes.len() == 64
+                && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && entry.file_type().unwrap().is_file()
+        })
     }
 
     fn verify(&self, compiled: Output, case: Case) {
@@ -149,7 +159,7 @@ impl Fixture {
             .filter(|line| line.starts_with("std cache: "))
             .collect();
         assert_eq!(cache_lines.first(), Some(&case.counters()), "{stderr}");
-        // Without a home the cache has no key folder and says so.
+        // Without a home the cache has no base folder and says so.
         assert_eq!(
             cache_lines.len(),
             1 + usize::from(matches!(case, Case::SourceOnly)),

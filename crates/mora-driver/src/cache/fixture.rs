@@ -39,6 +39,15 @@ impl CacheFixture {
             .is_some())
     }
 
+    pub fn prepare_publish(
+        &self,
+        project: &Path,
+        sample: &StdCacheSample,
+    ) -> impl FnOnce() -> CacheReport + use<> {
+        let build = CacheBuild::begin(&sample.db, project, Some(&self.0));
+        move || build.finish(true)
+    }
+
     pub fn stage_entry(&self, project: &Path, payload: &[u8]) -> io::Result<StagedEntry> {
         let directory = self.directory(project)?;
         let bytes = write_entry(self.0.producer, payload)
@@ -75,7 +84,7 @@ impl StagedEntry {
 /// The producer under which fuzzing reads entries.
 pub(super) const FUZZ_PRODUCER: ProducerId = ProducerId([0x46; 32]);
 
-/// An independent database with the shipped standard library loaded.
+/// An independent database with a standard library loaded.
 pub struct StdCacheSample {
     db: Database,
     project: Project,
@@ -90,6 +99,82 @@ impl Default for StdCacheSample {
 }
 
 impl StdCacheSample {
+    pub fn with_source(source: &str) -> Self {
+        let mut db = Database::on(salsa::Storage::default());
+        let project = crate::test_support::fixture_std(&mut db, source);
+        Self {
+            db: db.with_std(project),
+            project,
+        }
+    }
+
+    pub fn constant_sources() -> (String, String) {
+        use std::fmt::Write;
+
+        let mut source = String::from(
+            "public struct Inner { public const K: int = 7; public X: int = K; }\n\
+             public struct Outer { public Part: Inner; }\n\
+             public const Pending: int = default;\n",
+        );
+        let mut app = String::from("var total = 0;\n");
+        for i in 0..100 {
+            let _ = writeln!(source, "public const Number{i}: int = {i};");
+            let _ = writeln!(app, "total += Std.Number{i};");
+        }
+        app.push_str("return total;\n");
+        let values = [
+            "byte = 1",
+            "sbyte = -1",
+            "short = 2",
+            "ushort = 3",
+            "uint = 4",
+            "long = 5L",
+            "ulong = 6",
+            "nint = 7",
+            "nuint = 8",
+            "float = 1.5f",
+            "double = 2.5",
+            "bool = true",
+            "char = 'a'",
+            "string = \"answer\"",
+            "(int, bool) = (42, false)",
+            "Outer = new Outer { Part = new Inner {} }",
+        ];
+        for (i, value) in values.iter().cycle().take(898).enumerate() {
+            let _ = writeln!(source, "public const Value{i}: {value};");
+        }
+        (source, app)
+    }
+
+    pub fn prepare_consumer(
+        mut self,
+        app: &str,
+        payload: &[u8],
+    ) -> Result<impl Fn() -> Result<usize, mora_codegen::CollectError> + use<>, CodecError> {
+        let file = self.db.file(
+            "src/Program.mr",
+            "app/Program.mr",
+            mora_span::SourceText::new(app.to_owned()).map_err(|_| CodecError::Limit)?,
+        );
+        let project = Project::new(
+            &self.db,
+            "app".to_owned(),
+            vec![file],
+            "App".to_owned(),
+            mora_span::ProjectKind::App,
+            "src/Program.mr".to_owned(),
+            self.db.unlisted().to_vec(),
+            false,
+        );
+        let bodies = self.decode(payload)?;
+        bodies.provide_values(&self.db);
+        let cache = CacheBuild::from_bodies(self.project, bodies);
+        Ok(move || {
+            mora_codegen::Program::collect(&self.db, project, cache.source())
+                .map(|program| program.functions().len())
+        })
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
         StdBodies::encode(&self.db, self.project, MAX_PAYLOAD)
     }
