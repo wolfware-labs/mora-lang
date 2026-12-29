@@ -121,29 +121,29 @@ fn only_root_owned_links_above_the_base_are_followed() {
     fs::set_permissions(&open, Permissions::from_mode(0o1777)).unwrap();
     symlink(&real, open.join("via")).unwrap();
 
-    let anchor = dirs.project_anchor();
+    let project_id = dirs.project_anchor().id().unwrap();
     let identity = |directory: &Directory| directory.id().unwrap();
     let wanted = identity(&Directory::cache_root(&user).unwrap());
     let any_owner = |_: u32| true;
 
     // A link the user made is not root's.
-    assert!(trusted_base(&root.join("via").join("user"), &anchor).is_err());
+    assert!(trusted_base(&root.join("via").join("user"), project_id).is_err());
     // One that root owns, in a folder others cannot write to, is followed,
     // by an absolute target or a relative one.
     for link in ["via", "relative"] {
         let base = root.join(link).join("user");
-        let (found, missing) = trusted_base_with(&base, &anchor, any_owner).unwrap();
+        let (found, missing) = trusted_base_with(&base, project_id, any_owner).unwrap();
         assert_eq!(identity(&found), wanted, "{link}");
         assert!(missing.is_empty(), "{link}: folders were left to make");
     }
     // The base itself is never a link.
-    assert!(trusted_base_with(&root.join("last"), &anchor, any_owner).is_err());
+    assert!(trusted_base_with(&root.join("last"), project_id, any_owner).is_err());
     // A link in a folder others can write to is refused, sticky or not.
     let base = open.join("via").join("user");
-    assert!(trusted_base_with(&base, &anchor, any_owner).is_err());
+    assert!(trusted_base_with(&base, project_id, any_owner).is_err());
     // Only the owner decides: a link that is not root's is refused.
     let not_root = |uid: u32| uid == 0;
-    assert!(trusted_base_with(&root.join("via").join("user"), &anchor, not_root).is_err());
+    assert!(trusted_base_with(&root.join("via").join("user"), project_id, not_root).is_err());
 }
 
 /// A folder that others or the group can write may hold only folders of the
@@ -169,15 +169,15 @@ fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
     fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
     let project = scratch.join("project");
     fs::create_dir(&project).unwrap();
-    let anchor = Directory::cache_root(&project).unwrap();
+    let project_id = Directory::cache_root(&project).unwrap().id().unwrap();
     let user = nix::unistd::geteuid().as_raw();
     let root_only = |owner: u32| owner == 0;
 
     let owner = |metadata: &fs::Metadata| metadata.uid();
     let base = scratch.join("below");
-    assert!(trusted_base_for(&base, &anchor, user, root_only, owner).is_ok());
+    assert!(trusted_base_for(&base, project_id, user, root_only, owner).is_ok());
     let other = user.wrapping_add(1);
-    assert!(trusted_base_for(&base, &anchor, other, root_only, owner).is_err());
+    assert!(trusted_base_for(&base, project_id, other, root_only, owner).is_err());
 }
 
 /// A link the walk may follow that leads into the project is refused: after
@@ -196,7 +196,7 @@ fn a_followed_link_into_the_project_is_refused() {
     fs::set_permissions(project.join("cache"), Permissions::from_mode(0o700)).unwrap();
     symlink(&project, scratch.join("absolute")).unwrap();
     symlink("project", scratch.join("relative")).unwrap();
-    let anchor = Directory::cache_root(&project).unwrap();
+    let project_id = Directory::cache_root(&project).unwrap().id().unwrap();
     let user = nix::unistd::geteuid().as_raw();
     let any_link = |_: u32| true;
     let real = |metadata: &fs::Metadata| metadata.uid();
@@ -205,7 +205,7 @@ fn a_followed_link_into_the_project_is_refused() {
         .into_iter()
         .filter(|link| {
             let base = scratch.join(link).join("cache");
-            trusted_base_for(&base, &anchor, user, any_link, real).is_ok()
+            trusted_base_for(&base, project_id, user, any_link, real).is_ok()
         })
         .collect();
     assert!(
@@ -233,7 +233,7 @@ fn a_folder_on_the_way_owned_by_someone_else_refuses_the_walk() {
     symlink(&target, theirs.join("link")).unwrap();
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
-    let anchor = Directory::cache_root(&project).unwrap();
+    let project_id = Directory::cache_root(&project).unwrap().id().unwrap();
 
     let user = nix::unistd::geteuid().as_raw();
     let held = fs::metadata(&theirs).unwrap();
@@ -249,7 +249,7 @@ fn a_folder_on_the_way_owned_by_someone_else_refuses_the_walk() {
     let bases = [theirs.join("base"), theirs.join("link").join("base")];
     for base in &bases {
         assert!(
-            trusted_base_for(base, &anchor, user, any_link, real).is_ok(),
+            trusted_base_for(base, project_id, user, any_link, real).is_ok(),
             "{} with real owners",
             base.display()
         );
@@ -257,7 +257,7 @@ fn a_folder_on_the_way_owned_by_someone_else_refuses_the_walk() {
     // Both cases are judged before the assertion, so a failure names each.
     let accepted: Vec<_> = bases
         .iter()
-        .filter(|base| trusted_base_for(base, &anchor, user, any_link, third).is_ok())
+        .filter(|base| trusted_base_for(base, project_id, user, any_link, third).is_ok())
         .collect();
     assert!(
         accepted.is_empty(),
@@ -542,11 +542,11 @@ fn a_base_with_parent_components_or_the_root_as_project_is_refused() {
     use super::unix::trusted_base;
 
     let dirs = Fixture::new("base-shapes");
-    let anchor = dirs.project_anchor();
+    let project_id = dirs.project_anchor().id().unwrap();
     let detour = dirs.base.join("..").join("user");
-    assert!(trusted_base(&detour, &anchor).is_err());
+    assert!(trusted_base(&detour, project_id).is_err());
     let root = Directory::cache_root(Path::new("/")).unwrap();
-    assert!(trusted_base(&dirs.base, &root).is_err());
+    assert!(trusted_base(&dirs.base, root.id().unwrap()).is_err());
 }
 
 #[test]
@@ -562,14 +562,14 @@ fn a_link_is_followed_only_to_a_target_inside_its_own_folder_tree() {
     }
     symlink("./real", root.join("dotted")).unwrap();
     symlink("../real", root.join("upward")).unwrap();
-    let anchor = dirs.project_anchor();
+    let project_id = dirs.project_anchor().id().unwrap();
     let any_owner = |_: u32| true;
     let wanted = fs::metadata(real.join("user")).unwrap().ino();
     let (found, missing) =
-        trusted_base_with(&root.join("dotted").join("user"), &anchor, any_owner).unwrap();
+        trusted_base_with(&root.join("dotted").join("user"), project_id, any_owner).unwrap();
     assert_eq!(found.handle().metadata().unwrap().ino(), wanted);
     assert!(missing.is_empty(), "folders were left to make");
-    assert!(trusted_base_with(&root.join("upward").join("user"), &anchor, any_owner).is_err());
+    assert!(trusted_base_with(&root.join("upward").join("user"), project_id, any_owner).is_err());
 }
 
 /// An absolute `XDG_CACHE_HOME` that does not exist yet is made, as a missing
@@ -700,7 +700,8 @@ fn a_base_below_a_folder_the_user_cannot_search_is_an_error() {
     fs::create_dir(&blocked).unwrap();
     fs::set_permissions(&blocked, Permissions::from_mode(0o700)).unwrap();
     let _mode = mora_test_support::ModeGuard::set(&blocked, 0o600);
-    let result = super::unix::trusted_base(&blocked.join("cache"), &dirs.project_anchor());
+    let result =
+        super::unix::trusted_base(&blocked.join("cache"), dirs.project_anchor().id().unwrap());
     let Err(error) = result else {
         panic!("a folder that cannot be searched has nothing to make below it");
     };
@@ -726,7 +727,7 @@ fn sixteen_links_in_a_row_are_followed_and_a_seventeenth_is_refused() {
         }
         symlink("real", root.join(format!("l{count}"))).unwrap();
         let base = root.join("l1").join("user");
-        let walked = trusted_base_with(&base, &dirs.project_anchor(), |_| true);
+        let walked = trusted_base_with(&base, dirs.project_anchor().id().unwrap(), |_| true);
         assert_eq!(walked.is_ok(), followed, "{count} links");
     }
 }
@@ -779,7 +780,14 @@ mod foreign_owner {
                 metadata.uid()
             }
         };
-        trusted_base_for(base, &walk.dirs.project_anchor(), user, |_| true, owner).map(|_| ())
+        trusted_base_for(
+            base,
+            walk.dirs.project_anchor().id().unwrap(),
+            user,
+            |_| true,
+            owner,
+        )
+        .map(|_| ())
     }
 
     #[test]
@@ -822,7 +830,7 @@ mod foreign_owner {
         }
         let tmp = fs::File::open("/tmp").unwrap();
         assert!(check_user_folder(&tmp).is_err());
-        let anchor = Fixture::new("foreign-last").project_anchor();
-        assert!(super::super::unix::trusted_base(Path::new("/tmp"), &anchor).is_err());
+        let project_id = Fixture::new("foreign-last").project_anchor().id().unwrap();
+        assert!(super::super::unix::trusted_base(Path::new("/tmp"), project_id).is_err());
     }
 }

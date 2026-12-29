@@ -73,7 +73,7 @@ fn cache_folder_for(
     private_group: impl Fn(u32) -> bool,
 ) -> io::Result<Directory> {
     let project_id = project.id()?;
-    let (mut directory, missing) = unix::trusted_base(&location.base, project)?;
+    let (mut directory, missing) = unix::trusted_base(&location.base, project_id)?;
     unix::check_group_write(directory.handle(), &private_group)?;
     // The base's own missing folders, then the fixed ones below it, each made
     // for the user alone and judged as it is reached.
@@ -95,10 +95,15 @@ fn cache_folder_for(
 
 fn child_directory(parent: &Directory, name: &OsStr, project_id: EntryId) -> io::Result<Directory> {
     let child = parent.make_or_open_dir(name, Directory::create_private_dir, false)?;
-    if child.id()? == project_id {
+    refuse_project(&child, project_id)?;
+    Ok(child)
+}
+
+fn refuse_project(folder: &Directory, project: EntryId) -> io::Result<()> {
+    if folder.id()? == project {
         return Err(untrusted());
     }
-    Ok(child)
+    Ok(())
 }
 
 fn untrusted() -> io::Error {
