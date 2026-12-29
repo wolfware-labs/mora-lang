@@ -708,6 +708,9 @@ fn cached_std_constants_feed_lowering_and_codegen_without_evaluation() {
     let source = r#"
         public const Pair: (int, int) = (1, 2);
         public Read(input: (int, int)): (int, int) => Pair;
+        public struct P { public X: int = 3; }
+        public Create(): P => new P {};
+        public const Origin: P = new P {};
     "#;
     let (mut producer, producer_events) = observed_database();
     let std = fixture_std(&mut producer, source);
@@ -727,7 +730,7 @@ fn cached_std_constants_feed_lowering_and_codegen_without_evaluation() {
     let file = consumer.file(
         "src/Program.mr",
         "app/Program.mr",
-        mora_span::SourceText::new("Std.Read(Std.Pair);".to_owned()).unwrap(),
+        mora_span::SourceText::new("Std.Read(Std.Pair); new Std.P {};".to_owned()).unwrap(),
     );
     let app = Project::new(
         &consumer,
