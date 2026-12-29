@@ -84,17 +84,24 @@ impl StagedEntry {
 /// The producer under which fuzzing reads entries.
 pub(super) const FUZZ_PRODUCER: ProducerId = ProducerId([0x46; 32]);
 
+const CONSTANTS_BIT: u8 = 2;
+
 /// An independent database with a standard library loaded.
 pub struct StdCacheSample {
     db: Database,
     project: Project,
+    fuzz_mode: u8,
 }
 
 impl Default for StdCacheSample {
     fn default() -> Self {
         let db = Database::new();
         let project = db.unlisted()[0].project;
-        Self { db, project }
+        Self {
+            db,
+            project,
+            fuzz_mode: 0,
+        }
     }
 }
 
@@ -105,6 +112,7 @@ impl StdCacheSample {
         Self {
             db: db.with_std(project),
             project,
+            fuzz_mode: CONSTANTS_BIT,
         }
     }
 
@@ -183,18 +191,43 @@ impl StdCacheSample {
         StdBodies::decode(&self.db, self.project, payload, MAX_PAYLOAD)
     }
 
-    /// The inputs a fuzzer starts from, in the form [`Self::accepts_entry_bytes`]
-    /// reads: the shipped standard library's payload to be framed, and the
-    /// whole entry for it, each after its mode byte.
+    /// The payload and whole entry for [`Self::accepts_fuzz_input`]. Bit 0
+    /// selects a whole entry. Bit 1 selects the sample built from
+    /// [`Self::constant_sources`] instead of the shipped standard library.
     pub fn fuzz_seeds(&self) -> Result<[Vec<u8>; 2], CodecError> {
         let payload = self.encode()?;
         let entry = write_entry(FUZZ_PRODUCER, &payload).map_err(|_| CodecError::Limit)?;
-        Ok([[&[0][..], &payload].concat(), [&[1][..], &entry].concat()])
+        let mode = self.fuzz_mode;
+        Ok([
+            [&[mode][..], &payload].concat(),
+            [&[mode | 1][..], &entry].concat(),
+        ])
+    }
+
+    /// Reads a fuzz input, loading each sample once per thread. Bit 1 of
+    /// the mode byte selects the sample with constants. Bit 0 selects a
+    /// whole entry. The other bits are ignored.
+    pub fn accepts_fuzz_input(data: &[u8]) -> bool {
+        thread_local! {
+            static SHIPPED: StdCacheSample = StdCacheSample::default();
+            static CONSTANTS: StdCacheSample =
+                StdCacheSample::with_source(&StdCacheSample::constant_sources().0);
+        }
+        let Some(mode) = data.first() else {
+            return false;
+        };
+        let sample = if mode & CONSTANTS_BIT == 0 {
+            &SHIPPED
+        } else {
+            &CONSTANTS
+        };
+        sample.with(|sample| sample.accepts_entry_bytes(data))
     }
 
     /// Reads `data` the way a build reads a stored entry for a fixed producer.
-    /// An even first byte frames and hashes the rest as a payload so that
-    /// arbitrary bytes reach the decoder. An odd one reads the rest as the entry.
+    /// Bit 0 of the mode byte selects a whole entry. When clear, the reader
+    /// frames and hashes the payload. [`Self::accepts_fuzz_input`] has already
+    /// selected this sample by bit 1.
     pub fn accepts_entry_bytes(&self, data: &[u8]) -> bool {
         let Some((mode, rest)) = data.split_first() else {
             return false;
