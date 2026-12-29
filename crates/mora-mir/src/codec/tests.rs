@@ -175,6 +175,43 @@ fn arbitrary_short_payloads_are_rejected() {
 }
 
 #[test]
+fn cached_std_constants_keep_the_first_input_on_repeat() {
+    let db = TestDb::isolated();
+    let decode = |source: &str| {
+        let producer = TestDb::isolated();
+        let files = [("src/Fixture.mr", source)];
+        let std = producer.std_project(&files);
+        let bytes = StdBodies::encode(&producer, std, 1024 * 1024).unwrap();
+        StdBodies::decode(&db, db.std_project(&files), &bytes, 1024 * 1024).unwrap()
+    };
+    let first = decode("public const N: int = 1;");
+    let second = decode("public const N: int = 2;");
+    assert_ne!(first.project, second.project);
+    first.provide_values(&db);
+    first.provide_values(&db);
+    second.provide_values(&db);
+    let input = crate::eval::StdValues::get(&db);
+    assert_eq!(input.project(&db), first.project);
+    assert_eq!(input.values(&db), &first.values);
+    assert_eq!(const_values(&db, second.project), &second.values);
+}
+
+#[test]
+fn cached_std_constants_provided_late_leave_the_evaluated_values_in_place() {
+    let producer = TestDb::isolated();
+    let consumer = TestDb::isolated();
+    let files = [("src/Fixture.mr", "public const Pair: (int, int) = (1, 2);")];
+    let source = producer.std_project(&files);
+    let bytes = StdBodies::encode(&producer, source, 1024 * 1024).unwrap();
+    let std = consumer.std_project(&files);
+    let evaluated = const_values(&consumer, std);
+    let bodies = StdBodies::decode(&consumer, std, &bytes, 1024 * 1024).unwrap();
+    assert_eq!(evaluated, &bodies.values);
+    bodies.provide_values(&consumer);
+    assert!(std::ptr::eq(evaluated, const_values(&consumer, std)));
+}
+
+#[test]
 fn constants_rebind_to_the_declared_keys_and_values() {
     use crate::eval::{ConstKey, Evaluated, const_values, constants};
     use mora_hir::test_support::item_named;

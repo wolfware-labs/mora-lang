@@ -95,19 +95,12 @@ impl CacheBuild {
                     StdBodies::decode(db, std, payload, MAX_PAYLOAD)
                 });
                 if let Ok(bodies) = decoded {
+                    bodies.provide_values(db);
                     return Self {
-                        report: CacheReport {
-                            hits: 1,
-                            ..CacheReport::default()
-                        },
-                        source: Some(CachedSource {
-                            std,
-                            bodies,
-                            missing: Cell::new(false),
-                        }),
                         // Kept to repair the entry when the build asks for a
                         // record the table does not hold.
                         pending: Some(pending),
+                        ..Self::from_bodies(std, bodies)
                     };
                 }
                 report.rejected = 1;
@@ -119,6 +112,21 @@ impl CacheBuild {
             report,
             source: None,
             pending: Some(pending),
+        }
+    }
+
+    pub(crate) fn from_bodies(std: Project, bodies: StdBodies) -> Self {
+        Self {
+            report: CacheReport {
+                hits: 1,
+                ..CacheReport::default()
+            },
+            source: Some(CachedSource {
+                std,
+                bodies,
+                missing: Cell::new(false),
+            }),
+            pending: None,
         }
     }
 

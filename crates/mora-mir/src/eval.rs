@@ -327,7 +327,17 @@ impl ConstValues {
     }
 }
 
-/// Evaluates every key of `project` in one pass, in the order of its read
+/// Values decoded for the embedded standard library of this database.
+#[salsa::input(singleton)]
+pub(crate) struct StdValues {
+    #[returns(copy)]
+    pub(crate) project: Project,
+    #[returns(ref)]
+    pub(crate) values: ConstValues,
+}
+
+/// Returns the decoded values for the standard library when provided.
+/// Otherwise evaluates every key of `project` in one pass, in the order of its read
 /// graph, each after every key it needs, so each finds what those give
 /// already computed and none is evaluated inside another.
 ///
@@ -347,6 +357,11 @@ impl ConstValues {
 /// [`Operand::ConstRead`]: crate::Operand::ConstRead
 #[salsa::tracked(returns(ref))]
 pub(crate) fn const_values(db: &dyn Db, project: Project) -> ConstValues {
+    if let Some(input) = StdValues::try_get(db)
+        && input.project(db) == project
+    {
+        return input.values(db).clone();
+    }
     let mut pass = Pass {
         db,
         project,

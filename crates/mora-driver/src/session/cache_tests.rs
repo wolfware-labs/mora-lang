@@ -82,18 +82,35 @@ impl Fixture {
     }
 }
 
-/// The queries salsa ran, in order, as the index of the function that ran.
-type EventLog = Arc<Mutex<Vec<salsa::IngredientIndex>>>;
+/// The queries salsa ran, in order, with each function and its input id.
+type EventLog = Arc<Mutex<Vec<salsa::DatabaseKeyIndex>>>;
 
 fn observed_database() -> (Database, EventLog) {
     let events = EventLog::default();
     let log = Arc::clone(&events);
     let storage = salsa::Storage::new(Some(Box::new(move |event: salsa::Event| {
         if let salsa::EventKind::WillExecute { database_key } = event.kind {
-            log.lock().unwrap().push(database_key.ingredient_index());
+            log.lock().unwrap().push(database_key);
         }
     })));
     (Database::with_storage(storage), events)
+}
+
+/// The graph is keyed by project. A scan has an interned (project, key)
+/// pair instead. Neither consumer declares constants or defaults, so any
+/// scan at all in these builds would be a scan of the standard library.
+fn constant_queries(db: &Database, events: &EventLog, std: Project) -> [bool; 2] {
+    use salsa::plumbing::AsId;
+
+    let events = events.lock().unwrap();
+    let graph = events.iter().any(|key| {
+        db.ingredient_debug_name(key.ingredient_index()) == "const_graph"
+            && key.key_index() == std.as_id()
+    });
+    let scan = events
+        .iter()
+        .any(|key| db.ingredient_debug_name(key.ingredient_index()) == "const_scan");
+    [graph, scan]
 }
 
 fn observed_session(root: &Path) -> (Session, EventLog) {
@@ -138,7 +155,7 @@ fn executed(db: &Database, events: &EventLog, projects: &[Project]) -> Vec<[bool
             let ran_now = PHASES.map(|phase| {
                 asked
                     .iter()
-                    .filter(|&&index| db.ingredient_debug_name(index) == phase)
+                    .filter(|key| db.ingredient_debug_name(key.ingredient_index()) == phase)
                     .count()
             });
             [0, 1, 2].map(|phase| {
@@ -216,6 +233,10 @@ fn source_cold_and_warm_disk_builds_observe_real_query_execution() {
     assert_eq!(counts(&report), [1, 0, 0]);
     assert_eq!(cold_mir, run_and_read_mir(&built));
     assert_eq!(cold_notes, warm_notes);
+    assert_eq!(
+        constant_queries(&warm.db, &warm_events, warm.db.unlisted()[0].project),
+        [false; 2]
+    );
 
     for (session, events, expected_std) in [
         (&source, &source_events, [true; 3]),
@@ -674,16 +695,7 @@ fn a_warm_std_cache_still_uses_source_for_foreign_dependencies() {
     }
 }
 
-fn nested_std(db: &mut Database) -> Project {
-    let source = r#"
-        public Wrapper(value: int): int {
-            Inner(x: int): int {
-                Leaf(y: int): int => value + x + y;
-                return Leaf(1);
-            }
-            return Inner(2);
-        }
-    "#;
+fn fixture_std(db: &mut Database, source: &str) -> Project {
     let file = db.file(
         "src/Nested.mr",
         "fixture-std/Nested.mr",
@@ -699,6 +711,80 @@ fn nested_std(db: &mut Database) -> Project {
         Vec::new(),
         true,
     )
+}
+
+fn nested_std(db: &mut Database) -> Project {
+    let source = r#"
+        public Wrapper(value: int): int {
+            Inner(x: int): int {
+                Leaf(y: int): int => value + x + y;
+                return Leaf(1);
+            }
+            return Inner(2);
+        }
+    "#;
+    fixture_std(db, source)
+}
+
+#[test]
+fn cached_std_constants_feed_lowering_and_codegen_without_evaluation() {
+    use mora_mir::StdBodies;
+
+    let source = r#"
+        public const Pair: (int, int) = (1, 2);
+        public Read(input: (int, int)): (int, int) => Pair;
+    "#;
+    let (mut producer, producer_events) = observed_database();
+    let std = fixture_std(&mut producer, source);
+    let bytes = StdBodies::encode(&producer, std, 1024 * 1024).unwrap();
+    assert_eq!(
+        constant_queries(&producer, &producer_events, std),
+        [true; 2]
+    );
+
+    let (mut consumer, events) = observed_database();
+    consumer.file(
+        "src/Before.mr",
+        "before.mr",
+        mora_span::SourceText::default(),
+    );
+    let std = fixture_std(&mut consumer, source);
+    let file = consumer.file(
+        "src/Program.mr",
+        "app/Program.mr",
+        mora_span::SourceText::new("Std.Read(Std.Pair);".to_owned()).unwrap(),
+    );
+    let app = Project::new(
+        &consumer,
+        "app".to_owned(),
+        vec![file],
+        "App".to_owned(),
+        ProjectKind::App,
+        "src/Program.mr".to_owned(),
+        vec![mora_span::Dependency {
+            name: "Std".to_owned(),
+            project: std,
+        }],
+        false,
+    );
+    let bodies = StdBodies::decode(&consumer, std, &bytes, 1024 * 1024).unwrap();
+    bodies.provide_values(&consumer);
+    let cache = CacheBuild::from_bodies(std, bodies);
+    let program = Program::collect(&consumer, app, cache.source()).unwrap();
+    assert!(program.functions().iter().any(|f| f.key.project == std));
+    let object = Cranelift
+        .object(
+            &program,
+            &Target::host().unwrap(),
+            &crate::Profile::dev().settings,
+        )
+        .unwrap();
+    assert!(!object.is_empty());
+    assert_eq!(constant_queries(&consumer, &events, std), [false; 2]);
+    assert_eq!(
+        executed(&consumer, &events, &[std, app]),
+        [[false; 3], [true; 3]]
+    );
 }
 
 #[test]

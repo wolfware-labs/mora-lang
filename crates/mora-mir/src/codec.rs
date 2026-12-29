@@ -15,7 +15,7 @@ use mora_hir::{
 };
 use mora_span::{Db, Project, SourceFile};
 
-use crate::eval::{ConstKey, ConstValues, Evaluated, const_values, constants};
+use crate::eval::{ConstKey, ConstValues, Evaluated, StdValues, const_values, constants};
 use crate::lower::consts::key_ty;
 use crate::lower::later::Later;
 use crate::{Mir, Waiting, mir, waiting};
@@ -177,6 +177,19 @@ impl StdBodies {
             return Err(CodecError::Invalid);
         }
         Ok(table)
+    }
+
+    /// Provides the decoded values once, before the first query of the
+    /// build, in the database that decoded this table. Repeated calls
+    /// leave the first input in place.
+    ///
+    /// Salsa does not track the absence of a singleton. If the standard
+    /// library's constants were already evaluated, the memoized result
+    /// stays in use. It came from the same embedded source.
+    pub fn provide_values(&self, db: &dyn Db) {
+        if StdValues::try_get(db).is_none() {
+            StdValues::new(db, self.project, self.values.clone());
+        }
     }
 
     pub fn get(&self, project: Project, file: SourceFile, owner: BodyOwner) -> Option<&StdBody> {
