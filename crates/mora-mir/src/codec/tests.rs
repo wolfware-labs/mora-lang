@@ -366,6 +366,50 @@ fn constants_reject_incorrect_keys_counts_and_shapes() {
 }
 
 #[test]
+fn constants_reject_a_record_from_another_file() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[
+        ("src/A.mr", "public const A: bool = true;"),
+        ("src/B.mr", "public const B: bool = false;"),
+    ]);
+    let keys = value_keys(&db, project);
+    assert_eq!(keys.len(), 2);
+    let first = keys[0];
+    let second = keys[1];
+    assert_ne!(first.file(), second.file());
+    assert_eq!(first.owner(&db), second.owner(&db));
+
+    let limit = 1024 * 1024;
+    let bytes = StdBodies::encode(&db, project, limit).unwrap();
+    let ids = StdIds::new(&db, project).unwrap();
+    let values = const_values(&db, project);
+    let records = |first_file| {
+        let mut out = Encoder::new(limit);
+        out.index(keys.len()).unwrap();
+        for (file, key) in [(first_file, first), (second.file(), second)] {
+            ids.write_file(&mut out, file).unwrap();
+            StdIds::write_owner(&mut out, key.owner(&db)).unwrap();
+            encode::constant(
+                &ids,
+                &mut out,
+                || key_ty(&db, project, key),
+                values.get(key),
+            )
+            .unwrap();
+        }
+        out.finish()
+    };
+    let prefix = bytes
+        .strip_suffix(records(first.file()).as_slice())
+        .unwrap();
+    let bad = [prefix, &records(second.file())].concat();
+    assert_eq!(
+        StdBodies::decode(&db, project, &bad, limit).err(),
+        Some(CodecError::Invalid)
+    );
+}
+
+#[test]
 fn constants_reject_wrong_values() {
     use crate::{AggregateKind, ConstAggregate, ConstValue};
     use mora_hir::Primitive;
