@@ -1269,6 +1269,24 @@ impl Disk for SwapsWork {
     }
 }
 
+/// A work folder renamed away, with another folder made at its name, is not
+/// opened in its place. Unix only: on Windows the build holds the work
+/// folder open, so it cannot be renamed away (see
+/// `publication_handles_an_attempt_to_move_the_work_folder_after_installation`).
+#[cfg(unix)]
+#[test]
+fn a_work_folder_renamed_away_is_not_opened_in_its_place() {
+    let (_root, _folders, work) = replacing("build-folders-open-renamed-work");
+    assert!(work.open().is_ok());
+    let path = work.path().to_owned();
+    fs::rename(&path, path.with_extension("moved")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        work.open().unwrap_err().to_string(),
+        "the name no longer refers to the folder that was checked"
+    );
+}
+
 /// Windows pins the work folder during the move. On Unix the swap succeeds
 /// and the backup stays with the moved folder.
 #[test]

@@ -68,12 +68,12 @@ const WORK_LOCK: &str = ".lock";
 /// abandoned.
 const BACKUP: &str = ".previous";
 
-/// How many folders a debug folder may nest for the copy a run gets. The copy
-/// is `.run/<name>.dSYM` in the work folder, two levels below it, and the
-/// drop removes the work folder only down to
-/// [`MAX_TREE_DEPTH`](crate::fs::MAX_TREE_DEPTH) levels, so
-/// the copy may nest what is left of them: a deeper copy could not be
-/// removed. `dsymutil` makes a bundle a few levels deep.
+/// How many folders a debug folder may nest in the copy a run gets.
+/// Dropping the work folder removes at most
+/// [`MAX_TREE_DEPTH`](crate::fs::MAX_TREE_DEPTH) levels below it. The copy
+/// at `.run/<name>.dSYM` takes two of those levels, leaving the rest for
+/// the folders `dsymutil` made. The `.previous` folder uses one level
+/// above the entries it keeps, so the same bundle fits there too.
 const MAX_COPY_DEPTH: usize = crate::fs::MAX_TREE_DEPTH - 2;
 
 /// The lock, in `target/mora/locks/`, that a build holds while it creates a
@@ -878,13 +878,7 @@ impl WorkFolder {
     /// still refers to the folder this build made: the handle the publish
     /// reads the staged folders' identities and removes backups through.
     fn open(&self) -> io::Result<Directory> {
-        let folder = self.parent.open_dir(&self.name)?;
-        if folder.id()? != self.id {
-            return Err(io::Error::other(
-                "the name no longer refers to the work folder",
-            ));
-        }
-        Ok(folder)
+        self.parent.open_dir_if(&self.name, self.id)
     }
 
     /// Takes the lock of the folder `work` that was just created, held
@@ -989,10 +983,7 @@ fn work_folders_in(
 /// take the setup lock or read the folders, reports these instead (§17.3).
 pub(crate) fn kept_under(root: &Path) -> Vec<PathBuf> {
     let temp = root.join("target").join("mora").join("tmp");
-    let held = Directory::root(root)
-        .and_then(|root| root.open_dir("target".as_ref()))
-        .and_then(|target| target.open_dir("mora".as_ref()))
-        .and_then(|mora| mora.open_dir("tmp".as_ref()));
+    let held = Directory::root(root).and_then(|root| root.open_path(&["target", "mora", "tmp"]));
     let Ok(tmp) = held else {
         return Vec::new();
     };

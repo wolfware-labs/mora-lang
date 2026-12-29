@@ -14,7 +14,8 @@ use mora_target::Target;
 use crate::build_folders::{Launch, kept_under};
 use crate::cache::{CacheBuild, CacheContext, CacheReport};
 use crate::compile::{analyze_loaded, check_project_name, debug_bundle, link_object};
-use crate::fs::{EntryId, discover_with_identity};
+use crate::discover::discover_with_identity;
+use crate::fs::EntryId;
 use crate::{
     Artifact, BuildError, BuildFolders, BuiltProject, Database, Loaded, ProfileName, ProjectInput,
     ProjectIoError, Sidecars, load, read_manifest,

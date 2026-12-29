@@ -1,6 +1,7 @@
 //! The cache decision for one disk build and its selected body source.
 
 use std::cell::Cell;
+use std::io;
 use std::path::Path;
 
 use mora_codegen::{BodyKey, BodySource, MirSource};
@@ -10,7 +11,7 @@ use mora_span::{Db, Project};
 use crate::Database;
 use crate::build_folders::{CacheDirectory, cache_directory};
 use crate::compile::passes;
-use crate::fs::ReadProblem;
+use crate::fs::{ReadProblem, Refusal};
 
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
 use super::key::{self, KeyLocation};
@@ -72,7 +73,7 @@ impl CacheBuild {
         let directory = match cache_directory(root, namespace(FORMAT_VERSION)) {
             Ok(directory) => directory,
             Err(problem) => {
-                return Self::unavailable("cache directory", std::io::Error::from(problem));
+                return Self::unavailable("cache directory", read_error(problem));
             }
         };
         let key = match key::cache_key(&context.keys, directory.project()) {
@@ -179,12 +180,9 @@ impl Pending {
             StdBodies::encode(db, self.std, MAX_PAYLOAD).map_err(|error| error.to_string())?;
         let bytes = write_entry(self.producer, &self.key, &payload)
             .map_err(|_| "checked standard library entry exceeds the cache bounds".to_owned())?;
-        self.directory.publish(&bytes).map_err(|problem| {
-            format!(
-                "cannot publish cache entry ({})",
-                std::io::Error::from(problem)
-            )
-        })
+        self.directory
+            .publish(&bytes)
+            .map_err(|problem| format!("cannot publish cache entry ({})", read_error(problem)))
     }
 }
 
@@ -204,5 +202,17 @@ impl BodySource for CachedSource {
             }
         }
         MirSource.body(db, key)
+    }
+}
+
+pub(super) fn read_error(problem: ReadProblem) -> io::Error {
+    match problem {
+        ReadProblem::Io(error) => error,
+        ReadProblem::Refused(Refusal::NonRegular) => {
+            io::Error::new(io::ErrorKind::InvalidData, "expected a regular cache path")
+        }
+        ReadProblem::Refused(Refusal::TooLong(_)) => {
+            io::Error::new(io::ErrorKind::InvalidData, "cache entry is too large")
+        }
     }
 }

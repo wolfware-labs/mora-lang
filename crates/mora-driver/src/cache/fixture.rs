@@ -11,6 +11,7 @@ use crate::Database;
 use crate::build_folders::{CacheDirectory, cache_directory};
 use crate::fs::Directory;
 
+use super::build::read_error;
 use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
 use super::{CacheBuild, CacheContext, CacheReport, ProducerId, key};
 
@@ -33,7 +34,11 @@ impl CacheFixture {
     }
 
     pub fn has_entry(&self, project: &Path) -> io::Result<bool> {
-        Ok(self.directory(project)?.read()?.is_some())
+        Ok(self
+            .directory(project)?
+            .read()
+            .map_err(read_error)?
+            .is_some())
     }
 
     pub fn stage_entry(&self, project: &Path, payload: &[u8]) -> io::Result<StagedEntry> {
@@ -49,7 +54,7 @@ impl CacheFixture {
     }
 
     fn directory(&self, project: &Path) -> io::Result<CacheDirectory> {
-        Ok(cache_directory(project, namespace(FORMAT_VERSION))?)
+        cache_directory(project, namespace(FORMAT_VERSION)).map_err(read_error)
     }
 }
 
@@ -66,7 +71,7 @@ impl StagedEntry {
     }
 
     pub fn publish(self) -> io::Result<()> {
-        self.directory.publish(&self.bytes).map_err(Into::into)
+        self.directory.publish(&self.bytes).map_err(read_error)
     }
 }
 

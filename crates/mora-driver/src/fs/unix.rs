@@ -1,4 +1,4 @@
-//! Handle-relative project discovery on Unix.
+//! Unix file and folder operations relative to an open folder handle.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
@@ -14,7 +14,7 @@ use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat};
 use nix::sys::stat::{Mode, SFlag, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
-use super::{Kind, OpenProblem, replaced};
+use super::{Kind, OpenProblem};
 
 #[derive(Debug)]
 pub(crate) struct Directory(File);
@@ -139,9 +139,7 @@ impl Directory {
     /// swapped in between the check and the removal is removed instead; one
     /// that holds anything is refused by the removal itself.
     pub(super) fn remove_empty_dir_if(&self, name: &OsStr, id: EntryId) -> io::Result<()> {
-        if self.open_dir(name)?.id()? != id {
-            return Err(replaced());
-        }
+        self.open_dir_if(name, id)?;
         unlinkat(&self.0, name, UnlinkatFlags::RemoveDir).map_err(io::Error::from)
     }
 
@@ -514,7 +512,6 @@ mod cache_folder_tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::fs::{ReadProblem, Refusal};
 
     #[test]
     fn a_cache_root_is_an_absolute_path_without_parent_components() {
@@ -538,14 +535,5 @@ mod cache_folder_tests {
             let error = directory.check_cache_parent().unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
         }
-    }
-
-    #[test]
-    fn a_refused_read_becomes_an_error_that_says_why() {
-        let long = io::Error::from(ReadProblem::Refused(Refusal::TooLong(5)));
-        assert_eq!(long.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(long.to_string(), "cache entry is too large");
-        let irregular = io::Error::from(ReadProblem::Refused(Refusal::NonRegular));
-        assert_eq!(irregular.to_string(), "expected a regular cache path");
     }
 }

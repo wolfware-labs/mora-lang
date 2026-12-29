@@ -146,6 +146,7 @@ mod build_folders;
 mod cache;
 mod compile;
 mod db;
+mod discover;
 mod fix;
 mod fs;
 mod load;
@@ -165,8 +166,8 @@ pub use compile::{
     BuildError, Unrestored, build, check, check_loaded, jit, object, std_dependency,
 };
 pub use db::Database;
+pub use discover::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};
 pub use fix::{FixOutcome, FixReport, FixRequest, LastCheck, NotApplied, fix};
-pub use fs::{Discovery, ProjectIoError, discover, parse_manifest, read_manifest};
 pub use load::{Loaded, ProjectFile, ProjectInput, load};
 pub use profile::{Profile, ProfileName};
 pub use project_root::find_project;
