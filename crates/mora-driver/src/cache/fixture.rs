@@ -69,6 +69,7 @@ impl CacheFixture {
 pub struct RemovalSample;
 
 impl RemovalSample {
+    /// Builds a sample with every entry at one time, so the ranking compares names.
     /// The default arm lists the published name at index zero.
     pub fn prepare(count: usize) -> impl Fn() -> usize {
         let entry = |id: usize| {
@@ -89,7 +90,7 @@ impl RemovalSample {
                     5 => (entry(i), Some((Kind::Other, 0))),
                     6 => (entry(i), None),
                     7 => (temporary(), Some((Kind::Directory, 0))),
-                    _ => (entry(i), Some((Kind::Regular, (i / 2) as i128))),
+                    _ => (entry(i), Some((Kind::Regular, 0))),
                 };
                 Listed {
                     name: name.into(),
