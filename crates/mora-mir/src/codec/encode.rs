@@ -1,12 +1,11 @@
 //! Encoding the checked MIR and milestone records.
 
-use mora_hir::{CodecError, Encoder, ItemKind, StdIds, Ty, write_primitive};
+use mora_hir::{CodecError, Encoder, ItemKind, Milestone, StdIds, Ty, write_primitive};
 use mora_span::FileId;
 
 use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
 use crate::eval::Evaluated;
-use crate::lower::later::Later;
 use crate::{
     AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstValue,
     LocalDecl, LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind,
@@ -22,23 +21,17 @@ pub(super) fn waiting(
     if wait.span.file != file {
         return Err(CodecError::Invalid);
     }
-    later(
-        out,
-        &Later {
-            what: wait.what.clone(),
-            milestone: wait.milestone,
-        },
-    )?;
+    later(out, &wait.what, wait.milestone)?;
     ids.write_span(out, wait.span)
 }
 
-fn later(out: &mut Encoder, wait: &Later) -> Result<(), CodecError> {
-    if wait.what.is_empty() || wait.what.len() > MAX_WAITING_WHAT {
+fn later(out: &mut Encoder, what: &str, milestone: Milestone) -> Result<(), CodecError> {
+    if what.is_empty() || what.len() > MAX_WAITING_WHAT {
         return Err(CodecError::Invalid);
     }
-    out.text(&wait.what)?;
-    out.byte(wait.milestone.phase)?;
-    out.byte(wait.milestone.number)
+    out.text(what)?;
+    out.byte(milestone.phase)?;
+    out.byte(milestone.number)
 }
 
 pub(super) fn constant(
@@ -50,7 +43,7 @@ pub(super) fn constant(
     match evaluated {
         Some(Evaluated::Later(wait)) => {
             out.byte(0)?;
-            later(out, wait)
+            later(out, &wait.what, wait.milestone)
         }
         Some(Evaluated::Value(part)) => {
             let ty = ty_of_key().ok_or(CodecError::Invalid)?;
