@@ -387,6 +387,7 @@ fn constants_reject_wrong_values() {
         public const Extra: P = new P { X = true };
         public const EmptyWait: int = default;
         public const LongWait: int = default;
+        public const UnknownTag: int = default;
     "#,
     )]);
     let file = project.files(&db)[0];
@@ -413,6 +414,8 @@ fn constants_reject_wrong_values() {
         out.byte(1).unwrap();
         out.finish()
     };
+    let mut unknown = wait("wait");
+    unknown[0] = 2;
     let cases = [
         (
             "byte overflow",
@@ -430,6 +433,7 @@ fn constants_reject_wrong_values() {
         ("extra field", aggregate(p, 2)),
         ("empty wait", wait("")),
         ("long wait", wait(&"x".repeat(1025))),
+        ("unknown tag", unknown),
     ];
     let keys = value_keys(&db, project);
     assert_eq!(keys.len(), cases.len());
