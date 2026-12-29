@@ -112,11 +112,12 @@ impl EntryFolder {
         Ok(())
     }
 
-    /// Applies the removal rule of §14.15 to at most 4,096 names. Keeps
-    /// the published entry and the seven newest others, breaking ties by
-    /// name. Removes the remaining entries. A temporary file qualifies
-    /// only when it predates the publication by more than an hour. Only
-    /// regular files with matching names qualify. Removal by name can
+    /// Applies the removal rule of §14.15 to at most [`MAX_LISTED`] names.
+    /// Keeps [`KEPT_ENTRIES`] entries in all, including the published entry
+    /// and the newest others, breaking ties by name. Removes the remaining
+    /// entries. A temporary file qualifies only if it is older than
+    /// [`TEMPORARY_AGE`] at publication.
+    /// Only regular files with matching names qualify. Removal by name can
     /// take a concurrent replacement.
     fn evict(&self) {
         const TEMPORARY_AGE_NS: i128 = TEMPORARY_AGE.as_nanos() as i128;
