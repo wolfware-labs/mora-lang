@@ -2,15 +2,18 @@
 
 use std::sync::Arc;
 
-use mora_hir::{CodecError, Decoder, ItemKind, Milestone, StdIds, read_primitive};
+use mora_hir::{
+    CodecError, Decoder, ItemKind, Milestone, StdIds, Ty, instance_fields, read_primitive,
+};
 use mora_span::FileId;
 
 use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
+use crate::eval::MAX_VALUE_DEPTH;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
-    LocalId, LocalSource, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind, UnOp, Waiting,
+    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const,
+    ConstAggregate, ConstValue, LocalDecl, LocalId, LocalSource, LocalTy, Mir, Operand, Place,
+    Projection, Rvalue, Statement, StatementKind, Terminator, TerminatorKind, UnOp, Waiting,
 };
 
 pub(super) fn waiting(
@@ -29,6 +32,60 @@ pub(super) fn waiting(
         milestone,
         span,
     })
+}
+
+pub(super) fn value(
+    ids: &StdIds<'_>,
+    input: &mut Decoder<'_>,
+    ty: &Ty,
+    depth: u32,
+) -> Result<ConstValue, CodecError> {
+    let tag = input.byte()?;
+    if tag == 0 {
+        let scalar = read_const(input)?;
+        let valid = match scalar {
+            Const::Int(n, primitive) => primitive
+                .integer_range()
+                .is_some_and(|(min, max)| (min..=max).contains(&n)),
+            Const::Real(_, primitive) => primitive.is_floating_point(),
+            _ => true,
+        };
+        if !valid || scalar.ty() != *ty {
+            return Err(CodecError::Invalid);
+        }
+        return ConstValue::scalar(scalar).map_err(|_| CodecError::Invalid);
+    }
+    if depth >= MAX_VALUE_DEPTH {
+        return Err(CodecError::Invalid);
+    }
+    let mut parts = Vec::new();
+    let kind = match (tag, ty) {
+        (1, Ty::Tuple(elements)) if !elements.is_empty() => {
+            if input.count::<ConstValue>(2)? != elements.len() {
+                return Err(CodecError::Invalid);
+            }
+            for element in elements.iter() {
+                parts.push(value(ids, input, &element.ty, depth + 1)?);
+            }
+            AggregateKind::Tuple
+        }
+        (2, Ty::Struct(item)) if ids.read_type(input)? == *ty => {
+            let count = input.count::<ConstValue>(2)?;
+            let mut fields = instance_fields(ids.db(), *item);
+            for _ in 0..count {
+                let (_, field) = fields.next().ok_or(CodecError::Invalid)?;
+                parts.push(value(ids, input, &field.ty, depth + 1)?);
+            }
+            if fields.next().is_some() {
+                return Err(CodecError::Invalid);
+            }
+            AggregateKind::Struct(*item)
+        }
+        _ => return Err(CodecError::Invalid),
+    };
+    ConstAggregate::new(kind, parts)
+        .map(|aggregate| ConstValue::Aggregate(Arc::new(aggregate)))
+        .map_err(|_| CodecError::Invalid)
 }
 
 pub(super) fn mir(

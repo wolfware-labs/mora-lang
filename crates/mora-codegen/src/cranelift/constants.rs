@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::{InstBuilder, Value};
 use cranelift_module::{DataDescription, DataId, Module};
-use mora_hir::{Primitive, Ty};
+use mora_hir::Primitive;
 use mora_mir::{
-    AggregateKind, Body, Const, ConstRead, ConstReadId, ConstValue, Operand, Rvalue, StatementKind,
+    Body, Const, ConstRead, ConstReadId, ConstValue, Operand, Rvalue, StatementKind,
     TerminatorKind, constant_value,
 };
 use mora_rt_core::string::{INLINE_MAX, MoraString, heap_template};
@@ -193,7 +193,7 @@ pub(super) fn constant_data<M: Module>(
 ) -> Result<Constants, CodegenError> {
     let mut ids = Constants::new();
     for &Aggregate { body, read, value } in aggregates {
-        if !shape_matches(layouts, &read.ty, value) {
+        if !value.has_shape(layouts.db(), &read.ty) {
             broken(body, "a constant value whose shape is not its type's");
         }
         let layout = layouts.of(&read.ty);
@@ -238,25 +238,6 @@ pub(super) fn constant_data<M: Module>(
         ids.insert(read.id(), id);
     }
     Ok(ids)
-}
-
-/// Whether every scalar, struct and tuple in `value` matches its declared
-/// type, including the struct's identity and the number and order of parts.
-fn shape_matches(layouts: &Layouts<'_>, ty: &Ty, value: &ConstValue) -> bool {
-    let (aggregate, kind) = match (value, ty) {
-        (ConstValue::Scalar(scalar), _) => return scalar.ty() == *ty,
-        (ConstValue::Aggregate(a), Ty::Struct(item)) => (a, AggregateKind::Struct(*item)),
-        (ConstValue::Aggregate(a), Ty::Tuple(_)) => (a, AggregateKind::Tuple),
-        (ConstValue::Aggregate(_), _) => return false,
-    };
-    let fields = layouts.field_tys(ty);
-    let parts = aggregate.parts();
-    aggregate.kind() == kind
-        && fields.len() == parts.len()
-        && fields
-            .iter()
-            .zip(parts)
-            .all(|(field, part)| shape_matches(layouts, field, part))
 }
 
 /// The low bits written by a scalar store, also used by immediate operands.

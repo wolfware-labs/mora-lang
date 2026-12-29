@@ -39,6 +39,14 @@ fn std_has_no_parameter_defaults() {
 }
 
 #[test]
+fn the_std_read_graph_reaches_every_field_initializer() {
+    let db = crate::Database::new();
+    let project = db.unlisted()[0].project;
+    mora_mir::StdBodies::encode(&db, project, crate::cache::envelope::MAX_PAYLOAD)
+        .expect("the embedded standard library must provide every initializer");
+}
+
+#[test]
 fn parameter_defaults_are_detected_in_each_declaration_kind() {
     let fixtures = [
         "F(value: int = 1): int => value;",

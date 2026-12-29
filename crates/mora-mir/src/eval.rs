@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 
 pub use self::report::diagnostics;
+pub(crate) use self::value::MAX_VALUE_DEPTH;
 pub use self::value::{ConstAggregate, ConstValue, ValueSize};
 
 use mora_hir::{
@@ -305,6 +306,14 @@ pub(crate) struct ConstValues {
 }
 
 impl ConstValues {
+    /// A decoded standard library has no initializers from other projects.
+    pub(crate) fn from_cache(values: HashMap<ConstKey, Evaluated>) -> Self {
+        Self {
+            values,
+            extras: Vec::new(),
+        }
+    }
+
     /// What `key` gives, when the pass evaluated it or took it from a
     /// dependency.
     pub(crate) fn get(&self, key: ConstKey) -> Option<&Evaluated> {

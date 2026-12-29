@@ -1,13 +1,13 @@
 //! Encoding the checked MIR and milestone records.
 
-use mora_hir::{CodecError, Encoder, ItemKind, StdIds, write_primitive};
+use mora_hir::{CodecError, Encoder, ItemKind, StdIds, Ty, write_primitive};
 use mora_span::FileId;
 
 use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
-    LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind,
+    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstValue,
+    LocalDecl, LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind,
     Terminator, TerminatorKind, UnOp, Waiting,
 };
 
@@ -24,6 +24,29 @@ pub(super) fn waiting(
     out.byte(wait.milestone.phase)?;
     out.byte(wait.milestone.number)?;
     ids.write_span(out, wait.span)
+}
+
+pub(super) fn value(
+    ids: &StdIds<'_>,
+    out: &mut Encoder,
+    part: &ConstValue,
+) -> Result<(), CodecError> {
+    match part {
+        ConstValue::Scalar(scalar) => {
+            out.byte(0)?;
+            write_const(out, scalar)
+        }
+        ConstValue::Aggregate(aggregate) => {
+            match aggregate.kind() {
+                AggregateKind::Tuple => out.byte(1)?,
+                AggregateKind::Struct(item) => {
+                    out.byte(2)?;
+                    ids.write_type(out, &Ty::Struct(item))?;
+                }
+            }
+            out.sequence(aggregate.parts(), |out, part| value(ids, out, part))
+        }
+    }
 }
 
 pub(super) fn mir(
