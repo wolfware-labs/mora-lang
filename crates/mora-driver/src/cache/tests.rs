@@ -282,7 +282,7 @@ mod untrusted_entries {
 
     #[test]
     fn the_fuzz_reader_checks_the_values_of_the_constant_sample() {
-        let sample = StdCacheSample::with_source(&StdCacheSample::constant_sources().0);
+        let sample = StdCacheSample::constants();
         let [mut payload, entry] = sample.fuzz_seeds().unwrap();
         assert_eq!([payload[0], entry[0]], [2, 3]);
         assert!(StdCacheSample::accepts_fuzz_input(&payload));
@@ -291,6 +291,10 @@ mod untrusted_entries {
         let primitive = payload.last_mut().unwrap();
         *primitive = u8::MAX;
         assert!(!StdCacheSample::accepts_fuzz_input(&payload));
+
+        let custom = StdCacheSample::with_source(&StdCacheSample::constant_sources().0);
+        let [payload, entry] = custom.fuzz_seeds().unwrap();
+        assert_eq!([payload[0], entry[0]], [0, 1]);
     }
 
     #[test]

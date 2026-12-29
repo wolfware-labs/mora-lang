@@ -112,7 +112,15 @@ impl StdCacheSample {
         Self {
             db: db.with_std(project),
             project,
+            fuzz_mode: 0,
+        }
+    }
+
+    /// The sample with constants selected by bit 1 of the fuzz mode byte.
+    pub fn constants() -> Self {
+        Self {
             fuzz_mode: CONSTANTS_BIT,
+            ..Self::with_source(&Self::constant_sources().0)
         }
     }
 
@@ -192,8 +200,8 @@ impl StdCacheSample {
     }
 
     /// The payload and whole entry for [`Self::accepts_fuzz_input`]. Bit 0
-    /// selects a whole entry. Bit 1 selects the sample built from
-    /// [`Self::constant_sources`] instead of the shipped standard library.
+    /// selects a whole entry. Only [`Self::constants`] sets bit 1.
+    /// Custom sources keep bit 1 clear like the shipped standard library.
     pub fn fuzz_seeds(&self) -> Result<[Vec<u8>; 2], CodecError> {
         let payload = self.encode()?;
         let entry = write_entry(FUZZ_PRODUCER, &payload).map_err(|_| CodecError::Limit)?;
@@ -205,13 +213,12 @@ impl StdCacheSample {
     }
 
     /// Reads a fuzz input, loading each sample once per thread. Bit 1 of
-    /// the mode byte selects the sample with constants. Bit 0 selects a
-    /// whole entry. The other bits are ignored.
+    /// the mode byte selects [`Self::constants`] instead of the shipped
+    /// standard library. Bit 0 selects a whole entry. Other bits are ignored.
     pub fn accepts_fuzz_input(data: &[u8]) -> bool {
         thread_local! {
             static SHIPPED: StdCacheSample = StdCacheSample::default();
-            static CONSTANTS: StdCacheSample =
-                StdCacheSample::with_source(&StdCacheSample::constant_sources().0);
+            static CONSTANTS: StdCacheSample = StdCacheSample::constants();
         }
         let Some(mode) = data.first() else {
             return false;

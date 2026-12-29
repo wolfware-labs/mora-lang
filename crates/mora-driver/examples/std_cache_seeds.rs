@@ -17,8 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [payload, entry] = StdCacheSample::default().fuzz_seeds()?;
     fs::write(folder.join("payload"), payload)?;
     fs::write(folder.join("entry"), entry)?;
-    let constants = StdCacheSample::with_source(&StdCacheSample::constant_sources().0);
-    let [payload, entry] = constants.fuzz_seeds()?;
+    let [payload, entry] = StdCacheSample::constants().fuzz_seeds()?;
     fs::write(folder.join("constants-payload"), payload)?;
     fs::write(folder.join("constants-entry"), entry)?;
     Ok(())
