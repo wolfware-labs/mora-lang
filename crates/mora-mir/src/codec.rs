@@ -49,12 +49,6 @@ impl StdBodies {
         let ids = StdIds::new(db, project)?;
         let keys = value_keys(db, project);
         let values = const_values(db, project);
-        if keys
-            .iter()
-            .any(|&key| matches!(values.get(key), None | Some(Evaluated::Failed(_))))
-        {
-            return Err(CodecError::Invalid);
-        }
         let mut writer = Encoder::new(max_payload);
         let owners = owners(db, project);
         writer.count::<((SourceFile, BodyOwner), StdBody)>(owners.len())?;
@@ -126,26 +120,20 @@ impl StdBodies {
             return Err(CodecError::Invalid);
         }
         let mut values = HashMap::with_capacity(keys.len());
-        for &key in &keys {
+        for key in keys {
             if ids.read_file(&mut reader)? != key.file() {
                 return Err(CodecError::Invalid);
             }
             StdIds::read_owner(&mut reader, key.owner(db))?;
             let evaluated = decode::constant(&ids, &mut reader, || key_ty(db, project, key))?;
-            if values.insert(key, evaluated).is_some() {
-                return Err(CodecError::Invalid);
-            }
+            values.insert(key, evaluated);
         }
         reader.finish()?;
-        let table = Self {
+        Ok(Self {
             project,
             records,
             values: ConstValues::from_cache(values),
-        };
-        if keys.into_iter().any(|key| table.values.get(key).is_none()) {
-            return Err(CodecError::Invalid);
-        }
-        Ok(table)
+        })
     }
 
     /// Provides the decoded values once, before the first query of the

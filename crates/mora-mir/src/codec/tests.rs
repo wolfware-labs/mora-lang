@@ -263,6 +263,55 @@ fn constants_rebind_to_the_declared_keys_and_values() {
 }
 
 #[test]
+fn encoder_refuses_a_value_or_wait_it_cannot_decode() {
+    use crate::lower::later::Later;
+    use crate::{AggregateKind, ConstAggregate, ConstValue};
+    use mora_hir::test_support::item_named;
+    use mora_hir::{Milestone, Primitive, Ty};
+
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/P.mr",
+        "public struct P { public X: bool; public Y: bool; }",
+    )]);
+    let ids = StdIds::new(&db, project).unwrap();
+    let p = item_named(&db, project, project.files(&db)[0], "P");
+    let boolean = ConstValue::Scalar(Const::Bool(true));
+    let tuple =
+        ConstAggregate::new(AggregateKind::Tuple, vec![boolean.clone(), boolean.clone()]).unwrap();
+    let wait = |what| {
+        Evaluated::Later(Later {
+            what,
+            milestone: Milestone::new(2, 1),
+        })
+    };
+    let int = Ty::Primitive(Primitive::Int);
+    for (case, ty, evaluated) in [
+        ("empty wait", int.clone(), Some(wait(String::new()))),
+        ("long wait", int.clone(), Some(wait("x".repeat(1025)))),
+        (
+            "tuple for struct",
+            Ty::Struct(p),
+            Some(Evaluated::Value(ConstValue::Aggregate(tuple.into()))),
+        ),
+        (
+            "wrong primitive",
+            int.clone(),
+            Some(Evaluated::Value(boolean)),
+        ),
+        ("missing", int.clone(), None),
+        ("failed", int, Some(Evaluated::Failed(None))),
+    ] {
+        let mut out = Encoder::new(4096);
+        assert_eq!(
+            encode::constant(&ids, &mut out, || Some(ty), evaluated.as_ref()),
+            Err(CodecError::Invalid),
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn constants_reject_incorrect_keys_counts_and_shapes() {
     let db = TestDb::isolated();
     let project = db.std_project(&[(
