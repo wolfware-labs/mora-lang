@@ -45,7 +45,7 @@ impl CacheContext {
     }
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
+#[cfg(any(test, feature = "test-support"))]
 impl CacheContext {
     pub(crate) fn fixture(producer: [u8; 32], keys: std::path::PathBuf) -> Self {
         Self {

@@ -14,7 +14,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-mora-driver = { path = "../crates/mora-driver", features = ["std-cache-fixture"] }
+mora-driver = { path = "../crates/mora-driver", features = ["test-support"] }
 mora-syntax = { path = "../crates/mora-syntax" }
 
 [[bin]]

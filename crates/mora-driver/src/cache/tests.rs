@@ -242,7 +242,7 @@ mod producer {
     }
 }
 
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 mod untrusted_entries {
     use super::super::StdCacheSample;
     use super::super::envelope::{MAX_PAYLOAD, write_entry};
@@ -287,7 +287,7 @@ mod untrusted_entries {
     }
 }
 
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 mod fixture_entries {
     use std::fs::{self, DirBuilder, Permissions};
     use std::io;

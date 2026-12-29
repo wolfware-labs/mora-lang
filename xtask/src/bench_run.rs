@@ -212,13 +212,13 @@ mod tests {
             package: "mora-cli".into(),
             name: "std_cache".into(),
             source: "crates/mora-cli/benches/std_cache.rs".into(),
-            required_features: vec!["std-cache-fixture".into()],
+            required_features: vec!["test-support".into()],
         };
         let command = bench_command(&root, &root, &root, &root, &target, "--baseline-lenient");
         let args: Vec<_> = command.get_args().collect();
         assert!(
             args.windows(3)
-                .any(|args| args == ["--features", "std-cache-fixture", "--"]),
+                .any(|args| args == ["--features", "test-support", "--"]),
             "{args:?}"
         );
     }

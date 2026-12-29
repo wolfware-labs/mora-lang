@@ -183,7 +183,7 @@ impl Session {
     }
 
     /// Builds using an explicit development fixture and returns its cache counters.
-    #[cfg(all(unix, feature = "std-cache-fixture"))]
+    #[cfg(all(unix, feature = "test-support"))]
     #[doc(hidden)]
     pub fn build_with_fixture(
         &self,

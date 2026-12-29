@@ -154,7 +154,7 @@ mod profile;
 mod project_root;
 mod session;
 mod stack;
-#[cfg(any(test, feature = "test-support", feature = "std-cache-fixture"))]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support;
 #[cfg(unix)]

@@ -197,7 +197,7 @@ pub(crate) fn read_source(
     Ok((bytes, identity))
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn file_identity(dir: &Directory, name: &OsStr) -> io::Result<EntryId> {
     let (file, metadata) = dir.open_file(name)?;
     platform::opened_id(&file, &metadata)

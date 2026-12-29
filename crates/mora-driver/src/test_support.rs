@@ -1,6 +1,6 @@
 //! Helpers for the tests of the crates above this one.
 
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 pub use crate::cache::{CacheFixture, StdCacheSample, executable_producer};
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -20,14 +20,14 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
 }
 
 /// The identity and bytes of a source at the time of the check.
-#[cfg(feature = "std-cache-fixture")]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub struct CheckedSourceForBench {
     identity: crate::fs::EntryId,
     bytes: Vec<u8>,
 }
 
-#[cfg(feature = "std-cache-fixture")]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 impl CheckedSourceForBench {
     /// Reads the identity of `name` and keeps the bytes supplied by the caller.
@@ -69,7 +69,7 @@ impl CheckedSourceForBench {
 }
 
 /// Replaces a single source in the benchmark's scratch folder.
-#[cfg(feature = "std-cache-fixture")]
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub fn replace_unchanged_for_bench(
     folder: &std::path::Path,
@@ -81,7 +81,7 @@ pub fn replace_unchanged_for_bench(
 }
 
 /// Counts the safe fixes selected and those waiting for the next round.
-#[cfg(feature = "std-cache-fixture")]
+#[cfg(feature = "test-support")]
 pub fn select_fixes_for_bench(
     diagnostics: &[mora_diag::Diagnostic],
     sources: &dyn mora_diag::Sources,
@@ -102,7 +102,7 @@ pub fn select_fixes_for_bench(
     (selected, waiting)
 }
 
-#[cfg(all(test, feature = "std-cache-fixture"))]
+#[cfg(all(test, feature = "test-support"))]
 mod bench_helpers {
     use mora_diag::{Diagnostic, Files, Fix, Label, TextEdit, codes};
     use mora_span::{Span, TextRange};

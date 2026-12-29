@@ -33,7 +33,7 @@ pub(super) struct KeyLocation {
 impl KeyLocation {
     /// The key folder directly below `base`. macOS names no such base
     /// (`select`), so there only the tests and the fixtures use it.
-    #[cfg(any(test, feature = "std-cache-fixture", not(target_os = "macos")))]
+    #[cfg(any(test, feature = "test-support", not(target_os = "macos")))]
     pub(super) fn at(base: &Path) -> Self {
         Self {
             base: base.to_owned(),

@@ -1,6 +1,6 @@
 //! Writes the seed inputs of the standard library cache fuzz target into the
 //! folder it is given, one file for each (`cargo run -p mora-driver --example
-//! std_cache_seeds --features std-cache-fixture -- <folder>`).
+//! std_cache_seeds --features test-support -- <folder>`).
 
 #[cfg(unix)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

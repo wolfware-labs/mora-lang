@@ -4,13 +4,13 @@
 mod build;
 #[cfg(any(test, unix))]
 mod envelope;
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 mod fixture;
 #[cfg(unix)]
 pub(crate) use build::{CacheBuild, CacheContext};
 #[cfg(unix)]
 pub(crate) use envelope::MAX_ENTRY;
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 pub use fixture::{CacheFixture, StdCacheSample, executable_producer};
 #[cfg(unix)]
 mod key;
@@ -39,7 +39,7 @@ impl ProducerId {
     /// The hash of the file at `path`, streamed in one pass. Only the tests
     /// and the fixtures name a compiler by path; a build hashes the running
     /// image through its handle.
-    #[cfg(any(test, feature = "std-cache-fixture"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn of_file(path: &std::path::Path) -> std::io::Result<Self> {
         Self::of_open_file(&std::fs::File::open(path)?)
     }
