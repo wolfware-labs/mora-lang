@@ -1,6 +1,7 @@
 //! One standard library snapshot per producer in the user's cache.
 
 use std::cmp::Reverse;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
@@ -34,8 +35,11 @@ fn entropy(bytes: &mut [u8]) -> io::Result<()> {
 fn temporary_name(fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<String> {
     let mut bytes = [0; size_of::<u128>()];
     fill(&mut bytes)?;
-    let value = u128::from_le_bytes(bytes);
-    Ok(format!("{TEMPORARY_PREFIX}{value:0TEMPORARY_DIGITS$x}"))
+    Ok(temporary_name_for(u128::from_le_bytes(bytes)))
+}
+
+pub(super) fn temporary_name_for(value: u128) -> String {
+    format!("{TEMPORARY_PREFIX}{value:0TEMPORARY_DIGITS$x}")
 }
 
 fn lowercase_hex(bytes: &[u8], digits: usize) -> bool {
@@ -49,6 +53,59 @@ fn is_entry_name(name: &[u8]) -> bool {
 fn is_temporary_name(name: &[u8]) -> bool {
     name.strip_prefix(TEMPORARY_PREFIX.as_bytes())
         .is_some_and(|suffix| lowercase_hex(suffix, TEMPORARY_DIGITS))
+}
+
+/// One listed name and its kind and modification time, if readable.
+pub(super) struct Listed {
+    pub(super) name: OsString,
+    pub(super) status: Option<(Kind, i128)>,
+}
+
+impl Listed {
+    fn read(directory: &Directory, name: OsString) -> Self {
+        Self {
+            status: directory.status(&name).ok(),
+            name,
+        }
+    }
+}
+
+/// Expired temporaries followed by entries outside the retention limit.
+pub(super) fn removals(
+    published: &str,
+    published_status: Option<(Kind, i128)>,
+    listed: &[Listed],
+) -> Vec<OsString> {
+    const TEMPORARY_AGE_NS: i128 = TEMPORARY_AGE.as_nanos() as i128;
+    let published_time = published_status
+        .filter(|(kind, _)| *kind == Kind::Regular)
+        .map(|(_, time)| time);
+    let mut entries = Vec::new();
+    let mut expired = Vec::new();
+    for file in listed {
+        if file.name == published {
+            continue;
+        }
+        let Some((Kind::Regular, modified)) = file.status else {
+            continue;
+        };
+        let bytes = file.name.as_encoded_bytes();
+        if is_entry_name(bytes) {
+            entries.push((Reverse(modified), &file.name));
+        } else if is_temporary_name(bytes)
+            && published_time.is_some_and(|time| time - modified > TEMPORARY_AGE_NS)
+        {
+            expired.push(file.name.clone());
+        }
+    }
+    entries.sort_unstable();
+    expired.extend(
+        entries
+            .into_iter()
+            .skip(KEPT_ENTRIES - 1)
+            .map(|(_, name)| name.clone()),
+    );
+    expired
 }
 
 /// The open cache folder and the entry name for one producer.
@@ -122,48 +179,18 @@ impl EntryFolder {
     /// read back or is no longer a regular file, removal still limits the
     /// other entries but keeps every temporary file.
     fn evict(&self) {
-        const TEMPORARY_AGE_NS: i128 = TEMPORARY_AGE.as_nanos() as i128;
-        let published = self
-            .directory
-            .status(self.name.as_ref())
-            .ok()
-            .filter(|(kind, _)| *kind == Kind::Regular)
-            .map(|(_, time)| time);
-        let Ok(names) = self
+        let published = self.directory.status(self.name.as_ref()).ok();
+        let listed = self
             .directory
             .entries()
-            .and_then(|names| names.take(MAX_LISTED).collect::<io::Result<Vec<_>>>())
-        else {
-            return;
-        };
-        let mut entries = Vec::new();
-        let mut expired = Vec::new();
-        for name in names {
-            if name == self.name.as_str() {
-                continue;
-            }
-            let bytes = name.as_encoded_bytes();
-            let entry = is_entry_name(bytes);
-            if !entry && !is_temporary_name(bytes) {
-                continue;
-            }
-            let Ok((Kind::Regular, modified)) = self.directory.status(&name) else {
-                continue;
-            };
-            if entry {
-                entries.push((Reverse(modified), name));
-            } else if published.is_some_and(|time| time - modified > TEMPORARY_AGE_NS) {
-                expired.push(name);
-            }
-        }
-        entries.sort_unstable();
-        expired.extend(
-            entries
-                .into_iter()
-                .skip(KEPT_ENTRIES - 1)
-                .map(|(_, name)| name),
-        );
-        for name in expired {
+            .and_then(|names| {
+                names
+                    .take(MAX_LISTED)
+                    .map(|name| name.map(|name| Listed::read(&self.directory, name)))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+        for name in removals(&self.name, published, &listed) {
             let _ = self.directory.remove_entry(&name);
         }
     }

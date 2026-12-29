@@ -8,6 +8,18 @@ use mora_test_support::Scratch;
 use super::*;
 
 #[test]
+fn a_removal_sample_takes_every_branch() {
+    let rank = RemovalSample::prepare(64);
+    let published = 1;
+    let temporaries = 3;
+    let odd = 1;
+    let irregular_or_unreadable = 3;
+    let other_entries = 64 - published - temporaries - odd - irregular_or_unreadable;
+    let ranked_out = other_entries - 7;
+    assert_eq!(rank(), 2 * ranked_out + 1);
+}
+
+#[test]
 fn generated_constants_round_trip_and_feed_a_fresh_consumer() {
     let (source, app) = StdCacheSample::constant_sources();
     assert_eq!(source.matches("public const ").count(), 1_000);

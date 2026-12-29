@@ -7,11 +7,13 @@
 mod unix {
     use std::fs::{self, DirBuilder, Permissions};
     use std::hint::black_box;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
     use std::path::PathBuf;
 
     use criterion::{BatchSize, Criterion};
-    use mora_driver::test_support::{CacheFixture, StdCacheSample, executable_producer};
+    use mora_driver::test_support::{
+        CacheFixture, RemovalSample, StdCacheSample, executable_producer,
+    };
     use mora_test_support::Scratch;
 
     /// The size of a release `mora` executable (`ls -l target/release/mora`).
@@ -55,6 +57,9 @@ mod unix {
                     file.set_modified(std::time::UNIX_EPOCH).unwrap();
                 }
             }
+            fs::File::create(folder.join("odd")).unwrap();
+            fs::create_dir(folder.join(format!("{:064x}", 32))).unwrap();
+            symlink("odd", folder.join(format!("{:064x}", 33))).unwrap();
             dirs
         }
     }
@@ -185,6 +190,11 @@ mod unix {
             b.iter(|| executable_producer(black_box(&image)).unwrap());
         });
         drop(executable);
+
+        group.bench_function("rank-removals", |b| {
+            let rank = RemovalSample::prepare(4096);
+            b.iter(|| black_box(rank()));
+        });
 
         for (name, prepare) in [
             ("publish-entry", Directories::new as fn() -> Directories),

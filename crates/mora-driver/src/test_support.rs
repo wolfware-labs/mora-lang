@@ -1,7 +1,7 @@
 //! Helpers for the tests of the crates above this one.
 
 #[cfg(all(unix, feature = "test-support"))]
-pub use crate::cache::{CacheFixture, StdCacheSample, executable_producer};
+pub use crate::cache::{CacheFixture, RemovalSample, StdCacheSample, executable_producer};
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
 use std::{fs, io, path::Path};

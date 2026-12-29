@@ -225,6 +225,105 @@ fn evict_limits_the_listing_to_4096_names() {
     assert!((9..=10).contains(&count), "{count}");
 }
 
+mod removals {
+    use std::ffi::OsString;
+
+    use super::super::{Listed, TEMPORARY_AGE, removals};
+    use super::{ProducerId, entry_name};
+    use crate::fs::Kind;
+
+    const PUBLISHED: i128 = TEMPORARY_AGE.as_nanos() as i128 + 1;
+
+    fn entry(id: u8) -> String {
+        entry_name(ProducerId([id; 32]))
+    }
+
+    fn regular(name: String, time: i128) -> Listed {
+        Listed {
+            name: name.into(),
+            status: Some((Kind::Regular, time)),
+        }
+    }
+
+    fn removed(status: Option<(Kind, i128)>, listed: &[Listed]) -> Vec<OsString> {
+        let mut names = removals(&entry(0), status, listed);
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn keeps_the_published_entry_and_the_seven_newest_others() {
+        let listed: Vec<_> = (0..12).map(|id| regular(entry(id), id.into())).collect();
+        assert_eq!(
+            removed(Some((Kind::Regular, 0)), &listed),
+            [1, 2, 3, 4].map(entry).map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn breaks_ties_by_name() {
+        let listed: Vec<_> = (1..=9).rev().map(|id| regular(entry(id), 0)).collect();
+        assert_eq!(
+            removed(Some((Kind::Regular, 0)), &listed),
+            [8, 9].map(entry).map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn takes_a_temporary_only_past_the_age() {
+        let at_age = format!("tmp-{}", "a".repeat(32));
+        let older = format!("tmp-{}", "b".repeat(32));
+        let listed = [regular(at_age, 1), regular(older.clone(), 0)];
+        assert_eq!(
+            removed(Some((Kind::Regular, PUBLISHED)), &listed),
+            [OsString::from(older)]
+        );
+    }
+
+    #[test]
+    fn keeps_every_temporary_without_a_regular_publication() {
+        let mut listed: Vec<_> = (1..=9).map(|id| regular(entry(id), 0)).collect();
+        listed.extend([
+            regular(format!("tmp-{}", "a".repeat(32)), 0),
+            regular(format!("tmp-{}", "b".repeat(32)), -1),
+        ]);
+        for status in [None, Some((Kind::Directory, PUBLISHED))] {
+            assert_eq!(
+                removed(status, &listed),
+                [8, 9].map(entry).map(OsString::from)
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_odd_names_and_unreadable_or_irregular_files() {
+        let mut listed: Vec<_> = (1..=7).map(|id| regular(entry(id), 1)).collect();
+        listed.extend([
+            regular(format!("tmp-{}", "A".repeat(32)), 0),
+            regular("a".repeat(63), 0),
+            regular(format!("tmp-{}", "a".repeat(31)), 0),
+            regular(entry(0), 0),
+        ]);
+        for (name, kind) in [
+            (entry(8), Some(Kind::Directory)),
+            (entry(9), Some(Kind::Other)),
+            (format!("tmp-{}", "a".repeat(32)), Some(Kind::Directory)),
+            (entry(10), None),
+        ] {
+            listed.push(Listed {
+                name: name.into(),
+                status: kind.map(|kind| (kind, 0)),
+            });
+        }
+        assert!(removed(Some((Kind::Regular, PUBLISHED)), &listed).is_empty());
+    }
+
+    #[test]
+    fn an_empty_listing_removes_nothing() {
+        assert!(removed(Some((Kind::Regular, PUBLISHED)), &[]).is_empty());
+    }
+}
+
 #[test]
 fn publish_replaces_only_this_producers_name() {
     let f = Fixture::new();

@@ -15,7 +15,7 @@ pub(crate) use envelope::MAX_ENTRY;
 pub use platform::pin_running_executable;
 pub(crate) use platform::{CacheBuild, CacheContext};
 #[cfg(all(unix, feature = "test-support"))]
-pub use platform::{CacheFixture, StdCacheSample, executable_producer};
+pub use platform::{CacheFixture, RemovalSample, StdCacheSample, executable_producer};
 
 /// Whether one disk build consulted and used the standard library cache.
 #[derive(Debug, Default, PartialEq, Eq)]

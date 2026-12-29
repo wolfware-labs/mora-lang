@@ -8,10 +8,11 @@ use mora_mir::StdBodies;
 use mora_span::Project;
 
 use crate::Database;
+use crate::fs::Kind;
 
 use super::build::read_error;
 use super::envelope::{MAX_PAYLOAD, read_entry, write_entry};
-use super::store::EntryFolder;
+use super::store::{EntryFolder, Listed, entry_name, removals, temporary_name_for};
 use super::{CacheBuild, CacheContext, CacheReport, ProducerId};
 
 /// The producer identity the cache takes from the executable at `path`.
@@ -61,6 +62,45 @@ impl CacheFixture {
 
     fn directory(&self, project: &Path) -> io::Result<EntryFolder> {
         EntryFolder::open(project, &self.0)
+    }
+}
+
+/// A folder listing for timing the removal rule without file system calls.
+pub struct RemovalSample;
+
+impl RemovalSample {
+    pub fn prepare(count: usize) -> impl Fn() -> usize {
+        let entry = |id: usize| {
+            let mut bytes = [0; 32];
+            bytes[..size_of::<usize>()].copy_from_slice(&id.to_be_bytes());
+            entry_name(ProducerId(bytes))
+        };
+        let published = entry(0);
+        let now = std::time::Duration::from_secs(7200).as_nanos() as i128;
+        let listed: Vec<_> = (0..count)
+            .map(|i| {
+                let temporary = || temporary_name_for(i as u128);
+                let (name, status) = match i {
+                    0 => (published.clone(), Some((Kind::Regular, now))),
+                    1 => (temporary(), Some((Kind::Regular, 0))),
+                    2 => (temporary(), Some((Kind::Regular, now))),
+                    3 => (String::from("odd"), Some((Kind::Regular, 0))),
+                    4 => (entry(i), Some((Kind::Directory, 0))),
+                    5 => (entry(i), Some((Kind::Other, 0))),
+                    6 => (entry(i), None),
+                    7 => (temporary(), Some((Kind::Directory, 0))),
+                    _ => (entry(i), Some((Kind::Regular, (i / 2) as i128))),
+                };
+                Listed {
+                    name: name.into(),
+                    status,
+                }
+            })
+            .collect();
+        move || {
+            removals(&published, Some((Kind::Regular, now)), &listed).len()
+                + removals(&published, Some((Kind::Directory, now)), &listed).len()
+        }
     }
 }
 

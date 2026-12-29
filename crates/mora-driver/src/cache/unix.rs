@@ -15,7 +15,7 @@ mod store;
 
 pub(crate) use build::{CacheBuild, CacheContext};
 #[cfg(feature = "test-support")]
-pub use fixture::{CacheFixture, StdCacheSample, executable_producer};
+pub use fixture::{CacheFixture, RemovalSample, StdCacheSample, executable_producer};
 
 impl ProducerId {
     const CONTEXT: &'static str = "Mora checked standard library cache producer";
