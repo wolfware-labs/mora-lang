@@ -28,9 +28,9 @@ mod unix {
             fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
             let project = scratch.join("project");
             fs::create_dir(&project).unwrap();
-            let keys = scratch.join("keys");
-            DirBuilder::new().mode(0o700).create(&keys).unwrap();
-            let cache = CacheFixture::new([63; 32], keys);
+            let base = scratch.join("base");
+            DirBuilder::new().mode(0o700).create(&base).unwrap();
+            let cache = CacheFixture::new([63; 32], base);
             Self {
                 scratch,
                 project,
@@ -41,7 +41,7 @@ mod unix {
         fn with_old_entries() -> Self {
             let dirs = Self::new();
             dirs.cache.prepare_folder(&dirs.project).unwrap();
-            let folder = dirs.scratch.join("keys/mora/std");
+            let folder = dirs.scratch.join("base/mora/std");
             for i in 0..32 {
                 fs::File::create(folder.join(format!("{i:064x}")))
                     .unwrap()
@@ -62,7 +62,7 @@ mod unix {
         let dirs = Directories::new();
         dirs.cache.prepare_folder(&dirs.project).unwrap();
         fs::set_permissions(
-            dirs.scratch.join("keys/mora/std"),
+            dirs.scratch.join("base/mora/std"),
             Permissions::from_mode(0o750),
         )
         .unwrap();

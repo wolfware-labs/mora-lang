@@ -57,7 +57,7 @@ const PHASES: [&str; 3] = ["infer", "waiting", "mir"];
 struct Fixture {
     scratch: Scratch,
     root: PathBuf,
-    keys: PathBuf,
+    base: PathBuf,
 }
 
 impl Fixture {
@@ -65,21 +65,21 @@ impl Fixture {
         let scratch = Scratch::in_temp(name);
         fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = scratch.join("app");
-        let keys = scratch.join("keys");
+        let base = scratch.join("base");
         fs::create_dir_all(root.join("src")).unwrap();
-        fs::create_dir(&keys).unwrap();
-        fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("mora.toml"), MANIFEST).unwrap();
         fs::write(root.join("src/Program.mr"), APP).unwrap();
         Self {
             scratch,
             root,
-            keys,
+            base,
         }
     }
 
     fn context(&self) -> CacheContext {
-        CacheContext::fixture([37; 32], self.keys.clone())
+        CacheContext::fixture([37; 32], self.base.clone())
     }
 }
 
@@ -218,7 +218,7 @@ fn source_cold_and_warm_disk_builds_observe_real_query_execution() {
     let (built, source_notes) = result.unwrap();
     let source_mir = run_and_read_mir(&built);
     assert_eq!(counts(&report), [0, 0, 0]);
-    assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&fixture.base).unwrap().count(), 0);
     assert!(!fixture.root.join("target/mora/std-cache").exists());
 
     let (result, report) = cold.build_with_cache(request(&target, &toolchain), Some(&context));
@@ -295,14 +295,14 @@ fn invalid_input_returns_its_diagnostics_without_accessing_cache_storage() {
         assert!(!source.is_empty());
         assert_eq!(source, cached);
         assert_eq!(counts(&report), [0, 0, 0]);
-        assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&fixture.base).unwrap().count(), 0);
         assert!(!fixture.root.join("target").exists());
     }
 }
 
 fn stored_entry(fixture: &Fixture, producer: u8) -> PathBuf {
     fixture
-        .keys
+        .base
         .join("mora/std")
         .join(blake3::Hash::from_bytes([producer; 32]).to_hex().as_str())
 }
@@ -381,7 +381,7 @@ fn a_second_consumer_uses_and_repairs_the_shared_entry() {
     result.unwrap();
     assert_eq!(counts(&report), [1, 0, 0]);
 
-    let key = sender.keys.join("mora/cache-key");
+    let key = sender.base.join("mora/cache-key");
     fs::write(&key, b"short key").unwrap();
     let (result, report) = build();
     result.unwrap();
@@ -397,8 +397,8 @@ fn each_producer_keeps_its_own_entry() {
     let fixture = Fixture::new("mora-cache-producers");
     let target = Target::host().unwrap();
     let toolchain = toolchain(&target);
-    let first = CacheContext::fixture([37; 32], fixture.keys.clone());
-    let second = CacheContext::fixture([38; 32], fixture.keys.clone());
+    let first = CacheContext::fixture([37; 32], fixture.base.clone());
+    let second = CacheContext::fixture([38; 32], fixture.base.clone());
     let build = |context: &CacheContext| {
         let (result, report) = Session::open(&fixture.root)
             .unwrap()
@@ -556,7 +556,7 @@ fn an_unusable_cache_directory_preserves_the_ordinary_build() {
     let elsewhere = fixture.scratch.join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     fs::write(elsewhere.join("sentinel"), b"unchanged").unwrap();
-    let internal = fixture.keys.join("mora");
+    let internal = fixture.base.join("mora");
     fs::create_dir(&internal).unwrap();
     fs::set_permissions(&internal, fs::Permissions::from_mode(0o700)).unwrap();
     symlink(&elsewhere, internal.join("std")).unwrap();
@@ -831,6 +831,6 @@ fn ordinary_session_checks_and_builds_keep_the_cache_unused() {
         .unwrap();
     assert!(diagnostics.is_empty());
     run_and_read_mir(&built);
-    assert_eq!(fs::read_dir(&fixture.keys).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&fixture.base).unwrap().count(), 0);
     assert!(!fixture.root.join("target/mora/std-cache").exists());
 }

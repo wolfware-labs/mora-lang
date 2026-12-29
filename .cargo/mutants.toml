@@ -149,7 +149,7 @@ exclude_re = [
     #   read. CI's `platforms` job runs these paths on each host.
     '^crates/mora-driver/src/cache/unix\.rs:74:5: replace pin_running_executable with \(\)$',
     '^crates/mora-driver/src/cache/unix\.rs:94:5: replace open_running_image -> std::io::Result<std::fs::File> with Ok\(Default::default\(\)\)$',
-    '^crates/mora-driver/src/cache/folder\.rs:56:9: replace KeyLocation::select -> Option<Self> with None$',
-    '^crates/mora-driver/src/cache/folder\.rs:56:9: replace KeyLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
+    '^crates/mora-driver/src/cache/folder\.rs:56:9: replace CacheLocation::select -> Option<Self> with None$',
+    '^crates/mora-driver/src/cache/folder\.rs:56:9: replace CacheLocation::select -> Option<Self> with Some\(Default::default\(\)\)$',
     '^crates/mora-driver/src/trust\.rs:70:5: replace has_access_acl -> io::Result<bool> with Ok\(true\)$',
 ]

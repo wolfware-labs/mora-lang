@@ -332,9 +332,9 @@ mod fixture_entries {
         fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
         let project = scratch.join("project");
         fs::create_dir(&project).unwrap();
-        let keys = scratch.join("keys");
-        DirBuilder::new().mode(0o700).create(&keys).unwrap();
-        (scratch, project, CacheFixture::new([63; 32], keys))
+        let base = scratch.join("base");
+        DirBuilder::new().mode(0o700).create(&base).unwrap();
+        (scratch, project, CacheFixture::new([63; 32], base))
     }
 
     #[test]

@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 
 use crate::fs::{Directory, EntryId};
 
-/// A trusted base candidate and the fixed directories to create below it.
-pub(super) struct KeyLocation {
+/// The cache base and the fixed folders below it.
+pub(super) struct CacheLocation {
     base: PathBuf,
     children: &'static [&'static str],
 }
 
-impl KeyLocation {
+impl CacheLocation {
     /// The cache folder directly below `base`. macOS names no such base
     /// (`select`), so there only the tests and the fixtures use it.
     #[cfg(any(test, feature = "test-support", not(target_os = "macos")))]
@@ -61,14 +61,14 @@ impl KeyLocation {
     }
 }
 
-pub(super) fn cache_folder(location: &KeyLocation, project: &Directory) -> io::Result<Directory> {
+pub(super) fn cache_folder(location: &CacheLocation, project: &Directory) -> io::Result<Directory> {
     cache_folder_for(location, project, crate::trust::is_private_group)
 }
 
 /// [`cache_folder`] with `private_group` deciding whether a group is the
 /// user's own, so a test can stand in for a group with other members.
 fn cache_folder_for(
-    location: &KeyLocation,
+    location: &CacheLocation,
     project: &Directory,
     private_group: impl Fn(u32) -> bool,
 ) -> io::Result<Directory> {

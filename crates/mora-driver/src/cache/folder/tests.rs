@@ -11,7 +11,7 @@ use mora_test_support::Scratch;
 use super::*;
 
 fn cache_folder(base: &Path, project: &Directory) -> io::Result<Directory> {
-    super::cache_folder(&KeyLocation::at(base), project)
+    super::cache_folder(&CacheLocation::at(base), project)
 }
 
 struct Fixture {
@@ -334,15 +334,15 @@ fn concurrent_processes_share_one_complete_entry() {
 fn a_relative_xdg_directory_uses_the_absolute_home_cache() {
     let dirs = Fixture::new("xdg");
     let relative = Path::new("config/cache");
-    let selected = KeyLocation::select(Some(&dirs.base), Some(relative)).unwrap();
+    let selected = CacheLocation::select(Some(&dirs.base), Some(relative)).unwrap();
     let folder = super::cache_folder(&selected, &dirs.project_anchor()).unwrap();
     let expected = Directory::cache_root(&dirs.base)
         .unwrap()
         .open_path(&[".cache", "mora", "std"])
         .unwrap();
     assert_eq!(expected.id().unwrap(), folder.id().unwrap());
-    assert!(KeyLocation::select(Some(Path::new("relative")), Some(relative)).is_none());
-    let selected = KeyLocation::select(None, Some(&dirs.base)).unwrap();
+    assert!(CacheLocation::select(Some(Path::new("relative")), Some(relative)).is_none());
+    let selected = CacheLocation::select(None, Some(&dirs.base)).unwrap();
     assert_eq!(selected.base, dirs.base);
     assert!(selected.children.is_empty());
 }
@@ -351,14 +351,14 @@ fn a_relative_xdg_directory_uses_the_absolute_home_cache() {
 #[test]
 fn macos_uses_the_absolute_home_library_cache() {
     let dirs = Fixture::new("macos-home");
-    let selected = KeyLocation::select(Some(&dirs.base), Some(Path::new("/unchecked"))).unwrap();
+    let selected = CacheLocation::select(Some(&dirs.base), Some(Path::new("/unchecked"))).unwrap();
     let folder = super::cache_folder(&selected, &dirs.project_anchor()).unwrap();
     let expected = Directory::cache_root(&dirs.base)
         .unwrap()
         .open_path(&["Library", "Caches", "mora", "std"])
         .unwrap();
     assert_eq!(expected.id().unwrap(), folder.id().unwrap());
-    assert!(KeyLocation::select(Some(Path::new("relative")), None).is_none());
+    assert!(CacheLocation::select(Some(Path::new("relative")), None).is_none());
 }
 
 #[test]
@@ -381,7 +381,7 @@ fn group_write_is_allowed_on_the_folders_above_the_private_one() {
     // A home folder others cannot enter, with a cache folder the group writes.
     fs::set_permissions(&dirs.base, Permissions::from_mode(0o750)).unwrap();
     fs::set_permissions(&cache, Permissions::from_mode(0o775)).unwrap();
-    let location = KeyLocation {
+    let location = CacheLocation {
         base: dirs.base.clone(),
         children: &[".cache"],
     };
@@ -409,7 +409,7 @@ fn from_the_base_down_a_folder_is_group_writable_only_for_a_private_group() {
     let root = dirs.base.parent().unwrap().to_owned();
     let cache = dirs.base.join(".cache");
     fs::create_dir(&cache).unwrap();
-    let location = KeyLocation {
+    let location = CacheLocation {
         base: dirs.base.clone(),
         children: &[".cache"],
     };
@@ -434,7 +434,7 @@ fn from_the_base_down_a_folder_is_group_writable_only_for_a_private_group() {
     assert!(cache_folder_for(&location, &anchor, private).is_ok());
 
     // The same when the base itself holds `mora/`.
-    let at_base = KeyLocation::at(&dirs.base);
+    let at_base = CacheLocation::at(&dirs.base);
     assert!(cache_folder_for(&at_base, &anchor, shared).is_err());
     fs::set_permissions(&dirs.base, Permissions::from_mode(0o750)).unwrap();
     assert!(cache_folder_for(&at_base, &anchor, shared).is_ok());
@@ -453,7 +453,7 @@ fn a_folder_with_an_access_acl_is_refused_whatever_its_group() {
     let cache = dirs.base.join(".cache");
     fs::create_dir(&cache).unwrap();
     fs::set_permissions(&cache, Permissions::from_mode(0o755)).unwrap();
-    let location = KeyLocation {
+    let location = CacheLocation {
         base: dirs.base.clone(),
         children: &[".cache"],
     };
@@ -490,7 +490,7 @@ fn a_folder_that_others_can_write_is_refused_wherever_it_is() {
         let cache = dirs.base.join(".cache");
         fs::create_dir(&cache).unwrap();
         fs::set_permissions(&cache, Permissions::from_mode(mode)).unwrap();
-        let location = KeyLocation {
+        let location = CacheLocation {
             base: dirs.base.clone(),
             children: &[".cache"],
         };
@@ -621,7 +621,7 @@ const ENVIRONMENT_CHILD: &str = "MORA_FOLDER_TEST_ENVIRONMENT_CHILD";
 #[ignore = "runs in a child process"]
 fn from_environment_in_child() {
     mora_test_support::only_in_child(ENVIRONMENT_CHILD, || {
-        let location = KeyLocation::from_environment();
+        let location = CacheLocation::from_environment();
         let Some(base) = std::env::var_os("MORA_FOLDER_TEST_EXPECT_BASE") else {
             assert!(location.is_none());
             return;

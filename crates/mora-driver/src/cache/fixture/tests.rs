@@ -30,14 +30,14 @@ fn preparing_a_miss_defers_encoding_and_publication_until_called() {
     fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
     let project = scratch.join("project");
     fs::create_dir(&project).unwrap();
-    let cache = CacheFixture::new([63; 32], scratch.join("keys"));
+    let cache = CacheFixture::new([63; 32], scratch.join("base"));
     let sample = StdCacheSample::default();
     let publish = cache.prepare_publish(&project, &sample);
     assert!(!cache.has_entry(&project).unwrap());
     let report = publish();
     assert_eq!(report.unavailable, None);
     assert_eq!((report.hits, report.misses, report.rejected), (0, 1, 0));
-    let entry = scratch.join("keys/mora/std").join("3f".repeat(32));
+    let entry = scratch.join("base/mora/std").join("3f".repeat(32));
     assert_eq!(
         fs::read(entry).unwrap(),
         CacheBuild::encode(&Database::new(), [63; 32]).unwrap()
@@ -53,9 +53,9 @@ fn damaging_the_tag_flips_its_last_bit_and_nothing_else() {
     fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
     let project = scratch.join("project");
     fs::create_dir(&project).unwrap();
-    let keys = scratch.join("keys");
-    DirBuilder::new().mode(0o700).create(&keys).unwrap();
-    let cache = CacheFixture::new([63; 32], keys);
+    let base = scratch.join("base");
+    DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let cache = CacheFixture::new([63; 32], base);
     let mut entry = cache.stage_entry(&project, b"a payload").unwrap();
     let undamaged = entry.bytes.clone();
     entry.damage_tag();
@@ -73,10 +73,10 @@ fn preparing_the_folder_makes_it_for_the_user_alone() {
     fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
     let project = scratch.join("project");
     fs::create_dir(&project).unwrap();
-    let keys = scratch.join("keys");
-    DirBuilder::new().mode(0o700).create(&keys).unwrap();
-    let stored = keys.join("mora/std");
-    let cache = CacheFixture::new([63; 32], keys);
+    let base = scratch.join("base");
+    DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let stored = base.join("mora/std");
+    let cache = CacheFixture::new([63; 32], base);
     assert!(!stored.exists());
     cache.prepare_folder(&project).unwrap();
     let folder = fs::metadata(&stored).unwrap();

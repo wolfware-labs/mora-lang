@@ -27,15 +27,15 @@ fn a_hit_that_lacks_a_requested_record_is_rejected_and_rewritten() {
     let scratch = Scratch::in_temp("cache-missing-record");
     private(scratch.path());
     let root = scratch.join("app");
-    let keys = scratch.join("keys");
-    for folder in [&root, &keys] {
+    let base = scratch.join("base");
+    for folder in [&root, &base] {
         fs::create_dir(folder).unwrap();
         private(folder);
     }
     let db = Database::new();
     let std = db.unlisted()[0].project;
-    let entry = keys.join("mora/std").join("05".repeat(32));
-    let context = CacheContext::fixture([5; 32], keys);
+    let entry = base.join("mora/std").join("05".repeat(32));
+    let context = CacheContext::fixture([5; 32], base);
 
     let cold = CacheBuild::begin(&db, &root, Some(&context)).finish(true);
     assert_eq!(counts(&cold), [0, 1, 0]);
@@ -81,12 +81,12 @@ fn cache_fixture(name: &str) -> (Scratch, PathBuf, CacheContext) {
     let scratch = Scratch::in_temp(name);
     private(scratch.path());
     let root = scratch.join("app");
-    let keys = scratch.join("keys");
-    for folder in [&root, &keys] {
+    let base = scratch.join("base");
+    for folder in [&root, &base] {
         fs::create_dir(folder).unwrap();
         private(folder);
     }
-    (scratch, root, CacheContext::fixture([5; 32], keys))
+    (scratch, root, CacheContext::fixture([5; 32], base))
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn a_broken_callers_library_cannot_change_which_library_is_published() {
     assert_eq!(counts(&report), [0, 1, 0]);
     assert_eq!(report.unavailable, None);
     assert!(!root.join("target/mora/std-cache").exists());
-    let entry = scratch.join("keys/mora/std").join("05".repeat(32));
+    let entry = scratch.join("base/mora/std").join("05".repeat(32));
     assert_eq!(
         fs::read(entry).unwrap(),
         CacheBuild::encode(&Database::new(), [5; 32]).unwrap()

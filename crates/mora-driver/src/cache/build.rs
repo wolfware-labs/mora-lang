@@ -13,14 +13,14 @@ use crate::compile::passes;
 use crate::fs::{ReadProblem, Refusal};
 
 use super::envelope::{MAX_PAYLOAD, read_entry, write_entry};
-use super::folder::KeyLocation;
+use super::folder::CacheLocation;
 use super::store::EntryFolder;
 use super::{CacheReport, ProducerId, unavailable};
 
 /// The identity and cache location supplied to a single build.
 pub(crate) struct CacheContext {
     pub(super) producer: ProducerId,
-    pub(super) location: KeyLocation,
+    pub(super) location: CacheLocation,
 }
 
 impl CacheContext {
@@ -32,7 +32,7 @@ impl CacheContext {
     }
 
     fn of_this_user() -> std::io::Result<Self> {
-        let location = KeyLocation::from_environment().ok_or_else(|| {
+        let location = CacheLocation::from_environment().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "no absolute HOME or XDG_CACHE_HOME",
@@ -50,7 +50,7 @@ impl CacheContext {
     pub(crate) fn fixture(producer: [u8; 32], location: std::path::PathBuf) -> Self {
         Self {
             producer: ProducerId(producer),
-            location: KeyLocation::at(&location),
+            location: CacheLocation::at(&location),
         }
     }
 }
