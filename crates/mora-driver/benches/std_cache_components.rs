@@ -1,4 +1,5 @@
-//! Codec, folder, checked read and atomic publication costs for the standard library cache.
+//! Standard library cache costs for the codec, folder, checked read,
+//! atomic publication and the full miss path.
 
 #![allow(clippy::unwrap_used)]
 
@@ -193,19 +194,29 @@ mod unix {
                 b.iter_batched(
                     || {
                         let dirs = prepare();
-                        let publish = dirs.cache.prepare_publish(&dirs.project, &std_sample);
-                        (dirs, publish)
+                        let entry = dirs.cache.stage_entry(&dirs.project, &payload).unwrap();
+                        (dirs, entry)
                     },
-                    |(dirs, publish)| {
-                        let report = publish();
-                        assert_eq!(report.unavailable, None);
-                        assert_eq!(report.misses, 1);
+                    |(dirs, entry)| {
+                        entry.publish().unwrap();
                         dirs
                     },
                     BatchSize::PerIteration,
                 );
             });
         }
+        group.bench_function("publish-after-miss", |b| {
+            b.iter_batched_ref(
+                Directories::new,
+                |dirs| {
+                    let publish = dirs.cache.prepare_publish(&dirs.project, &std_sample);
+                    let report = publish();
+                    assert_eq!(report.unavailable, None);
+                    assert_eq!(report.misses, 1);
+                },
+                BatchSize::PerIteration,
+            );
+        });
         group.finish();
         criterion.final_summary();
     }
