@@ -514,7 +514,7 @@ fn a_folder_that_others_can_write_is_refused_wherever_it_is() {
 
 #[test]
 fn a_cache_folder_that_cannot_be_made_or_is_the_project_is_refused() {
-    let dirs = Fixture::new("key-folder");
+    let dirs = Fixture::new("cache-folder");
     if !nix::unistd::geteuid().is_root() {
         let _mode = mora_test_support::ModeGuard::set(&dirs.base, 0o500);
         let error = dirs.create().unwrap_err();
