@@ -175,9 +175,9 @@ impl EntryFolder {
     /// entries. A temporary file qualifies only if it is older than
     /// [`TEMPORARY_AGE`] at publication.
     /// Only regular files with matching names qualify. Removal by name can
-    /// take a concurrent replacement. If the published entry cannot be
-    /// read back or is no longer a regular file, removal still limits the
-    /// other entries but keeps every temporary file.
+    /// take a concurrent replacement. If the published entry's kind and
+    /// modification time cannot be read, or it is no longer a regular file,
+    /// removal still limits the other entries but keeps every temporary file.
     fn evict(&self) {
         let published = self.directory.status(self.name.as_ref()).ok();
         let listed = self
