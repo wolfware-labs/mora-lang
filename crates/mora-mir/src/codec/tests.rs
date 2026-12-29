@@ -494,6 +494,7 @@ fn constants_reject_wrong_values() {
 
 #[test]
 fn constants_reject_a_value_one_level_past_the_depth_limit() {
+    use crate::eval::MAX_VALUE_DEPTH;
     use mora_hir::Ty;
     use mora_hir::test_support::{item_named, struct_chain_with_initializers};
 
@@ -515,14 +516,14 @@ fn constants_reject_a_value_one_level_past_the_depth_limit() {
     let bytes = out.finish();
     let mut reader = Decoder::new(&bytes, limit).unwrap();
     assert_eq!(
-        decode::value(&ids, &mut reader, &ty(256), 0),
+        decode::value(&ids, &mut reader, &ty(256), MAX_VALUE_DEPTH),
         Err(CodecError::Invalid)
     );
     let mut reader = Decoder::new(&bytes, limit).unwrap();
     assert_eq!(reader.byte().unwrap(), 2);
     assert_eq!(ids.read_type(&mut reader).unwrap(), ty(256));
     assert_eq!(reader.index().unwrap(), 1);
-    let at_limit = decode::value(&ids, &mut reader, &ty(255), 0).unwrap();
+    let at_limit = decode::value(&ids, &mut reader, &ty(255), MAX_VALUE_DEPTH).unwrap();
     assert_eq!(at_limit.size().depth(), 256);
     reader.finish().unwrap();
 }

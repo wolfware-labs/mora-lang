@@ -54,17 +54,18 @@ pub(super) fn constant(
         0 => later(input).map(Evaluated::Later),
         1 => {
             let ty = ty_of_key().ok_or(CodecError::Invalid)?;
-            value(ids, input, &ty, 0).map(Evaluated::Value)
+            value(ids, input, &ty, MAX_VALUE_DEPTH).map(Evaluated::Value)
         }
         _ => Err(CodecError::Invalid),
     }
 }
 
+/// Decodes a constant with at most `levels` more layers of tuples or structs.
 pub(super) fn value(
     ids: &StdIds<'_>,
     input: &mut Decoder<'_>,
     ty: &Ty,
-    depth: u32,
+    levels: u32,
 ) -> Result<ConstValue, CodecError> {
     let tag = input.byte()?;
     if tag == 0 {
@@ -81,9 +82,9 @@ pub(super) fn value(
         }
         return ConstValue::scalar(scalar).map_err(|_| CodecError::Invalid);
     }
-    if depth >= MAX_VALUE_DEPTH {
+    let Some(inner) = levels.checked_sub(1) else {
         return Err(CodecError::Invalid);
-    }
+    };
     let mut parts = Vec::new();
     let kind = match (tag, ty) {
         (1, Ty::Tuple(elements)) if !elements.is_empty() => {
@@ -91,7 +92,7 @@ pub(super) fn value(
                 return Err(CodecError::Invalid);
             }
             for element in elements.iter() {
-                parts.push(value(ids, input, &element.ty, depth + 1)?);
+                parts.push(value(ids, input, &element.ty, inner)?);
             }
             AggregateKind::Tuple
         }
@@ -103,7 +104,7 @@ pub(super) fn value(
             let mut fields = instance_fields(ids.db(), *item);
             for _ in 0..count {
                 let (_, field) = fields.next().ok_or(CodecError::Invalid)?;
-                parts.push(value(ids, input, &field.ty, depth + 1)?);
+                parts.push(value(ids, input, &field.ty, inner)?);
             }
             if fields.next().is_some() {
                 return Err(CodecError::Invalid);
