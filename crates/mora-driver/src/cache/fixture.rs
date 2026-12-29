@@ -69,6 +69,7 @@ impl CacheFixture {
 pub struct RemovalSample;
 
 impl RemovalSample {
+    /// The default arm lists the published name at index zero.
     pub fn prepare(count: usize) -> impl Fn() -> usize {
         let entry = |id: usize| {
             let mut bytes = [0; 32];
@@ -81,7 +82,6 @@ impl RemovalSample {
             .map(|i| {
                 let temporary = || temporary_name_for(i as u128);
                 let (name, status) = match i {
-                    0 => (published.clone(), Some((Kind::Regular, now))),
                     1 => (temporary(), Some((Kind::Regular, 0))),
                     2 => (temporary(), Some((Kind::Regular, now))),
                     3 => (String::from("odd"), Some((Kind::Regular, 0))),
