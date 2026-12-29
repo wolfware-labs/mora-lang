@@ -366,6 +366,85 @@ fn constants_reject_incorrect_keys_counts_and_shapes() {
 }
 
 #[test]
+fn constants_reject_wrong_values() {
+    use crate::{AggregateKind, ConstAggregate, ConstValue};
+    use mora_hir::Primitive;
+    use mora_hir::test_support::item_named;
+
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Values.mr",
+        r#"
+        public struct P { public X: bool; }
+        public struct Q { public X: bool; }
+        public const Small: byte = 1;
+        public const Number: int = 2;
+        public const Long: (bool, bool) = (true, false);
+        public const Short: (bool, bool) = (false, true);
+        public const Unit: () = ();
+        public const Other: P = new P { X = true };
+        public const Missing: P = new P { X = false };
+        public const Extra: P = new P { X = true };
+        public const EmptyWait: int = default;
+        public const LongWait: int = default;
+    "#,
+    )]);
+    let file = project.files(&db)[0];
+    let ids = StdIds::new(&db, project).unwrap();
+    let p = AggregateKind::Struct(item_named(&db, project, file, "P"));
+    let q = AggregateKind::Struct(item_named(&db, project, file, "Q"));
+    let limit = 4096;
+    let value = |part| {
+        let mut out = Encoder::new(limit);
+        out.byte(1).unwrap();
+        encode::value(&ids, &mut out, &part).unwrap();
+        out.finish()
+    };
+    let aggregate = |kind, count| {
+        let parts = vec![ConstValue::Scalar(Const::Bool(true)); count];
+        let aggregate = ConstAggregate::new(kind, parts).unwrap();
+        value(ConstValue::Aggregate(aggregate.into()))
+    };
+    let wait = |what: &str| {
+        let mut out = Encoder::new(limit);
+        out.byte(0).unwrap();
+        out.text(what).unwrap();
+        out.byte(2).unwrap();
+        out.byte(1).unwrap();
+        out.finish()
+    };
+    let cases = [
+        (
+            "byte overflow",
+            value(ConstValue::Scalar(Const::Int(300, Primitive::Byte))),
+        ),
+        (
+            "real as int",
+            value(ConstValue::Scalar(Const::Real(0, Primitive::Int))),
+        ),
+        ("long tuple", aggregate(AggregateKind::Tuple, 3)),
+        ("short tuple", aggregate(AggregateKind::Tuple, 1)),
+        ("tuple for unit", aggregate(AggregateKind::Tuple, 0)),
+        ("other struct", aggregate(q, 1)),
+        ("missing field", aggregate(p, 0)),
+        ("extra field", aggregate(p, 2)),
+        ("empty wait", wait("")),
+        ("long wait", wait(&"x".repeat(1025))),
+    ];
+    let keys = value_keys(&db, project);
+    assert_eq!(keys.len(), cases.len());
+    for (key, (case, bytes)) in keys.into_iter().zip(cases) {
+        let ty = key_ty(&db, project, key).unwrap();
+        let mut reader = Decoder::new(&bytes, limit).unwrap();
+        assert_eq!(
+            decode::constant(&ids, &mut reader, || Some(ty)),
+            Err(CodecError::Invalid),
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn constants_reject_a_value_one_level_past_the_depth_limit() {
     use mora_hir::Ty;
     use mora_hir::test_support::{item_named, struct_chain_with_initializers};
