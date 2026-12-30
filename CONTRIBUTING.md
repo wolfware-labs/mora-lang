@@ -86,7 +86,7 @@ The specification, its examples and the golden files under `tests/` define how M
 
 ## Dependencies
 
-`deny.toml` defines the dependency policy. Third-party dependencies must use one of the allowed licenses, come from crates.io, and have no open security advisories. Workspace crates depend on each other through `path` dependencies. A new dependency that fails `cargo deny check` needs a discussion in its pull request before the policy changes.
+`deny.toml` defines the dependency policy. Third-party dependencies must use one of the allowed licenses, come from crates.io, and have no open security advisories. The nightly workflow fails on a yanked crate in either lockfile, while pull requests only warn about yanked crates in the workspace lockfile. Workspace crates depend on each other through `path` dependencies. A new dependency that fails `cargo deny check` needs a discussion in its pull request before the policy changes.
 
 ## Issues, milestones and labels
 

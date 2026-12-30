@@ -170,7 +170,7 @@ jobs:
 
   # The fuzz crate sits outside the workspace, so ci.yml's cargo deny does not
   # see its dependencies. A job of its own, so an advisory does not stop the
-  # fuzz run.
+  # fuzz run. A yanked crate also fails this check.
   fuzz-deny:
     runs-on: ubuntu-latest
     # Not sized from runs: checkout, the stable toolchain, a prebuilt
@@ -187,4 +187,22 @@ jobs:
         with:
           tool: cargo-deny
       - name: cargo deny
-        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check
+        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check -D yanked
+
+  # Pull requests only warn about yanked crates in the workspace lockfile.
+  # Fail on them here and catch new advisories on main between pull requests.
+  deny:
+    runs-on: ubuntu-latest
+    # Allow the same time for tool installation and the advisory database as fuzz-deny.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
+      - name: cargo deny
+        run: cargo deny --locked check advisories -D yanked
