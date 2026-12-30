@@ -70,12 +70,12 @@ impl SourceFolder {
         })
     }
 
-    #[cfg(any(test, feature = "std-cache-fixture"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::fs) fn folder(&self) -> &Directory {
         &self.folder
     }
 
-    #[cfg(feature = "std-cache-fixture")]
+    #[cfg(feature = "test-support")]
     pub(crate) fn file_identity(&self, name: &OsStr) -> io::Result<EntryId> {
         super::file_identity(self.folder(), name)
     }

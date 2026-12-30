@@ -102,7 +102,7 @@ jobs:
           retention-days: 14
 
   # The standard library cache reader never panics, whatever bytes it is given
-  # as an entry or as an authenticated payload (§14.15), for 5 minutes of
+  # as an entry or as a framed payload (§14.15), for 5 minutes of
   # generated input.
   fuzz-std-cache:
     runs-on: ubuntu-latest
@@ -125,7 +125,7 @@ jobs:
       - name: Seed the corpus
         run: |
           mkdir -p fuzz/corpus/std_cache
-          cargo +"$FUZZ_TOOLCHAIN" run --locked -p mora-driver --example std_cache_seeds --features std-cache-fixture -- fuzz/seeds/std_cache
+          cargo +"$FUZZ_TOOLCHAIN" run --locked -p mora-driver --example std_cache_seeds --features test-support -- fuzz/seeds/std_cache
       # See fuzz-parse for the target.
       - name: fuzz
         working-directory: fuzz

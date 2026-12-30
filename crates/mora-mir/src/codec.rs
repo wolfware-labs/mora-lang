@@ -9,9 +9,14 @@ mod tests;
 
 use std::collections::HashMap;
 
-use mora_hir::{BodyOwner, CodecError, Decoder, Encoder, StdIds, body, body_owners};
+use mora_hir::{
+    BodyOwner, CodecError, Decoder, Encoder, ItemId, ItemKind, StdIds, body, body_owners,
+    instance_fields, item_tree,
+};
 use mora_span::{Db, Project, SourceFile};
 
+use crate::eval::{ConstKey, ConstValues, Evaluated, StdValues, const_values, constants};
+use crate::lower::consts::key_ty;
 use crate::{Mir, Waiting, mir, waiting};
 
 /// The longest `what` of a waiting record, in bytes.
@@ -28,6 +33,7 @@ pub enum StdBody {
 pub struct StdBodies {
     project: Project,
     records: HashMap<(SourceFile, BodyOwner), StdBody>,
+    values: ConstValues,
 }
 
 impl StdBodies {
@@ -41,6 +47,8 @@ impl StdBodies {
         max_payload: usize,
     ) -> Result<Vec<u8>, CodecError> {
         let ids = StdIds::new(db, project)?;
+        let keys = value_keys(db, project);
+        let values = const_values(db, project);
         let mut writer = Encoder::new(max_payload);
         let owners = owners(db, project);
         writer.count::<((SourceFile, BodyOwner), StdBody)>(owners.len())?;
@@ -59,6 +67,17 @@ impl StdBodies {
                 validation.check(&context, &shapes, mir)?;
                 encode::mir(&context, &shapes, &mut writer, mir)?;
             }
+        }
+        writer.count::<(ConstKey, Evaluated)>(keys.len())?;
+        for key in keys {
+            ids.write_file(&mut writer, key.file())?;
+            StdIds::write_owner(&mut writer, key.owner(db))?;
+            encode::constant(
+                &ids,
+                &mut writer,
+                || key_ty(db, project, key),
+                values.get(key),
+            )?;
         }
         Ok(writer.finish())
     }
@@ -96,8 +115,38 @@ impl StdBodies {
             };
             records.insert((file, owner), entry);
         }
+        let keys = value_keys(db, project);
+        if reader.count::<(ConstKey, Evaluated)>(10)? != keys.len() {
+            return Err(CodecError::Invalid);
+        }
+        let mut values = HashMap::with_capacity(keys.len());
+        for key in keys {
+            if ids.read_file(&mut reader)? != key.file() {
+                return Err(CodecError::Invalid);
+            }
+            StdIds::read_owner(&mut reader, key.owner(db))?;
+            let evaluated = decode::constant(&ids, &mut reader, || key_ty(db, project, key))?;
+            values.insert(key, evaluated);
+        }
         reader.finish()?;
-        Ok(Self { project, records })
+        Ok(Self {
+            project,
+            records,
+            values: ConstValues::from_cache(values),
+        })
+    }
+
+    /// Provides the decoded values once, before the first query of the
+    /// build, in the database that decoded this table. Repeated calls
+    /// leave the first input in place.
+    ///
+    /// Salsa does not track the absence of a singleton. If the standard
+    /// library's constants were already evaluated, the memoized result
+    /// stays in use. It came from the same embedded source.
+    pub fn provide_values(&self, db: &dyn Db) {
+        if StdValues::try_get(db).is_none() {
+            StdValues::new(db, self.project, self.values.clone());
+        }
     }
 
     pub fn get(&self, project: Project, file: SourceFile, owner: BodyOwner) -> Option<&StdBody> {
@@ -106,6 +155,33 @@ impl StdBodies {
         }
         self.records.get(&(file, owner))
     }
+}
+
+/// The declarations alone determine the order, even on a cache hit.
+fn value_keys(db: &dyn Db, project: Project) -> Vec<ConstKey> {
+    let files = project.files(db);
+    let mut keys: Vec<_> = files.iter().flat_map(|&file| constants(db, file)).collect();
+    for &file in files {
+        for (item, declaration) in item_tree(db, file).items() {
+            if declaration.kind != ItemKind::Struct {
+                continue;
+            }
+            let item = ItemId {
+                project,
+                file,
+                item,
+            };
+            for (field, (index, _)) in (0u32..).zip(instance_fields(db, item)) {
+                if body(db, file, BodyOwner::Value(item.item, index))
+                    .root
+                    .is_some()
+                {
+                    keys.push(ConstKey::Initializer { item, field });
+                }
+            }
+        }
+    }
+    keys
 }
 
 fn owners(db: &dyn Db, project: Project) -> Vec<(SourceFile, BodyOwner)> {

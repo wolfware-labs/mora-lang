@@ -39,6 +39,14 @@ fn std_has_no_parameter_defaults() {
 }
 
 #[test]
+fn the_std_read_graph_reaches_every_field_initializer() {
+    let db = crate::Database::new();
+    let project = db.unlisted()[0].project;
+    mora_mir::StdBodies::encode(&db, project, crate::cache::envelope::MAX_PAYLOAD)
+        .expect("the embedded standard library must provide every initializer");
+}
+
+#[test]
 fn parameter_defaults_are_detected_in_each_declaration_kind() {
     let fixtures = [
         "F(value: int = 1): int => value;",
@@ -79,8 +87,8 @@ fn conditional_compilation_is_detected_on_declarations() {
 /// table, and so the entry, is a pure function of the embedded source.
 #[test]
 fn the_published_table_is_a_pure_function_of_the_embedded_source() {
-    use super::envelope;
     use crate::Database;
+    use crate::cache::envelope;
 
     let encoded: Vec<_> = (0..3)
         .map(|_| {
@@ -100,6 +108,14 @@ mod producer {
     use mora_test_support::Scratch;
 
     use super::super::ProducerId;
+
+    #[test]
+    fn the_entry_name_is_the_producer_in_lowercase_hex() {
+        use super::super::store::entry_name;
+
+        assert_eq!(entry_name(ProducerId([0xaf; 32])), "af".repeat(32));
+        assert_eq!(entry_name(ProducerId([1; 32])), "01".repeat(32));
+    }
 
     #[test]
     fn the_producer_is_the_hash_of_the_executable_bytes() {
@@ -174,7 +190,7 @@ mod producer {
         fs::hard_link(&exe, &copy).unwrap();
         let flag = scratch.join("renamed");
         let template = mora_test_support::child_test(
-            "cache::tests::producer::running_executable_producer_in_child",
+            "cache::platform::tests::producer::running_executable_producer_in_child",
             CHILD,
         );
         let mut command = Command::new(&copy);
@@ -242,11 +258,11 @@ mod producer {
     }
 }
 
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 mod untrusted_entries {
     use super::super::StdCacheSample;
     use super::super::envelope::{MAX_PAYLOAD, write_entry};
-    use super::super::fixture::{FUZZ_KEY, FUZZ_PRODUCER};
+    use super::super::fixture::FUZZ_PRODUCER;
 
     #[test]
     fn the_fuzz_seeds_are_what_the_fuzz_reader_accepts() {
@@ -254,14 +270,33 @@ mod untrusted_entries {
         let payload = sample.encode().unwrap();
         let seeds = sample.fuzz_seeds().unwrap();
         // A payload to frame, then a whole entry, each after its mode byte.
-        let entry = write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).unwrap();
+        let entry = write_entry(FUZZ_PRODUCER, &payload).unwrap();
         assert_eq!(
             seeds,
             [[&[0][..], &payload].concat(), [&[1][..], &entry].concat()]
         );
         for seed in &seeds {
             assert!(sample.accepts_entry_bytes(seed));
+            assert!(StdCacheSample::accepts_fuzz_input(seed));
         }
+        assert!(!StdCacheSample::accepts_fuzz_input(&[]));
+    }
+
+    #[test]
+    fn the_fuzz_reader_checks_the_values_of_the_constant_sample() {
+        let sample = StdCacheSample::constants();
+        let [mut payload, entry] = sample.fuzz_seeds().unwrap();
+        assert_eq!([payload[0], entry[0]], [2, 3]);
+        assert!(StdCacheSample::accepts_fuzz_input(&payload));
+        assert!(StdCacheSample::accepts_fuzz_input(&entry));
+
+        let primitive = payload.last_mut().unwrap();
+        *primitive = u8::MAX;
+        assert!(!StdCacheSample::accepts_fuzz_input(&payload));
+
+        let custom = StdCacheSample::with_source(&StdCacheSample::constant_sources().0);
+        let [payload, entry] = custom.fuzz_seeds().unwrap();
+        assert_eq!([payload[0], entry[0]], [0, 1]);
     }
 
     #[test]
@@ -270,13 +305,13 @@ mod untrusted_entries {
         let payload = sample.encode().unwrap();
         let with_mode = |mode: u8, bytes: &[u8]| [&[mode], bytes].concat();
 
-        // An even first byte frames and authenticates the rest as a payload.
+        // An even first byte frames and hashes the rest as a payload.
         assert!(sample.accepts_entry_bytes(&with_mode(0, &payload)));
         assert!(!sample.accepts_entry_bytes(&with_mode(0, &payload[..payload.len() - 1])));
         assert!(!sample.accepts_entry_bytes(&with_mode(2, &[0, 0, 0])));
         assert!(!sample.accepts_entry_bytes(&with_mode(0, &vec![0; MAX_PAYLOAD + 1])));
         // An odd one reads the rest as the stored entry.
-        let entry = write_entry(FUZZ_PRODUCER, &FUZZ_KEY, &payload).unwrap();
+        let entry = write_entry(FUZZ_PRODUCER, &payload).unwrap();
         assert!(sample.accepts_entry_bytes(&with_mode(1, &entry)));
         let mut forged = entry;
         let last = forged.len() - 1;
@@ -287,7 +322,7 @@ mod untrusted_entries {
     }
 }
 
-#[cfg(all(unix, feature = "std-cache-fixture"))]
+#[cfg(all(unix, feature = "test-support"))]
 mod fixture_entries {
     use std::fs::{self, DirBuilder, Permissions};
     use std::io;
@@ -303,9 +338,9 @@ mod fixture_entries {
         fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
         let project = scratch.join("project");
         fs::create_dir(&project).unwrap();
-        let keys = scratch.join("keys");
-        DirBuilder::new().mode(0o700).create(&keys).unwrap();
-        (scratch, project, CacheFixture::new([63; 32], keys))
+        let base = scratch.join("base");
+        DirBuilder::new().mode(0o700).create(&base).unwrap();
+        (scratch, project, CacheFixture::new([63; 32], base))
     }
 
     #[test]
@@ -313,7 +348,7 @@ mod fixture_entries {
         let (_scratch, project, cache) = private_folders("cache-fixture-entry");
         let sample = StdCacheSample::default();
         let payload = sample.encode().unwrap();
-        cache.prepare_key(&project).unwrap();
+        cache.prepare_folder(&project).unwrap();
         assert!(!cache.has_entry(&project).unwrap());
         cache
             .stage_entry(&project, &payload)

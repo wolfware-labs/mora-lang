@@ -98,7 +98,7 @@ fn build_and_run(c: &mut Criterion) {
     )
     .unwrap();
 
-    // Builds keep their cache key in a folder of their own, not the user's.
+    // Builds use a cache folder of their own.
     let cache_home = Scratch::in_temp("mora-bench-cli-cache-home");
     #[cfg(unix)]
     {

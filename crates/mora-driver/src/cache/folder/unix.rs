@@ -1,4 +1,4 @@
-//! Trust checks on the open directories and files of the Unix key store.
+//! Trust checks on the open folders of the Unix cache.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -9,10 +9,10 @@ use std::path::{Component, Path};
 
 use nix::unistd::geteuid;
 
-use crate::fs::Directory;
+use crate::fs::{Directory, EntryId};
 use crate::trust;
 
-use super::untrusted;
+use super::{refuse_project, untrusted};
 
 /// Links followed on the way to the base, so a loop ends.
 const MAX_LINKS: usize = 16;
@@ -22,7 +22,7 @@ const MAX_LINKS: usize = 16;
 /// `XDG_CACHE_HOME` need not exist yet.
 pub(super) type Base = (Directory, Vec<OsString>);
 
-pub(super) fn trusted_base(base: &Path, project: &Directory) -> io::Result<Base> {
+pub(super) fn trusted_base(base: &Path, project: EntryId) -> io::Result<Base> {
     trusted_base_with(base, project, |owner| owner == 0)
 }
 
@@ -32,7 +32,7 @@ pub(super) fn trusted_base(base: &Path, project: &Directory) -> io::Result<Base>
 /// link, so everything from the user's own folders down is not followed.
 pub(super) fn trusted_base_with(
     base: &Path,
-    project: &Directory,
+    project: EntryId,
     trusted_owner: impl Fn(u32) -> bool,
 ) -> io::Result<Base> {
     trusted_base_for(
@@ -49,7 +49,7 @@ pub(super) fn trusted_base_with(
 /// owns none of them, or make one folder read as a third account's.
 pub(super) fn trusted_base_for(
     base: &Path,
-    project: &Directory,
+    project: EntryId,
     user: u32,
     trusted_owner: impl Fn(u32) -> bool,
     folder_owner: impl Fn(&Metadata) -> u32,
@@ -58,9 +58,7 @@ pub(super) fn trusted_base_for(
         return Err(untrusted());
     }
     let mut current = Directory::cache_root(Path::new("/"))?;
-    if same_directory(&current, project)? {
-        return Err(untrusted());
-    }
+    refuse_project(&current, project)?;
     let mut pending: VecDeque<OsString> = VecDeque::new();
     for part in base.components() {
         match part {
@@ -115,25 +113,18 @@ pub(super) fn trusted_base_for(
             continue;
         }
         let child = current.open_dir(&name)?;
+        refuse_project(&child, project)?;
         // Others may not write a folder above the base unless it is sticky.
         // Who owns the folder is judged when the walk goes on: the next step
         // checks the owner of the folder it leaves, and the last one is the
         // user's (`check_user_folder`).
-        if same_directory(&child, project)?
-            || (parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0)
-        {
+        if parent.mode() & 0o002 != 0 && parent.mode() & 0o1000 == 0 {
             return Err(untrusted());
         }
         current = child;
     }
     check_user_folder(current.handle())?;
     Ok((current, missing))
-}
-
-pub(super) fn same_directory(first: &Directory, second: &Directory) -> io::Result<bool> {
-    let first = first.handle().metadata()?;
-    let second = second.handle().metadata()?;
-    Ok((first.dev(), first.ino()) == (second.dev(), second.ino()))
 }
 
 /// `folder` is the user's and no other user may write it; the group may.

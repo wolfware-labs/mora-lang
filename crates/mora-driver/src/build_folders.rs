@@ -1,6 +1,5 @@
 //! The folders builds use under `target/` (§17.3): one build's output,
-//! work and lock folders ([`BuildFolders`]), and the standard library
-//! cache's folder (§14.15).
+//! work and lock folders ([`BuildFolders`]).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -13,19 +12,6 @@ use mora_target::{ObjectFormat, Target};
 use crate::compile::{Unrestored, check_project_name};
 use crate::fs::{COUNTER_TRIES, Directory, EntryId, Kind, counter_name, make_unique};
 use crate::{BuildError, ProfileName};
-
-#[cfg(unix)]
-mod cache;
-#[cfg(unix)]
-pub(crate) use cache::CacheDirectory;
-
-#[cfg(unix)]
-pub(crate) fn cache_directory(
-    root: &Path,
-    namespace: crate::cache::Namespace,
-) -> Result<CacheDirectory, crate::fs::ReadProblem> {
-    cache::CacheDirectory::open(root, namespace)
-}
 
 /// The folders one build uses: its output folder for one project, profile
 /// and optional explicit target, its work folders and its lock files.

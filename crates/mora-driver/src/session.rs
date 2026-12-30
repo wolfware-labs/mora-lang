@@ -164,10 +164,9 @@ impl Session {
     }
 
     /// Builds like [`Session::build`], reading and publishing the checked standard
-    /// library in the project's cache (§14.15), and returns what the cache
-    /// did. The entry is authenticated with a key in the user's cache folder
-    /// and is made by this executable only. When the cache cannot be used,
-    /// the build goes on from source and the report says why.
+    /// library in the user's cache folder (§14.15), and returns what the cache
+    /// did. Each executable has its own entry. When the cache cannot be
+    /// used, the build goes on from source and the report says why.
     pub fn build_with_std_cache(&self, request: DiskBuild<'_>) -> (BuildReport, CacheReport) {
         if self.loaded.is_none() {
             return self.build_as(request, None);
@@ -183,7 +182,7 @@ impl Session {
     }
 
     /// Builds using an explicit development fixture and returns its cache counters.
-    #[cfg(all(unix, feature = "std-cache-fixture"))]
+    #[cfg(all(unix, feature = "test-support"))]
     #[doc(hidden)]
     pub fn build_with_fixture(
         &self,
@@ -233,7 +232,7 @@ impl Session {
         }
         let cache = CacheBuild::begin(&self.db, &self.root, context);
         let result = self.build_loaded(loaded, request, cache.source(), cleaned_up);
-        let report = cache.finish(&self.db, result.is_ok());
+        let report = cache.finish(result.is_ok());
         (result, report)
     }
 

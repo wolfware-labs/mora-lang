@@ -100,8 +100,8 @@ impl Directory {
     }
 
     /// Makes the folder `name`, which must not exist, for its owner alone
-    /// whatever the umask, and returns it open: the cache's folders and the
-    /// key's (§14.15).
+    /// whatever the umask, and returns it open. Used for the private cache
+    /// folders (§14.15).
     pub(crate) fn create_private_dir(&self, name: &OsStr) -> io::Result<Self> {
         mkdirat(&self.0, name, Mode::S_IRWXU).map_err(io::Error::from)?;
         self.open_created_dir(name)
@@ -189,7 +189,7 @@ impl Directory {
     }
 
     pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
-        Ok(kind(self.stat(name)?.st_mode))
+        self.status(name).map(|(kind, _)| kind)
     }
 
     pub(crate) fn entries(&self) -> io::Result<Entries> {
@@ -279,34 +279,22 @@ impl Directory {
         Self::root(path)
     }
 
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
-    }
-
     pub(crate) fn handle(&self) -> &File {
         &self.0
     }
 
-    pub(crate) fn check_cache_parent(&self) -> io::Result<()> {
-        let metadata = self.0.metadata()?;
-        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "cache directory is shared",
-            ));
-        }
-        Ok(())
+    /// Kind and modification time in nanoseconds since the Unix epoch,
+    /// from one lookup without following a link.
+    pub(crate) fn status(&self, name: &OsStr) -> io::Result<(Kind, i128)> {
+        let stat = self.stat(name)?;
+        let modified = i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec);
+        Ok((kind(stat.st_mode), modified))
     }
 
     pub(crate) fn make_file(&self, name: &OsStr) -> io::Result<File> {
         let flags = FILE_FLAGS | OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
         openat(&self.0, name, flags, Mode::S_IRUSR | Mode::S_IWUSR)
             .map(File::from)
-            .map_err(io::Error::from)
-    }
-
-    pub(crate) fn install_file(&self, source: &OsStr, destination: &OsStr) -> io::Result<()> {
-        nix::unistd::linkat(&self.0, source, &self.0, destination, AtFlags::empty())
             .map_err(io::Error::from)
     }
 
@@ -440,6 +428,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn status_gives_the_modification_time_in_nanoseconds() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = mora_test_support::Scratch::in_temp("status-time");
+        let folder = Directory::root(&root).unwrap();
+        let name = OsStr::new("file");
+        folder
+            .make_file(name)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::new(1, 500_000_000))
+            .unwrap();
+        let (kind, modified) = folder.status(name).unwrap();
+        assert!(kind == Kind::Regular);
+        assert_eq!(modified, 1_500_000_000);
+
+        fs::create_dir(root.join("child")).unwrap();
+        let (kind, _) = folder.status(OsStr::new("child")).unwrap();
+        assert!(kind == Kind::Directory);
+    }
+
+    #[test]
     fn a_lock_file_that_vanishes_once_while_it_is_made_is_opened_on_a_later_try() {
         let root = mora_test_support::Scratch::in_temp("lock-create-race");
         let folder = Directory::root(&root).unwrap();
@@ -508,8 +517,6 @@ mod tests {
 
 #[cfg(test)]
 mod cache_folder_tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -521,19 +528,6 @@ mod cache_folder_tests {
                 matches!(&refused, Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::InvalidInput),
                 "{path}"
             );
-        }
-    }
-
-    #[test]
-    fn a_cache_parent_that_others_or_the_group_can_write_is_shared() {
-        let root = mora_test_support::Scratch::in_temp("cache-parent-mode");
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let directory = Directory::cache_root(root.path()).unwrap();
-        directory.check_cache_parent().unwrap();
-        for mode in [0o770, 0o707] {
-            fs::set_permissions(root.path(), fs::Permissions::from_mode(mode)).unwrap();
-            let error = directory.check_cache_parent().unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
         }
     }
 }

@@ -1,4 +1,4 @@
-//! The accepted subset of Windows security descriptors for key storage.
+//! The accepted subset of Windows security descriptors for private cache storage.
 
 use std::fs::File;
 use std::io;
@@ -147,7 +147,7 @@ fn access_mask(mask: &str) -> Option<u32> {
 fn untrusted() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "cache key security descriptor is not private",
+        "cache folder security descriptor is not private",
     )
 }
 

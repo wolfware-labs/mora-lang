@@ -175,6 +175,383 @@ fn arbitrary_short_payloads_are_rejected() {
 }
 
 #[test]
+fn cached_std_constants_keep_the_first_input_on_repeat() {
+    let db = TestDb::isolated();
+    let decode = |source: &str| {
+        let producer = TestDb::isolated();
+        let files = [("src/Fixture.mr", source)];
+        let std = producer.std_project(&files);
+        let bytes = StdBodies::encode(&producer, std, 1024 * 1024).unwrap();
+        StdBodies::decode(&db, db.std_project(&files), &bytes, 1024 * 1024).unwrap()
+    };
+    let first = decode("public const N: int = 1;");
+    let second = decode("public const N: int = 2;");
+    assert_ne!(first.project, second.project);
+    first.provide_values(&db);
+    first.provide_values(&db);
+    second.provide_values(&db);
+    let input = crate::eval::StdValues::get(&db);
+    assert_eq!(input.project(&db), first.project);
+    assert_eq!(input.values(&db), &first.values);
+    assert_eq!(const_values(&db, second.project), &second.values);
+}
+
+#[test]
+fn cached_std_constants_provided_late_leave_the_evaluated_values_in_place() {
+    let producer = TestDb::isolated();
+    let consumer = TestDb::isolated();
+    let files = [("src/Fixture.mr", "public const Pair: (int, int) = (1, 2);")];
+    let source = producer.std_project(&files);
+    let bytes = StdBodies::encode(&producer, source, 1024 * 1024).unwrap();
+    let std = consumer.std_project(&files);
+    let evaluated = const_values(&consumer, std);
+    let bodies = StdBodies::decode(&consumer, std, &bytes, 1024 * 1024).unwrap();
+    assert_eq!(evaluated, &bodies.values);
+    bodies.provide_values(&consumer);
+    assert!(std::ptr::eq(evaluated, const_values(&consumer, std)));
+}
+
+#[test]
+fn constants_rebind_to_the_declared_keys_and_values() {
+    use crate::eval::{ConstKey, Evaluated, const_values, constants};
+    use mora_hir::test_support::item_named;
+
+    let files = [
+        (
+            "src/Scalars.mr",
+            r#"
+            public const Number: int = 42;
+            public const Text: string = "answer";
+            public const Pair: (int, bool) = (Number, true);
+            public const Pending: int = default;
+        "#,
+        ),
+        (
+            "src/Structs.mr",
+            r#"
+            public struct Inner {
+                public const K: int = 7;
+                public X: int = K;
+            }
+            public struct Outer { public Part: Inner; }
+            public const Nested: Outer = new Outer { Part = new Inner {} };
+        "#,
+        ),
+    ];
+    let producer = TestDb::isolated();
+    let first = producer.std_project(&files);
+    let bytes = StdBodies::encode(&producer, first, 1024 * 1024).unwrap();
+    let consumer = TestDb::isolated();
+    consumer.file("src/Before.mr", "");
+    let second = consumer.std_project(&files);
+    for (db, project) in [(&producer, first), (&consumer, second)] {
+        let table = StdBodies::decode(db, project, &bytes, 1024 * 1024).unwrap();
+        let files = project.files(db);
+        let mut keys: Vec<_> = files.iter().flat_map(|&file| constants(db, file)).collect();
+        keys.push(ConstKey::Initializer {
+            item: item_named(db, project, files[1], "Inner"),
+            field: 0,
+        });
+        assert_eq!(keys.len(), 7);
+        let evaluated = const_values(db, project);
+        assert!(matches!(evaluated.get(keys[3]), Some(Evaluated::Later(_))));
+        for key in keys {
+            let expected = evaluated.get(key).unwrap();
+            assert_eq!(table.values.get(key), Some(expected), "{key:?}");
+        }
+    }
+}
+
+#[test]
+fn encoder_refuses_a_value_or_wait_it_cannot_decode() {
+    use crate::lower::later::Later;
+    use crate::{AggregateKind, ConstAggregate, ConstValue};
+    use mora_hir::test_support::item_named;
+    use mora_hir::{Milestone, Primitive, Ty};
+
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/P.mr",
+        "public struct P { public X: bool; public Y: bool; }",
+    )]);
+    let ids = StdIds::new(&db, project).unwrap();
+    let p = item_named(&db, project, project.files(&db)[0], "P");
+    let boolean = ConstValue::Scalar(Const::Bool(true));
+    let tuple =
+        ConstAggregate::new(AggregateKind::Tuple, vec![boolean.clone(), boolean.clone()]).unwrap();
+    let wait = |what| {
+        Evaluated::Later(Later {
+            what,
+            milestone: Milestone::new(2, 1),
+        })
+    };
+    let int = Ty::Primitive(Primitive::Int);
+    for (case, ty, evaluated) in [
+        ("empty wait", int.clone(), Some(wait(String::new()))),
+        ("long wait", int.clone(), Some(wait("x".repeat(1025)))),
+        (
+            "tuple for struct",
+            Ty::Struct(p),
+            Some(Evaluated::Value(ConstValue::Aggregate(tuple.into()))),
+        ),
+        (
+            "wrong primitive",
+            int.clone(),
+            Some(Evaluated::Value(boolean)),
+        ),
+        ("missing", int.clone(), None),
+        ("failed", int, Some(Evaluated::Failed(None))),
+    ] {
+        let mut out = Encoder::new(4096);
+        assert_eq!(
+            encode::constant(&ids, &mut out, || Some(ty), evaluated.as_ref()),
+            Err(CodecError::Invalid),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn constants_reject_incorrect_keys_counts_and_shapes() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Flags.mr",
+        "public const A: bool = true; public const B: bool = false;",
+    )]);
+    let file = project.files(&db)[0];
+    let owners = body_owners(&db, file);
+    let ids = StdIds::new(&db, project).unwrap();
+    let limit = 1024 * 1024;
+    let bytes = StdBodies::encode(&db, project, limit).unwrap();
+    let record = |owner, scalar: &[u8]| {
+        let mut out = Encoder::new(limit);
+        ids.write_file(&mut out, file).unwrap();
+        StdIds::write_owner(&mut out, owner).unwrap();
+        out.byte(1).unwrap();
+        out.byte(0).unwrap();
+        for &byte in scalar {
+            out.byte(byte).unwrap();
+        }
+        out.finish()
+    };
+    let first = record(owners[0], &[2, 1]);
+    let second = record(owners[1], &[2, 0]);
+    let suffix = |records: &[&[u8]]| {
+        let mut out = (records.len() as u32).to_le_bytes().to_vec();
+        for bytes in records {
+            out.extend_from_slice(bytes);
+        }
+        out
+    };
+    let prefix = bytes
+        .strip_suffix(suffix(&[&first, &second]).as_slice())
+        .unwrap();
+    let missing = record(BodyOwner::TopLevel, &[2, 0]);
+    let unit = record(owners[1], &[5]);
+    for (reason, tail) in [
+        ("undeclared", suffix(&[&first, &missing])),
+        ("repeated", suffix(&[&first, &first])),
+        ("wrong order", suffix(&[&second, &first])),
+        ("too few", suffix(&[&first])),
+        ("too many", suffix(&[&first, &second, &first])),
+        ("wrong scalar", suffix(&[&first, &unit])),
+    ] {
+        let bad = [prefix, &tail].concat();
+        assert_eq!(
+            StdBodies::decode(&db, project, &bad, limit).err(),
+            Some(CodecError::Invalid),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn constants_reject_a_record_from_another_file() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[
+        ("src/A.mr", "public const A: bool = true;"),
+        ("src/B.mr", "public const B: bool = false;"),
+    ]);
+    let keys = value_keys(&db, project);
+    assert_eq!(keys.len(), 2);
+    let first = keys[0];
+    let second = keys[1];
+    assert_ne!(first.file(), second.file());
+    assert_eq!(first.owner(&db), second.owner(&db));
+
+    let limit = 1024 * 1024;
+    let bytes = StdBodies::encode(&db, project, limit).unwrap();
+    let ids = StdIds::new(&db, project).unwrap();
+    let values = const_values(&db, project);
+    let records = |first_file| {
+        let mut out = Encoder::new(limit);
+        out.index(keys.len()).unwrap();
+        for (file, key) in [(first_file, first), (second.file(), second)] {
+            ids.write_file(&mut out, file).unwrap();
+            StdIds::write_owner(&mut out, key.owner(&db)).unwrap();
+            encode::constant(
+                &ids,
+                &mut out,
+                || key_ty(&db, project, key),
+                values.get(key),
+            )
+            .unwrap();
+        }
+        out.finish()
+    };
+    let prefix = bytes
+        .strip_suffix(records(first.file()).as_slice())
+        .unwrap();
+    let bad = [prefix, &records(second.file())].concat();
+    assert_eq!(
+        StdBodies::decode(&db, project, &bad, limit).err(),
+        Some(CodecError::Invalid)
+    );
+}
+
+#[test]
+fn constants_reject_wrong_values() {
+    use crate::{AggregateKind, ConstAggregate, ConstValue};
+    use mora_hir::Primitive;
+    use mora_hir::test_support::item_named;
+
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Values.mr",
+        r#"
+        public struct P { public X: bool; }
+        public struct Q { public X: bool; }
+        public const Small: byte = 1;
+        public const Number: int = 2;
+        public const Long: (bool, bool) = (true, false);
+        public const Short: (bool, bool) = (false, true);
+        public const Unit: () = ();
+        public const Other: P = new P { X = true };
+        public const Missing: P = new P { X = false };
+        public const Extra: P = new P { X = true };
+        public const EmptyWait: int = default;
+        public const LongWait: int = default;
+        public const UnknownTag: int = default;
+    "#,
+    )]);
+    let file = project.files(&db)[0];
+    let ids = StdIds::new(&db, project).unwrap();
+    let p = AggregateKind::Struct(item_named(&db, project, file, "P"));
+    let q = AggregateKind::Struct(item_named(&db, project, file, "Q"));
+    let limit = 4096;
+    let value = |part| {
+        let mut out = Encoder::new(limit);
+        out.byte(1).unwrap();
+        encode::value(&ids, &mut out, &part).unwrap();
+        out.finish()
+    };
+    let aggregate = |kind, count| {
+        let parts = vec![ConstValue::Scalar(Const::Bool(true)); count];
+        let aggregate = ConstAggregate::new(kind, parts).unwrap();
+        value(ConstValue::Aggregate(aggregate.into()))
+    };
+    let wait = |what: &str| {
+        let mut out = Encoder::new(limit);
+        out.byte(0).unwrap();
+        out.text(what).unwrap();
+        out.byte(2).unwrap();
+        out.byte(1).unwrap();
+        out.finish()
+    };
+    let mut unknown = wait("wait");
+    unknown[0] = 2;
+    let cases = [
+        (
+            "byte overflow",
+            value(ConstValue::Scalar(Const::Int(300, Primitive::Byte))),
+        ),
+        (
+            "real as int",
+            value(ConstValue::Scalar(Const::Real(0, Primitive::Int))),
+        ),
+        ("long tuple", aggregate(AggregateKind::Tuple, 3)),
+        ("short tuple", aggregate(AggregateKind::Tuple, 1)),
+        ("tuple for unit", aggregate(AggregateKind::Tuple, 0)),
+        ("other struct", aggregate(q, 1)),
+        ("missing field", aggregate(p, 0)),
+        ("extra field", aggregate(p, 2)),
+        ("empty wait", wait("")),
+        ("long wait", wait(&"x".repeat(1025))),
+        ("unknown tag", unknown),
+    ];
+    let keys = value_keys(&db, project);
+    assert_eq!(keys.len(), cases.len());
+    for (key, (case, bytes)) in keys.into_iter().zip(cases) {
+        let ty = key_ty(&db, project, key).unwrap();
+        let mut reader = Decoder::new(&bytes, limit).unwrap();
+        assert_eq!(
+            decode::constant(&ids, &mut reader, || Some(ty)),
+            Err(CodecError::Invalid),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn constants_reject_a_value_one_level_past_the_depth_limit() {
+    use crate::eval::MAX_VALUE_DEPTH;
+    use mora_hir::Ty;
+    use mora_hir::test_support::{item_named, struct_chain_with_initializers};
+
+    let db = TestDb::isolated();
+    let text = struct_chain_with_initializers(257);
+    let project = db.std_project(&[("src/Chain.mr", &text)]);
+    let file = project.files(&db)[0];
+    let ids = StdIds::new(&db, project).unwrap();
+    let limit = 1024 * 1024;
+    let ty = |n| Ty::Struct(item_named(&db, project, file, &format!("P{n}")));
+    let mut out = Encoder::new(limit);
+    for n in (0..257).rev() {
+        out.byte(2).unwrap();
+        ids.write_type(&mut out, &ty(n)).unwrap();
+        out.index(1).unwrap();
+    }
+    out.byte(0).unwrap();
+    out.byte(5).unwrap();
+    let bytes = out.finish();
+    let mut reader = Decoder::new(&bytes, limit).unwrap();
+    assert_eq!(
+        decode::value(&ids, &mut reader, &ty(256), MAX_VALUE_DEPTH),
+        Err(CodecError::Invalid)
+    );
+    let mut reader = Decoder::new(&bytes, limit).unwrap();
+    assert_eq!(reader.byte().unwrap(), 2);
+    assert_eq!(ids.read_type(&mut reader).unwrap(), ty(256));
+    assert_eq!(reader.index().unwrap(), 1);
+    let at_limit = decode::value(&ids, &mut reader, &ty(255), MAX_VALUE_DEPTH).unwrap();
+    assert_eq!(at_limit.size().depth(), 256);
+    reader.finish().unwrap();
+}
+
+#[test]
+fn constants_refuse_a_failed_evaluation() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[("src/Fixture.mr", "public const Bad: int = 1 / 0;")]);
+    assert_eq!(
+        StdBodies::encode(&db, project, 1024 * 1024).err(),
+        Some(CodecError::Invalid)
+    );
+}
+
+#[test]
+fn constants_refuse_an_initializer_the_read_graph_does_not_reach() {
+    let db = TestDb::isolated();
+    let project = db.std_project(&[(
+        "src/Fixture.mr",
+        "public struct P { public Y: int = 3; } public Create(): P => new P {};",
+    )]);
+    assert_eq!(
+        StdBodies::encode(&db, project, 1024 * 1024).err(),
+        Some(CodecError::Invalid)
+    );
+}
+
+#[test]
 fn eligible_member_kinds_are_checked_and_rebound() {
     let files = [(
         "src/Fixture.mr",
@@ -190,6 +567,7 @@ fn eligible_member_kinds_are_checked_and_rebound() {
         public extension (p: P) {
             public Both: int => p.X + p.Y;
         }
+        public const Origin: P = new P { X = 1 };
         public Create(): P => new P { X = 1 };
         public Read(p: P): int => p.Both;
         @Import(Lib = "mora_rt", Name = "fixture_stop")
@@ -651,6 +1029,7 @@ fn program_cache_rejects_evaluation_reads_and_invalid_checked_references() {
         StdIds::write_owner(&mut out, owner).unwrap();
         out.byte(1).unwrap();
         encode::mir(&context, &shapes, &mut out, &invalid).unwrap();
+        out.count::<(ConstKey, Evaluated)>(0).unwrap();
         assert!(matches!(
             StdBodies::decode(&db, project, &out.finish(), 4096),
             Err(CodecError::Invalid)
@@ -1141,6 +1520,7 @@ impl Probe {
         StdIds::write_owner(&mut out, self.owner)?;
         out.byte(1)?;
         encode::mir(&context, &shapes, &mut out, mir)?;
+        out.count::<(ConstKey, Evaluated)>(0)?;
         StdBodies::decode(&self.db, self.project, &out.finish(), 1 << 16)
     }
 

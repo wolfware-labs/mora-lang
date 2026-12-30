@@ -197,7 +197,7 @@ pub(crate) fn read_source(
     Ok((bytes, identity))
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn file_identity(dir: &Directory, name: &OsStr) -> io::Result<EntryId> {
     let (file, metadata) = dir.open_file(name)?;
     platform::opened_id(&file, &metadata)
@@ -232,8 +232,8 @@ pub(crate) fn counter_name(prefix: &str, suffix: &str) -> OsString {
     format!("{prefix}{}-{index}{suffix}", std::process::id()).into()
 }
 
-/// Reserve a build folder or source temp under a counter name, or a cache
-/// key or workspace under a random name. Only a collision during creation
+/// Reserve a build folder or source temp under a counter name, or a
+/// temporary cache entry under a random name. Only a collision during creation
 /// retries. Each caller supplies its own bound and exhaustion error.
 pub(crate) fn make_unique<N: AsRef<OsStr>, T>(
     tries: usize,

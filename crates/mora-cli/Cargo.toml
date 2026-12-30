@@ -29,7 +29,7 @@ criterion.workspace = true
 mora-codegen.workspace = true
 # The unit tests build with an explicit cache fixture, and read the project
 # search's group rule from the driver.
-mora-driver = { workspace = true, features = ["std-cache-fixture", "test-support"] }
+mora-driver = { workspace = true, features = ["test-support"] }
 # The name of the backtrace setting that the programs the tests build read.
 mora-rt.workspace = true
 mora-test-support.workspace = true

@@ -9,30 +9,30 @@ use mora_mir::{Mir, StdBodies, StdBody, Waiting};
 use mora_span::{Db, Project};
 
 use crate::Database;
-use crate::build_folders::{CacheDirectory, cache_directory};
 use crate::compile::passes;
 use crate::fs::{ReadProblem, Refusal};
 
-use super::envelope::{FORMAT_VERSION, MAX_PAYLOAD, namespace, read_entry, write_entry};
-use super::key::{self, KeyLocation};
+use super::envelope::{MAX_PAYLOAD, read_entry, write_entry};
+use super::folder::CacheLocation;
+use super::store::EntryFolder;
 use super::{CacheReport, ProducerId, unavailable};
 
-/// The identity and private key location supplied to a single build.
+/// The identity and cache location supplied to a single build.
 pub(crate) struct CacheContext {
     pub(super) producer: ProducerId,
-    pub(super) keys: KeyLocation,
+    pub(super) location: CacheLocation,
 }
 
 impl CacheContext {
     /// The running executable as the producer, and the user's cache folder
-    /// for the key, or the reason the cache cannot be used. Hashes the
+    /// for entries, or the reason the cache cannot be used. Hashes the
     /// executable, so call it once per build.
     pub(crate) fn production() -> Result<Self, String> {
         Self::of_this_user().map_err(|error| unavailable("cache identity", &error))
     }
 
     fn of_this_user() -> std::io::Result<Self> {
-        let keys = KeyLocation::from_environment().ok_or_else(|| {
+        let location = CacheLocation::from_environment().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "no absolute HOME or XDG_CACHE_HOME",
@@ -40,17 +40,17 @@ impl CacheContext {
         })?;
         Ok(Self {
             producer: ProducerId::of_running_executable()?,
-            keys,
+            location,
         })
     }
 }
 
-#[cfg(any(test, feature = "std-cache-fixture"))]
+#[cfg(any(test, feature = "test-support"))]
 impl CacheContext {
-    pub(crate) fn fixture(producer: [u8; 32], keys: std::path::PathBuf) -> Self {
+    pub(crate) fn fixture(producer: [u8; 32], location: std::path::PathBuf) -> Self {
         Self {
             producer: ProducerId(producer),
-            keys: KeyLocation::at(&keys),
+            location: CacheLocation::at(&location),
         }
     }
 }
@@ -70,44 +70,28 @@ impl CacheBuild {
         let Some(std) = db.unlisted().first().map(|dependency| dependency.project) else {
             return Self::default();
         };
-        let directory = match cache_directory(root, namespace(FORMAT_VERSION)) {
+        let directory = match EntryFolder::open(root, context) {
             Ok(directory) => directory,
-            Err(problem) => {
-                return Self::unavailable("cache directory", read_error(problem));
-            }
+            Err(error) => return Self::unavailable("cache folder", error),
         };
-        let key = match key::cache_key(&context.keys, directory.project()) {
-            Ok(key) => key,
-            Err(error) => return Self::unavailable("cache key", error),
-        };
-
         let pending = Pending {
             directory,
             producer: context.producer,
-            std,
-            key,
         };
         let mut report = CacheReport::default();
         match pending.directory.read() {
             Ok(None) => report.misses = 1,
             Ok(Some(bytes)) => {
-                let decoded = read_entry(context.producer, &key, bytes, |payload| {
+                let decoded = read_entry(context.producer, bytes, |payload| {
                     StdBodies::decode(db, std, payload, MAX_PAYLOAD)
                 });
                 if let Ok(bodies) = decoded {
+                    bodies.provide_values(db);
                     return Self {
-                        report: CacheReport {
-                            hits: 1,
-                            ..CacheReport::default()
-                        },
-                        source: Some(CachedSource {
-                            std,
-                            bodies,
-                            missing: Cell::new(false),
-                        }),
                         // Kept to repair the entry when the build asks for a
                         // record the table does not hold.
                         pending: Some(pending),
+                        ..Self::from_bodies(std, bodies)
                     };
                 }
                 report.rejected = 1;
@@ -119,6 +103,21 @@ impl CacheBuild {
             report,
             source: None,
             pending: Some(pending),
+        }
+    }
+
+    pub(crate) fn from_bodies(std: Project, bodies: StdBodies) -> Self {
+        Self {
+            report: CacheReport {
+                hits: 1,
+                ..CacheReport::default()
+            },
+            source: Some(CachedSource {
+                std,
+                bodies,
+                missing: Cell::new(false),
+            }),
+            pending: None,
         }
     }
 
@@ -139,7 +138,7 @@ impl CacheBuild {
         }
     }
 
-    pub(crate) fn finish(mut self, db: &Database, published: bool) -> CacheReport {
+    pub(crate) fn finish(mut self, published: bool) -> CacheReport {
         let missing = self
             .source
             .as_ref()
@@ -153,33 +152,34 @@ impl CacheBuild {
         if published
             && rewrite
             && let Some(pending) = self.pending
-            && let Err(reason) = pending.publish(db)
+            && let Err(reason) = pending.publish()
         {
             self.report.unavailable = Some(reason);
         }
         self.report
     }
+
+    pub(crate) fn encode(db: &Database, producer: [u8; 32]) -> Result<Vec<u8>, String> {
+        let Some(std) = db.unlisted().first().map(|dependency| dependency.project) else {
+            return Err("standard library source failed its checks".to_owned());
+        };
+        if passes(db, std).iter().any(mora_diag::Diagnostic::is_error) {
+            return Err("standard library source failed its checks".to_owned());
+        }
+        let payload = StdBodies::encode(db, std, MAX_PAYLOAD).map_err(|error| error.to_string())?;
+        write_entry(ProducerId(producer), &payload)
+            .map_err(|_| "checked standard library entry exceeds the cache bounds".to_owned())
+    }
 }
 
 struct Pending {
-    directory: CacheDirectory,
+    directory: EntryFolder,
     producer: ProducerId,
-    std: Project,
-    key: [u8; 32],
 }
 
 impl Pending {
-    fn publish(self, db: &Database) -> Result<(), String> {
-        if passes(db, self.std)
-            .iter()
-            .any(mora_diag::Diagnostic::is_error)
-        {
-            return Err("standard library source failed its checks".to_owned());
-        }
-        let payload =
-            StdBodies::encode(db, self.std, MAX_PAYLOAD).map_err(|error| error.to_string())?;
-        let bytes = write_entry(self.producer, &self.key, &payload)
-            .map_err(|_| "checked standard library entry exceeds the cache bounds".to_owned())?;
+    fn publish(self) -> Result<(), String> {
+        let bytes = CacheBuild::encode(&Database::new(), self.producer.0)?;
         self.directory
             .publish(&bytes)
             .map_err(|problem| format!("cannot publish cache entry ({})", read_error(problem)))

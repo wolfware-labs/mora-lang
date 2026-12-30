@@ -1,13 +1,14 @@
 //! Encoding the checked MIR and milestone records.
 
-use mora_hir::{CodecError, Encoder, ItemKind, StdIds, write_primitive};
+use mora_hir::{CodecError, Encoder, ItemKind, Milestone, StdIds, Ty, write_primitive};
 use mora_span::FileId;
 
 use super::MAX_WAITING_WHAT;
 use super::validate::{Owner, Shape};
+use crate::eval::Evaluated;
 use crate::{
-    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, LocalDecl,
-    LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind,
+    AggregateKind, BinOp, Block, BlockId, Body, BorrowMode, Callee, CastKind, Const, ConstValue,
+    LocalDecl, LocalId, LocalTy, Mir, Operand, Place, Projection, Rvalue, Statement, StatementKind,
     Terminator, TerminatorKind, UnOp, Waiting,
 };
 
@@ -17,13 +18,66 @@ pub(super) fn waiting(
     file: FileId,
     wait: &Waiting,
 ) -> Result<(), CodecError> {
-    if wait.span.file != file || wait.what.is_empty() || wait.what.len() > MAX_WAITING_WHAT {
+    if wait.span.file != file {
         return Err(CodecError::Invalid);
     }
-    out.text(&wait.what)?;
-    out.byte(wait.milestone.phase)?;
-    out.byte(wait.milestone.number)?;
+    later(out, &wait.what, wait.milestone)?;
     ids.write_span(out, wait.span)
+}
+
+fn later(out: &mut Encoder, what: &str, milestone: Milestone) -> Result<(), CodecError> {
+    if what.is_empty() || what.len() > MAX_WAITING_WHAT {
+        return Err(CodecError::Invalid);
+    }
+    out.text(what)?;
+    out.byte(milestone.phase)?;
+    out.byte(milestone.number)
+}
+
+pub(super) fn constant(
+    ids: &StdIds<'_>,
+    out: &mut Encoder,
+    ty_of_key: impl FnOnce() -> Option<Ty>,
+    evaluated: Option<&Evaluated>,
+) -> Result<(), CodecError> {
+    match evaluated {
+        Some(Evaluated::Later(wait)) => {
+            out.byte(0)?;
+            later(out, &wait.what, wait.milestone)
+        }
+        Some(Evaluated::Value(part)) => {
+            let ty = ty_of_key().ok_or(CodecError::Invalid)?;
+            if !part.has_shape(ids.db(), &ty) {
+                return Err(CodecError::Invalid);
+            }
+            out.byte(1)?;
+            value(ids, out, part)
+        }
+        None | Some(Evaluated::Failed(_)) => Err(CodecError::Invalid),
+    }
+}
+
+pub(super) fn value(
+    ids: &StdIds<'_>,
+    out: &mut Encoder,
+    part: &ConstValue,
+) -> Result<(), CodecError> {
+    match part {
+        ConstValue::Scalar(scalar) => {
+            out.byte(0)?;
+            write_const(out, scalar)
+        }
+        ConstValue::Aggregate(aggregate) => {
+            match aggregate.kind() {
+                AggregateKind::Tuple => out.byte(1)?,
+                AggregateKind::Struct(item) => {
+                    out.byte(2)?;
+                    ids.write_type(out, &Ty::Struct(item))?;
+                }
+            }
+            out.sequence(aggregate.parts(), |out, part| value(ids, out, part))
+        }
+    }
 }
 
 pub(super) fn mir(

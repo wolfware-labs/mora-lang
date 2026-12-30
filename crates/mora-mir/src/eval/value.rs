@@ -2,6 +2,9 @@
 
 use std::sync::Arc;
 
+use mora_hir::{Ty, instance_fields};
+use mora_span::Db;
+
 use super::arith::MAX_STRING_BYTES;
 use crate::{AggregateKind, Const};
 
@@ -47,12 +50,33 @@ pub(crate) enum ValueError {
 const MAX_VALUE_PARTS: u64 = 1 << 16;
 
 /// The most levels of structs and tuples in a constant.
-const MAX_VALUE_DEPTH: u32 = 256;
+pub(crate) const MAX_VALUE_DEPTH: u32 = 256;
 
 /// A constant value must be able to hold one string of the maximum length.
 const MAX_VALUE_STRING_BYTES: u64 = MAX_STRING_BYTES as u64;
 
 impl ConstValue {
+    /// Whether every scalar, struct and tuple matches its declared type,
+    /// including the identity of a struct and the number and order of parts.
+    pub fn has_shape(&self, db: &dyn Db, ty: &Ty) -> bool {
+        let aggregate = match self {
+            Self::Scalar(scalar) => return scalar.ty() == *ty,
+            Self::Aggregate(aggregate) => aggregate,
+        };
+        let mut parts = aggregate.parts().iter();
+        let mut matches = |ty: &Ty| parts.next().is_some_and(|part| part.has_shape(db, ty));
+        let matched = match (aggregate.kind(), ty) {
+            (AggregateKind::Struct(item), Ty::Struct(expected)) if item == *expected => {
+                instance_fields(db, item).all(|(_, field)| matches(&field.ty))
+            }
+            (AggregateKind::Tuple, Ty::Tuple(elements)) => {
+                !elements.is_empty() && elements.iter().all(|element| matches(&element.ty))
+            }
+            _ => false,
+        };
+        matched && parts.next().is_none()
+    }
+
     /// Checks a scalar read from MIR against the string byte limit.
     pub(crate) fn scalar(value: Const) -> Result<Self, ValueError> {
         if let Const::String(text) = &value

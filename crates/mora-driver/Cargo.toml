@@ -12,10 +12,7 @@ publish = false
 workspace = true
 
 [features]
-# The cache fixtures, in `mora_driver::test_support`.
-std-cache-fixture = []
-# `mora_driver::test_support::group_may_write_ancestor`, for the tests of the
-# crates above this one.
+# Fixtures and helpers for tests, benchmarks and fuzz targets.
 test-support = []
 
 [dependencies]
@@ -63,7 +60,7 @@ criterion.workspace = true
 # This package itself, as Cargo allows for a dev-dependency: it turns on the
 # fixtures for the unit tests and every bench here, so they need no
 # `required-features` (`cargo xtask layers` allows the self edge).
-mora-driver = { workspace = true, features = ["std-cache-fixture"] }
+mora-driver = { workspace = true, features = ["test-support"] }
 mora-test-support.workspace = true
 object.workspace = true
 
@@ -81,4 +78,4 @@ harness = false
 
 [[example]]
 name = "std_cache_seeds"
-required-features = ["std-cache-fixture"]
+required-features = ["test-support"]

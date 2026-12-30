@@ -695,9 +695,9 @@ fn fixture_progress_preserves_child_status_after_a_broken_pipe() {
     use std::os::unix::fs::PermissionsExt;
 
     let root = project("cli-cache-progress");
-    let keys = mora_test_support::Scratch::in_temp("cli-cache-keys");
-    set_permissions(keys.path(), Permissions::from_mode(0o700)).unwrap();
-    let fixture = || Some(CacheFixture::new([19; 32], keys.path().to_owned()));
+    let base = mora_test_support::Scratch::in_temp("cli-cache-base");
+    set_permissions(base.path(), Permissions::from_mode(0o700)).unwrap();
+    let fixture = || Some(CacheFixture::new([19; 32], base.path().to_owned()));
     let run = |fixture, stderr: &mut (dyn Write + Send)| {
         run_project_in_mode(
             &root,

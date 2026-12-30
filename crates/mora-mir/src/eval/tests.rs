@@ -997,6 +997,31 @@ fn run_follows_conditionals_and_short_circuits() {
 }
 
 #[test]
+fn has_shape_refuses_each_mismatch() {
+    let source = checked(
+        "struct P { public X: bool; }\n\
+         struct Q { public X: bool; }\n\
+         const Pair: (bool, bool) = (true, false);\n",
+    );
+    let db = &source.db;
+    let pair = crate::lower::consts::key_ty(db, source.project, source.constant("Pair")).unwrap();
+    let p = source.item("P");
+    let q = source.item("Q");
+    let tuple = aggregate(AggregateKind::Tuple, vec![]);
+    assert!(!tuple.has_shape(db, &Ty::UNIT), "empty tuple for unit");
+    let tuple = aggregate(AggregateKind::Tuple, vec![boolean(true); 3]);
+    assert!(!tuple.has_shape(db, &pair), "extra tuple part");
+    let extra = aggregate(AggregateKind::Struct(p), vec![boolean(true); 2]);
+    assert!(!extra.has_shape(db, &Ty::Struct(p)), "extra struct field");
+    let other = aggregate(AggregateKind::Struct(q), vec![boolean(true)]);
+    assert!(!other.has_shape(db, &Ty::Struct(p)), "different struct");
+    assert!(
+        !boolean(true).has_shape(db, &Ty::Primitive(Primitive::Int)),
+        "different primitive"
+    );
+}
+
+#[test]
 fn run_builds_structs_and_tuples() {
     let source = checked(
         "struct P {\n    public X: int = 1;\n    public Y: int;\n}\n\
