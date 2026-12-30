@@ -1,0 +1,110 @@
+name: dependabot-fuzz-lock
+
+on:
+  pull_request:
+    paths: [Cargo.lock]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-fuzz-lock-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Only this read-only job builds the crates from the pull request.
+  rebuild:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    # Allow a cold xtask build and three cargo metadata calls.
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.rebuild.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fuzz-lock
+      - name: Rebuild the fuzz lock
+        id: rebuild
+        shell: bash
+        run: |
+          cp fuzz/Cargo.lock "$RUNNER_TEMP/before.lock"
+          cargo xtask fuzz-lock
+          bash base/.github/scripts/fuzz-lock-sync.sh changed "$RUNNER_TEMP/before.lock" fuzz/Cargo.lock >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.rebuild.outputs.changed == 'true'
+        with:
+          name: fuzz-lock
+          path: fuzz/Cargo.lock
+          retention-days: 1
+          if-no-files-found: error
+
+  # Run only the base branch's script with write access.
+  commit:
+    needs: rebuild
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/') &&
+      needs.rebuild.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fuzz-lock
+          path: ${{ runner.temp }}/fuzz-lock
+      - name: Commit the rebuilt lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash base/.github/scripts/fuzz-lock-sync.sh commit "$RUNNER_TEMP/fuzz-lock"
+
+  # A failed dispatch can be retried without repeating the commit.
+  dispatch:
+    needs: commit
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/') &&
+      needs.commit.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    timeout-minutes: 5
+    steps:
+      - name: Start CI on the updated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"

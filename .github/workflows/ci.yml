@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main, "ci/**"]
+  # A dispatch can run Dependabot branch code outside the restrictions
+  # on Dependabot runs. No step in this workflow may reference a secret.
   workflow_dispatch:
 
 permissions:
