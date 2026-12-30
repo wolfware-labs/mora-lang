@@ -20,6 +20,8 @@
 //! - `cold/struct-graph` runs `diagnostics` on valid chains of structs that
 //!   hold the next struct directly and in a tuple, and on pairs of fields
 //!   that share a struct type.
+//! - `cold/struct-options` runs `diagnostics` on chains whose links hold
+//!   the next struct in an option and in an optional tuple.
 //! - `cold/struct-cycles` runs `diagnostics` on three cycles of struct
 //!   fields per file, each reported once.
 //! - `cold/export-names` is `diagnostics` on the project with one more part
@@ -205,22 +207,29 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
-/// A chain with two paths to each link and a struct that doubles at each step.
-fn struct_graph_text(folder: usize, file: usize) -> String {
-    let n = format!("{folder}_{file}");
+/// A chain with two paths to each link. With `options`, both fields are options.
+fn struct_links(n: &str, options: bool) -> String {
+    let suffix = if options { "?" } else { "" };
     let mut text = String::new();
     for k in 0..7 {
         let next = k + 1;
         writeln!(
             text,
             "struct Link{n}_{k} {{\n\
-             \x20   public Next: Link{n}_{next};\n\
-             \x20   public Pair: (Link{n}_{next}, int);\n\
+             \x20   public Next: Link{n}_{next}{suffix};\n\
+             \x20   public Pair: (Link{n}_{next}, int){suffix};\n\
              }}"
         )
         .unwrap();
     }
     writeln!(text, "struct Link{n}_7 {{ public X: int; }}").unwrap();
+    text
+}
+
+/// A chain with two paths to each link and a struct that doubles at each step.
+fn struct_graph_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    let mut text = struct_links(&n, false);
     writeln!(text, "struct Twice{n}_0 {{ public A: long; }}").unwrap();
     for k in 1..=6 {
         let before = k - 1;
@@ -324,6 +333,13 @@ fn generate_with_mistakes() -> Generated {
 /// The generated project with [`struct_graph_text`] added to each file.
 fn generate_with_struct_graph() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &struct_graph_text(folder, file))
+}
+
+/// The generated project with a chain of option fields in each file.
+fn generate_with_struct_options() -> Generated {
+    generate_with(|folder, file| {
+        file_text(folder, file, 1) + &struct_links(&format!("{folder}_{file}"), true)
+    })
 }
 
 /// The generated project with [`struct_cycles_text`] added to each file.
@@ -638,46 +654,23 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
-    group.bench_function("struct-graph", |b| {
-        b.iter_batched(
-            generate_with_struct_graph,
-            |g| {
-                black_box(diagnostics(&g.db, g.project).len());
-                g
-            },
-            BatchSize::LargeInput,
-        );
-    });
-    group.bench_function("struct-cycles", |b| {
-        b.iter_batched(
-            generate_with_struct_cycles,
-            |g| {
-                black_box(diagnostics(&g.db, g.project).len());
-                g
-            },
-            BatchSize::LargeInput,
-        );
-    });
-    group.bench_function("diagnostics", |b| {
-        b.iter_batched(
-            generate,
-            |g| {
-                black_box(diagnostics(&g.db, g.project).len());
-                g
-            },
-            BatchSize::LargeInput,
-        );
-    });
-    group.bench_function("export-names", |b| {
-        b.iter_batched(
-            generate_with_exports,
-            |g| {
-                black_box(diagnostics(&g.db, g.project).len());
-                g
-            },
-            BatchSize::LargeInput,
-        );
-    });
+    let mut bench_diagnostics = |name: &str, setup: fn() -> Generated| {
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                setup,
+                |g| {
+                    black_box(diagnostics(&g.db, g.project).len());
+                    g
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    };
+    bench_diagnostics("struct-graph", generate_with_struct_graph);
+    bench_diagnostics("struct-options", generate_with_struct_options);
+    bench_diagnostics("struct-cycles", generate_with_struct_cycles);
+    bench_diagnostics("diagnostics", generate);
+    bench_diagnostics("export-names", generate_with_exports);
     group.finish();
 }
 
@@ -820,9 +813,11 @@ fn check_recovery(_: &mut Criterion) {
 
 /// Multiple paths to a struct do not by themselves form a cycle.
 fn check_struct_graph(_: &mut Criterion) {
-    let g = generate_with_struct_graph();
-    let found = diagnostics(&g.db, g.project);
-    assert!(found.is_empty(), "{found:#?}");
+    for generate in [generate_with_struct_graph, generate_with_struct_options] {
+        let g = generate();
+        let found = diagnostics(&g.db, g.project);
+        assert!(found.is_empty(), "{found:#?}");
+    }
 }
 
 /// Each of the three cycles per file reports once.
