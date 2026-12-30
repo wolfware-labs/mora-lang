@@ -13,8 +13,8 @@ use crate::defs::{ItemId, project_structs};
 use crate::inference::ty_name;
 use crate::resolve::item_data;
 use crate::scc::{Successors, Tarjan};
-use crate::signature::instance_fields;
-use crate::ty::{Construct, Ty};
+use crate::signature::{instance_fields, stored_parts};
+use crate::ty::Ty;
 
 /// One `MR0150` for each group of structs of `project` that hold each
 /// other by value (§6.2, D-187).
@@ -31,37 +31,19 @@ pub(super) fn containment_diagnostics(db: &dyn Db, project: Project) -> Vec<Diag
     graph.diagnostics
 }
 
-/// The structs stored inline, in source order. Tuples store their
-/// elements and an option stores its payload. Class and array values
-/// are pointers, functions and weak references refer to other storage,
-/// and interface and `any` values hold pointers to the data and its table.
-/// Enums have no payload. Generic substitution, union cases, macro
-/// splices and undeclared standard library types await their milestones.
-fn held_structs(ty: &Ty) -> impl Iterator<Item = ItemId> + '_ {
+/// The structs stored inline, in source order. The walk stops at each
+/// struct because its fields give the edges of its own node.
+fn held_structs<'a>(db: &'a dyn Db, ty: &'a Ty) -> impl Iterator<Item = ItemId> + 'a {
     let mut first = Some(ty);
     let mut stack = Vec::new();
     std::iter::from_fn(move || {
         while let Some(ty) = first.take().or_else(|| stack.pop()) {
-            match ty {
-                Ty::Struct(item) => return Some(*item),
-                Ty::Tuple(elements) => stack.extend(elements.iter().rev().map(|e| &e.ty)),
-                Ty::Primitive(_) | Ty::String | Ty::Never | Ty::Error => {}
-                Ty::Unsupported(it) => match it.construct {
-                    Construct::Optional => stack.extend(it.parts.iter().rev()),
-                    Construct::Class
-                    | Construct::Array
-                    | Construct::Function
-                    | Construct::Weak
-                    | Construct::Interface
-                    | Construct::Any
-                    | Construct::Enum
-                    | Construct::Generic
-                    | Construct::TypeParam
-                    | Construct::Union
-                    | Construct::Splice
-                    | Construct::External(_) => {}
-                },
+            if let Ty::Struct(item) = ty {
+                return Some(*item);
             }
+            let start = stack.len();
+            stack.extend(stored_parts(db, ty));
+            stack[start..].reverse();
         }
         None
     })
@@ -127,7 +109,7 @@ impl<'db> Graph<'db> {
         }
         for node in &mut nodes {
             for (field, value) in instance_fields(db, node.item) {
-                for target in held_structs(&value.ty) {
+                for target in held_structs(db, &value.ty) {
                     if let Some(&to) = ids.get(&target) {
                         node.edges.push(Edge { to, field });
                     }
