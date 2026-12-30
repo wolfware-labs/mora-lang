@@ -10,7 +10,8 @@ use crate::paths::{DECISIONS, SPEC};
 pub enum Problem {
     /// The title, header row or delimiter row is missing or out of place.
     NoTable,
-    /// The line after the delimiter does not start with a decision number.
+    /// A line after the delimiter that is not a decision row
+    /// (`| D-<n> |`, n of 1 to 6 digits, no leading zero).
     NotARow { line: usize },
     /// A blank line after the delimiter ends the table.
     BlankLine { line: usize },
