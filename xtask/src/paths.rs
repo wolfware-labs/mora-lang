@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 /// The spec, relative to the repository root.
 pub const SPEC: &str = "docs/design/mora.md";
 
+/// The decisions register, relative to the repository root.
+pub const DECISIONS: &str = "docs/design/decisions.md";
+
 /// The error pages, relative to the repository root.
 pub const PAGES: &str = "docs/errors";
 

@@ -1,7 +1,8 @@
 //! Run repository tools with `cargo xtask <command>`. They check layering,
-//! error codes, mutation exclusions and spec examples (a test target of
-//! mora-testkit). They also generate code, maintain the fuzz lockfile,
-//! build the runtime and sysroot, and compare benchmarks. See [`USAGE`].
+//! error codes, the decisions register, mutation exclusions and spec
+//! examples (a test target of mora-testkit). They also generate code,
+//! maintain the fuzz lockfile, build the runtime and sysroot, and compare
+//! benchmarks. See [`USAGE`].
 //! No command builds the compiler into xtask, so a generator bug that leaves
 //! the compiler unbuildable never locks `cargo xtask codegen` out.
 
@@ -11,6 +12,7 @@
 mod bench_compare;
 mod bench_run;
 mod codegen;
+mod decisions;
 mod error_codes;
 mod fuzz_lock;
 mod layers;
@@ -29,7 +31,7 @@ use mora_diag::registry;
 
 use crate::paths::root;
 
-const USAGE: &str = "usage: cargo xtask <layers | error-codes | mutants-exclusions | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot [--guest <target>]... | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
+const USAGE: &str = "usage: cargo xtask <layers | error-codes | decisions | mutants-exclusions | spec-examples | codegen [--check] | fuzz-lock [--check] | runtime [--test] [triple...] | sysroot [--guest <target>]... | bench-compare [--base <rev>] [--threshold <percent>]>\n  runtime builds both runtime libraries for each triple (the host's Mora target by default) and installs them into target/sysroot/rt/<target>/";
 
 /// What a command ends with: its exit code, or the reason it could not run,
 /// which `main` prints after the command's name.
@@ -90,6 +92,26 @@ fn run_error_codes() -> CommandResult {
         Ok(ExitCode::SUCCESS)
     } else {
         eprintln!("error-codes: {} problem(s)", problems.len());
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn run_decisions() -> CommandResult {
+    let root = root();
+    let read = |file: &str| {
+        std::fs::read_to_string(root.join(file)).map_err(paths::error_at(Path::new(file)))
+    };
+    let register = read(paths::DECISIONS)?;
+    let spec = read(paths::SPEC)?;
+    let (count, problems) = decisions::check(&register, &spec);
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    if problems.is_empty() {
+        println!("decisions: {count} decisions, ok");
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("decisions: {} problem(s)", problems.len());
         Ok(ExitCode::FAILURE)
     }
 }
@@ -342,6 +364,7 @@ fn main() -> ExitCode {
     let result = match (command, rest) {
         ("layers", []) => run_layers(),
         ("error-codes", []) => run_error_codes(),
+        ("decisions", []) => run_decisions(),
         ("mutants-exclusions", []) => run_mutants_exclusions(),
         ("spec-examples", []) => run_spec_examples(),
         ("codegen", []) => run_codegen(),
