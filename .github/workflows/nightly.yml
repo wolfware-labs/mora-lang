@@ -193,7 +193,8 @@ jobs:
   # Fail on them here and catch new advisories on main between pull requests.
   deny:
     runs-on: ubuntu-latest
-    # Allow the same time for tool installation and the advisory database as fuzz-deny.
+    # Allow the same time for tool installation and the advisory database as
+    # fuzz-deny.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
