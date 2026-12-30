@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use mora_hir::{Primitive, Ty, instance_fields};
+use mora_hir::{Primitive, Ty, stored_parts};
 use mora_mir::LocalTy;
 use mora_span::Db;
 use mora_target::Target;
@@ -156,39 +156,38 @@ impl<'db> Layouts<'db> {
     /// to it.
     fn compute_fields_first(&self, ty: &Ty) -> Result<(), LayoutError> {
         // Each type, and whether its fields are on the stack above it.
-        let mut stack = vec![(ty.clone(), false)];
+        let mut stack = vec![(ty, false)];
         // The types whose fields are being computed: one that comes back
         // holds itself.
         let mut open = HashSet::new();
         while let Some((ty, expanded)) = stack.pop() {
-            if self.cache.borrow().contains_key(&ty) {
+            if self.cache.borrow().contains_key(ty) {
                 continue;
             }
             if expanded {
-                open.remove(&ty);
-                let Some(layout) = self.compute(&ty)? else {
+                open.remove(ty);
+                let Some(layout) = self.compute(ty)? else {
                     // The struct that holds it, or it when none does.
-                    let holder = std::iter::once(&ty)
+                    let holder = std::iter::once(ty)
                         .chain(
                             stack
                                 .iter()
                                 .rev()
                                 .filter(|(_, held)| *held)
-                                .map(|(ty, _)| ty),
+                                .map(|(ty, _)| *ty),
                         )
                         .find(|ty| matches!(ty, Ty::Struct(_)))
-                        .unwrap_or(&ty);
+                        .unwrap_or(ty);
                     return Err(LayoutError::TooLarge(holder.clone()));
                 };
-                self.cache.borrow_mut().insert(ty, layout);
+                self.cache.borrow_mut().insert(ty.clone(), layout);
                 continue;
             }
-            if !open.insert(ty.clone()) {
-                return Err(LayoutError::NoLayout(ty));
+            if matches!(ty, Ty::Unsupported(_) | Ty::Error) || !open.insert(ty) {
+                return Err(LayoutError::NoLayout(ty.clone()));
             }
-            let fields = self.field_tys(&ty);
             stack.push((ty, true));
-            stack.extend(fields.into_iter().map(|field| (field, false)));
+            stack.extend(stored_parts(self.db, ty).map(|field| (field, false)));
         }
         Ok(())
     }
@@ -201,7 +200,10 @@ impl<'db> Layouts<'db> {
             return None;
         };
         let index = index as usize;
-        Some((*offsets.get(index)?, self.field_tys(ty).get(index)?.clone()))
+        Some((
+            *offsets.get(index)?,
+            stored_parts(self.db, ty).nth(index)?.clone(),
+        ))
     }
 
     /// The offset and type of every field of the struct or tuple type `ty`,
@@ -210,20 +212,10 @@ impl<'db> Layouts<'db> {
         let Shape::Aggregate(offsets) = self.of(ty).shape else {
             return Vec::new();
         };
-        offsets.into_iter().zip(self.field_tys(ty)).collect()
-    }
-
-    /// The types of the fields of `ty` in declaration order: the instance
-    /// fields of a struct or the elements of a tuple; none for any other
-    /// type.
-    pub(crate) fn field_tys(&self, ty: &Ty) -> Vec<Ty> {
-        match ty {
-            Ty::Tuple(elems) => elems.iter().map(|elem| elem.ty.clone()).collect(),
-            Ty::Struct(item) => instance_fields(self.db, *item)
-                .map(|(_, field)| field.ty.clone())
-                .collect(),
-            _ => Vec::new(),
-        }
+        offsets
+            .into_iter()
+            .zip(stored_parts(self.db, ty).cloned())
+            .collect()
     }
 
     /// The size of `count` values of `element`, one after another; `None`
@@ -274,9 +266,7 @@ impl<'db> Layouts<'db> {
             }),
             Ty::Tuple(_) | Ty::Struct(_) | Ty::Never => {
                 let cache = self.cache.borrow();
-                let fields = self
-                    .field_tys(ty)
-                    .iter()
+                let fields = stored_parts(self.db, ty)
                     .map(|ty| cache[ty].clone())
                     .collect();
                 drop(cache);
