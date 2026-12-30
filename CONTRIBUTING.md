@@ -37,7 +37,7 @@ These are the checks CI runs on every pull request (§20.5 of the spec). They ar
 | Tests | `cargo test --workspace --locked`, after installing the development toolchain (Setup, step 4) |
 | Docs | `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS=-D warnings` |
 | Crate layers and target names (§14.2, §19.4) | `cargo xtask layers` |
-| Dependency policy | `cargo deny check` |
+| Dependency policy | `cargo deny check`. To check both lockfiles for yanked crates, run `cargo deny --locked check advisories -D yanked` and `cargo deny --locked --manifest-path fuzz/Cargo.toml check -D yanked` (the nightly workflow runs them) |
 | Spec and error-page examples | `cargo xtask spec-examples` (builds `jit-runner` and `jit-runner-debug` first) |
 | Generated syntax code (§14.4): `SyntaxKind` and the AST views, from `crates/mora-syntax/mora.ungram` and §3.4 | `cargo xtask codegen`; CI runs `cargo xtask codegen --check` |
 | Test coverage (§20.5) | `cargo llvm-cov --workspace --open` after `cargo install cargo-llvm-cov` and `rustup component add llvm-tools`; CI uploads it to Codecov, with a second report from the runtime crates' tests on the debug runtime |
@@ -86,7 +86,7 @@ The specification, its examples and the golden files under `tests/` define how M
 
 ## Dependencies
 
-`deny.toml` defines the dependency policy. Third-party dependencies must use one of the allowed licenses, come from crates.io, and have no open security advisories. Workspace crates depend on each other through `path` dependencies. A new dependency that fails `cargo deny check` needs a discussion in its pull request before the policy changes.
+`deny.toml` defines the dependency policy. Third-party dependencies must use one of the allowed licenses, come from crates.io, and have no open security advisories. The nightly workflow fails on a yanked crate in either lockfile, while pull requests only warn about yanked crates in the workspace lockfile. Workspace crates depend on each other through `path` dependencies. A new dependency that fails `cargo deny check` needs a discussion in its pull request before the policy changes.
 
 ## Issues, milestones and labels
 
