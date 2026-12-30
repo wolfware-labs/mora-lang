@@ -1133,7 +1133,7 @@ Done when:
 
 Spec: [§9.7](docs/design/mora.md#97-running-macros). Crates: `mora-macro`. Blocked by: M4.4.
 
-Caching each expansion under a hash of the toolchain version, the model it read, and the MIR of the macro and every function it calls transitively, in the `salsa` database and on disk. To settle in the spec: where the on-disk cache lives and what makes an entry valid, with §14.15.
+Caching each expansion under a hash of the toolchain version, the model it read, and the MIR of the macro and every function it calls transitively, in the `salsa` database and on disk. To settle in the spec: where the on-disk cache lives and what makes an entry valid, with §14.15, and the crate below layer 7 that takes over from `mora-driver` the code that opens files and folders through held handles and the code that walks to a folder below the user's cache folder (§14.15) and frames, reads, publishes and removes the entries in it, so that `mora-driver` and `mora-macro`, which share layer 7, both use it (§14.2).
 
 Done when:
 
