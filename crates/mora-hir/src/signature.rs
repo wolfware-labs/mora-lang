@@ -47,6 +47,46 @@ pub fn instance_fields(db: &dyn Db, item: ItemId) -> impl Iterator<Item = (u32, 
     instance_fields_in(signature(db, item), &item_data(db, item).values)
 }
 
+/// The types a value of `ty` stores inline, in declaration order (§5.5,
+/// §5.6, §6.2). One level only, for containment and codegen layout:
+/// the [instance fields](instance_fields) of a struct, the elements of a
+/// tuple or the payload of an option. Other types yield nothing. Class,
+/// array and function values are pointers. Generic types, unions and
+/// splices await their milestones.
+///
+/// What `==` compares is a separate question, answered in MIR's `later.rs`.
+pub fn stored_parts<'a>(db: &'a dyn Db, ty: &'a Ty) -> impl Iterator<Item = &'a Ty> + 'a {
+    let mut fields = None;
+    let mut elements: &[TupleElem] = &[];
+    let mut payload: &[Ty] = &[];
+    match ty {
+        Ty::Struct(item) => fields = Some(instance_fields(db, *item)),
+        Ty::Tuple(tuple) => elements = tuple,
+        Ty::Primitive(_) | Ty::String | Ty::Never | Ty::Error => {}
+        Ty::Unsupported(it) => match it.construct {
+            Construct::Optional => payload = &it.parts,
+            Construct::Class
+            | Construct::Array
+            | Construct::Function
+            | Construct::Weak
+            | Construct::Interface
+            | Construct::Any
+            | Construct::Enum
+            | Construct::Generic
+            | Construct::TypeParam
+            | Construct::Union
+            | Construct::Splice
+            | Construct::External(_) => {}
+        },
+    }
+    fields
+        .into_iter()
+        .flatten()
+        .map(|(_, field)| &field.ty)
+        .chain(elements.iter().map(|element| &element.ty))
+        .chain(payload)
+}
+
 /// [`instance_fields`] of the struct whose signature is `signature` and
 /// whose value members are `values`, for a caller that has both at hand.
 pub(crate) fn instance_fields_in<'a>(
@@ -572,6 +612,59 @@ mod tests {
         };
         assert_eq!(fields("P"), [(0, "X".to_owned()), (4, "Y".to_owned())]);
         assert_eq!(fields("C"), []);
+    }
+
+    #[test]
+    fn stored_parts_of_a_struct_are_its_instance_fields() {
+        let db = TestDb::new();
+        let project = app(&db, &[("src/Program.mr", FIELDS)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let ty = Ty::Struct(item_named(&db, project, file, "P"));
+        assert_eq!(
+            stored_parts(&db, &ty).collect::<Vec<_>>(),
+            [&Ty::Primitive(Primitive::Int), &Ty::String]
+        );
+    }
+
+    #[test]
+    fn stored_parts_of_a_tuple_are_its_elements() {
+        let db = TestDb::new();
+        let types = param_types("F(a: (Id: int, Name: string), b: (int,)) {}\n");
+        let int = Ty::Primitive(Primitive::Int);
+        assert_eq!(
+            stored_parts(&db, &types[0]).collect::<Vec<_>>(),
+            [&int, &Ty::String]
+        );
+        assert_eq!(stored_parts(&db, &types[1]).collect::<Vec<_>>(), [&int]);
+    }
+
+    #[test]
+    fn stored_parts_of_an_option_is_its_payload() {
+        let db = TestDb::new();
+        let types = param_types("F(a: (int, string)?, b: (int, string)) {}\n");
+        assert_eq!(
+            stored_parts(&db, &types[0]).collect::<Vec<_>>(),
+            [&types[1]]
+        );
+    }
+
+    #[test]
+    fn pointers_and_other_types_store_no_parts() {
+        let db = TestDb::new();
+        let text = "class C {}\nunion U { A }\nenum E { A }\ninterface I {}\nstruct G<T> {}\n\
+                    F(a: int[], b: (int, bool) => string, c: weak C, d: any I, e: C, \
+                    f: U, g: E, h: I, i: G<int>, j: int, k: string, l: ()) {}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let f = function(signature_of(&db, project, "src/Program.mr", "F"));
+        assert_eq!(f.params.len(), 12);
+        for ty in f
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .chain([&Ty::Error, &Ty::Never])
+        {
+            assert_eq!(stored_parts(&db, ty).next(), None, "{ty:?}");
+        }
     }
 
     #[test]
