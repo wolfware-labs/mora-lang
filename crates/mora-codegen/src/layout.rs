@@ -771,6 +771,26 @@ mod tests {
         );
     }
 
+    /// Until OPTIONS gives options a layout (§6.2), the size check
+    /// (§13.5, MR0156) cannot reach the payload.
+    #[test]
+    fn an_option_has_no_layout_even_when_its_payload_is_too_large() {
+        let db = TestDb::new();
+        let text = format!(
+            "{}struct Holder {{ public P: (S28, S28)?; }}\n",
+            doubling(28)
+        );
+        let project = app(&db, &[("src/Program.mr", &text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let holder = Ty::Struct(item_named(&db, project, file, "Holder"));
+        let result = Layouts::new(&db, &x86_64()).try_of(&holder);
+        assert!(
+            matches!(&result, Err(LayoutError::NoLayout(Ty::Unsupported(it)))
+                if it.construct == mora_hir::Construct::Optional),
+            "{result:?}"
+        );
+    }
+
     #[test]
     fn a_tuple_too_large_names_the_struct_that_holds_it() {
         let db = TestDb::new();

@@ -246,6 +246,19 @@ mod tests {
         );
     }
 
+    /// Until OPTIONS gives options a layout (§6.2), a struct with an
+    /// option field skips the size check (§13.5, MR0156).
+    #[test]
+    fn an_option_field_waits_for_options_so_its_struct_is_not_size_checked() {
+        let db = TestDb::default();
+        let text = format!(
+            "{}struct Holder {{ public P: (S28, S28)?; }}\n",
+            doubling(28)
+        );
+        let project = mora_hir::test_support::app(&db, &[("src/Program.mr", &text)]);
+        assert_eq!(check_sizes(&db, project, &x86_64()), Ok(()));
+    }
+
     #[test]
     fn the_largest_size_passes() {
         let db = TestDb::default();
