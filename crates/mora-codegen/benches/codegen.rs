@@ -318,6 +318,7 @@ fn sizes(c: &mut Criterion) {
     let project = app(&db, &[("src/Program.mr", &text)]);
     let file = file_named(&db, project, "src/Program.mr");
     let first = Ty::Struct(item_named(&db, project, file, "S0"));
+    // `of` panics if any link has no layout, so the timed check must lay out the whole chain.
     Layouts::new(&db, &target).of(&first);
     mora_codegen::check_sizes(&db, project, &target).unwrap();
     c.bench_function("size/stored-parts", |b| {
