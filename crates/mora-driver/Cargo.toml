@@ -51,7 +51,6 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(windows)'.dev-dependencies]
 # The tests of the entry format run on Windows too; the cache itself does not.
 blake3.workspace = true
-windows-permissions.workspace = true
 
 [dev-dependencies]
 # The test database, which holds helpers and no query code.

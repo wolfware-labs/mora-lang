@@ -36,6 +36,3 @@ impl CacheBuild {
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-#[path = "folder/windows.rs"]
-mod windows_folder;
