@@ -681,19 +681,13 @@ fn the_fixes_of_a_ref_default_remove_the_default_or_ref() {
     let diagnostics = diagnostics_of(text);
     assert_eq!(diagnostics.len(), 2);
     let apply = |index: usize| {
-        let mut fixed = text.to_owned();
         let mut edits: Vec<_> = diagnostics
             .iter()
-            .flat_map(|d| d.fixes[index].edits.clone())
+            .flat_map(|d| &d.fixes[index].edits)
             .collect();
-        edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.range.start()));
-        for edit in edits {
-            fixed.replace_range(
-                std::ops::Range::<usize>::from(edit.span.range),
-                &edit.replacement,
-            );
-        }
-        fixed
+        mora_diag::sort_edits(&mut edits);
+        mora_diag::apply_edits(text, &edits)
+            .unwrap_or_else(|problem| panic!("invalid fixes: {problem:?}"))
     };
     let no_default = apply(0);
     assert!(
