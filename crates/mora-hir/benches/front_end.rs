@@ -207,8 +207,9 @@ fn mistakes_text(folder: usize, file: usize) -> String {
     )
 }
 
-/// A chain with two paths to each link. With `options`, both fields are options.
-fn struct_links(n: &str, options: bool) -> String {
+/// A chain with two paths to each link and a final field of type `last`.
+/// With `options`, both paths to the next link go through options.
+fn struct_links(n: &str, options: bool, last: &str) -> String {
     let suffix = if options { "?" } else { "" };
     let mut text = String::new();
     for k in 0..7 {
@@ -222,14 +223,14 @@ fn struct_links(n: &str, options: bool) -> String {
         )
         .unwrap();
     }
-    writeln!(text, "struct Link{n}_7 {{ public X: int; }}").unwrap();
+    writeln!(text, "struct Link{n}_7 {{ public X: {last}; }}").unwrap();
     text
 }
 
 /// A chain with two paths to each link and a struct that doubles at each step.
 fn struct_graph_text(folder: usize, file: usize) -> String {
     let n = format!("{folder}_{file}");
-    let mut text = struct_links(&n, false);
+    let mut text = struct_links(&n, false, "int");
     writeln!(text, "struct Twice{n}_0 {{ public A: long; }}").unwrap();
     for k in 1..=6 {
         let before = k - 1;
@@ -338,7 +339,15 @@ fn generate_with_struct_graph() -> Generated {
 /// The generated project with a chain of option fields in each file.
 fn generate_with_struct_options() -> Generated {
     generate_with(|folder, file| {
-        file_text(folder, file, 1) + &struct_links(&format!("{folder}_{file}"), true)
+        file_text(folder, file, 1) + &struct_links(&format!("{folder}_{file}"), true, "int")
+    })
+}
+
+/// The same option chain with its last link holding the first through an option.
+fn generate_with_option_cycles() -> Generated {
+    generate_with(|folder, file| {
+        let n = format!("{folder}_{file}");
+        file_text(folder, file, 1) + &struct_links(&n, true, &format!("Link{n}_0?"))
     })
 }
 
@@ -784,6 +793,15 @@ fn check_sibling_clashes(_: &mut Criterion) {
     }
 }
 
+/// The number of diagnostics of each code in the generated project.
+fn diagnostic_counts(g: &Generated) -> BTreeMap<String, usize> {
+    let mut found = BTreeMap::new();
+    for diagnostic in diagnostics(&g.db, g.project) {
+        *found.entry(diagnostic.code.to_string()).or_default() += 1;
+    }
+    found
+}
+
 /// The project with [`mistakes_text`] added reports each mistake once in
 /// every file, and nothing else, so `infer-recovery` measures recovery and
 /// not a cascade of errors. The lexer and the parser report the unreadable
@@ -798,10 +816,7 @@ fn check_recovery(_: &mut Criterion) {
         .map(|&file| parse(&g.db, file).errors().len())
         .sum();
     assert_eq!(syntax, 3 * generated);
-    let mut found: BTreeMap<String, usize> = BTreeMap::new();
-    for diagnostic in diagnostics(&g.db, g.project) {
-        *found.entry(diagnostic.code.to_string()).or_default() += 1;
-    }
+    let found = diagnostic_counts(&g);
     let expected: BTreeMap<String, usize> = [
         "MR0127", "MR0129", "MR0154", "MR0203", "MR0204", "MR0205", "MR0206", "MR0207", "MR0208",
     ]
@@ -811,24 +826,23 @@ fn check_recovery(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
-/// Multiple paths to a struct do not by themselves form a cycle.
+/// Multiple paths to a struct form a cycle only when a link leads back.
 fn check_struct_graph(_: &mut Criterion) {
     for generate in [generate_with_struct_graph, generate_with_struct_options] {
         let g = generate();
         let found = diagnostics(&g.db, g.project);
         assert!(found.is_empty(), "{found:#?}");
     }
+    assert_eq!(
+        diagnostic_counts(&generate_with_option_cycles()),
+        BTreeMap::from([("MR0150".to_owned(), FOLDERS * FILES)])
+    );
 }
 
 /// Each of the three cycles per file reports once.
 fn check_struct_cycles(_: &mut Criterion) {
-    let g = generate_with_struct_cycles();
-    let mut found: BTreeMap<String, usize> = BTreeMap::new();
-    for diagnostic in diagnostics(&g.db, g.project) {
-        *found.entry(diagnostic.code.to_string()).or_default() += 1;
-    }
     assert_eq!(
-        found,
+        diagnostic_counts(&generate_with_struct_cycles()),
         BTreeMap::from([("MR0150".to_owned(), 3 * FOLDERS * FILES)])
     );
 }
@@ -840,10 +854,7 @@ fn check_struct_cycles(_: &mut Criterion) {
 fn check_exports(_: &mut Criterion) {
     let g = generate_with_exports();
     let generated = FOLDERS * FILES;
-    let mut found: BTreeMap<String, usize> = BTreeMap::new();
-    for diagnostic in diagnostics(&g.db, g.project) {
-        *found.entry(diagnostic.code.to_string()).or_default() += 1;
-    }
+    let found = diagnostic_counts(&g);
     let expected: BTreeMap<String, usize> = [("MR0455", 5), ("MR0508", 1)]
         .iter()
         .map(|(code, count)| ((*code).to_owned(), count * generated))
