@@ -8,10 +8,15 @@ use crate::paths::{DECISIONS, SPEC};
 /// A violation of the register's layout or numbering rules.
 #[derive(Debug)]
 pub enum Problem {
+    /// The title, header row or delimiter row is missing or out of place.
     NoTable,
+    /// The line after the delimiter does not start with a decision number.
     NotARow { line: usize },
+    /// The number appeared before. `first` is the line where it first appeared.
     Repeated { line: usize, id: u32, first: usize },
+    /// The number is smaller than `previous`, the number on the row above.
     OutOfOrder { line: usize, id: u32, previous: u32 },
+    /// A decision row remains in the spec. `line` is its line in the spec.
     RowInSpec { line: usize, id: u32 },
 }
 
@@ -90,18 +95,6 @@ pub fn check(register: &str, spec: &str) -> (usize, Vec<Problem>) {
         }
     }
     (count, problems)
-}
-
-#[test]
-fn the_register_passes() {
-    let root = crate::paths::root();
-    let register = std::fs::read_to_string(root.join(DECISIONS)).unwrap();
-    let spec = std::fs::read_to_string(root.join(SPEC)).unwrap();
-    let (_, problems) = check(&register, &spec);
-    for problem in &problems {
-        eprintln!("{problem}");
-    }
-    assert!(problems.is_empty());
 }
 
 #[cfg(test)]
@@ -251,5 +244,13 @@ mod tests {
                  decisions live in docs/design/decisions.md",
             ]
         );
+    }
+
+    #[test]
+    fn the_register_passes() {
+        let root = crate::paths::root();
+        let register = std::fs::read_to_string(root.join(super::DECISIONS)).unwrap();
+        let spec = std::fs::read_to_string(root.join(super::SPEC)).unwrap();
+        assert_eq!(messages(&register, &spec), Vec::<String>::new());
     }
 }
