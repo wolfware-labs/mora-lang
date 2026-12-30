@@ -92,6 +92,18 @@ pub fn check(register: &str, spec: &str) -> (usize, Vec<Problem>) {
     (count, problems)
 }
 
+#[test]
+fn the_register_passes() {
+    let root = crate::paths::root();
+    let register = std::fs::read_to_string(root.join(DECISIONS)).unwrap();
+    let spec = std::fs::read_to_string(root.join(SPEC)).unwrap();
+    let (_, problems) = check(&register, &spec);
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    assert!(problems.is_empty());
+}
+
 #[cfg(test)]
 mod tests {
     const TABLE: &str =
