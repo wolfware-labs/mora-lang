@@ -164,6 +164,9 @@ jobs:
       - name: xtask error-codes
         if: ${{ !cancelled() }}
         run: cargo xtask error-codes
+      - name: xtask decisions
+        if: ${{ !cancelled() }}
+        run: cargo xtask decisions
       - name: xtask spec-examples
         if: ${{ !cancelled() }}
         run: cargo xtask spec-examples

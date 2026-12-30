@@ -1,3 +1,7 @@
 # Check out text files with LF on every platform. Golden tests compare
 # the renderer output with the spec and with fixtures byte for byte.
 * text=auto eol=lf
+
+# Keep both appended decisions on a local merge or rebase. The check
+# `cargo xtask decisions` catches repeated or misplaced numbers.
+docs/design/decisions.md merge=union
