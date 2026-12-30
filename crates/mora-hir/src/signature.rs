@@ -51,8 +51,11 @@ pub fn instance_fields(db: &dyn Db, item: ItemId) -> impl Iterator<Item = (u32, 
 /// §5.6, §6.2). One level only, for containment and codegen layout:
 /// the [instance fields](instance_fields) of a struct, the elements of a
 /// tuple or the payload of an option. Other types yield nothing. Class,
-/// array and function values are pointers. Generic types, unions and
-/// splices await their milestones.
+/// array and function values are pointers. Weak references refer to other
+/// storage. Interface and `any` values hold pointers to the data and its
+/// table. Enums have no payload. Type parameters, generic substitution,
+/// union cases, macro splices and undeclared standard library types await
+/// their milestones.
 ///
 /// What `==` compares is a separate question, answered in MIR's `later.rs`.
 pub fn stored_parts<'a>(db: &'a dyn Db, ty: &'a Ty) -> impl Iterator<Item = &'a Ty> + 'a {
