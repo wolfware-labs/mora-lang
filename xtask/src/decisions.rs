@@ -12,6 +12,10 @@ pub enum Problem {
     NoTable,
     /// The line after the delimiter does not start with a decision number.
     NotARow { line: usize },
+    /// A blank line after the delimiter ends the table.
+    BlankLine { line: usize },
+    /// The table has no decision rows.
+    NoRows,
     /// The number appeared before. `first` is the line where it first appeared.
     Repeated { line: usize, id: u32, first: usize },
     /// The number is smaller than `previous`, the number on the row above.
@@ -31,6 +35,11 @@ impl fmt::Display for Problem {
                 f,
                 "{DECISIONS}:{line}: expected a decision row starting with | D-<n> |"
             ),
+            Self::BlankLine { line } => write!(
+                f,
+                "{DECISIONS}:{line}: a blank line ends the table; rows run to the end of the file"
+            ),
+            Self::NoRows => write!(f, "{DECISIONS}:1: the table has no decision rows"),
             Self::Repeated { line, id, first } => {
                 write!(f, "{DECISIONS}:{line}: D-{id} repeats line {first}")
             }
@@ -69,6 +78,7 @@ pub fn check(register: &str, spec: &str) -> (usize, Vec<Problem>) {
         let mut previous = None;
         for (line, text) in lines {
             if text.trim().is_empty() {
+                problems.push(Problem::BlankLine { line });
                 continue;
             }
             let Some(id) = row_id(text) else {
@@ -87,6 +97,9 @@ pub fn check(register: &str, spec: &str) -> (usize, Vec<Problem>) {
             }
             previous = Some(id);
         }
+        if count == 0 {
+            problems.push(Problem::NoRows);
+        }
     }
 
     for (line, text) in (1..).zip(spec.lines()) {
@@ -101,6 +114,8 @@ pub fn check(register: &str, spec: &str) -> (usize, Vec<Problem>) {
 mod tests {
     const TABLE: &str =
         "# Decisions register\n\n| ID | Decision | Source | § |\n|---|---|---|---|\n";
+    const BLANK_LINE: &str =
+        "docs/design/decisions.md:6: a blank line ends the table; rows run to the end of the file";
     const NO_TABLE: &str =
         "docs/design/decisions.md:1: expected the decisions register title and table header";
 
@@ -114,10 +129,51 @@ mod tests {
 
     #[test]
     fn ordered_rows_pass_and_are_counted() {
-        let register = format!("{TABLE}| D-1 | Old | | |\n| D-2 | New | user | 1 |\n\n");
+        let register = format!("{TABLE}| D-1 | Old | | |\n| D-2 | New | user | 1 |\n");
         let (count, problems) = super::check(&register, "");
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn a_blank_line_between_rows_fails() {
+        let register = format!("{TABLE}| D-1 | A |\n\n| D-2 | B |");
+        assert_eq!(messages(&register, ""), [BLANK_LINE]);
+    }
+
+    #[test]
+    fn a_whitespace_only_line_fails() {
+        for space in [" ", "\t"] {
+            let register = format!("{TABLE}| D-1 | A |\n{space}\n| D-2 | B |");
+            assert_eq!(messages(&register, ""), [BLANK_LINE], "{space:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_ending_in_two_newlines_fails() {
+        let register = format!("{TABLE}| D-1 | A |\n\n");
+        assert_eq!(messages(&register, ""), [BLANK_LINE]);
+    }
+
+    #[test]
+    fn a_table_without_rows_fails() {
+        let no_rows = "docs/design/decisions.md:1: the table has no decision rows";
+        assert_eq!(messages(TABLE, ""), [no_rows]);
+        assert_eq!(
+            messages(&format!("{TABLE}x"), ""),
+            [
+                "docs/design/decisions.md:5: expected a decision row starting with | D-<n> |",
+                no_rows,
+            ]
+        );
+        assert_eq!(
+            messages(&format!("{TABLE}\n"), ""),
+            [
+                "docs/design/decisions.md:5: a blank line ends the table; \
+                 rows run to the end of the file",
+                no_rows,
+            ]
+        );
     }
 
     #[test]
@@ -225,7 +281,7 @@ mod tests {
 
     #[test]
     fn numbers_past_six_digits_fail() {
-        let register = format!("{TABLE}| D-1234567 | A |");
+        let register = format!("{TABLE}| D-1234567 | A |\n| D-1 | B |");
         assert_eq!(
             messages(&register, ""),
             ["docs/design/decisions.md:5: expected a decision row starting with | D-<n> |"]
@@ -234,12 +290,12 @@ mod tests {
 
     #[test]
     fn crlf_lines_read_like_lf() {
-        let register = format!("{TABLE}| D-2 | A |\n \n| D-1 | B |\n").replace('\n', "\r\n");
+        let register = format!("{TABLE}| D-2 | A |\n| D-1 | B |\n").replace('\n', "\r\n");
         let spec = "D-2\r\n| D-1 | B |\r\n";
         assert_eq!(
             messages(&register, spec),
             [
-                "docs/design/decisions.md:7: D-1 comes after D-2",
+                "docs/design/decisions.md:6: D-1 comes after D-2",
                 "docs/design/mora.md:2: D-1 is a decision row; \
                  decisions live in docs/design/decisions.md",
             ]

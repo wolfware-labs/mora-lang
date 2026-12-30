@@ -3489,7 +3489,7 @@ The [decisions register](decisions.md) lists one decision per row. The § column
 
 Source: **user** means decided by the project owner in the design discussion; **draft** means carried over from the first draft of the language; **author** means a call made while writing this document, open to review.
 
-To add a decision, append a row with a number larger than every number in the table. Numbers increase strictly from top to bottom. Leave gaps in place.
+To add a decision, append a row with a number larger than every number in the table. Numbers increase strictly from top to bottom. Leave gaps in place. Put no blank line before the new row or after it: a blank line ends the table, and the check refuses it.
 
 To supersede a decision, add a row for the new decision. Change the old decision's text to `Superseded by D-<n>: <what holds now>` and clear its Source and § cells.
 
