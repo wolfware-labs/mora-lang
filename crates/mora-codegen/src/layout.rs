@@ -183,6 +183,7 @@ impl<'db> Layouts<'db> {
                 self.cache.borrow_mut().insert(ty.clone(), layout);
                 continue;
             }
+            // Refuse the same types that the NoLayout arm of `compute` lists.
             if matches!(ty, Ty::Unsupported(_) | Ty::Error) || !open.insert(ty) {
                 return Err(LayoutError::NoLayout(ty.clone()));
             }
@@ -253,9 +254,10 @@ impl<'db> Layouts<'db> {
     /// The layout of `ty`, once the layouts of its fields are in the cache;
     /// `None` when it is larger than [`MAX_SIZE`] bytes.
     ///
-    /// # Errors
-    ///
-    /// [`LayoutError::NoLayout`] for a type with no layout.
+    /// `compute_fields_first` refuses `Ty::Unsupported` and `Ty::Error` before
+    /// reading their parts, so neither reaches this function. The `NoLayout`
+    /// arm only keeps the match exhaustive. Add any new type without a
+    /// layout in both places.
     fn compute(&self, ty: &Ty) -> Result<Option<Layout>, LayoutError> {
         Ok(match ty {
             Ty::Primitive(primitive) => Some(self.primitive(*primitive)),
