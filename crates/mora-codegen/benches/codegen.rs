@@ -12,6 +12,8 @@
 //!   tables off. `object-debug-macos` is `object-debug` for `aarch64-macos`,
 //!   the Mach-O unwind and DWARF sections.
 //! - `size/struct-chain` checks the layouts of 1,000 nested structs.
+//! - `size/stored-parts` checks a chain of 1,000 tuple fields and
+//!   1,000 separate structs that hold those links in options.
 //! - `program/collect` times `Program::collect` on the same project, once its
 //!   queries have run: the walk over the bodies and the check that no two
 //!   functions share a symbol.
@@ -34,8 +36,9 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use mora_codegen::{Backend, Cranelift, Optimize, Program, Settings};
-use mora_hir::test_support::{TestDb, app, struct_chain};
+use mora_codegen::{Backend, Cranelift, Layouts, Optimize, Program, Settings};
+use mora_hir::Ty;
+use mora_hir::test_support::{TestDb, app, file_named, item_named, struct_chain};
 use mora_span::Project;
 use mora_target::Target;
 use object::Object as _;
@@ -293,12 +296,31 @@ fn macos_object(c: &mut Criterion, name: &str, program: &Program<'_>) {
 }
 
 fn sizes(c: &mut Criterion) {
+    const LINKS: usize = 1000;
+
     let db = TestDb::isolated();
     let text = struct_chain(999);
     let project = app(&db, &[("src/Program.mr", &text)]);
     let target = Target::host().unwrap();
     mora_codegen::check_sizes(&db, project, &target).unwrap();
     c.bench_function("size/struct-chain", |b| {
+        b.iter(|| mora_codegen::check_sizes(&db, black_box(project), &target).unwrap());
+    });
+
+    let mut text = String::new();
+    for n in 0..LINKS {
+        writeln!(text, "struct S{n} {{ public X: (S{}, int); }}", n + 1).unwrap();
+    }
+    writeln!(text, "struct S{LINKS} {{ public X: int; }}").unwrap();
+    for n in 0..LINKS {
+        writeln!(text, "struct O{n} {{ public Z: S{n}?; }}").unwrap();
+    }
+    let project = app(&db, &[("src/Program.mr", &text)]);
+    let file = file_named(&db, project, "src/Program.mr");
+    let first = Ty::Struct(item_named(&db, project, file, "S0"));
+    Layouts::new(&db, &target).of(&first);
+    mora_codegen::check_sizes(&db, project, &target).unwrap();
+    c.bench_function("size/stored-parts", |b| {
         b.iter(|| mora_codegen::check_sizes(&db, black_box(project), &target).unwrap());
     });
 }
