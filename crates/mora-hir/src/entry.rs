@@ -19,15 +19,20 @@ pub enum EntryPoint {
     None,
     /// The top-level statements of the entry file.
     Statements(SourceFile),
-    /// The one `Main` function.
+    /// The one `Main` whose signature §4.6 accepts. Only this variant
+    /// lets the program start by calling a declared `Main`.
     Main(ItemId),
-    /// The only `Main` has an invalid entry point signature.
+    /// The only `Main` fails the signature check in §4.6 (`MR0119`,
+    /// `MR0120` or an error in a type).
     Invalid(ItemId),
     /// More than one candidate: `MR0124`.
     Conflict,
 }
 
 /// The entry point, or why there is not exactly one.
+///
+/// Code generation and argument passing (#49) rely on [`EntryPoint::Main`]
+/// identifying only a function whose signature has passed the checks in §4.6.
 #[salsa::tracked(returns(copy))]
 pub fn entry_point(db: &dyn Db, project: Project) -> EntryPoint {
     if project.kind(db) == ProjectKind::Lib {
@@ -52,6 +57,7 @@ pub fn entry_point(db: &dyn Db, project: Project) -> EntryPoint {
     }
 }
 
+/// The entry file when it contains top-level statements (§4.6).
 fn entry_statements(map: &DefMap) -> Option<SourceFile> {
     map.entry_file()
         .filter(|file| map.statement_files().contains(file))
@@ -69,6 +75,7 @@ enum MainProblem {
     Reported,
 }
 
+/// Why the parameters or type parameters disqualify `main` under §4.6.
 fn main_problems(
     db: &dyn Db,
     main: ItemId,
@@ -169,8 +176,9 @@ pub(crate) fn entry_diagnostics(
     }
 }
 
-/// `MR0119` at the name for a parameter problem, and `MR0120` at the
-/// return type when the entry point cannot return it (§4.6).
+/// `MR0119` marks the name when `Main` takes invalid parameters or when
+/// `Main` or an enclosing type declares type parameters. `MR0120` marks
+/// an invalid return type (§4.6).
 fn main_diagnostics(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
     let Some(function) = signature(db, main).as_function() else {
         return;
