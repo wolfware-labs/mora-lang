@@ -15,7 +15,8 @@ updates:
   # The fuzz crate is outside the workspace and has its own lockfile. Only
   # libfuzzer-sys is updated here: the crates it shares with the workspace
   # follow Cargo.lock (cargo xtask fuzz-lock).
-  # A workflow commits the rebuilt fuzz lock on root cargo PRs and starts CI.
+  # .github/workflows/dependabot-fuzz-lock.yml commits the rebuilt fuzz
+  # lock on root cargo PRs and starts CI.
   - package-ecosystem: cargo
     directory: /fuzz
     schedule:
