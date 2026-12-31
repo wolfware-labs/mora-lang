@@ -71,6 +71,9 @@ dispatch_case 'second job writes' 1 "$read_only" "$upload" '  other:' '    permi
 dispatch_case 'wrong upload scope' 1 "$read_only" "$upload" '      contents: write'
 dispatch_case 'job write-all' 1 "$read_only" "$upload" '  other:' '    permissions: write-all'
 dispatch_case 'inline write' 1 "$read_only" "$upload" '  other:' '    permissions: { contents: write }'
+dispatch_case 'single-quoted write' 1 "$read_only" "$upload" '  other:' '    permissions:' "      contents: 'write'"
+dispatch_case 'double-quoted write' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: "write"'
+dispatch_case 'quoted inline write' 1 "$read_only" "$upload" '  other:' "    permissions: { contents: 'write' }"
 dispatch_case 'no upload write' 1 "$read_only" 'jobs:' '  coverage-upload:'
 dispatch_case 'only write in wrong job' 1 "$read_only" 'jobs:' '  other:' '    permissions:' '      id-token: write'
 dispatch_case 'write outside jobs' 1 "$read_only" 'jobs:' '  coverage-upload:' 'env:' '  id-token: write'

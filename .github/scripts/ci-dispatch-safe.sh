@@ -36,7 +36,7 @@ if ! problem=$(awk '
     job = $1
     sub(/:.*/, "", job)
   }
-  /:[[:space:]]*write/ {
+  /:[[:space:]]*["'\'']?write/ {
     if (job != "coverage-upload" || !/^[[:space:]]*id-token: write[[:space:]]*$/ || ++writes != 1)
       refuse("write scope")
   }
