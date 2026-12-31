@@ -82,7 +82,13 @@ fn a_main_with_other_parameters_or_type_parameters_is_not_an_entry_point() {
         ("Main(args: char[]) {}", &["args: char[]"]),
         ("Main(args: string[][]) {}", &["args: string[][]"]),
         ("Main(args: string[]?) {}", &["args: string[]?"]),
+        ("Main(args: string?) {}", &["args: string?"]),
+        ("Main(f: () => string) {}", &["f: () => string"]),
         ("Main(args: string[], n: int) {}", &["n: int"]),
+        (
+            "Main(args: string[], rest: string[]) {}",
+            &["rest: string[]"],
+        ),
         ("Main<T>() {}", &["<T>"]),
         ("class A<T> { static Main() {} }", &["<T>"]),
         ("struct O<T> { struct I { static Main() {} } }", &["<T>"]),
@@ -103,13 +109,16 @@ fn a_main_with_other_parameters_or_type_parameters_is_not_an_entry_point() {
         assert!(errors.next().is_none(), "{text}: {:?}", codes(reported));
         let file = project.files(&db)[0].text(&db);
         assert_eq!(&file[error.primary.span.range], "Main", "{text}");
-        let secondary: Vec<_> = error
-            .secondary
-            .iter()
-            .map(|label| &file[label.span.range])
-            .collect();
-        assert_eq!(secondary, labels, "{text}");
+        assert_eq!(secondary_texts(file, error), labels, "{text}");
     }
+}
+
+fn secondary_texts<'a>(file: &'a str, error: &Diagnostic) -> Vec<&'a str> {
+    error
+        .secondary
+        .iter()
+        .map(|label| &file[label.span.range])
+        .collect()
 }
 
 #[test]
@@ -170,6 +179,17 @@ fn a_type_error_in_main_is_reported_once() {
         let point = entry_point(&db, project);
         assert!(matches!(point, EntryPoint::Invalid(_)), "{text}: {point:?}");
     }
+}
+
+#[test]
+fn a_refused_parameter_after_a_type_error_is_still_labeled() {
+    let db = TestDb::new();
+    let project = app(&db, &[("src/Program.mr", "Main(args: Strin[], n: int) {}")]);
+    let reported = diagnostics(&db, project);
+    assert_eq!(codes(reported), ["MR0127", "MR0119"]);
+    let file = project.files(&db)[0].text(&db);
+    assert_eq!(secondary_texts(file, &reported[1]), ["n: int"]);
+    assert!(matches!(entry_point(&db, project), EntryPoint::Invalid(_)));
 }
 
 #[test]
