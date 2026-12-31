@@ -20,6 +20,18 @@ if ! problem=$(awk '
   /^[[:space:]]*(#|$)/ { next }
   /(^|[^A-Za-z0-9_])secrets([^A-Za-z0-9_]|$)/ { refuse("secrets") }
 
+  {
+    indent = match($0, /[^[:space:]]/)
+    if (/^[[:space:]]*permissions:/) {
+      scope_indent = indent
+      in_scope = 1
+    } else if (indent <= scope_indent) {
+      in_scope = 0
+    }
+    if (in_scope && (/:[[:space:]]*[>|!&*]/ || /^[[:space:]]*[>|!&*]/))
+      refuse("permissions spelling")
+  }
+
   /^[^[:space:]]/ {
     jobs = /^jobs:[[:space:]]*$/
     job = ""

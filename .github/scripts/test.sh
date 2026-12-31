@@ -74,6 +74,18 @@ dispatch_case 'inline write' 1 "$read_only" "$upload" '  other:' '    permission
 dispatch_case 'single-quoted write' 1 "$read_only" "$upload" '  other:' '    permissions:' "      contents: 'write'"
 dispatch_case 'double-quoted write' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: "write"'
 dispatch_case 'quoted inline write' 1 "$read_only" "$upload" '  other:' "    permissions: { contents: 'write' }"
+dispatch_case 'folded block scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: >-' '        write'
+dispatch_case 'literal block scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: |' '        write'
+dispatch_case 'tagged scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: !!str write'
+dispatch_case 'anchored scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: &scope write'
+dispatch_case 'aliased scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: *scope'
+dispatch_case 'aliased permissions' 1 "$read_only" "$upload" '  other:' '    permissions: *perms'
+dispatch_case 'tag in inline permissions' 1 "$read_only" "$upload" '  other:' '    permissions: { contents: !!str write }'
+dispatch_case 'tagged upload scope' 1 "$read_only" 'jobs:' '  coverage-upload:' '    permissions:' '      id-token: !!str write'
+dispatch_case 'anchor before scope key' 1 "$read_only" "$upload" '  other:' '    permissions:' '' '# comment' '      &key contents: read'
+cp case.err output
+expect 'permissions error gives only line and rule' 0 cmp -s output <(echo 'ci-dispatch: line 11: permissions spelling')
+dispatch_case 'block scalar outside permissions' 0 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read' '    steps:' '      - run: |' '          echo ok'
 dispatch_case 'no upload write' 1 "$read_only" 'jobs:' '  coverage-upload:'
 dispatch_case 'only write in wrong job' 1 "$read_only" 'jobs:' '  other:' '    permissions:' '      id-token: write'
 dispatch_case 'write outside jobs' 1 "$read_only" 'jobs:' '  coverage-upload:' 'env:' '  id-token: write'
