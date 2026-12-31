@@ -27,11 +27,33 @@ if ! problem=$(awk '
     exit 1
   }
 
-  /^[[:space:]]*(#|$)/ { next }
   /(^|[^A-Za-z0-9_])secrets([^A-Za-z0-9_]|$)/ { refuse("secrets") }
+  /^[[:space:]]*$/ { next }
 
   {
     indent = match($0, /[^[:space:]]/) - 1
+    if (indent <= owner) in_block = 0
+  }
+  /^[[:space:]]*#/ { next }
+  /\\[xuU]/ { refuse("yaml escape") }
+  !in_block {
+    if (/\\[[:space:]]*$/) refuse("yaml escape")
+    if (/^[[:space:]]*(-[[:space:]]+)?[&*][A-Za-z0-9_-]/ ||
+        /:[[:space:]]+[&*][A-Za-z0-9_-]/ ||
+        /(\[|[{,])[[:space:]]*[&*][A-Za-z0-9_-]/ ||
+        /(^|[[:space:]{,])<<[[:space:]]*:/)
+      refuse(job_permissions && indent > 4 ? "permissions spelling" : "yaml anchor")
+
+    if (/:[[:space:]]+[|>][-+0-9]*[[:space:]]*$/) {
+      in_block = 1
+      owner = match($0, /^[[:space:]]*-[[:space:]]+/) ? RLENGTH : indent
+    } else if (/^[[:space:]]*-[[:space:]]+[|>][-+0-9]*[[:space:]]*$/) {
+      in_block = 1
+      owner = indent
+    }
+  }
+
+  {
     if (indent < 4) job = ""
     if (indent <= 4) job_permissions = 0
   }
