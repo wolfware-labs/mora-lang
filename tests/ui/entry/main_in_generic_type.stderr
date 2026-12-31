@@ -1,0 +1,33 @@
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_in_generic_type.mr:3:19
+  |
+2 | struct A<T> {
+  |         --- this enclosing type declares type parameters
+3 |     public static Main(x: T) { } //~ ERROR MR0119
+  |                   ^^^^ ---- an entry point cannot take this parameter
+  |                   |
+  |                   this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_in_generic_type.mr:8:16
+  |
+6 | struct Outer<T> {
+  |             --- this enclosing type declares type parameters
+7 |     struct Inner {
+8 |         static Main() {} //~ ERROR MR0119 //~ ERROR MR0124
+  |                ^^^^ this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_in_generic_type.mr:8:16
+  |
+3 |     public static Main(x: T) { } //~ ERROR MR0119
+  |                   ---- the first `Main` is here
+...
+8 |         static Main() {} //~ ERROR MR0119 //~ ERROR MR0124
+  |                ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`

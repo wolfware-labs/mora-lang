@@ -17,6 +17,8 @@
 //! - `program/collect` times `Program::collect` on the same project, once its
 //!   queries have run: the walk over the bodies and the check that no two
 //!   functions share a symbol.
+//! - `program/collect-main` times the same walk with the statements in a
+//!   `Main` function, whose symbol uses its bare name (§13.7).
 //! - `std-features/*` are the same on the project whose files use what the
 //!   standard library brings: each helper starts with a branch that ends in
 //!   `Todo()`, which never returns, each label is an interpolated string
@@ -175,8 +177,7 @@ fn texts(features: bool) -> Vec<(String, String)> {
 
 /// The project in `db`, which must have no error, or the benchmark measures
 /// error recovery instead of the common path.
-fn project(db: &TestDb, features: bool) -> Project {
-    let texts = texts(features);
+fn project(db: &TestDb, texts: &[(String, String)]) -> Project {
     let files: Vec<(&str, &str)> = texts
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
@@ -206,15 +207,15 @@ fn program<'db>(db: &'db TestDb, project: Project, own: usize, std: usize) -> Pr
     program
 }
 
-/// `collect` in the group `name`: `Program::collect` of `project`, whose
-/// queries have run, so the time is the walk over the bodies and the check
-/// that no two functions share a symbol.
-fn collect(c: &mut Criterion, name: &str, db: &TestDb, project: Project) {
-    let mut group = c.benchmark_group(name);
-    group.bench_function("collect", |b| {
+/// Time collection after the first walk has run the queries for `project`.
+fn collect<'db>(c: &mut Criterion, name: &str, db: &'db TestDb, project: Project) -> Program<'db> {
+    let program = program(db, project, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
+    let mut group = c.benchmark_group("program");
+    group.bench_function(name, |b| {
         b.iter(|| black_box(Program::collect(db, project, &mora_codegen::MirSource).unwrap()));
     });
     group.finish();
+    program
 }
 
 /// The object variants of `program` in the group `name`.
@@ -335,11 +336,19 @@ fn cold(c: &mut Criterion) {
     // `Console.WriteLine` of `int` and of `string`, and the members of
     // `Formatter` they call: `Begin`, `Write` of `string` and `int`, and
     // `Print`.
-    let project = project(&db, false);
-    let program = program(&db, project, 1 + FILES * (FUNCTIONS * 2 + 2), 6);
-    collect(c, "program", &db, project);
+    let project = project(&db, &texts(false));
+    let program = collect(c, "collect", &db, project);
     objects(c, "cold", &program);
     macos_object(c, "cold", &program);
+}
+
+fn collect_main(c: &mut Criterion) {
+    let db = TestDb::isolated();
+    let mut files = texts(false);
+    let entry = &mut files[0].1;
+    *entry = format!("Main(): int {{\n{entry}return 0;\n}}\n");
+    let project = project(&db, &files);
+    collect(c, "collect-main", &db, project);
 }
 
 fn std_features(c: &mut Criterion) {
@@ -350,7 +359,7 @@ fn std_features(c: &mut Criterion) {
     // `Formatter` they and the interpolated strings call: `Begin`, `Write`
     // of `string`, `int`, `long`, `double`, `char` and `bool`, `Finish` and
     // `Print`.
-    let project = project(&db, true);
+    let project = project(&db, &texts(true));
     let program = program(&db, project, 1 + FILES * (FUNCTIONS * 2 + 4), 11);
     objects(c, "std-features", &program);
 }
@@ -358,6 +367,6 @@ fn std_features(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = Criterion::default().measurement_time(Duration::from_secs(10));
-    targets = cold, std_features, sizes
+    targets = cold, collect_main, std_features, sizes
 }
 criterion_main!(benches);

@@ -10,7 +10,7 @@
 //!   diagnostics need are in [`item_source_map`].
 //! - [`def_map`] puts the item trees of a project together: the namespaces
 //!   its folders give (§4.2), the items in each, the dependencies and the
-//!   entry point (§4.6).
+//!   candidates for the [entry point](entry_point) (§4.6).
 //!
 //! [`resolve_path`] looks a path up from a file, in the order of §14.5.
 //! [`signature()`] gives an item's types with their names looked up, and
@@ -28,6 +28,7 @@ mod captures;
 mod codec;
 mod defs;
 mod diverging;
+mod entry;
 mod extensions;
 mod inference;
 mod items;
@@ -64,10 +65,10 @@ pub use codec::{
     write_primitive,
 };
 pub use defs::{
-    DefMap, EntryPoint, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map,
-    project_structs,
+    DefMap, FolderProblem, ItemId, Namespace, NamespaceId, NamespaceRef, def_map, project_structs,
 };
 pub use diverging::is_literal_bool;
+pub use entry::{EntryPoint, entry_point};
 pub use extensions::{
     ExtensionMemberId, extension_file_scope, extension_receiver, extension_signature,
 };

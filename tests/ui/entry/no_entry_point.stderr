@@ -1,0 +1,7 @@
+error[MR0511]: the application has no entry point
+ --> mora.toml:2:8
+  |
+2 | name = 'app' # //~ ERROR MR0511
+  |        ^^^^^
+  |
+  = note: add a `Main` function or top-level statements in the entry file

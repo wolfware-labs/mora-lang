@@ -445,11 +445,13 @@ The folder is the default boundary (D-97). A declaration without a visibility mo
 An app has exactly one entry point:
 
 - **Top-level statements** in the entry file (`src/Program.mr` unless `[project] entry` names another). The statements form the body of a generated `Main`. `args` is in scope with type `string[]`. If any statement contains `await`, the generated `Main` is async (§12.2).
-- **Or** one function named `Main` declared anywhere in the project, at namespace level or as a `static` method of a type other than an interface, with one of these signatures, optionally `async`: `Main()`, `Main(args: string[])`, `Main(...): int`, `Main(...): Result<(), E>`, `Main(...): Result<int, E>`. An omitted return type means `()`.
+- **Or** one function named `Main` declared anywhere in the project, at namespace level or as a `static` method of a type other than an interface. Neither `Main` nor any type enclosing it declares type parameters. It takes no parameters or one parameter of type `string[]` with any name, in the default `in` mode (`args: string[]` or `in args: string[]`, §10.3), without `ref`, `move`, `params` or a default value. The function may be `async` and returns `()`, `int`, `Result<(), E>` or `Result<int, E>`. An omitted return type means `()`.
 
 The return type of generated `Main` is inferred: `()` when no statement uses `?` or `return`, otherwise the type that the `return` statements and `?` operators require (for example `Result<(), IoError>`).
 
 A `Main` declared with another return type, or top-level statements whose first `return` with a value gives the generated `Main` another type, is error `MR0120`.
+
+A `Main` in an entry point position that declares type parameters, is inside a generic type at any depth or takes any other parameters is error `MR0119`. It still counts as a `Main` for `MR0124`. In a library, a function named `Main` is an ordinary function.
 
 | Outcome | Process exit code | Output |
 |---|---|---|
@@ -2047,7 +2049,7 @@ For each pair of concrete type and interface used as a dynamic value, the compil
 
 ### 13.8 Startup and process exit
 
-The runtime's entry point (`main`, called by the C runtime start files) installs handlers, collects the process arguments, runs `Main` on the executor if it is async or directly if not, and returns the exit code. `Environment.Exit(code)` flushes stdout and stderr and exits without running destructors.
+The runtime's entry point (`main`, called by the C runtime start files) installs handlers, collects the process arguments, runs the entry point §4.6 accepts on the executor if it is async or directly if not, and returns the exit code. `Environment.Exit(code)` flushes stdout and stderr and exits without running destructors.
 
 **Arguments.** The runtime keeps every argument the process was started with, as text, for the life of the process: on Linux and macOS the byte strings the C runtime passes to `main`, and on Windows the UTF-16 command line of the process, split into arguments by the rules of the platform's C runtime. The first is the program's name as the system gave it. A `string` holds valid UTF-8 (§13.4), so an argument that is not valid text is converted, never kept as it is: on Linux and macOS each maximal ill-formed part of the bytes becomes one U+FFFD, the replacement character, with the parts the Unicode Standard's practice for substituting ill-formed subsequences defines, and on Windows each unpaired surrogate becomes one U+FFFD. Valid text arrives unchanged, so a converted argument looks the same as one that held U+FFFD already (D-160). `Environment.GetCommandLineArgs()` returns these strings (§15.6), and the `args` of the entry point (§4.6) are built from them with M2.3, which brings arrays.
 

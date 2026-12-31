@@ -1,0 +1,142 @@
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:2:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ^^^^ ------ an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0120]: an entry point cannot return `string`
+ --> tests/ui/entry/main_parameters.mr:2:26
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  |                          ^^^^^^ the return type of `Main`
+  |
+  = note: an entry point returns `()`, `int`, `Result<(), E>` or `Result<int, E>`
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:3:1
+  |
+3 | Main(ref args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ ------------------ an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:4:1
+  |
+4 | Main(move args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ ------------------- an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:5:1
+  |
+5 | Main(params args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ --------------------- an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:6:1
+  |
+6 | Main(args: string[] = []) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ ------------------- an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:7:1
+  |
+7 | Main(args: int[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ ----------- an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_parameters.mr:8:1
+  |
+8 | Main(args: string[], n: int) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^                 ------ an entry point cannot take this parameter
+  | |
+  | this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_parameters.mr:3:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ---- the first `Main` is here
+3 | Main(ref args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_parameters.mr:4:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ---- the first `Main` is here
+3 | Main(ref args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+4 | Main(move args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_parameters.mr:5:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ---- the first `Main` is here
+...
+5 | Main(params args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_parameters.mr:6:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ---- the first `Main` is here
+...
+6 | Main(args: string[] = []) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_parameters.mr:7:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ---- the first `Main` is here
+...
+7 | Main(args: int[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`
+
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/main_parameters.mr:8:1
+  |
+2 | Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+  | ---- the first `Main` is here
+...
+8 | Main(args: string[], n: int) {} //~ ERROR MR0119 //~ ERROR MR0124
+  | ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`

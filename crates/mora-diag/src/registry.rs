@@ -101,6 +101,7 @@ registry! {
     MR0113 = 113: "a modifier that does not apply to the declaration it is on",
     MR0114 = 114: "a constant without a value",
     MR0115 = 115: "a member that this declaration cannot have",
+    MR0119 = 119: "a `Main` with invalid parameters or type parameters on it or an enclosing type",
     MR0120 = 120: "an entry point whose return type is not `()`, `int`, `Result<(), E>` or `Result<int, E>`",
     MR0121 = 121: "a folder under `src/` does not give a namespace name, or two folders give the same one",
     MR0122 = 122: "a dependency source the MVP does not support",

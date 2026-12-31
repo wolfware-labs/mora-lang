@@ -1,0 +1,10 @@
+// No type around the entry point declares type parameters (§4.6).
+struct A<T> {
+    public static Main(x: T) { } //~ ERROR MR0119
+}
+
+struct Outer<T> {
+    struct Inner {
+        static Main() {} //~ ERROR MR0119 //~ ERROR MR0124
+    }
+}

@@ -1,0 +1,2 @@
+// The entry point declares no type parameters (§4.6).
+async Main<T>(a: T): T => a; //~ ERROR MR0119 //~ ERROR MR0120

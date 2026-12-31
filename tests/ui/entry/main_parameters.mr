@@ -1,0 +1,8 @@
+// The entry point takes no parameters or one string array in the default in mode (§4.6).
+Main(x: int, y: string): string => y; //~ ERROR MR0119 //~ ERROR MR0120
+Main(ref args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+Main(move args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+Main(params args: string[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+Main(args: string[] = []) {} //~ ERROR MR0119 //~ ERROR MR0124
+Main(args: int[]) {} //~ ERROR MR0119 //~ ERROR MR0124
+Main(args: string[], n: int) {} //~ ERROR MR0119 //~ ERROR MR0124
