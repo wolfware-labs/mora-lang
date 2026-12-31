@@ -138,6 +138,11 @@ fn analyze<'db>(
 /// Only a missing entry point can leave [`analyze`] without a program or
 /// an error. The front end reports every invalid or conflicting entry
 /// point, and [`analyze`] returns before collection on any error.
+///
+/// # Panics
+///
+/// With an internal error if [`mora_hir::entry_point()`] returns anything
+/// other than [`EntryPoint::None`], which indicates a front-end bug.
 fn assert_no_entry_point(db: &dyn Db, project: Project) {
     let entry = mora_hir::entry_point(db, project);
     assert!(
