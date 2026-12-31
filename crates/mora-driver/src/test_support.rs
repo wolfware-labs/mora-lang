@@ -19,8 +19,8 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
     })
 }
 
-/// Spells the same folder as `folder/../name`. Joining paths would remove
-/// the parent component from a verbatim Windows path.
+/// Spells `folder` as `<folder>/../<its own last component>`. Joining paths
+/// would remove the parent component from a verbatim Windows path.
 #[cfg(test)]
 pub(crate) fn with_parent_component(folder: &std::path::Path) -> std::path::PathBuf {
     use std::ffi::OsStr;
