@@ -137,11 +137,13 @@ pub(crate) fn entry_diagnostics(
     if project.kind(db) == ProjectKind::Lib {
         return;
     }
-    for &main in map.mains() {
-        main_diagnostics(db, main, out);
+    let mains = map.mains();
+    for &main in mains {
+        if let Some(function) = signature(db, main).as_function() {
+            main_diagnostics(db, main, function, out);
+        }
     }
     let statements = entry_statements(map);
-    let mains = map.mains();
     let (rest, first) = match statements {
         Some(file) => (
             mains,
@@ -179,10 +181,7 @@ pub(crate) fn entry_diagnostics(
 /// `MR0119` marks the name when `Main` takes invalid parameters or when
 /// `Main` or an enclosing type declares type parameters. `MR0120` marks
 /// an invalid return type (§4.6).
-fn main_diagnostics(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
-    let Some(function) = signature(db, main).as_function() else {
-        return;
-    };
+fn main_diagnostics(db: &dyn Db, main: ItemId, function: &FnSignature, out: &mut Vec<Diagnostic>) {
     let sources = signature_sources(db, main.file);
     let source = &sources[arena_index(main.item)];
     let problems: Vec<_> = main_problems(db, main, function)
@@ -219,18 +218,16 @@ fn main_diagnostics(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
         });
         out.push(labels.fold(diagnostic, Diagnostic::with_secondary));
     }
-    if is_entry_return(&function.ret) {
-        return;
+    if let Some(range) = source.ret
+        && !is_entry_return(&function.ret)
+    {
+        let written = &main.file.text(db)[range];
+        out.push(entry_return_error(
+            &format!("`{written}`"),
+            Span::new(main.file.id(db), range),
+            "the return type of `Main`",
+        ));
     }
-    let Some(range) = source.ret else {
-        return;
-    };
-    let written = &main.file.text(db)[range];
-    out.push(entry_return_error(
-        &format!("`{written}`"),
-        Span::new(main.file.id(db), range),
-        "the return type of `Main`",
-    ));
 }
 
 /// `MR0120` at `span`, `label`ed: an entry point returns `what`, a type
