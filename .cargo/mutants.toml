@@ -75,14 +75,14 @@ exclude_re = [
     # same memory as `-1`.
     '^crates/mora-rt/src/stack_overflow/unix\.rs:638:17: delete - in AltStack::map$',
     # Lock-file flags of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:238:44: replace \| with \^ in create_or_open$',
-    '^crates/mora-driver/src/fs/unix\.rs:238:61: replace \| with \^ in create_or_open$',
+    '^crates/mora-driver/src/fs/unix\.rs:236:44: replace \| with \^ in create_or_open$',
+    '^crates/mora-driver/src/fs/unix\.rs:236:61: replace \| with \^ in create_or_open$',
     # The file is made with `O_CREAT` and `O_EXCL` beside the shared flags, all
     # of distinct bits: `|` and `^` give the same bits.
-    '^crates/mora-driver/src/fs/unix\.rs:295:32: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:295:50: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:295:67: replace \| with \^ in Directory::make_file$',
-    '^crates/mora-driver/src/fs/unix\.rs:296:52: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:283:32: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:283:50: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:283:67: replace \| with \^ in Directory::make_file$',
+    '^crates/mora-driver/src/fs/unix\.rs:284:52: replace \| with \^ in Directory::make_file$',
     # A fuzz seed's mode is 0 or `CONSTANTS_BIT`, so its bit 0 is clear
     # and `|` and `^` set it alike.
     '^crates/mora-driver/src/cache/fixture\.rs:252:21: replace \| with \^ in StdCacheSample::fuzz_seeds$',
@@ -92,7 +92,7 @@ exclude_re = [
     #   permission error: the two differ only where a file system fails the
     #   plain open and lets `O_PATH` through, as a FUSE file system whose
     #   `opendir` fails with `EIO`, which no test machine mounts.
-    '^crates/mora-driver/src/fs/unix\.rs:70:44: replace match guard error\.kind\(\) == io::ErrorKind::PermissionDenied with true in Directory::open_dir_to_pass_through$',
+    '^crates/mora-driver/src/fs/unix\.rs:68:44: replace match guard error\.kind\(\) == io::ErrorKind::PermissionDenied with true in Directory::open_dir_to_pass_through$',
     # - A test helper (feature `test-support`) answering yes for a folder its
     #   group can write: whether that is right depends on the machine's
     #   groups, so no test can make it say no everywhere. A folder its group
@@ -137,7 +137,7 @@ exclude_re = [
     # fix_refuses_a_source_junction_and_keeps_the_outside_file
     # (crates/mora-cli/tests/cli.rs) and the other junction tests expect a
     # refusal that a missing junction changes.
-    '^crates/mora-test-support/src/scratch\.rs:131:5: replace junction with \(\)$',
+    '^crates/mora-test-support/src/scratch\.rs:146:5: replace junction with \(\)$',
     # - Windows hosts only: whether an ancestor is under the user profile.
     #   CI's `platforms` job runs the project search tests there.
     '^crates/mora-driver/src/project_root\.rs:100:5: replace qualifies -> Result<bool, ProjectIoError> with Ok\(false\)$',

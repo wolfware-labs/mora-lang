@@ -19,6 +19,23 @@ pub fn group_may_write_ancestor(folder: &Path) -> io::Result<bool> {
     })
 }
 
+/// Spells `folder` as `<folder>/../<its own last component>`. Joining paths
+/// would remove the parent component from a verbatim Windows path.
+#[cfg(test)]
+pub(crate) fn with_parent_component(folder: &std::path::Path) -> std::path::PathBuf {
+    use std::ffi::OsStr;
+    use std::path::{Component, MAIN_SEPARATOR_STR, PathBuf};
+
+    let parts = [
+        folder.as_os_str(),
+        OsStr::new(".."),
+        folder.file_name().unwrap(),
+    ];
+    let path = PathBuf::from(parts.join(OsStr::new(MAIN_SEPARATOR_STR)));
+    assert!(path.components().any(|part| part == Component::ParentDir));
+    path
+}
+
 #[cfg(unix)]
 pub(crate) fn fixture_std(db: &mut crate::Database, source: &str) -> mora_span::Project {
     let file = db.file(

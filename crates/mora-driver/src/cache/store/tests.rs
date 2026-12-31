@@ -473,7 +473,7 @@ fn a_failed_rename_or_unwritable_folder_reports_the_io_error() {
 fn a_moved_folder_does_not_redirect_publication_or_cleanup() {
     let f = Fixture::new();
     let cache = f.open(1).unwrap();
-    let parent = Directory::cache_root(&f.base)
+    let parent = Directory::root(&f.base)
         .unwrap()
         .open_path(&["mora"])
         .unwrap();
@@ -556,12 +556,12 @@ fn folder_modes_under_a_group_umask_in_child() {
         umask(Mode::from_bits_truncate(0o002));
         let mode =
             |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let scratch = Scratch::new(std::env::temp_dir(), "mora-cache-umask");
-        let root = scratch.path().canonicalize().unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let scratch = Scratch::in_temp("mora-cache-umask");
+        let root = scratch.path();
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
 
         // A build's work folder and its lock.
-        let folders = BuildFolders::prepare(&root, ProfileName::Dev, None).unwrap();
+        let folders = BuildFolders::prepare(root, ProfileName::Dev, None).unwrap();
         let work = folders.work_folder().unwrap();
         assert_eq!(mode(work.path()), 0o775, "build work folder");
         assert_eq!(mode(&work.path().join(".lock")), 0o664, "build work lock");

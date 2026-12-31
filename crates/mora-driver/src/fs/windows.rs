@@ -58,9 +58,8 @@ struct Held {
 }
 
 impl Directory {
-    /// Opens the project folder by its path, following links and junctions in it
-    /// and above it (§17.3).
-    pub(crate) fn root(path: &Path) -> Result<Self, OpenProblem> {
+    /// The platform half of [`Directory::root`], which has checked the path.
+    pub(super) fn open_root(path: &Path) -> Result<Self, OpenProblem> {
         let path = std::path::absolute(path)?;
         let file = OpenOptions::new()
             .read(true)

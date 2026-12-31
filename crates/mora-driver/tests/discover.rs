@@ -13,7 +13,7 @@ use mora_test_support::Scratch;
 use mora_test_support::junction;
 
 fn project(name: &str) -> Scratch {
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), name)
+    Scratch::resolved(env!("CARGO_TARGET_TMPDIR"), name)
 }
 
 fn inspect(root: &Path) -> (Vec<String>, Vec<(String, String)>) {

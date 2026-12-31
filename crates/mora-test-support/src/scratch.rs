@@ -70,8 +70,12 @@ impl Scratch {
             "{name:?} is not a name every platform accepts"
         );
         let parent = parent.as_ref();
-        fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
+        Self::make_parent(parent);
         Scratch::create(parent.join(format!("{name}-{}", std::process::id())))
+    }
+
+    fn make_parent(parent: &Path) {
+        fs::create_dir_all(parent).unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
     }
 
     /// Creates a scratch folder under the resolved system temporary directory.
@@ -80,7 +84,18 @@ impl Scratch {
     ///
     /// When the temporary directory cannot be resolved or the folder cannot be created.
     pub fn in_temp(name: &str) -> Scratch {
-        let parent = std::env::temp_dir();
+        Self::resolved(std::env::temp_dir(), name)
+    }
+
+    /// Creates a scratch folder under the resolved path of `parent`, making
+    /// the parent first if it is missing.
+    ///
+    /// # Panics
+    ///
+    /// When `parent` cannot be created or resolved, or [`Scratch::new`] panics.
+    pub fn resolved(parent: impl AsRef<Path>, name: &str) -> Scratch {
+        let parent = parent.as_ref();
+        Self::make_parent(parent);
         let resolved = parent
             .canonicalize()
             .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
@@ -196,6 +211,26 @@ mod tests {
         );
         assert!(dir.is_dir());
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_resolved_scratch_folder_uses_the_canonical_path_of_a_new_parent() {
+        let parent = parent("resolved");
+        let dir = Scratch::resolved(parent.join("missing").join("..").join("made"), "case");
+        assert!(
+            !dir.path()
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        );
+        assert_eq!(
+            dir.path(),
+            parent
+                .canonicalize()
+                .unwrap()
+                .join("made")
+                .join(format!("case-{}", std::process::id()))
+        );
+        assert!(dir.is_dir());
     }
 
     #[test]

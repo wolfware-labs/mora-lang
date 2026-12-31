@@ -40,7 +40,7 @@ fn dev_toolchain(target: &Target) -> Toolchain {
 /// A new, empty folder of the test `name` under
 /// `<CARGO_TARGET_TMPDIR>/mora-driver`, removed on drop.
 fn scratch(name: &str) -> Scratch {
-    Scratch::new(
+    Scratch::resolved(
         Path::new(env!("CARGO_TARGET_TMPDIR")).join("mora-driver"),
         name,
     )

@@ -116,7 +116,7 @@ pub(super) struct EntryFolder {
 
 impl EntryFolder {
     pub(super) fn open(root: &Path, context: &CacheContext) -> io::Result<Self> {
-        let project = Directory::cache_root(root)?;
+        let project = Directory::root(root)?;
         Ok(Self {
             directory: folder::cache_folder(&context.location, &project)?,
             name: entry_name(context.producer),

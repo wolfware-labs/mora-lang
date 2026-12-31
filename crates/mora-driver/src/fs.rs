@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::{self, Read};
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
@@ -24,6 +25,23 @@ pub(crate) fn real_directory(metadata: &Metadata) -> bool {
 }
 
 impl Directory {
+    /// Opens the project folder or the cache walk's starting folder `/` by
+    /// its absolute path without `..` components. The system follows links
+    /// and junctions in and above the folder (§17.3).
+    ///
+    /// A relative path or a `..` component causes an [`OpenProblem::Io`] error
+    /// before any system call, with [`io::ErrorKind::InvalidInput`] and the
+    /// message `expected an absolute directory path without parent components`.
+    pub(crate) fn root(path: &Path) -> Result<Self, OpenProblem> {
+        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+            return Err(OpenProblem::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an absolute directory path without parent components",
+            )));
+        }
+        Self::open_root(path)
+    }
+
     /// Makes the folder `name` with `make`, or opens it when it is there
     /// already, through this handle and never through a link, so a folder
     /// above swapped for a link after this one was opened does not move where
