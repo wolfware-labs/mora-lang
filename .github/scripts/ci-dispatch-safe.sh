@@ -11,6 +11,16 @@ if [[ $# != 1 || ! -f $1 || ! -r $1 ]]; then
 fi
 
 if ! problem=$(awk '
+  BEGIN {
+    split("actions artifact-metadata attestations checks code-quality contents deployments " \
+          "discussions id-token issues packages pages pull-requests security-events statuses " \
+          "vulnerability-alerts", scopes)
+    for (i in scopes) {
+      allowed["      " scopes[i] ": read"] = 1
+      allowed["      " scopes[i] ": none"] = 1
+    }
+  }
+
   function refuse(rule) {
     failed = 1
     printf "ci-dispatch: line %d: %s\n", NR, rule
@@ -21,20 +31,26 @@ if ! problem=$(awk '
   /(^|[^A-Za-z0-9_])secrets([^A-Za-z0-9_]|$)/ { refuse("secrets") }
 
   {
-    indent = match($0, /[^[:space:]]/)
-    if (/^[[:space:]]*permissions:/) {
-      scope_indent = indent
-      in_scope = 1
-    } else if (indent <= scope_indent) {
-      in_scope = 0
+    indent = match($0, /[^[:space:]]/) - 1
+    if (indent < 4) job = ""
+    if (indent <= 4) job_permissions = 0
+  }
+  job_permissions {
+    if ($0 == "      id-token: write") {
+      if (job != "coverage-upload" || ++writes != 1) refuse("write scope")
+    } else if (!($0 in allowed)) {
+      refuse("permissions spelling")
     }
-    if (in_scope && (/:[[:space:]]*[>|!&*]/ || /^[[:space:]]*[>|!&*]/))
+  }
+  /(^|[^A-Za-z0-9_-])permissions([^A-Za-z0-9_-]|$)/ {
+    if ($0 == "    permissions:" && jobs && job != "")
+      job_permissions = 1
+    else if ($0 != "permissions:")
       refuse("permissions spelling")
   }
 
   /^[^[:space:]]/ {
     jobs = /^jobs:[[:space:]]*$/
-    job = ""
     permissions = /^permissions:/
     if (permissions && ($0 != "permissions:" || ++blocks != 1))
       refuse("top-level permissions")
@@ -47,10 +63,6 @@ if ! problem=$(awk '
   jobs && /^  [A-Za-z0-9_-]+:/ {
     job = $1
     sub(/:.*/, "", job)
-  }
-  /:[[:space:]]*["'\'']?write/ {
-    if (job != "coverage-upload" || !/^[[:space:]]*id-token: write[[:space:]]*$/ || ++writes != 1)
-      refuse("write scope")
   }
 
   END {
