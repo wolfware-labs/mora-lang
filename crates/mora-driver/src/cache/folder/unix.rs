@@ -57,7 +57,7 @@ pub(super) fn trusted_base_for(
     if !base.is_absolute() {
         return Err(untrusted());
     }
-    let mut current = Directory::cache_root(Path::new("/"))?;
+    let mut current = Directory::root(Path::new("/"))?;
     refuse_project(&current, project)?;
     let mut pending: VecDeque<OsString> = VecDeque::new();
     for part in base.components() {
@@ -101,7 +101,7 @@ pub(super) fn trusted_base_for(
             for part in target.components() {
                 match part {
                     Component::RootDir => {
-                        current = Directory::cache_root(Path::new("/"))?;
+                        current = Directory::root(Path::new("/"))?;
                     }
                     Component::Normal(name) => parts.push_back(name.to_owned()),
                     Component::CurDir => {}

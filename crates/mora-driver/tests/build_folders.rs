@@ -7,7 +7,7 @@ use mora_target::ObjectFormat;
 use mora_test_support::Scratch;
 
 fn project(name: &str) -> Scratch {
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), name)
+    Scratch::resolved(env!("CARGO_TARGET_TMPDIR"), name)
 }
 
 #[test]

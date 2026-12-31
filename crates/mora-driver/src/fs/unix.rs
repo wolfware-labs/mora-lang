@@ -6,7 +6,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use nix::dir::{Dir, OwningIter};
 use nix::errno::Errno;
@@ -45,11 +45,9 @@ const FILE_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_CLOEXEC);
 
 impl Directory {
-    /// Opens the project folder by its path: the kernel follows links in it and
-    /// above it and needs only search permission on the folders above (§17.3).
-    pub(crate) fn root(path: &Path) -> Result<Self, OpenProblem> {
-        let path = std::path::absolute(path)?;
-        open(path.as_path(), ROOT_FLAGS, Mode::empty())
+    /// The platform half of [`Directory::root`], which has checked the path.
+    pub(super) fn open_root(path: &Path) -> Result<Self, OpenProblem> {
+        open(path, ROOT_FLAGS, Mode::empty())
             .map(|fd| Self(File::from(fd)))
             .map_err(directory_problem)
     }
@@ -269,16 +267,6 @@ impl Iterator for Entries {
 }
 
 impl Directory {
-    pub(crate) fn cache_root(path: &Path) -> Result<Self, OpenProblem> {
-        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-            return Err(OpenProblem::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected an absolute directory path without parent components",
-            )));
-        }
-        Self::root(path)
-    }
-
     pub(crate) fn handle(&self) -> &File {
         &self.0
     }
@@ -512,22 +500,5 @@ mod tests {
             Err(OpenProblem::NonRegular)
         ));
         assert_eq!(fs::read(&old).unwrap(), b"original");
-    }
-}
-
-#[cfg(test)]
-mod cache_folder_tests {
-
-    use super::*;
-
-    #[test]
-    fn a_cache_root_is_an_absolute_path_without_parent_components() {
-        for path in ["relative", "/a/../b"] {
-            let refused = Directory::cache_root(Path::new(path));
-            assert!(
-                matches!(&refused, Err(OpenProblem::Io(error)) if error.kind() == io::ErrorKind::InvalidInput),
-                "{path}"
-            );
-        }
     }
 }

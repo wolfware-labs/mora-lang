@@ -314,3 +314,27 @@ mod make_unique {
         assert_eq!(next, 2);
     }
 }
+
+#[test]
+fn a_root_is_an_absolute_path_without_parent_components() {
+    let scratch = Scratch::in_temp("root-precondition");
+    let up = crate::test_support::with_parent_component(&scratch);
+    let cases = [
+        std::path::Path::new("."),
+        std::path::Path::new("src"),
+        up.as_path(),
+        std::path::Path::new("relative"),
+        std::path::Path::new("/a/../b"),
+    ];
+    for path in cases {
+        let refused = Directory::root(path);
+        assert!(
+            matches!(&refused, Err(super::OpenProblem::Io(error))
+                if error.kind() == io::ErrorKind::InvalidInput
+                    && error.to_string() == "expected an absolute directory path without parent components"),
+            "{}: {refused:?}",
+            path.display()
+        );
+    }
+    assert!(Directory::root(&scratch).is_ok());
+}

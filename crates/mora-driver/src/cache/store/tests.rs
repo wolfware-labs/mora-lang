@@ -473,7 +473,7 @@ fn a_failed_rename_or_unwritable_folder_reports_the_io_error() {
 fn a_moved_folder_does_not_redirect_publication_or_cleanup() {
     let f = Fixture::new();
     let cache = f.open(1).unwrap();
-    let parent = Directory::cache_root(&f.base)
+    let parent = Directory::root(&f.base)
         .unwrap()
         .open_path(&["mora"])
         .unwrap();

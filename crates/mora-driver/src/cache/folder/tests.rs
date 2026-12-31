@@ -42,7 +42,7 @@ impl Fixture {
     }
 
     fn project_anchor(&self) -> Directory {
-        Directory::cache_root(&self.project).unwrap()
+        Directory::root(&self.project).unwrap()
     }
 
     fn create(&self) -> io::Result<Directory> {
@@ -55,7 +55,7 @@ fn creates_private_folders_and_reopens_them() {
     let dirs = Fixture::new("create");
     let first = dirs.create().unwrap();
     assert_eq!(first.id().unwrap(), dirs.create().unwrap().id().unwrap());
-    let parent = Directory::cache_root(&dirs.base)
+    let parent = Directory::root(&dirs.base)
         .unwrap()
         .open_path(&["mora"])
         .unwrap();
@@ -123,7 +123,7 @@ fn only_root_owned_links_above_the_base_are_followed() {
 
     let project_id = dirs.project_anchor().id().unwrap();
     let identity = |directory: &Directory| directory.id().unwrap();
-    let wanted = identity(&Directory::cache_root(&user).unwrap());
+    let wanted = identity(&Directory::root(&user).unwrap());
     let any_owner = |_: u32| true;
 
     // A link the user made is not root's.
@@ -169,7 +169,7 @@ fn a_shared_folder_on_the_way_holds_only_the_users_or_roots_folders() {
     fs::set_permissions(scratch.path(), Permissions::from_mode(0o700)).unwrap();
     let project = scratch.join("project");
     fs::create_dir(&project).unwrap();
-    let project_id = Directory::cache_root(&project).unwrap().id().unwrap();
+    let project_id = Directory::root(&project).unwrap().id().unwrap();
     let user = nix::unistd::geteuid().as_raw();
     let root_only = |owner: u32| owner == 0;
 
@@ -196,7 +196,7 @@ fn a_followed_link_into_the_project_is_refused() {
     fs::set_permissions(project.join("cache"), Permissions::from_mode(0o700)).unwrap();
     symlink(&project, scratch.join("absolute")).unwrap();
     symlink("project", scratch.join("relative")).unwrap();
-    let project_id = Directory::cache_root(&project).unwrap().id().unwrap();
+    let project_id = Directory::root(&project).unwrap().id().unwrap();
     let user = nix::unistd::geteuid().as_raw();
     let any_link = |_: u32| true;
     let real = |metadata: &fs::Metadata| metadata.uid();
@@ -233,7 +233,7 @@ fn a_folder_on_the_way_owned_by_someone_else_refuses_the_walk() {
     symlink(&target, theirs.join("link")).unwrap();
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
-    let project_id = Directory::cache_root(&project).unwrap().id().unwrap();
+    let project_id = Directory::root(&project).unwrap().id().unwrap();
 
     let user = nix::unistd::geteuid().as_raw();
     let held = fs::metadata(&theirs).unwrap();
@@ -336,7 +336,7 @@ fn a_relative_xdg_directory_uses_the_absolute_home_cache() {
     let relative = Path::new("config/cache");
     let selected = CacheLocation::select(Some(&dirs.base), Some(relative)).unwrap();
     let folder = super::cache_folder(&selected, &dirs.project_anchor()).unwrap();
-    let expected = Directory::cache_root(&dirs.base)
+    let expected = Directory::root(&dirs.base)
         .unwrap()
         .open_path(&[".cache", "mora", "std"])
         .unwrap();
@@ -353,7 +353,7 @@ fn macos_uses_the_absolute_home_library_cache() {
     let dirs = Fixture::new("macos-home");
     let selected = CacheLocation::select(Some(&dirs.base), Some(Path::new("/unchecked"))).unwrap();
     let folder = super::cache_folder(&selected, &dirs.project_anchor()).unwrap();
-    let expected = Directory::cache_root(&dirs.base)
+    let expected = Directory::root(&dirs.base)
         .unwrap()
         .open_path(&["Library", "Caches", "mora", "std"])
         .unwrap();
@@ -524,13 +524,13 @@ fn a_cache_folder_that_cannot_be_made_or_is_the_project_is_refused() {
     let private = dirs.base.join("mora");
     fs::create_dir(&private).unwrap();
     fs::set_permissions(&private, Permissions::from_mode(0o700)).unwrap();
-    let inside = Directory::cache_root(&private).unwrap();
+    let inside = Directory::root(&private).unwrap();
     let error = cache_folder(&dirs.base, &inside).unwrap_err();
     assert_eq!(error.to_string(), "cache folder is not private");
     let std = private.join("std");
     fs::create_dir(&std).unwrap();
     fs::set_permissions(&std, Permissions::from_mode(0o700)).unwrap();
-    let inside = Directory::cache_root(&private)
+    let inside = Directory::root(&private)
         .unwrap()
         .open_path(&["std"])
         .unwrap();
@@ -545,7 +545,7 @@ fn a_base_with_parent_components_or_the_root_as_project_is_refused() {
     let project_id = dirs.project_anchor().id().unwrap();
     let detour = dirs.base.join("..").join("user");
     assert!(trusted_base(&detour, project_id).is_err());
-    let root = Directory::cache_root(Path::new("/")).unwrap();
+    let root = Directory::root(Path::new("/")).unwrap();
     assert!(trusted_base(&dirs.base, root.id().unwrap()).is_err());
 }
 

@@ -269,3 +269,13 @@ fn refused_entries_count_against_the_limit_and_stop_the_walk() {
             .all(|d| d.code.to_string() == "MR0507")
     );
 }
+
+#[test]
+fn a_project_root_with_a_parent_component_is_refused_before_its_manifest_is_read() {
+    let root = Scratch::in_temp("manifest-parent-component");
+    fs::write(root.join("mora.toml"), "[project]\nname = 'app'\n").unwrap();
+    let up = crate::test_support::with_parent_component(&root);
+    let error = read_manifest(&mut Database::new(), &up).unwrap_err();
+    assert_eq!(error.path, up.join("mora.toml"));
+    assert_eq!(error.source.kind(), io::ErrorKind::InvalidInput);
+}
