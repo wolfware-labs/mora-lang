@@ -257,7 +257,15 @@ truncate -s 1048576 large/Cargo.lock
 commit_lock 'maximum lock fits in a request file' 0 large
 expect_lock_bytes 'maximum lock bytes' large
 
+plus_branch=dependabot/cargo/wasi-0.11.1+wasi-snapshot-preview1
+commit_lock 'branch with build metadata' 0 lock BRANCH="$plus_branch"
+expect 'commit preserves plus' 0 env BRANCH="$plus_branch" jq -e \
+  '.variables.input.branch.branchName == env.BRANCH' request.json
+
 export FAKE_GH_GRAPHQL_EXIT=1
+commit_lock 'lost reply on branch with build metadata' 0 lock BRANCH="$plus_branch"
+expect 'read-back encodes plus' 0 grep -Fx \
+  "api repos/$REPO/commits/dependabot%2Fcargo%2Fwasi-0.11.1%2Bwasi-snapshot-preview1" gh.log
 commit_lock 'lost reply after commit' 0 lock
 expect 'read branch by encoded name' 0 grep -Fx "api repos/$REPO/commits/dependabot%2Fcargo%2Fx" gh.log
 expect 'read blob at returned head' 0 grep -Fx "api repos/$REPO/contents/fuzz/Cargo.lock?ref=$oid" gh.log
