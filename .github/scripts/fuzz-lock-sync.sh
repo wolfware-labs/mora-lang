@@ -25,7 +25,7 @@ refuse() {
 
 validate() {
   local lock=$2 size
-  [[ ${BRANCH-} =~ ^dependabot/cargo/[A-Za-z0-9._/-]+$ ]] || refuse branch
+  [[ ${BRANCH-} =~ ^dependabot/cargo/[A-Za-z0-9._/+-]+$ ]] || refuse branch
   [[ ${HEAD_SHA-} =~ ^[0-9a-f]{40}$ ]] || refuse 'head sha'
   [[ ${REPO-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse repository
   [[ -d $1 && ! -L $1 ]] || refuse 'artifact folder'
