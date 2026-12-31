@@ -1,0 +1,5 @@
+// Both static methods count as entry points (§4.6).
+class App {
+    static Main() { }
+    static Main() { } //~ ERROR MR0124
+}

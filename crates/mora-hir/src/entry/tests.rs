@@ -204,3 +204,47 @@ fn a_library_main_is_an_ordinary_function() {
     assert_eq!(entry_point(&db, lib), EntryPoint::None);
     assert!(diagnostics(&db, lib).is_empty());
 }
+
+#[test]
+fn two_library_mains_with_the_same_parameters_are_declared_again() {
+    let db = TestDb::new();
+    let lib = db.project(
+        "lib",
+        ProjectKind::Lib,
+        &[
+            ("src/A.mr", "public Main(): int => 0;"),
+            (
+                "src/B.mr",
+                "public Main(): int => 1;\npublic Main(args: string[]): int => 2;",
+            ),
+        ],
+        Vec::new(),
+    );
+    assert_eq!(codes(diagnostics(&db, lib)), ["MR0146"]);
+}
+
+#[test]
+fn two_static_mains_of_one_app_type_are_only_a_conflict() {
+    let db = TestDb::new();
+    let project = app(
+        &db,
+        &[(
+            "src/App.mr",
+            "class App {\n    static Main() {}\n    static Main() {}\n}\n",
+        )],
+    );
+    assert_eq!(codes(diagnostics(&db, project)), ["MR0124"]);
+}
+
+#[test]
+fn two_app_methods_named_main_one_static_are_declared_again() {
+    let db = TestDb::new();
+    let project = app(
+        &db,
+        &[(
+            "src/App.mr",
+            "class App {\n    static Main() {}\n    Main() {}\n}\n",
+        )],
+    );
+    assert_eq!(codes(diagnostics(&db, project)), ["MR0146"]);
+}

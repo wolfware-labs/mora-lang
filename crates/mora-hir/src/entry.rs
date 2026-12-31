@@ -35,11 +35,8 @@ pub enum EntryPoint {
 /// identifying only a function whose signature has passed the checks in §4.6.
 #[salsa::tracked(returns(copy))]
 pub fn entry_point(db: &dyn Db, project: Project) -> EntryPoint {
-    if project.kind(db) == ProjectKind::Lib {
-        return EntryPoint::None;
-    }
-    let map = def_map(db, project);
-    match (entry_statements(map), map.mains()) {
+    let Candidates { statements, mains } = candidates(db, project);
+    match (statements, mains) {
         (None, []) => EntryPoint::None,
         (Some(file), []) => EntryPoint::Statements(file),
         (None, [main]) => {
@@ -57,10 +54,31 @@ pub fn entry_point(db: &dyn Db, project: Project) -> EntryPoint {
     }
 }
 
-/// The entry file when it contains top-level statements (§4.6).
-fn entry_statements(map: &DefMap) -> Option<SourceFile> {
-    map.entry_file()
-        .filter(|file| map.statement_files().contains(file))
+/// The declarations and statements that count toward `MR0124` (§4.6).
+pub(crate) struct Candidates<'db> {
+    /// The entry file if it contains top-level statements.
+    statements: Option<SourceFile>,
+    /// Every eligible `Main`, even one with an invalid signature.
+    pub(crate) mains: &'db [ItemId],
+}
+
+/// An app's entry point candidates. A library has none (§4.6).
+pub(crate) fn candidates(db: &dyn Db, project: Project) -> Candidates<'_> {
+    match project.kind(db) {
+        ProjectKind::Lib => Candidates {
+            statements: None,
+            mains: &[],
+        },
+        ProjectKind::App => {
+            let map = def_map(db, project);
+            Candidates {
+                statements: map
+                    .entry_file()
+                    .filter(|file| map.statement_files().contains(file)),
+                mains: map.mains(),
+            }
+        }
+    }
 }
 
 /// Why a candidate cannot take the arguments the runtime supplies (§4.6).
@@ -134,16 +152,12 @@ pub(crate) fn entry_diagnostics(
             Label::new(first_statement_span(db, file), "a top-level statement"),
         ));
     }
-    if project.kind(db) == ProjectKind::Lib {
-        return;
-    }
-    let mains = map.mains();
+    let Candidates { statements, mains } = candidates(db, project);
     for &main in mains {
         if let Some(function) = signature(db, main).as_function() {
             main_diagnostics(db, main, function, out);
         }
     }
-    let statements = entry_statements(map);
     let (rest, first) = match statements {
         Some(file) => (
             mains,

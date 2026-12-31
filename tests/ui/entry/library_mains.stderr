@@ -1,0 +1,22 @@
+error[MR0146]: `Main` is already declared in `Tools`
+ --> src/A.mr:5:19
+  |
+4 |     public static Main() { }
+  |                   ---- first declared here
+5 |     public static Main() { } //~ ERROR MR0146
+  |                   ^^^^ declared again here
+  |
+  = note: the members of a type share one set of names; only methods with different parameter types may share a name, as overloads
+
+error[MR0146]: `Main` is already declared in `UsersApi`
+ --> src/B.mr:1:8
+  |
+1 | public Main(): int => 1; //~ ERROR MR0146
+  |        ^^^^ declared again here
+  |
+ ::: src/A.mr:1:8
+  |
+1 | public Main(): int => 0;
+  |        ---- first declared here
+  |
+  = note: the functions of a namespace may share a name only with different parameter types, as overloads
