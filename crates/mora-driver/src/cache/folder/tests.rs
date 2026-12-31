@@ -22,9 +22,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let scratch = Scratch::new(std::env::temp_dir(), &format!("mora-cache-{name}"));
-        let root = scratch.path().canonicalize().unwrap();
-        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let scratch = Scratch::in_temp(&format!("mora-cache-{name}"));
+        let root = scratch.path();
+        fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
         let project = root.join("project");
         let base = root.join("user");
         fs::create_dir(&project).unwrap();
