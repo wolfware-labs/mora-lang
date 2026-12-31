@@ -29,6 +29,8 @@
 //!   report `MR0508`, and with names that are refused, which report
 //!   `MR0455`. The generated project holds no `@Export`, since every valid
 //!   one is an error until M5.19.
+//! - `cold/entry-mains` runs `diagnostics` with one more type per file
+//!   whose static `Main` competes with the top-level statements (§4.6).
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
 //!   and `cold/diagnostics` do, on the project with one more part per file
@@ -361,6 +363,36 @@ fn generate_with_exports() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &exports_text(folder, file))
 }
 
+/// The part after each struct name and the signature error it adds, if any.
+const ENTRY_MAINS: &[(&str, Option<&str>)] = &[
+    (" { static Main(args: string[]) {} }", None),
+    (" { static Main<T>() {} }", Some("MR0119")),
+    ("<T> { static Main() {} }", Some("MR0119")),
+    ("<T> { struct Inner { static Main() {} } }", Some("MR0119")),
+    ("<T> { static Main<U>(x: int) {} }", Some("MR0119")),
+    (" { static Main(x: int) {} }", Some("MR0119")),
+    (" { static Main(ref args: string[]) {} }", Some("MR0119")),
+    (" { static Main(move args: string[]) {} }", Some("MR0119")),
+    (" { static Main(params args: string[]) {} }", Some("MR0119")),
+    (" { static Main(args: string[] = []) {} }", Some("MR0119")),
+    (
+        " { static Main(args: string[], n: int) {} }",
+        Some("MR0119"),
+    ),
+    (" { static Main(args: Strin[]) {} }", Some("MR0127")),
+    (" { static Main(args: (int, Missing)) {} }", Some("MR0127")),
+    (" { static Main(): string => \"x\"; }", Some("MR0120")),
+];
+
+fn cold_entry_mains() -> Generated {
+    generate_with(|folder, file| {
+        let (shape, _) = ENTRY_MAINS[(folder * FILES + file) % ENTRY_MAINS.len()];
+        let mut text = file_text(folder, file, 1);
+        writeln!(text, "struct Entry{folder}_{file}{shape}").unwrap();
+        text
+    })
+}
+
 /// The generated project with [`waits_text`] added to each file.
 fn generate_with_waits() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &waits_text(folder, file))
@@ -680,6 +712,7 @@ fn cold(c: &mut Criterion) {
     bench_diagnostics("struct-cycles", generate_with_struct_cycles);
     bench_diagnostics("diagnostics", generate);
     bench_diagnostics("export-names", generate_with_exports);
+    bench_diagnostics("entry-mains", cold_entry_mains);
     group.finish();
 }
 
@@ -862,6 +895,18 @@ fn check_exports(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
+/// Every candidate conflicts with the statements, even an invalid one.
+fn check_entry_mains(_: &mut Criterion) {
+    let generated = FOLDERS * FILES;
+    let mut expected = BTreeMap::from([("MR0124".to_owned(), generated)]);
+    for (_, code) in ENTRY_MAINS.iter().cycle().take(generated) {
+        if let Some(code) = code {
+            *expected.entry((*code).to_owned()).or_default() += 1;
+        }
+    }
+    assert_eq!(diagnostic_counts(&cold_entry_mains()), expected);
+}
+
 /// The project with [`waits_text`] added reports only the two names
 /// nothing declares, once each in every file (`MR0127`): the names of the
 /// prelude wait, so `body_resolution-recovery` measures the lookup that
@@ -888,6 +933,7 @@ criterion_group!(
     check_struct_graph,
     check_struct_cycles,
     check_exports,
+    check_entry_mains,
     check_waits,
     cold,
     std_features,
