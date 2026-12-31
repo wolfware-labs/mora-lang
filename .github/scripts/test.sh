@@ -56,7 +56,7 @@ dispatch_case() {
 read_only=$'permissions:\n  contents: read'
 upload=$'jobs:\n  coverage-upload:\n    permissions:\n      id-token: write'
 dispatch_case 'minimal dispatch' 0 "$read_only" "$upload"
-dispatch_case 'comment about secrets and writes' 0 "$read_only" "$upload" '  # secrets: write'
+dispatch_case 'comment about writes' 0 "$read_only" "$upload" '  # write scopes stay in coverage-upload'
 dispatch_case 'secret in expression' 1 "$read_only" "$upload" "    env: \${{ secrets.TOKEN }}"
 cp case.log output
 expect 'dispatch error names the line and rule' 0 grep -Fx 'ci-dispatch: line 7: secrets' output
@@ -101,6 +101,23 @@ dispatch_case 'permissions below job level' 1 "$read_only" "$upload" '  other:' 
 dispatch_case 'upload write below job level' 1 "$read_only" 'jobs:' '  coverage-upload:' '    steps:' '      - with:' '          permissions:' '            id-token: write'
 dispatch_case 'listed scopes read and none' 0 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read' '      pull-requests: none'
 dispatch_case 'comment inside permissions' 0 "$read_only" "$upload" '  other:' '    permissions:' '      # why' '      contents: read'
+dispatch_case 'escaped permissions key' 1 "$read_only" "$upload" '  other:' '    "perm\u0069ssions":' '      contents: read'
+dispatch_case 'escaped secrets value' 1 "$read_only" "$upload" '  other:' '    env:' "      T: \"\${{ se\\u0063rets.T }}\""
+dispatch_case 'hex escape' 1 "$read_only" "$upload" '  other:' '    name: "a\x41"'
+dispatch_case 'long unicode escape' 1 "$read_only" "$upload" '  other:' '    name: "a\U00000041"'
+dispatch_case 'line ending in a backslash' 1 "$read_only" "$upload" '  other:' "    name: \"perm\\" '      issions"'
+dispatch_case 'merge key copies the upload job' 1 "$read_only" 'jobs:' '  coverage-upload: &cu' '    permissions:' '      id-token: write' '  evil:' '    <<: *cu' '    steps:' '      - run: ./x'
+dispatch_case 'job alias' 1 "$read_only" "$upload" '  other: *cu'
+dispatch_case 'anchor on a job key' 1 "$read_only" 'jobs:' '  coverage-upload: &cu' '    permissions:' '      id-token: write'
+dispatch_case 'anchor on a list item' 1 "$read_only" "$upload" '  other:' '    steps:' '      - &step run: ./x'
+dispatch_case 'alias in a flow map' 1 "$read_only" "$upload" '  other:' '    env: { A: *x }'
+dispatch_case 'merge key in a flow map' 1 "$read_only" "$upload" '  other:' '    env: { <<: *x }'
+dispatch_case 'run block with backslashes and symbols' 0 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' "          grep '\.md' list \\" '            && ls *.rs &' '          cmd &>/dev/null' '          cat <<EOF' '          &x *y <<: z' '          EOF'
+dispatch_case 'plain run string with symbols' 0 "$read_only" "$upload" '  other:' '    steps:' '      - run: ls *.rs && make & wait'
+dispatch_case 'sibling key after a block is structure' 1 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' '          echo ok' '        name: *x'
+dispatch_case 'secrets in a run block comment' 1 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' "          # \${{ secrets.T }}" '          echo ok'
+dispatch_case 'secrets in a YAML comment' 1 "$read_only" "$upload" '  # uses secrets.T'
+dispatch_case 'comment without secrets' 0 "$read_only" "$upload" '  # build everything' '  other:' '    steps:' '      - run: |' '          # no tokens here' '          echo ok'
 dispatch_case 'no upload write' 1 "$read_only" 'jobs:' '  coverage-upload:'
 dispatch_case 'only write in wrong job' 1 "$read_only" 'jobs:' '  other:' '    permissions:' '      id-token: write'
 dispatch_case 'write outside jobs' 1 "$read_only" 'jobs:' '  coverage-upload:' 'env:' '  id-token: write'
