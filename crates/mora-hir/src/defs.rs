@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use la_arena::{Arena, Idx};
-use mora_span::{Db, Project, ProjectKind, SourceFile};
+use mora_span::{Db, Project, SourceFile};
 use mora_syntax::lexer::ident_name;
 
 use crate::items::{ItemIdx, ItemKind, item_tree};
@@ -49,8 +49,6 @@ pub struct DefMap {
     mains: Vec<ItemId>,
     /// The files with top-level statements, by path.
     statement_files: Vec<SourceFile>,
-    /// Whether the project is an app or a library.
-    kind: ProjectKind,
     /// The entry file, when the project has it.
     entry_file: Option<SourceFile>,
 }
@@ -98,19 +96,6 @@ pub enum FolderProblem {
         /// such as `src/Café`. It need not be `other`.
         same_in_nfc: Option<String>,
     },
-}
-
-/// What a project starts from (§4.6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryPoint {
-    /// A library, or an app with neither top-level statements nor `Main`.
-    None,
-    /// The top-level statements of the entry file.
-    Statements(SourceFile),
-    /// The one `Main` function.
-    Main(ItemId),
-    /// More than one candidate: `MR0124`.
-    Conflict,
 }
 
 impl DefMap {
@@ -170,22 +155,6 @@ impl DefMap {
 
     pub fn entry_file(&self) -> Option<SourceFile> {
         self.entry_file
-    }
-
-    /// The entry point, or why there is not exactly one.
-    pub fn entry_point(&self) -> EntryPoint {
-        if self.kind == ProjectKind::Lib {
-            return EntryPoint::None;
-        }
-        let statements = self
-            .entry_file
-            .filter(|file| self.statement_files.contains(file));
-        match (statements, self.mains.as_slice()) {
-            (None, []) => EntryPoint::None,
-            (Some(file), []) => EntryPoint::Statements(file),
-            (None, [main]) => EntryPoint::Main(*main),
-            _ => EntryPoint::Conflict,
-        }
     }
 }
 
@@ -277,7 +246,6 @@ pub fn def_map(db: &dyn Db, project: Project) -> DefMap {
         folder_problems: folders.problems,
         mains,
         statement_files,
-        kind: project.kind(db),
         entry_file,
     }
 }
@@ -958,70 +926,6 @@ mod tests {
         let took = started.elapsed();
         assert_eq!(problems, 4_095);
         assert!(took < limit, "took {took:?}");
-    }
-
-    #[test]
-    fn entry_points() {
-        let db = TestDb::new();
-        let entry = |files: &[(&str, &str)]| {
-            let project = app(&db, files);
-            (
-                def_map(&db, project).entry_point(),
-                codes(diagnostics(&db, project)),
-            )
-        };
-        let (point, reported) = entry(&[("src/Program.mr", "let x = 1;\nHelper() {}\n")]);
-        assert!(matches!(point, EntryPoint::Statements(_)), "{point:?}");
-        assert!(reported.is_empty());
-
-        // Only a function counts, not a type named `Main`.
-        let (point, _) = entry(&[("src/Program.mr", "let x = 1;\nclass Main {}\n")]);
-        assert!(matches!(point, EntryPoint::Statements(_)), "{point:?}");
-
-        let (point, reported) = entry(&[("src/App.mr", "class App {\n    static Main() {}\n}\n")]);
-        assert!(matches!(point, EntryPoint::Main(_)), "{point:?}");
-        assert!(reported.is_empty());
-
-        // An instance method named `Main` is not an entry point.
-        let (point, _) = entry(&[("src/App.mr", "class App {\n    Main() {}\n}\n")]);
-        assert_eq!(point, EntryPoint::None);
-
-        let (point, reported) = entry(&[("src/Program.mr", "let x = 1;\nMain() {}\n")]);
-        assert_eq!(point, EntryPoint::Conflict);
-        assert_eq!(reported, ["MR0124"]);
-
-        let (_, reported) = entry(&[("src/A.mr", "Main() {}\n"), ("src/B.mr", "Main() {}\n")]);
-        assert_eq!(reported, ["MR0124"]);
-
-        let (_, reported) = entry(&[
-            ("src/Program.mr", "let x = 1;\n"),
-            ("src/Util.mr", "let y = 2;\n"),
-        ]);
-        assert_eq!(reported, ["MR0125"]);
-
-        let lib = db.project(
-            "lib",
-            ProjectKind::Lib,
-            &[("src/Lib.mr", "let x = 1;\n")],
-            Vec::new(),
-        );
-        assert_eq!(def_map(&db, lib).entry_point(), EntryPoint::None);
-        assert_eq!(codes(diagnostics(&db, lib)), ["MR0125"]);
-
-        let lib = db.project(
-            "lib-attributed",
-            ProjectKind::Lib,
-            &[("src/Lib.mr", "public struct S {}\n@Cfg(Debug = true) ;\n")],
-            Vec::new(),
-        );
-        let (point, reported) = entry(&[
-            ("src/Program.mr", "@Cfg(Debug = true) ;\n"),
-            ("src/App.mr", "Main() {}\n"),
-        ]);
-        let library = codes(diagnostics(&db, lib));
-        assert!(library.is_empty(), "{library:?}, {point:?}, {reported:?}");
-        assert!(matches!(point, EntryPoint::Main(_)), "{point:?}");
-        assert!(reported.is_empty());
     }
 
     #[test]

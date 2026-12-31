@@ -21,9 +21,10 @@ use super::{
 use crate::bodies::{
     BinaryOp, Body, BodySourceMap, Expr, ExprId, Literal, StmtId, UnaryOp, owner_name,
 };
+use crate::entry::entry_return_error;
 use crate::extensions::ExtensionMemberId;
 use crate::items::{ItemKind, item_source_map};
-use crate::report::{Declared, entry_return_error, full_name, kind_name, unresolved};
+use crate::report::{Declared, full_name, kind_name, unresolved};
 use crate::resolve::{Resolved, item_data};
 use crate::ty::{Construct, Primitive, Ty, Unsupported};
 

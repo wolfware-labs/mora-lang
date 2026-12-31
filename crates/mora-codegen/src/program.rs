@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use mora_hir::{
-    BodyOwner, EntryPoint, ExtensionMemberId, FnSignature, ItemId, TOP_LEVEL, def_map,
+    BodyOwner, EntryPoint, ExtensionMemberId, FnSignature, ItemId, TOP_LEVEL, def_map, entry_point,
     extension_file_scope, extension_receiver, extension_signature, file_scope, instance_fields,
     item_tree, signature,
 };
@@ -132,7 +132,7 @@ impl<'db> Program<'db> {
         project: Project,
         source: &'db dyn BodySource,
     ) -> Result<Self, CollectError> {
-        let entry = match def_map(db, project).entry_point() {
+        let entry = match entry_point(db, project) {
             EntryPoint::Statements(file) => BodyKey {
                 project,
                 file,
@@ -140,7 +140,9 @@ impl<'db> Program<'db> {
                 local: 0,
             },
             EntryPoint::Main(item) => item_key(item),
-            EntryPoint::None | EntryPoint::Conflict => return Err(CollectError::NoEntryPoint),
+            EntryPoint::None | EntryPoint::Invalid(_) | EntryPoint::Conflict => {
+                return Err(CollectError::NoEntryPoint);
+            }
         };
         let root = project.root_namespace(db);
         let mut program = Self {
@@ -457,7 +459,7 @@ fn function_segment(db: &dyn Db, key: BodyKey) -> Option<String> {
         file: key.file,
         item: idx,
     };
-    if def_map(db, key.project).entry_point() == EntryPoint::Main(id) {
+    if entry_point(db, key.project) == EntryPoint::Main(id) {
         return None;
     }
     let function = signature(db, id).as_function()?;

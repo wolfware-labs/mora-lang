@@ -4,21 +4,20 @@ mod externs;
 mod modifiers;
 
 use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
-use mora_span::{Db, Project, ProjectKind, SourceFile, Span, TextRange, TextSize};
+use mora_span::{Db, Project, SourceFile, Span, TextRange, TextSize};
 
 use crate::arena::arena_index;
 use crate::bodies::{
     BodyError, LocalKind, RefDefaultRanges, body, body_owners, body_resolution, body_scope,
     body_source_map,
 };
-use crate::defs::{DefMap, FolderProblem, ItemId, NamespaceId, def_map};
+use crate::defs::{FolderProblem, ItemId, NamespaceId, def_map};
+use crate::entry::entry_diagnostics;
 use crate::extensions::{
     ExtensionMemberId, IndexedMember, declares_again, extension_block, extension_member,
     extension_members, extension_receiver, extension_visibility,
 };
-use crate::inference::{
-    Source, is_entry_return, same, same_parameter_types, ty_name, type_error, type_errors,
-};
+use crate::inference::{Source, same, same_parameter_types, ty_name, type_error, type_errors};
 use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
     ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, file_scope,
@@ -99,7 +98,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
         );
     }
     out.extend(containment_diagnostics(db, project).iter().cloned());
-    entry_point(db, project, map, &mut out);
+    entry_diagnostics(db, project, map, &mut out);
     out
 }
 
@@ -932,100 +931,6 @@ pub(crate) fn item_full_name(db: &dyn Db, item: ItemId) -> String {
 fn file_namespace(db: &dyn Db, project: Project, file: SourceFile) -> Option<String> {
     let map = def_map(db, project);
     map.file_namespace(file).map(|id| map.namespace_path(id))
-}
-
-/// `MR0124` and `MR0125` (§4.6), and `MR0120` for each `Main`.
-fn entry_point(db: &dyn Db, project: Project, map: &DefMap, out: &mut Vec<Diagnostic>) {
-    let entry = project.entry(db);
-    for &file in map.statement_files() {
-        let message = match project.kind(db) {
-            ProjectKind::Lib => "a library cannot have top-level statements".to_owned(),
-            ProjectKind::App if Some(file) == map.entry_file() => continue,
-            ProjectKind::App => {
-                format!("top-level statements are allowed only in the entry file `{entry}`")
-            }
-        };
-        out.push(Diagnostic::error(
-            codes::MR0125,
-            message,
-            Label::new(first_statement_span(db, file), "a top-level statement"),
-        ));
-    }
-    if project.kind(db) == ProjectKind::Lib {
-        return;
-    }
-    for &main in map.mains() {
-        main_return(db, main, out);
-    }
-    let statements = map
-        .entry_file()
-        .filter(|file| map.statement_files().contains(file));
-    let mains = map.mains();
-    let (rest, first) = match statements {
-        Some(file) => (
-            mains,
-            Label::new(
-                first_statement_span(db, file),
-                "the top-level statements start here",
-            ),
-        ),
-        None => match mains.split_first() {
-            Some((&first, rest)) => (
-                rest,
-                Label::new(item_name_span(db, first), "the first `Main` is here"),
-            ),
-            None => return,
-        },
-    };
-    for &main in rest {
-        let message = if statements.is_some() {
-            "`Main` and top-level statements are both entry points"
-        } else {
-            "more than one `Main` function"
-        };
-        out.push(
-            Diagnostic::error(
-                codes::MR0124,
-                message,
-                Label::new(item_name_span(db, main), "a second entry point"),
-            )
-            .with_secondary(first.clone())
-            .with_note("an app has exactly one entry point: top-level statements in the entry file, or one `Main`"),
-        );
-    }
-}
-
-/// `MR0120` when the `Main` function `main` returns a type an entry point
-/// cannot return, at its return type. A `Main` with no return type written
-/// returns `()`.
-fn main_return(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
-    let Signature::Function(function) = signature(db, main) else {
-        return;
-    };
-    if is_entry_return(&function.ret) {
-        return;
-    }
-    let Some(range) = signature_sources(db, main.file)[arena_index(main.item)].ret else {
-        return;
-    };
-    let written = &main.file.text(db)[range];
-    out.push(entry_return_error(
-        &format!("`{written}`"),
-        Span::new(main.file.id(db), range),
-        "the return type of `Main`",
-    ));
-}
-
-/// `MR0120` at `span`, `label`ed: an entry point returns `what`, a type
-/// in backticks or a kind of type, which it cannot (§4.6). Both a `Main`
-/// and the top-level statements report it.
-pub(crate) fn entry_return_error(what: &str, span: Span, label: &str) -> Diagnostic {
-    Diagnostic::error(
-        codes::MR0120,
-        format!("an entry point cannot return {what}"),
-        Label::new(span, label),
-    )
-    .with_note("an entry point returns `()`, `int`, `Result<(), E>` or `Result<int, E>`")
 }
 
 #[cfg(test)]
