@@ -144,6 +144,7 @@ fn each_signature_of_4_6_is_an_entry_point() {
         }
     }
     check("Main(argv: string[]) {}");
+    check("Main(in args: string[]) {}");
     check("Main<>() {}");
 }
 

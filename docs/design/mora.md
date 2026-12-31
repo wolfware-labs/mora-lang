@@ -445,7 +445,7 @@ The folder is the default boundary (D-97). A declaration without a visibility mo
 An app has exactly one entry point:
 
 - **Top-level statements** in the entry file (`src/Program.mr` unless `[project] entry` names another). The statements form the body of a generated `Main`. `args` is in scope with type `string[]`. If any statement contains `await`, the generated `Main` is async (§12.2).
-- **Or** one function named `Main` declared anywhere in the project, at namespace level or as a `static` method of a type other than an interface. Neither `Main` nor any type enclosing it declares type parameters. It takes no parameters or one parameter of type `string[]` with any name. The parameter is passed by value, without `ref`, `move`, `params` or a default value. The function may be `async` and returns `()`, `int`, `Result<(), E>` or `Result<int, E>`. An omitted return type means `()`.
+- **Or** one function named `Main` declared anywhere in the project, at namespace level or as a `static` method of a type other than an interface. Neither `Main` nor any type enclosing it declares type parameters. It takes no parameters or one parameter of type `string[]` with any name, in the default `in` mode (`args: string[]` or `in args: string[]`, §10.3), without `ref`, `move`, `params` or a default value. The function may be `async` and returns `()`, `int`, `Result<(), E>` or `Result<int, E>`. An omitted return type means `()`.
 
 The return type of generated `Main` is inferred: `()` when no statement uses `?` or `return`, otherwise the type that the `return` statements and `?` operators require (for example `Result<(), IoError>`).
 
