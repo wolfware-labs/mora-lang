@@ -112,6 +112,24 @@ dispatch_case 'anchor on a job key' 0 "$read_only" 'jobs:' '  coverage-upload: &
 dispatch_case 'anchor on a list item' 0 "$read_only" "$upload" '  other:' '    steps:' '      - &step run: ./x'
 dispatch_case 'alias in a flow map' 1 "$read_only" "$upload" '  other:' '    env: { A: *x }'
 dispatch_case 'merge key in a flow map' 1 "$read_only" "$upload" '  other:' '    env: { <<: *x }'
+dispatch_case 'merge after an explicit write' 1 "$read_only" "$upload" '  base: &r' '    permissions:' '      contents: read' '  other:' '    permissions:' '      contents: write' '    <<: *r'
+cp case.log output
+expect 'merge key gives only the rule' 0 cmp -s output <(echo 'ci-dispatch: merge key')
+dispatch_case 'inline merge map' 1 "$read_only" "$upload" '  other:' '    <<: { permissions: { contents: write } }'
+dispatch_case 'merge-first alias' 1 "$read_only" "$upload" '  base: &r' '    permissions:' '      contents: read' '  other:' '    <<: *r' '    permissions:' '      contents: write'
+dispatch_case 'quoted merge key' 1 "$read_only" "$upload" '  other:' '    "<<": {}'
+dispatch_case 'merge tag on a different key' 1 "$read_only" "$upload" '  other:' '    !!merge label: {}'
+dispatch_case 'uppercase secrets context' 1 "$read_only" "$upload" "    env: \${{ SECRETS.T }}"
+dispatch_case 'capitalized secrets context' 1 "$read_only" "$upload" "    env: \${{ Secrets.T }}"
+dispatch_case 'capitalized secrets key' 1 "$read_only" "$upload" '    Secrets: inherit'
+cp case.log output
+expect 'secrets takes precedence over key spelling' 0 cmp -s output <(echo 'ci-dispatch: secrets')
+dispatch_case 'capitalized permissions key' 1 "$read_only" "$upload" '  other:' '    Permissions: write-all'
+cp case.log output
+expect 'key spelling gives only the rule' 0 cmp -s output <(echo 'ci-dispatch: key spelling')
+dispatch_case 'uppercase permissions key' 1 "$read_only" "$upload" '  other:' '    PERMISSIONS:' '      contents: write'
+dispatch_case 'escaped capitalized permissions key' 1 "$read_only" "$upload" '  other:' '    "\u0050ermissions": write-all'
+dispatch_case 'top-level capitalized permissions' 1 "$read_only" 'Permissions: write-all' "$upload"
 dispatch_case 'run block with backslashes and symbols' 0 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' "          grep '\.md' list \\" '            && ls *.rs &' '          cmd &>/dev/null' '          cat <<EOF' '          &x *y <<: z' '          EOF'
 dispatch_case 'plain run string with symbols' 0 "$read_only" "$upload" '  other:' '    steps:' '      - run: ls *.rs && make & wait'
 dispatch_case 'sibling key after a block is structure' 1 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' '          echo ok' '        name: *x'
