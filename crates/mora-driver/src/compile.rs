@@ -598,6 +598,13 @@ mod tests {
         assert_no_entry_point(&db, program(&db, "Main() {}\nMain() {}"));
     }
 
+    #[test]
+    #[should_panic(expected = "internal error: no program and no error")]
+    fn no_entry_point_does_not_cover_an_invalid_main() {
+        let db = TestDb::new();
+        assert_no_entry_point(&db, program(&db, "Main(x: int) {}"));
+    }
+
     /// An app named `name` whose root namespace is `namespace`, with `text`
     /// as its entry file and the standard library as its dependency `Std`.
     fn named(db: &TestDb, name: &str, namespace: &str, text: &str) -> Project {
