@@ -478,6 +478,6 @@ mod tests {
 
     #[test]
     fn other_errors_have_no_diagnostic() {
-        assert_eq!(CodegenError::NoEntryPoint.diagnostic(), None);
+        assert_eq!(CodegenError::Cranelift("boom".into()).diagnostic(), None);
     }
 }

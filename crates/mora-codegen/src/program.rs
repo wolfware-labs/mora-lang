@@ -76,8 +76,8 @@ impl BodySource for MirSource {
 /// Why [`Program::collect`] has no program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectError {
-    /// The project has no entry point: it is a library, or an app with
-    /// neither top-level statements nor `Main`.
+    /// The project has no entry point to start from. [`entry_point()`] is
+    /// `None`, `Invalid` or `Conflict`. The front end reports the last two.
     NoEntryPoint,
     /// The bodies the entry point reaches that a later milestone lowers,
     /// each once, in the order they are first met; never empty.
@@ -124,7 +124,8 @@ impl<'db> Program<'db> {
     ///
     /// # Errors
     ///
-    /// [`CollectError::NoEntryPoint`] when the project has none;
+    /// [`CollectError::NoEntryPoint`] when [`entry_point()`] is `None`,
+    /// `Invalid` or `Conflict`. The front end reports the last two.
     /// [`CollectError::Waiting`] with every body met that `source` says a
     /// later milestone lowers.
     pub fn collect(

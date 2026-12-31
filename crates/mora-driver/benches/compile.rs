@@ -42,6 +42,8 @@
 //!   of `cold/check` and code generation, nearly all of them spent on the
 //!   part of the standard library the program uses, which every program
 //!   compiles from source until the cache of §14.15 (§20.6).
+//! - `cold/jit-no-entry-point` runs [`mora_driver::jit`] on an app with
+//!   no entry point and checks that the driver reports the missing entry.
 //! - `cold/object-readers` emits an object for 1,000 reads of a struct
 //!   constant and a tuple containing both inline and long strings.
 //! - `const-budget/*` checks how constant evaluation handles the size
@@ -439,16 +441,18 @@ fn cold(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
-    group.bench_function("hello", |b| {
-        b.iter_batched(
-            || loaded_file(HELLO),
-            |(db, loaded)| {
-                black_box(mora_driver::jit(&db, black_box(&loaded), &Profile::dev()).is_ok());
-                (db, loaded)
-            },
-            BatchSize::SmallInput,
-        );
-    });
+    for (name, text) in [("hello", HELLO), ("jit-no-entry-point", "struct P {}\n")] {
+        group.bench_function(name, |b| {
+            b.iter_batched(
+                || loaded_file(text),
+                |(db, loaded)| {
+                    black_box(mora_driver::jit(&db, black_box(&loaded), &Profile::dev()).is_ok());
+                    (db, loaded)
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
     for (name, extra, namespace) in [
         ("jit-later", Extra::Later, None),
         ("jit-error", Extra::TooLarge, None),
@@ -813,6 +817,9 @@ fn check_generated(_: &mut Criterion) {
     if let Err(error) = mora_driver::jit(&db, &loaded, &Profile::dev()) {
         panic!("hello does not build: {error:?}");
     }
+    let (db, loaded) = loaded_file("struct P {}\n");
+    let error = mora_driver::jit(&db, &loaded, &Profile::dev()).err();
+    assert!(matches!(error, Some(BuildError::NoEntryPoint)), "{error:?}");
     // The lookups find both files, not the placeholder of an unknown one.
     let (db, ids) = sources_db();
     assert_eq!(db.path(ids[0]), mora_std::FILES[0].0);
