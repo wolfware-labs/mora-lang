@@ -199,6 +199,9 @@ case "$*" in
     exit "$FAKE_GH_GRAPHQL_EXIT" ;;
   'api repos/'*/commits/*)
     echo "$FAKE_GH_HEAD_REPLY"
+    if [[ -n ${FAKE_GH_HEAD_STDERR-} ]]; then
+      echo "$FAKE_GH_HEAD_STDERR" >&2
+    fi
     exit "$FAKE_GH_HEAD_EXIT" ;;
   'api repos/'*/contents/*)
     echo "$FAKE_GH_BLOB_REPLY"
@@ -320,7 +323,7 @@ commit_lock 'invalid mutation oid' 0 lock FAKE_GH_GRAPHQL_REPLY='{"data":{"creat
 expect 'invalid oid requires read-back' 0 grep -F '/commits/' gh.log
 
 repair_lock() {
-  commit_lock "$1" 1 lock "$2"
+  commit_lock "$1" 1 lock "${@:2}"
   expect "$1 names dispatch recovery" 0 grep -F "gh workflow run ci.yml --ref $BRANCH" output
   echo "fuzz-lock: no rebuild commit on $BRANCH after $HEAD_SHA;" \
     "run cargo xtask fuzz-lock and push it with [dependabot skip] in the message," \
@@ -347,7 +350,8 @@ repair_lock 'missing commit message' FAKE_GH_HEAD_REPLY="$(jq -c 'del(.commit.me
 repair_lock 'wrong message type' FAKE_GH_HEAD_REPLY="$(jq -c '.commit.message = ["private"]' <<< "$FAKE_GH_HEAD_REPLY")"
 repair_lock 'wrong files type' FAKE_GH_HEAD_REPLY="$(head_reply "$oid" "$parents" "$headline" '{"private":true}')"
 repair_lock 'different lock' "FAKE_GH_BLOB_REPLY={\"sha\":\"$oid\"}"
-repair_lock 'head read failed' FAKE_GH_HEAD_EXIT=1
+repair_lock 'head read failed' FAKE_GH_HEAD_EXIT=1 FAKE_GH_HEAD_STDERR=read-back-marker
+expect 'head read failed hides gh errors' 1 grep -F read-back-marker output
 repair_lock 'blob read failed' FAKE_GH_BLOB_EXIT=1
 
 exit "$failed"
