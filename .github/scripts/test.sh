@@ -41,6 +41,50 @@ results 'blank results' 1 false $' \t '
 results 'unknown result' 1 false 'success unknown'
 results 'newline failure' 1 true $'success\nfailure'
 
+guard="$scripts/ci-dispatch-safe.sh"
+expect 'ci.yml is safe to dispatch' 0 bash "$guard" "$scripts/../workflows/ci.yml"
+expect 'missing workflow' 1 bash "$guard" missing.yml
+
+dispatch_case() {
+  local name=$1 wanted=$2
+  shift 2
+  printf '%s\n' "$@" > workflow.yml
+  expect "$name" "$wanted" bash "$guard" workflow.yml
+}
+
+read_only=$'permissions:\n  contents: read'
+upload=$'jobs:\n  coverage-upload:\n    permissions:\n      id-token: write'
+dispatch_case 'minimal dispatch' 0 "$read_only" "$upload"
+dispatch_case 'comment about secrets and writes' 0 "$read_only" "$upload" '  # secrets: write'
+dispatch_case 'secret in expression' 1 "$read_only" "$upload" "    env: \${{ secrets.TOKEN }}"
+cp case.log output
+expect 'dispatch error names the line and rule' 0 grep -Fx 'ci-dispatch: line 7: secrets' output
+expect 'dispatch error omits the rejected value' 1 grep -F TOKEN output
+dispatch_case 'secrets by index' 1 "$read_only" "$upload" "    env: \${{ secrets['TOKEN'] }}"
+dispatch_case 'secrets in JSON' 1 "$read_only" "$upload" "    env: \${{ toJSON(secrets) }}"
+dispatch_case 'inherited secrets' 1 "$read_only" "$upload" '    secrets: inherit'
+dispatch_case 'trailing comment about secrets' 1 "$read_only" "$upload" '    name: upload # secrets'
+dispatch_case 'word containing secrets' 0 "$read_only" "$upload" '    name: no_secrets'
+dispatch_case 'second upload write' 1 "$read_only" "$upload" '      id-token: write'
+dispatch_case 'second job writes' 1 "$read_only" "$upload" '  other:' '    permissions:' '      id-token: write'
+dispatch_case 'wrong upload scope' 1 "$read_only" "$upload" '      contents: write'
+dispatch_case 'job write-all' 1 "$read_only" "$upload" '  other:' '    permissions: write-all'
+dispatch_case 'inline write' 1 "$read_only" "$upload" '  other:' '    permissions: { contents: write }'
+dispatch_case 'no upload write' 1 "$read_only" 'jobs:' '  coverage-upload:'
+dispatch_case 'only write in wrong job' 1 "$read_only" 'jobs:' '  other:' '    permissions:' '      id-token: write'
+dispatch_case 'write outside jobs' 1 "$read_only" 'jobs:' '  coverage-upload:' 'env:' '  id-token: write'
+dispatch_case 'missing permissions' 1 "$upload"
+dispatch_case 'inline permissions' 1 'permissions: read-all' "$upload"
+dispatch_case 'missing read scope' 1 'permissions:' "$upload"
+dispatch_case 'extra read scope' 1 "$read_only" '  actions: read' "$upload"
+dispatch_case 'duplicate permissions' 1 "$read_only" "$read_only" "$upload"
+dispatch_case 'wrong read scope' 1 'permissions:' '  actions: read' "$upload"
+dispatch_case 'top-level write' 1 'permissions:' '  contents: write' "$upload"
+mkdir broken
+printf '%s\n' '#!/usr/bin/env bash' 'exit 2' > broken/awk
+chmod +x broken/awk
+expect 'awk failed' 1 env PATH="$tmp/broken:$PATH" bash "$guard" "$scripts/../workflows/ci.yml"
+
 version=1:8.2.2+ds-0ubuntu1
 index=http://archive.ubuntu.com/ubuntu
 offered="$scripts/qemu-user-offered.sh"
