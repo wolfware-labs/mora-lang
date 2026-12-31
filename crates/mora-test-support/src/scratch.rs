@@ -214,6 +214,26 @@ mod tests {
     }
 
     #[test]
+    fn a_resolved_scratch_folder_uses_the_canonical_path_of_a_new_parent() {
+        let parent = parent("resolved");
+        let dir = Scratch::resolved(parent.join("missing").join("..").join("made"), "case");
+        assert!(
+            !dir.path()
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        );
+        assert_eq!(
+            dir.path(),
+            parent
+                .canonicalize()
+                .unwrap()
+                .join("made")
+                .join(format!("case-{}", std::process::id()))
+        );
+        assert!(dir.is_dir());
+    }
+
+    #[test]
     fn a_scratch_folder_goes_with_what_it_holds() {
         let parent = parent("dropped");
         let dir = Scratch::create(parent.join("case"));
