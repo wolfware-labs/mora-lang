@@ -22,12 +22,14 @@ fi
 version=$(yq --version 2>/dev/null) || refuse 'yaml parse'
 [[ $version == 'yq (https://github.com/mikefarah/yq/) version v4.'* ]] || refuse 'tool missing'
 
-# Count keys on the original YAML nodes before JSON can collapse duplicates.
+# Check the original keys before expansion resolves merges and JSON drops duplicates.
 if ! result=$(
   yq -o=json '
     {
       "duplicate": ([... | select(kind == "map") |
         (keys | length) != (keys | unique | length)] | any),
+      "merge": ([... | select(kind == "map") | keys[] |
+        (. == "<<" or tag == "!!merge")] | any),
       "workflow": explode(.)
     }
   ' 2>/dev/null < "$1" |
@@ -54,8 +56,12 @@ if ! result=$(
       else empty end;
 
     def check:
-      if any(.. | (strings, (objects | keys_unsorted[])); test("(^|[^A-Za-z0-9_])secrets([^A-Za-z0-9_]|$)"))
+      if any(.. | (strings, (objects | keys_unsorted[]));
+          test("(^|[^A-Za-z0-9_])secrets([^A-Za-z0-9_]|$)"; "i"))
         then "secrets"
+      elif any(.. | objects | keys_unsorted[];
+          (ascii_downcase | IN("permissions", "secrets")) and (IN("permissions", "secrets") | not))
+        then "key spelling"
       elif type != "object" or .permissions != {"contents":"read"} then "top-level permissions"
       elif has("jobs") | not then "ok"
       elif (.jobs | type) != "object" then "job shape"
@@ -63,6 +69,7 @@ if ! result=$(
 
     if length != 1 or .[0].workflow == null then "yaml documents"
     elif .[0].duplicate then "duplicate key"
+    elif .[0].merge then "merge key"
     else .[0].workflow | check end
   ' 2>/dev/null
 ); then
