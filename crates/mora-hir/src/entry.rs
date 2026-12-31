@@ -185,36 +185,39 @@ fn main_diagnostics(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
     };
     let sources = signature_sources(db, main.file);
     let source = &sources[arena_index(main.item)];
-    let mut error = None;
-    for problem in main_problems(db, main, function) {
-        let (range, message) = match problem {
-            MainProblem::TypeParameters => (source.type_params, "`Main` declares type parameters"),
-            MainProblem::GenericType(item) => (
+    let problems: Vec<_> = main_problems(db, main, function)
+        .filter_map(|problem| match problem {
+            MainProblem::TypeParameters => {
+                Some((source.type_params, "`Main` declares type parameters"))
+            }
+            MainProblem::GenericType(item) => Some((
                 sources[arena_index(item)].type_params,
                 "this enclosing type declares type parameters",
-            ),
-            MainProblem::Parameter(index) => (
+            )),
+            MainProblem::Parameter(index) => Some((
                 source.params.get(index).copied(),
                 "an entry point cannot take this parameter",
+            )),
+            MainProblem::Reported => None,
+        })
+        .collect();
+    if !problems.is_empty() {
+        let diagnostic = Diagnostic::error(
+            codes::MR0119,
+            "`Main` has an invalid entry point signature",
+            Label::new(
+                item_name_span(db, main),
+                "this function cannot be the entry point",
             ),
-            MainProblem::Reported => continue,
-        };
-        let diagnostic = error.get_or_insert_with(|| {
-            Diagnostic::error(
-                codes::MR0119,
-                "`Main` has an invalid entry point signature",
-                Label::new(item_name_span(db, main), "this function cannot be the entry point"),
-            )
-            .with_note("use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types")
+        )
+        .with_note(
+            "use `Main()` or `Main(args: string[])` with any parameter name and no type \
+             parameters on `Main` or its enclosing types",
+        );
+        let labels = problems.into_iter().filter_map(|(range, message)| {
+            range.map(|range| Label::new(Span::new(main.file.id(db), range), message))
         });
-        if let Some(range) = range {
-            diagnostic
-                .secondary
-                .push(Label::new(Span::new(main.file.id(db), range), message));
-        }
-    }
-    if let Some(error) = error {
-        out.push(error);
+        out.push(labels.fold(diagnostic, Diagnostic::with_secondary));
     }
     if is_entry_return(&function.ret) {
         return;
