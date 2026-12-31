@@ -59,12 +59,12 @@ dispatch_case 'minimal dispatch' 0 "$read_only" "$upload"
 dispatch_case 'comment about writes' 0 "$read_only" "$upload" '  # write scopes stay in coverage-upload'
 dispatch_case 'secret in expression' 1 "$read_only" "$upload" "    env: \${{ secrets.TOKEN }}"
 cp case.log output
-expect 'dispatch error names the line and rule' 0 grep -Fx 'ci-dispatch: line 7: secrets' output
+expect 'dispatch error names the rule' 0 grep -Fx 'ci-dispatch: secrets' output
 expect 'dispatch error omits the rejected value' 1 grep -F TOKEN output
 dispatch_case 'secrets by index' 1 "$read_only" "$upload" "    env: \${{ secrets['TOKEN'] }}"
 dispatch_case 'secrets in JSON' 1 "$read_only" "$upload" "    env: \${{ toJSON(secrets) }}"
 dispatch_case 'inherited secrets' 1 "$read_only" "$upload" '    secrets: inherit'
-dispatch_case 'trailing comment about secrets' 1 "$read_only" "$upload" '    name: upload # secrets'
+dispatch_case 'trailing comment about secrets' 0 "$read_only" "$upload" '    name: upload # secrets'
 dispatch_case 'word containing secrets' 0 "$read_only" "$upload" '    name: no_secrets'
 dispatch_case 'second upload write' 1 "$read_only" "$upload" '      id-token: write'
 dispatch_case 'second job writes' 1 "$read_only" "$upload" '  other:' '    permissions:' '      id-token: write'
@@ -81,42 +81,42 @@ dispatch_case 'anchored scope' 1 "$read_only" "$upload" '  other:' '    permissi
 dispatch_case 'aliased scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: *scope'
 dispatch_case 'aliased permissions' 1 "$read_only" "$upload" '  other:' '    permissions: *perms'
 dispatch_case 'tag in inline permissions' 1 "$read_only" "$upload" '  other:' '    permissions: { contents: !!str write }'
-dispatch_case 'tagged upload scope' 1 "$read_only" 'jobs:' '  coverage-upload:' '    permissions:' '      id-token: !!str write'
-dispatch_case 'anchor before scope key' 1 "$read_only" "$upload" '  other:' '    permissions:' '' '# comment' '      &key contents: read'
-cp case.err output
-expect 'permissions error gives only line and rule' 0 cmp -s output <(echo 'ci-dispatch: line 11: permissions spelling')
+dispatch_case 'tagged upload scope' 0 "$read_only" 'jobs:' '  coverage-upload:' '    permissions:' '      id-token: !!str write'
+dispatch_case 'anchor before scope key' 0 "$read_only" "$upload" '  other:' '    permissions:' '' '# comment' '      &key contents: read'
 dispatch_case 'block scalar outside permissions' 0 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read' '    steps:' '      - run: |' '          echo ok'
 dispatch_case 'unknown key in permissions' 1 "$read_only" "$upload" '  other:' '    permissions:' '      foo: read'
+cp case.err output
+expect 'permissions error gives only the rule' 0 cmp -s output <(echo 'ci-dispatch: permissions spelling')
 dispatch_case 'scope not in the list' 1 "$read_only" "$upload" '  other:' '    permissions:' '      admin: read'
-dispatch_case 'trailing comment on a scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read # note'
-dispatch_case 'trailing space on a scope' 1 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read '
-dispatch_case 'quoted scope key' 1 "$read_only" "$upload" '  other:' '    permissions:' '      "contents": read'
-dispatch_case 'scope indented too deep' 1 "$read_only" "$upload" '  other:' '    permissions:' '        contents: read'
+dispatch_case 'trailing comment on a scope' 0 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read # note'
+dispatch_case 'trailing space on a scope' 0 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read '
+dispatch_case 'quoted scope key' 0 "$read_only" "$upload" '  other:' '    permissions:' '      "contents": read'
+dispatch_case 'scope indented too deep' 0 "$read_only" "$upload" '  other:' '    permissions:' '        contents: read'
 dispatch_case 'flow map with unlisted scope' 1 "$read_only" "$upload" '  other:' '    permissions: { admin: read }'
-dispatch_case 'empty job permissions' 1 "$read_only" "$upload" '  other:' '    permissions: {}'
+dispatch_case 'empty job permissions' 0 "$read_only" "$upload" '  other:' '    permissions: {}'
 dispatch_case 'job read-all' 1 "$read_only" "$upload" '  other:' '    permissions: read-all'
-dispatch_case 'quoted permissions key' 1 "$read_only" "$upload" '  other:' '    "permissions":' '      contents: read'
-dispatch_case 'flow-style job permissions' 1 "$read_only" "$upload" '  other: { permissions: { contents: read } }'
-dispatch_case 'permissions below job level' 1 "$read_only" "$upload" '  other:' '    steps:' '      - with:' '          permissions:' '            contents: read'
-dispatch_case 'upload write below job level' 1 "$read_only" 'jobs:' '  coverage-upload:' '    steps:' '      - with:' '          permissions:' '            id-token: write'
+dispatch_case 'quoted permissions key' 0 "$read_only" "$upload" '  other:' '    "permissions":' '      contents: read'
+dispatch_case 'flow-style job permissions' 0 "$read_only" "$upload" '  other: { permissions: { contents: read } }'
+dispatch_case 'permissions below job level' 0 "$read_only" "$upload" '  other:' '    steps:' '      - with:' '          permissions:' '            contents: read'
+dispatch_case 'upload write below job level' 0 "$read_only" 'jobs:' '  coverage-upload:' '    steps:' '      - with:' '          permissions:' '            id-token: write'
 dispatch_case 'listed scopes read and none' 0 "$read_only" "$upload" '  other:' '    permissions:' '      contents: read' '      pull-requests: none'
 dispatch_case 'comment inside permissions' 0 "$read_only" "$upload" '  other:' '    permissions:' '      # why' '      contents: read'
-dispatch_case 'escaped permissions key' 1 "$read_only" "$upload" '  other:' '    "perm\u0069ssions":' '      contents: read'
+dispatch_case 'escaped permissions key' 0 "$read_only" "$upload" '  other:' '    "perm\u0069ssions":' '      contents: read'
 dispatch_case 'escaped secrets value' 1 "$read_only" "$upload" '  other:' '    env:' "      T: \"\${{ se\\u0063rets.T }}\""
-dispatch_case 'hex escape' 1 "$read_only" "$upload" '  other:' '    name: "a\x41"'
-dispatch_case 'long unicode escape' 1 "$read_only" "$upload" '  other:' '    name: "a\U00000041"'
-dispatch_case 'line ending in a backslash' 1 "$read_only" "$upload" '  other:' "    name: \"perm\\" '      issions"'
+dispatch_case 'hex escape' 0 "$read_only" "$upload" '  other:' '    name: "a\x41"'
+dispatch_case 'long unicode escape' 0 "$read_only" "$upload" '  other:' '    name: "a\U00000041"'
+dispatch_case 'line ending in a backslash' 0 "$read_only" "$upload" '  other:' "    name: \"perm\\" '      issions"'
 dispatch_case 'merge key copies the upload job' 1 "$read_only" 'jobs:' '  coverage-upload: &cu' '    permissions:' '      id-token: write' '  evil:' '    <<: *cu' '    steps:' '      - run: ./x'
 dispatch_case 'job alias' 1 "$read_only" "$upload" '  other: *cu'
-dispatch_case 'anchor on a job key' 1 "$read_only" 'jobs:' '  coverage-upload: &cu' '    permissions:' '      id-token: write'
-dispatch_case 'anchor on a list item' 1 "$read_only" "$upload" '  other:' '    steps:' '      - &step run: ./x'
+dispatch_case 'anchor on a job key' 0 "$read_only" 'jobs:' '  coverage-upload: &cu' '    permissions:' '      id-token: write'
+dispatch_case 'anchor on a list item' 0 "$read_only" "$upload" '  other:' '    steps:' '      - &step run: ./x'
 dispatch_case 'alias in a flow map' 1 "$read_only" "$upload" '  other:' '    env: { A: *x }'
 dispatch_case 'merge key in a flow map' 1 "$read_only" "$upload" '  other:' '    env: { <<: *x }'
 dispatch_case 'run block with backslashes and symbols' 0 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' "          grep '\.md' list \\" '            && ls *.rs &' '          cmd &>/dev/null' '          cat <<EOF' '          &x *y <<: z' '          EOF'
 dispatch_case 'plain run string with symbols' 0 "$read_only" "$upload" '  other:' '    steps:' '      - run: ls *.rs && make & wait'
 dispatch_case 'sibling key after a block is structure' 1 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' '          echo ok' '        name: *x'
 dispatch_case 'secrets in a run block comment' 1 "$read_only" "$upload" '  other:' '    steps:' '      - run: |' "          # \${{ secrets.T }}" '          echo ok'
-dispatch_case 'secrets in a YAML comment' 1 "$read_only" "$upload" '  # uses secrets.T'
+dispatch_case 'secrets in a YAML comment' 0 "$read_only" "$upload" '  # uses secrets.T'
 dispatch_case 'comment without secrets' 0 "$read_only" "$upload" '  # build everything' '  other:' '    steps:' '      - run: |' '          # no tokens here' '          echo ok'
 dispatch_case 'no upload write' 1 "$read_only" 'jobs:' '  coverage-upload:'
 dispatch_case 'only write in wrong job' 1 "$read_only" 'jobs:' '  other:' '    permissions:' '      id-token: write'
@@ -128,10 +128,37 @@ dispatch_case 'extra read scope' 1 "$read_only" '  actions: read' "$upload"
 dispatch_case 'duplicate permissions' 1 "$read_only" "$read_only" "$upload"
 dispatch_case 'wrong read scope' 1 'permissions:' '  actions: read' "$upload"
 dispatch_case 'top-level write' 1 'permissions:' '  contents: write' "$upload"
-mkdir broken
-printf '%s\n' '#!/usr/bin/env bash' 'exit 2' > broken/awk
-chmod +x broken/awk
-expect 'awk failed' 1 env PATH="$tmp/broken:$PATH" bash "$guard" "$scripts/../workflows/ci.yml"
+dispatch_case 'two YAML documents' 1 "$read_only" "$upload" '---' "$read_only"
+dispatch_case 'duplicate env key' 1 "$read_only" "$upload" '    env:' '      A: one' '      A: two'
+dispatch_case 'string job' 1 "$read_only" "$upload" '  other: run'
+dispatch_case 'list jobs' 1 "$read_only" 'jobs: []'
+dispatch_case 'secrets in a folded block' 1 "$read_only" "$upload" '    steps:' '      - run: >-' "          echo \${{ secrets.T }}"
+
+tool_failure() {
+  local name=$1 rule=$2 search=$3
+  expect "$name" 1 env PATH="$search" "$BASH" "$guard" "$scripts/../workflows/ci.yml"
+  cp case.log output
+  expect "$name gives only the rule" 0 cmp -s output <(echo "ci-dispatch: $rule")
+}
+
+mkdir broken-yq broken-jq no-yq wrong-yq
+printf '%s\n' '#!/usr/bin/env bash' 'echo marker >&2' 'exit 2' > broken-jq/jq
+cat > broken-yq/yq <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == --version ]]; then
+  echo 'yq (https://github.com/mikefarah/yq/) version v4.0.0'
+  exit 0
+fi
+echo marker >&2
+exit 2
+SH
+printf '%s\n' '#!/usr/bin/env bash' 'echo "yq 3.4.3"' > wrong-yq/yq
+chmod +x broken-yq/yq broken-jq/jq wrong-yq/yq
+ln -s "$(command -v jq)" no-yq/jq
+tool_failure 'yq failed' 'yaml parse' "$tmp/broken-yq:$PATH"
+tool_failure 'jq failed' 'yaml parse' "$tmp/broken-jq:$PATH"
+tool_failure 'yq missing' 'tool missing' "$tmp/no-yq"
+tool_failure 'wrong yq' 'tool missing' "$tmp/wrong-yq:$PATH"
 
 version=1:8.2.2+ds-0ubuntu1
 index=http://archive.ubuntu.com/ubuntu
