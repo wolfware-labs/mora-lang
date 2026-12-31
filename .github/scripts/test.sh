@@ -13,7 +13,8 @@ failed=0
 expect() {
   local name=$1 wanted=$2 actual=0
   shift 2
-  "$@" > case.log 2>&1 || actual=$?
+  "$@" > case.out 2> case.err || actual=$?
+  cat case.out case.err > case.log
   if [[ $actual == "$wanted" ]]; then
     echo "ok $name"
   else
@@ -224,25 +225,33 @@ expect_lock_bytes() {
 expect_lock_bytes 'exact lock bytes' lock
 
 refuse_lock() {
-  commit_lock "$1" 1 "$2" "${@:3}"
-  expect "$1 before any API call" 0 test ! -s gh.log
+  local name=$1 check=$2
+  shift 2
+  commit_lock "$name" 1 "$@"
+  echo "fuzz-lock: refused by the $check check;" \
+    "run cargo xtask fuzz-lock and push it with [dependabot skip] in the message," \
+    "then start CI with gh workflow run ci.yml --ref <branch>" > expected-error
+  cp case.err refusal
+  expect "$name reports the check and repair on stderr" 0 cmp -s expected-error refusal
+  expect "$name never echoes the input" 0 cmp -s expected-error output
+  expect "$name before any API call" 0 test ! -s gh.log
 }
 
-refuse_lock 'missing artifact' empty
-refuse_lock 'artifact folder symlink' linkdir
-refuse_lock 'extra text after header' suffix
-refuse_lock 'extra hidden entry' extra
-refuse_lock 'lock symlink' linked
-refuse_lock 'oversize lock' large
-refuse_lock 'wrong header' wrong
-refuse_lock 'main branch' lock BRANCH=main
-refuse_lock 'another ecosystem' lock BRANCH=dependabot/npm/x
-refuse_lock 'space in branch' lock 'BRANCH=dependabot/cargo/a b'
-refuse_lock 'short SHA' lock HEAD_SHA="${HEAD_SHA:1}"
-refuse_lock 'uppercase SHA' lock HEAD_SHA="${HEAD_SHA^^}"
-refuse_lock 'empty repository' lock REPO=
-refuse_lock 'empty owner' lock REPO=/repo
-refuse_lock 'extra path component' lock REPO=owner/repo/path
+refuse_lock 'missing artifact' 'artifact entries' empty
+refuse_lock 'artifact folder symlink' 'artifact folder' linkdir
+refuse_lock 'extra text after header' 'lock header' suffix
+refuse_lock 'extra hidden entry' 'artifact entries' extra
+refuse_lock 'lock symlink' 'lock file' linked
+refuse_lock 'oversize lock' 'lock size' large
+refuse_lock 'wrong header' 'lock header' wrong
+refuse_lock 'main branch' 'branch' lock BRANCH=main
+refuse_lock 'another ecosystem' 'branch' lock BRANCH=dependabot/npm/x
+refuse_lock 'space in branch' 'branch' lock 'BRANCH=dependabot/cargo/a b'
+refuse_lock 'short SHA' 'head sha' lock HEAD_SHA="${HEAD_SHA:1}"
+refuse_lock 'uppercase SHA' 'head sha' lock HEAD_SHA="${HEAD_SHA^^}"
+refuse_lock 'empty repository' 'repository' lock REPO=
+refuse_lock 'empty owner' 'repository' lock REPO=/repo
+refuse_lock 'extra path component' 'repository' lock REPO=owner/repo/path
 
 truncate -s 1048576 large/Cargo.lock
 commit_lock 'maximum lock fits in a request file' 0 large
