@@ -81,13 +81,17 @@ pub(crate) struct FieldRef {
     pub(crate) writable: bool,
 }
 
-/// Where the paths of one item's signature are.
+/// Where the parts of one item's signature are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SignatureSource {
     /// The range of each segment of each path, indexed by [`PathRef::index`].
     pub(crate) paths: Vec<Vec<TextRange>>,
     /// The name of each field of a struct, in order.
     pub(crate) fields: Vec<TextRange>,
+    /// The type parameter list of a function or type, when written.
+    pub(crate) type_params: Option<TextRange>,
+    /// Each parameter of a function, in order.
+    pub(crate) params: Vec<TextRange>,
     /// The return type of a function, when one is written.
     pub(crate) ret: Option<TextRange>,
 }
@@ -98,7 +102,7 @@ pub(crate) fn signature(node: &SyntaxNode) -> (SignatureRef, SignatureSource) {
     let node = *node;
     let mut signature = SignatureRef::default();
     if let Some(it) = ast::FunctionDecl::cast(node) {
-        signature.type_params = type_param_names(it.type_param_list()).collect();
+        signature.type_params = lower.type_params(it.type_param_list());
         let params = it
             .param_list()
             .into_iter()
@@ -115,7 +119,7 @@ pub(crate) fn signature(node: &SyntaxNode) -> (SignatureRef, SignatureSource) {
             receiver: receiver_mode(it.modifiers()),
         };
     } else if let Some(it) = ast::StructDecl::cast(node) {
-        signature.type_params = type_param_names(it.type_param_list()).collect();
+        signature.type_params = lower.type_params(it.type_param_list());
         let fields = it
             .member_list()
             .into_iter()
@@ -130,11 +134,11 @@ pub(crate) fn signature(node: &SyntaxNode) -> (SignatureRef, SignatureSource) {
         let ty = it.variable_declarator().and_then(|v| v.ty());
         signature.kind = SignatureRefKind::Value(lower.optional(ty.as_ref()));
     } else if let Some(it) = ast::ClassDecl::cast(node) {
-        signature.type_params = type_param_names(it.type_param_list()).collect();
+        signature.type_params = lower.type_params(it.type_param_list());
     } else if let Some(it) = ast::UnionDecl::cast(node) {
-        signature.type_params = type_param_names(it.type_param_list()).collect();
+        signature.type_params = lower.type_params(it.type_param_list());
     } else if let Some(it) = ast::InterfaceDecl::cast(node) {
-        signature.type_params = type_param_names(it.type_param_list()).collect();
+        signature.type_params = lower.type_params(it.type_param_list());
     }
     (signature, lower.source)
 }
@@ -197,7 +201,13 @@ impl LowerTypes {
         self.source.paths
     }
 
+    fn type_params(&mut self, list: Option<ast::TypeParamList<'_>>) -> Vec<String> {
+        self.source.type_params = list.map(|list| list.syntax().text_range());
+        type_param_names(list).collect()
+    }
+
     fn param(&mut self, param: &ast::Param) -> ParamRef {
+        self.source.params.push(param.syntax().text_range());
         ParamRef {
             name: name_of(param.name()).unwrap_or_default(),
             mode: param_mode(param),

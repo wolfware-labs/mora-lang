@@ -6,10 +6,11 @@ use mora_span::{Db, Project, ProjectKind, SourceFile, Span};
 use crate::arena::arena_index;
 use crate::defs::{DefMap, ItemId, def_map};
 use crate::inference::is_entry_return;
-use crate::items::signature_sources;
+use crate::items::{ItemIdx, item_tree, signature_sources};
 use crate::report::{first_statement_span, item_name_span};
-use crate::signature::signature;
-use crate::ty::Signature;
+use crate::resolve::enclosing_types;
+use crate::signature::{is_generic_type, signature};
+use crate::ty::{Construct, FnSignature, ParamMode, Ty, Unsupported};
 
 /// What a project starts from (§4.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +37,17 @@ pub fn entry_point(db: &dyn Db, project: Project) -> EntryPoint {
     match (entry_statements(map), map.mains()) {
         (None, []) => EntryPoint::None,
         (Some(file), []) => EntryPoint::Statements(file),
-        (None, [main]) => EntryPoint::Main(*main),
+        (None, [main]) => {
+            if signature(db, *main).as_function().is_some_and(|function| {
+                !function.ret.has_error()
+                    && is_entry_return(&function.ret)
+                    && main_problems(db, *main, function).next().is_none()
+            }) {
+                EntryPoint::Main(*main)
+            } else {
+                EntryPoint::Invalid(*main)
+            }
+        }
         _ => EntryPoint::Conflict,
     }
 }
@@ -46,7 +57,55 @@ fn entry_statements(map: &DefMap) -> Option<SourceFile> {
         .filter(|file| map.statement_files().contains(file))
 }
 
-/// `MR0124` and `MR0125` (§4.6), and `MR0120` for each `Main`.
+/// Why a candidate cannot take the arguments the runtime supplies (§4.6).
+enum MainProblem {
+    /// The function declares type parameters.
+    TypeParameters,
+    /// The nearest enclosing type that declares type parameters.
+    GenericType(ItemIdx),
+    /// The first refused parameter whose type was resolved.
+    Parameter(usize),
+    /// The parameter's type error already has a diagnostic.
+    Reported,
+}
+
+fn main_problems(
+    db: &dyn Db,
+    main: ItemId,
+    function: &FnSignature,
+) -> impl Iterator<Item = MainProblem> {
+    let tree = item_tree(db, main.file);
+    let enclosing = enclosing_types(tree, tree.item(main.item).parent)
+        .find(|&item| is_generic_type(db, ItemId { item, ..main }));
+    let mut parameter = None;
+    for (index, param) in function.params.iter().enumerate() {
+        if param.ty.has_error() {
+            parameter = Some(MainProblem::Reported);
+            continue;
+        }
+        if index == 0
+            && param.mode == ParamMode::In
+            && !param.is_params
+            && !param.has_default
+            && matches!(&param.ty, Ty::Unsupported(Unsupported {
+                construct: Construct::Array, parts, ..
+            }) if parts.as_slice() == [Ty::String])
+        {
+            continue;
+        }
+        parameter = Some(MainProblem::Parameter(index));
+        break;
+    }
+    [
+        function.is_generic.then_some(MainProblem::TypeParameters),
+        enclosing.map(MainProblem::GenericType),
+        parameter,
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// `MR0124` and `MR0125` (§4.6), and `MR0119` and `MR0120` for each `Main`.
 pub(crate) fn entry_diagnostics(
     db: &dyn Db,
     project: Project,
@@ -110,17 +169,49 @@ pub(crate) fn entry_diagnostics(
     }
 }
 
-/// `MR0120` when the `Main` function `main` returns a type an entry point
-/// cannot return, at its return type. A `Main` with no return type written
-/// returns `()`.
+/// `MR0119` at the name for a parameter problem, and `MR0120` at the
+/// return type when the entry point cannot return it (§4.6).
 fn main_diagnostics(db: &dyn Db, main: ItemId, out: &mut Vec<Diagnostic>) {
-    let Signature::Function(function) = signature(db, main) else {
+    let Some(function) = signature(db, main).as_function() else {
         return;
     };
+    let sources = signature_sources(db, main.file);
+    let source = &sources[arena_index(main.item)];
+    let mut error = None;
+    for problem in main_problems(db, main, function) {
+        let (range, message) = match problem {
+            MainProblem::TypeParameters => (source.type_params, "`Main` declares type parameters"),
+            MainProblem::GenericType(item) => (
+                sources[arena_index(item)].type_params,
+                "this enclosing type declares type parameters",
+            ),
+            MainProblem::Parameter(index) => (
+                source.params.get(index).copied(),
+                "an entry point cannot take this parameter",
+            ),
+            MainProblem::Reported => continue,
+        };
+        let diagnostic = error.get_or_insert_with(|| {
+            Diagnostic::error(
+                codes::MR0119,
+                "`Main` has an invalid entry point signature",
+                Label::new(item_name_span(db, main), "this function cannot be the entry point"),
+            )
+            .with_note("use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types")
+        });
+        if let Some(range) = range {
+            diagnostic
+                .secondary
+                .push(Label::new(Span::new(main.file.id(db), range), message));
+        }
+    }
+    if let Some(error) = error {
+        out.push(error);
+    }
     if is_entry_return(&function.ret) {
         return;
     }
-    let Some(range) = signature_sources(db, main.file)[arena_index(main.item)].ret else {
+    let Some(range) = source.ret else {
         return;
     };
     let written = &main.file.text(db)[range];

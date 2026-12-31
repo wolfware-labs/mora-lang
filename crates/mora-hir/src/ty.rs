@@ -26,6 +26,16 @@ impl Ty {
     /// The unit type `()`, the empty tuple.
     pub const UNIT: Ty = Ty::Tuple(Vec::new());
 
+    /// Whether this type or one of its parts failed to lower.
+    pub(crate) fn has_error(&self) -> bool {
+        match self {
+            Ty::Error => true,
+            Ty::Tuple(elems) => elems.iter().any(|elem| elem.ty.has_error()),
+            Ty::Unsupported(ty) => ty.parts.iter().any(Ty::has_error),
+            Ty::Primitive(_) | Ty::String | Ty::Struct(_) | Ty::Never => false,
+        }
+    }
+
     /// The struct this type is; `None` for another type.
     pub fn as_struct(&self) -> Option<ItemId> {
         match self {

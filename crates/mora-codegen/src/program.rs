@@ -583,6 +583,16 @@ mod tests {
     }
 
     #[test]
+    fn collect_refuses_a_main_that_is_not_an_entry_point() {
+        let db = TestDb::default();
+        let project = mora_hir::test_support::app(&db, &[("src/Program.mr", "Main(x: int) { }\n")]);
+        assert!(matches!(
+            Program::collect(&db, project, &MirSource),
+            Err(CollectError::NoEntryPoint)
+        ));
+    }
+
+    #[test]
     fn a_library_has_no_entry_point() {
         let db = TestDb::default();
         let project = db.project(

@@ -1,0 +1,18 @@
+error[MR0119]: `Main` has an invalid entry point signature
+ --> tests/ui/entry/main_generic.mr:2:7
+  |
+2 | async Main<T>(a: T): T => a; //~ ERROR MR0119 //~ ERROR MR0120
+  |       ^^^^--- ---- an entry point cannot take this parameter
+  |       |   |
+  |       |   `Main` declares type parameters
+  |       this function cannot be the entry point
+  |
+  = note: use `Main()` or `Main(args: string[])` with any parameter name and no type parameters on `Main` or its enclosing types
+
+error[MR0120]: an entry point cannot return `T`
+ --> tests/ui/entry/main_generic.mr:2:22
+  |
+2 | async Main<T>(a: T): T => a; //~ ERROR MR0119 //~ ERROR MR0120
+  |                      ^ the return type of `Main`
+  |
+  = note: an entry point returns `()`, `int`, `Result<(), E>` or `Result<int, E>`

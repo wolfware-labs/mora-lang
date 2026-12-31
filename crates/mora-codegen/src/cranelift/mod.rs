@@ -1771,16 +1771,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "internal error generating code for UsersApi.Main: \
-                               invalid MIR: an entry point that returns a type other than \
-                               `()`, `int` or a `Result`")]
     fn an_entry_returning_another_type_is_an_internal_error() {
-        // The front end reports it (`MR0120`); code generation still checks.
-        let db = TestDb::default();
-        let project =
-            mora_hir::test_support::app(&db, &[("src/Program.mr", "Main(): long { return 7; }\n")]);
-        let program = Program::collect(&db, project, &crate::MirSource).unwrap();
-        let _ = Cranelift.jit(&program, &CHECKED_SETTINGS);
+        assert_eq!(
+            panic_of_an_entry_returning(Ty::Primitive(Primitive::Long)),
+            "internal error generating code for UsersApi.Main: \
+             invalid MIR: an entry point that returns a type other than \
+             `()`, `int` or a `Result`"
+        );
     }
 
     /// The panic message of compiling an entry point whose result is

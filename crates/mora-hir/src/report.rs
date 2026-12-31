@@ -48,8 +48,8 @@ pub(crate) use modifiers::remove_keyword;
 /// `MR0453`, `MR0454`),
 /// structs that hold themselves by value (`MR0150`), the locals of its bodies
 /// (`MR0180`), the types in its bodies (`MR0010`, `MR0203`, `MR0204`) and
-/// its entry point (`MR0124`, `MR0125`). Lexical and syntax errors come
-/// from [`crate::parse`].
+/// its entry point (`MR0119`, `MR0120`, `MR0124`, `MR0125`). Lexical and
+/// syntax errors come from [`crate::parse`].
 #[salsa::tracked(returns(ref))]
 pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     let map = def_map(db, project);
