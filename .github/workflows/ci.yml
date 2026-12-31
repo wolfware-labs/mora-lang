@@ -4,8 +4,10 @@ on:
   pull_request:
   push:
     branches: [main, "ci/**"]
-  # A dispatch can run Dependabot branch code outside the restrictions
-  # on Dependabot runs. No step in this workflow may reference a secret.
+  # A dispatch runs Dependabot branch code without the read-only token and
+  # secret restrictions of Dependabot runs. No step may reference a secret.
+  # Only coverage-upload may hold a write scope (id-token: write).
+  # The Test CI scripts step runs .github/scripts/ci-dispatch-safe.sh.
   workflow_dispatch:
 
 permissions:
@@ -434,6 +436,8 @@ jobs:
   # It runs no code from the repository, only the pinned upload action, so
   # the OIDC permission never meets pull request code. Pull requests from
   # forks cannot mint a token, so their upload is best effort.
+  # Dispatches from dependabot-fuzz-lock.yml reach this job on Dependabot
+  # branches too, so it must never run repository code.
   coverage-upload:
     needs: coverage
     runs-on: ubuntu-latest
