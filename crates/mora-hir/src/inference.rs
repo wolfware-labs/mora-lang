@@ -784,12 +784,6 @@ pub(crate) fn parameter_key(function: &FnSignature) -> Option<Vec<Ty>> {
     )
 }
 
-/// Two generic functions without keys do not conflict.
-#[cfg(test)]
-pub(crate) fn same_parameter_types(a: Option<&[Ty]>, b: Option<&[Ty]>) -> bool {
-    a.is_some() && a == b
-}
-
 /// Whether a value of `from` converts implicitly to `to` (§5.10): the same
 /// type, one of the numeric rows, or the never type, which converts to
 /// every type (§11.4).

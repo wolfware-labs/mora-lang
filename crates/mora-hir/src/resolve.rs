@@ -4,7 +4,7 @@ use crate::defs::{ItemId, NamespaceRef, def_map};
 use crate::extensions::{
     ExtensionMemberId, extension_members, extension_visibility, generic_extension_names,
 };
-use crate::inference::{same, unnamed};
+use crate::inference::same;
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
 use crate::library::LibraryRowId;
 use crate::report::full_name;
@@ -739,19 +739,6 @@ pub fn file_scope(db: &dyn Db, item: ItemId) -> Option<SourceFile> {
     }
 }
 
-/// Whether two declarations of one namespace, visible each in the file of
-/// its [`file_scope`] alone when it has one, are visible together in some
-/// file: unless both are visible in one file only and the files differ.
-/// Two declarations that are never visible together never share a name
-/// (§6.9), and the file in their symbols tells them apart (§13.7).
-#[cfg(test)]
-pub(crate) fn visible_together(a: Option<SourceFile>, b: Option<SourceFile>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a == b,
-        _ => true,
-    }
-}
-
 /// Whether code in `from` can see `item` (§4.5). A `private` member is
 /// visible only inside its type; when several types around it are
 /// `private`, inside the type of the innermost one.
@@ -874,13 +861,12 @@ pub(crate) fn extension_candidates(
         {
             return ExtensionLookup::Ambiguous(found);
         }
-        let key = unnamed(receiver);
         let mut names = NameSet::default();
         let overloads = found
             .into_iter()
             .filter(|&member| {
                 names
-                    .insert_if_unique(&key, NameEntry::extension(db, member), member)
+                    .insert_if_unique((), NameEntry::extension(db, member), member)
                     .is_none()
             })
             .collect();
@@ -1815,18 +1801,6 @@ mod tests {
         ] {
             assert_eq!(scope(name), alone.then_some(file), "{name}");
         }
-    }
-
-    #[test]
-    fn declarations_are_visible_together_unless_each_is_in_another_file_alone() {
-        let db = TestDb::new();
-        let a = db.file("src/A.mr", "");
-        let b = db.file("src/B.mr", "");
-        assert!(super::visible_together(Some(a), Some(a)));
-        assert!(!super::visible_together(Some(a), Some(b)));
-        assert!(super::visible_together(Some(a), None));
-        assert!(super::visible_together(None, Some(b)));
-        assert!(super::visible_together(None, None));
     }
 
     #[test]

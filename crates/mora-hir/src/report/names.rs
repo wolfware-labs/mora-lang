@@ -28,11 +28,24 @@ pub(super) enum Overload {
     },
 }
 
+#[cfg(test)]
+fn visible_together(a: Option<SourceFile>, b: Option<SourceFile>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+fn same_parameter_types(a: Option<&[Ty]>, b: Option<&[Ty]>) -> bool {
+    a.is_some() && a == b
+}
+
 /// The pairwise rule against which the index is checked.
 #[cfg(test)]
 fn meets(a: &NameEntry, b: &NameEntry) -> bool {
     use Overload::{Function, Plain};
-    crate::resolve::visible_together(a.file, b.file)
+    visible_together(a.file, b.file)
         && match (&a.overload, &b.overload) {
             (Plain, _) | (_, Plain) => true,
             (
@@ -44,10 +57,7 @@ fn meets(a: &NameEntry, b: &NameEntry) -> bool {
                     key: b,
                     candidate: right,
                 },
-            ) => {
-                !(*left && *right)
-                    && crate::inference::same_parameter_types(a.as_deref(), b.as_deref())
-            }
+            ) => !(*left && *right) && same_parameter_types(a.as_deref(), b.as_deref()),
         }
 }
 
@@ -177,6 +187,8 @@ impl Search<'_> {
 
 /// A wide declaration sees even a file-local one in another file.
 /// A local declaration sees only wide ones and those of its own file.
+/// Declarations that are never visible together never share a name
+/// (§6.9), and the file in their symbols tells them apart (§13.7).
 #[derive(Default)]
 struct Slots {
     overall: Option<usize>,
@@ -214,6 +226,18 @@ mod tests {
     use crate::inference::{same, unnamed};
     use crate::test_db::{TestDb, app};
     use crate::ty::{Construct, TupleElem, Unsupported};
+
+    #[test]
+    fn declarations_are_visible_together_unless_each_is_in_another_file_alone() {
+        let db = TestDb::new();
+        let a = db.file("src/A.mr", "");
+        let b = db.file("src/B.mr", "");
+        assert!(super::visible_together(Some(a), Some(a)));
+        assert!(!super::visible_together(Some(a), Some(b)));
+        assert!(super::visible_together(Some(a), None));
+        assert!(super::visible_together(None, Some(b)));
+        assert!(super::visible_together(None, None));
+    }
 
     #[test]
     fn indexed_matches_agree_with_pairwise_search() {

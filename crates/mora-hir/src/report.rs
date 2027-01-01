@@ -109,6 +109,11 @@ fn file_start(db: &dyn Db, file: SourceFile) -> Span {
     Span::file_start(file.id(db))
 }
 
+/// The label at the first file of a folder (§4.2).
+fn in_folder(db: &dyn Db, file: SourceFile, folder: &str) -> Label {
+    Label::new(file_start(db, file), format!("this file is in `{folder}`"))
+}
+
 fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
     match problem {
         FolderProblem::Invalid { folder, file } => {
@@ -116,7 +121,7 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             Diagnostic::error(
                 codes::MR0121,
                 format!("the folder `{folder}` does not give a namespace name"),
-                Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
+                in_folder(db, *file, folder),
             )
             .with_note(format!(
                 "a folder's name in PascalCase names its namespace, and `{name}` does not give an identifier"
@@ -135,12 +140,9 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
                 format!(
                     "the folders `{other}` and `{folder}` both give the namespace `{namespace}`"
                 ),
-                Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
+                in_folder(db, *file, folder),
             )
-            .with_secondary(Label::new(
-                file_start(db, *other_file),
-                format!("this file is in `{other}`"),
-            ));
+            .with_secondary(in_folder(db, *other_file, other));
             match same_in_nfc {
                 Some(same) => diagnostic.with_note(format!(
                     "`{same}` and `{folder}` differ only in Unicode normalization. Rename one of them."
@@ -503,10 +505,7 @@ fn namespace_name_diagnostics(
             };
             let label = match first {
                 First::Item(first) => first_declared(item_name_span(db, first)),
-                First::Folder(folder) => Label::new(
-                    file_start(db, folder.file),
-                    format!("this file is in `{}`", folder.path),
-                ),
+                First::Folder(folder) => in_folder(db, folder.file, &folder.path),
             };
             out.push(declared_again(
                 format!(
