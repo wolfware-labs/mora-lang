@@ -1,0 +1,32 @@
+# Dispatched by dependabot-fuzz-lock.yml after its commit. A commit made with
+# the built-in token only starts pull_request runs that wait for approval and
+# would run ci.yml without this cap; this dispatched run is the CI. It calls
+# ci.yml with the cap below: GitHub never lets a called workflow raise these
+# permissions or read a secret the caller does not pass. Do not add a secrets
+# key or widen this. ci-ok passes only when the called workflow succeeds.
+# If the Codecov upload job fails, choose Re-run all jobs on the dispatched run.
+name: dependabot-ci
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  ci-ok:
+    needs: ci
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check ci.yml's verdict
+        env:
+          RESULT: ${{ needs.ci.result }}
+        run: test "$RESULT" = success

@@ -4,7 +4,10 @@ on:
   pull_request:
   push:
     branches: [main, "ci/**"]
+  # dependabot-ci.yml calls this workflow for dispatched Dependabot runs
+  # and caps their permissions.
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -432,6 +435,8 @@ jobs:
   # It runs no code from the repository, only the pinned upload action, so
   # the OIDC permission never meets pull request code. Pull requests from
   # forks cannot mint a token, so their upload is best effort.
+  # Dispatched Dependabot runs reach this job through dependabot-ci.yml's
+  # id-token: write grant, so it must never run repository code.
   coverage-upload:
     needs: coverage
     runs-on: ubuntu-latest
