@@ -1093,6 +1093,55 @@ mod tests {
     }
 
     #[test]
+    fn repeated_names_point_to_the_first_declaration() {
+        for text in [
+            "struct S { F: int; F: int; F: int; }\n",
+            "F(a: int) {}\nF(b: int) {}\nF(c: int) {}\n",
+        ] {
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0146", "MR0146"], "{text}");
+            let mut positions = text.match_indices('F').map(|(offset, _)| offset);
+            let first = positions.next().unwrap();
+            for (d, offset) in reported.iter().zip(positions) {
+                assert_eq!(usize::from(d.primary.span.range.start()), offset);
+                assert_eq!(usize::from(d.secondary[0].span.range.start()), first);
+            }
+        }
+    }
+
+    #[test]
+    fn only_two_entry_candidates_are_exempt_from_the_method_check() {
+        for (members, expected) in [
+            ("F<T>(n: int) {} F(n: int) {}", vec![]),
+            ("static Main() {} static Main() {}", vec!["MR0124"]),
+            ("static Main() {} Main() {}", vec!["MR0146"]),
+        ] {
+            let text = format!("class Program {{ {members} }}\n");
+            assert_eq!(codes(&diagnostics_of(&text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_function_meets_a_wide_function_in_either_order() {
+        let db = TestDb::new();
+        let local = "file F() {}\n";
+        let wide = "public F() {}\n";
+        for (a, b) in [(local, wide), (wide, local)] {
+            let project = app(&db, &[("src/B.mr", b), ("src/A.mr", a)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0146"], "{a}{b}");
+            assert_eq!(
+                reported[0].primary.span.file,
+                file_named(&db, project, "src/B.mr").id(&db)
+            );
+            assert_eq!(
+                reported[0].secondary[0].span.file,
+                file_named(&db, project, "src/A.mr").id(&db)
+            );
+        }
+    }
+
+    #[test]
     fn duplicate_declarations_are_named_with_their_kind() {
         let db = TestDb::new();
         let project = app(

@@ -519,6 +519,57 @@ mod tests {
     }
 
     #[test]
+    fn extension_names_meet_in_file_order_across_visible_blocks() {
+        let db = TestDb::new();
+        let block = "public extension (v: int) { public F(): int => v; }\n";
+        let project = app(
+            &db,
+            &[
+                ("src/C.mr", block),
+                ("src/B.mr", block),
+                ("src/A.mr", block),
+            ],
+        );
+        let reported = diagnostics(&db, project);
+        assert_eq!(codes(reported), ["MR0146", "MR0146"]);
+        let file = |path| file_named(&db, project, path).id(&db);
+        for (d, path) in reported.iter().zip(["src/B.mr", "src/C.mr"]) {
+            assert_eq!(d.primary.span.file, file(path));
+            assert_eq!(d.secondary[0].span.file, file("src/A.mr"));
+        }
+        let local = "file extension (v: int) { public F(): int => v; }\n";
+        let project = app(&db, &[("src/A.mr", local), ("src/B.mr", local)]);
+        assert!(diagnostics(&db, project).is_empty());
+    }
+
+    #[test]
+    fn extension_lookup_compares_only_with_overloads_it_kept() {
+        use crate::resolve::{ExtensionLookup, Scope, extension_candidates};
+        use crate::ty::Primitive;
+
+        for (members, expected) in [
+            ("public F(a: int) {} public F(b: int) {}", vec![1]),
+            ("public F(a: int) {} public F(b: string) {}", vec![1, 2]),
+            (
+                "public F(a: int) {} public F: int => 1; public F(b: string) {}",
+                vec![1, 3],
+            ),
+        ] {
+            let db = TestDb::new();
+            let text = format!("extension (v: int) {{ {members} }}\n");
+            let project = app(&db, &[("src/Program.mr", &text)]);
+            let file = file_named(&db, project, "src/Program.mr");
+            let scope = Scope::file(project, file);
+            let found = extension_candidates(&db, scope, "F", &Ty::Primitive(Primitive::Int));
+            let ExtensionLookup::Found(overloads) = found else {
+                panic!("{text}: {found:?}");
+            };
+            let kept: Vec<_> = overloads.iter().map(|id| id.member).collect();
+            assert_eq!(kept, expected, "{text}");
+        }
+    }
+
+    #[test]
     fn a_name_declared_again_in_another_file_of_the_namespace_is_reported() {
         let found = checked(
             None,
