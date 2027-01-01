@@ -2,9 +2,11 @@ mod containment;
 mod exports;
 mod externs;
 mod modifiers;
+pub(crate) mod names;
 
 use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{Db, Project, SourceFile, Span, TextRange, TextSize};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::arena::arena_index;
 use crate::bodies::{
@@ -14,23 +16,23 @@ use crate::bodies::{
 use crate::defs::{FolderProblem, ItemId, NamespaceId, def_map};
 use crate::entry::{candidates, entry_diagnostics};
 use crate::extensions::{
-    ExtensionMemberId, IndexedMember, declares_again, extension_block, extension_member,
-    extension_members, extension_receiver, extension_visibility,
+    ExtensionMemberId, extension_block, extension_member, extension_members, extension_visibility,
 };
-use crate::inference::{Source, same, same_parameter_types, ty_name, type_error, type_errors};
-use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
+use crate::inference::{Source, parameter_key, ty_name, type_error, type_errors, unnamed};
+use crate::items::{ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
     ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, file_scope,
-    item_data, resolve_using, value_visible, visible_names, visible_together,
+    item_data, resolve_using, value_visible, visible_names,
 };
 use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_errors};
 use crate::suggest::closest;
-use crate::ty::{FnSignature, Signature};
+use crate::ty::Signature;
 use crate::type_ref::type_keywords;
 use containment::containment_diagnostics;
 use exports::export_diagnostics;
 use externs::extern_diagnostics;
 use modifiers::{modifier_diagnostics, std_only};
+use names::{NameEntry, NameSet, Overload};
 
 pub(crate) use modifiers::remove_keyword;
 
@@ -382,54 +384,29 @@ enum Lookup {
     Expr(Vec<String>),
 }
 
-/// `MR0146`: two members of one type with one name, unless both are
-/// methods with different parameter types ([`same_parameter_types`]) or
-/// both are entry point [`candidates`] (`MR0124`).
-/// The members are the nested types, the methods and the value members
-/// (§14.5); constructors, operators and indexers have no name.
+/// Membership in the app's entry point candidates, shared by the name checks.
+#[salsa::tracked(returns(ref))]
+fn main_candidates(db: &dyn Db, project: Project) -> FxHashSet<ItemId> {
+    candidates(db, project).mains.iter().copied().collect()
+}
+
+/// `MR0146`: nested types, methods and value members share one set of
+/// names (§6.9). Constructors, operators and indexers have no name.
 fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<Diagnostic>) {
     let tree = item_tree(db, file);
     let map = item_source_map(db, file);
     let id = file.id(db);
     let scope = Scope::file(project, file);
-    let mains = candidates(db, project).mains;
-    // Whether the methods `a` and `b` take the same parameter types.
-    let same_types = |a: ItemIdx, b: ItemIdx| {
-        let (a, b) = (signature(db, scope.item(a)), signature(db, scope.item(b)));
-        let functions = a.as_function().zip(b.as_function());
-        functions.is_some_and(|(a, b)| same_parameter_types(a, b))
-    };
+    let mains = main_candidates(db, project);
     for (idx, item) in tree.items() {
-        // Each member's name and range, and for a method, its index and candidacy.
-        let mut members: Vec<_> = item
-            .members
-            .iter()
-            .map(|&member| {
-                let data = tree.item(member);
-                let range = map.item(member).name;
-                let method = (data.kind == ItemKind::Function)
-                    .then(|| (member, mains.contains(&scope.item(member))));
-                (data.name.as_str(), range, method)
-            })
-            .collect();
-        members.extend(
-            item.values
-                .iter()
-                .zip(&map.item(idx).values)
-                .map(|(value, source)| (value.name.as_str(), source.name, None)),
-        );
-        members.sort_by_key(|&(_, range, _)| range.start());
-        for (index, &(name, range, method)) in members.iter().enumerate() {
-            let first = members[..index].iter().find(|&&(other, _, other_method)| {
-                other == name
-                    && match (method, other_method) {
-                        (Some((_, true)), Some((_, true))) => false,
-                        (Some((a, _)), Some((b, _))) => same_types(a, b),
-                        _ => true,
-                    }
-            });
-            let Some(&(_, first, _)) = first else {
-                continue;
+        let mut names = NameSet::default();
+        let mut declare = |name, range, overload| {
+            let entry = NameEntry {
+                file: None,
+                overload,
+            };
+            let Some(first) = names.feed(name, entry, range) else {
+                return;
             };
             out.push(declared_again(
                 format!("`{name}` is already declared in `{}`", item.name),
@@ -437,6 +414,29 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
                 Span::new(id, first),
                 "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads",
             ));
+        };
+        let mut values = item.values.iter().zip(&map.item(idx).values).peekable();
+        for &member in &item.members {
+            let range = map.item(member).name;
+            while let Some((value, source)) =
+                values.next_if(|(_, source)| source.name.start() < range.start())
+            {
+                declare(value.name.as_str(), source.name, Overload::Plain);
+            }
+            let data = tree.item(member);
+            let overload = if data.kind == ItemKind::Function {
+                let method = scope.item(member);
+                Overload::Function {
+                    key: signature(db, method).as_function().and_then(parameter_key),
+                    candidate: mains.contains(&method),
+                }
+            } else {
+                Overload::Plain
+            };
+            declare(data.name.as_str(), range, overload);
+        }
+        for (value, source) in values {
+            declare(value.name.as_str(), source.name, Overload::Plain);
         }
     }
 }
@@ -453,17 +453,8 @@ fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diag
     .with_note(note)
 }
 
-/// `MR0146`: a function at namespace level that takes the same parameter
-/// types as an earlier one of its name in `namespace`, in any of its files
-/// ([`same_parameter_types`], §6.9), when the two are visible together
-/// somewhere ([`visible_together`]): they would share a symbol (§13.7),
-/// and a call that sees both could not choose. Two `file` functions of two
-/// files are never visible together, and the file in their symbols tells
-/// them apart. Two `Main` functions that §4.6 counts as an app's entry point
-/// are `MR0124` instead ([`candidates`]). In a library a `Main` is an ordinary
-/// function. Declarations of other kinds that share a name are ambiguous where
-/// a path names them (`MR0128`). A namespace whose functions did not
-/// change keeps its result.
+/// Functions of a namespace may overload one another (§6.9).
+/// Two candidates for the entry point are reported by `MR0124` instead.
 #[salsa::tracked(returns(ref))]
 fn function_name_diagnostics(
     db: &dyn Db,
@@ -471,36 +462,31 @@ fn function_name_diagnostics(
     namespace: NamespaceId,
 ) -> Vec<Diagnostic> {
     let map = def_map(db, project);
-    let mains = candidates(db, project).mains;
+    let mains = main_candidates(db, project);
     let mut out = Vec::new();
+    let mut names = NameSet::default();
     for (name, items) in &map.namespace(namespace).items {
-        let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
-            .iter()
-            .filter(|item| !mains.contains(item))
-            .filter_map(|&item| {
-                let function = signature(db, item).as_function()?;
-                Some((item, function, file_scope(db, item)))
-            })
-            .collect();
-        for (index, &(item, function, scope)) in functions.iter().enumerate() {
-            let Some(&(first, ..)) = functions[..index].iter().find(|&&(_, other, other_scope)| {
-                same_parameter_types(other, function) && visible_together(other_scope, scope)
-            }) else {
+        for &item in items {
+            let Some(function) = signature(db, item).as_function() else {
                 continue;
             };
-            let name_span = |item: ItemId| {
-                Span::new(
-                    item.file.id(db),
-                    item_source_map(db, item.file).item(item.item).name,
-                )
+            let entry = NameEntry {
+                file: file_scope(db, item),
+                overload: Overload::Function {
+                    key: parameter_key(function),
+                    candidate: mains.contains(&item),
+                },
+            };
+            let Some(first) = names.feed(name, entry, item) else {
+                continue;
             };
             out.push(declared_again(
                 format!(
                     "`{name}` is already declared in `{}`",
                     map.namespace_path(namespace)
                 ),
-                name_span(item),
-                name_span(first),
+                item_name_span(db, item),
+                item_name_span(db, first),
                 "the functions of a namespace may share a name only with different parameter types, as overloads",
             ));
         }
@@ -508,62 +494,74 @@ fn function_name_diagnostics(
     out
 }
 
-/// `MR0146`: an extension member of `file` that declares a name again,
-/// after a member of a block of the same receiver type in the same
-/// namespace, possibly in another file ([`declares_again`], §6.9), at the
-/// second declaration with the first as a secondary label. Only an earlier
-/// member of that receiver type can be the first, so the others are not
-/// compared. A file keeps its result while its blocks and the index of its
-/// namespace do not change.
+/// The extension diagnostics of one file, in source order.
 #[salsa::tracked(returns(ref))]
 fn extension_name_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
-    let map = def_map(db, project);
-    let mut out = Vec::new();
-    let Some(namespace) = map.file_namespace(file) else {
-        return out;
+    if item_tree(db, file).extensions().is_empty() {
+        return Vec::new();
+    }
+    let Some(namespace) = def_map(db, project).file_namespace(file) else {
+        return Vec::new();
     };
-    let index = extension_members(db, project, namespace);
-    for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
-        for (member, data) in (1u32..).zip(&decl.members) {
-            let id = ExtensionMemberId {
-                project,
-                file,
-                block,
-                member,
-            };
-            let Some(same_name) = index.get(&data.name) else {
+    namespace_extension_diagnostics(db, project, namespace)
+        .get(&file)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Check each extension name once for the whole namespace (§6.9).
+/// The index groups by name, so collect the conflicts in text order
+/// from the files that have any.
+#[salsa::tracked(returns(ref))]
+fn namespace_extension_diagnostics(
+    db: &dyn Db,
+    project: Project,
+    namespace: NamespaceId,
+) -> FxHashMap<SourceFile, Vec<Diagnostic>> {
+    let map = def_map(db, project);
+    let mut files = FxHashMap::default();
+    let mut conflicts = FxHashMap::default();
+    for (name, members) in extension_members(db, project, namespace) {
+        let mut names = NameSet::default();
+        for indexed in members {
+            let Some(receiver) = &indexed.receiver else {
                 continue;
             };
-            let receiver = extension_receiver(db, id);
-            let same_receiver = |other: &IndexedMember| {
-                receiver
-                    .as_ref()
-                    .zip(other.receiver.as_ref())
-                    .is_some_and(|(ty, other)| same(ty, other))
-            };
-            let Some(first) = same_name
-                .iter()
-                .take_while(|other| other.member != id)
-                .filter(|other| same_receiver(other))
-                .map(|other| other.member)
-                .find(|&other| declares_again(db, other, id))
+            let id = indexed.member;
+            let Some(first) = names.feed(unnamed(receiver), NameEntry::extension(db, id), id)
             else {
                 continue;
             };
-            let receiver = receiver.map_or_else(String::new, |ty| ty_name(db, &ty));
-            out.push(declared_again(
+            files.entry(id.file).or_insert_with(Vec::new);
+            let diagnostic = declared_again(
                 format!(
-                    "`{}` is already declared for `{receiver}` in `{}`",
-                    data.name,
+                    "`{name}` is already declared for `{}` in `{}`",
+                    ty_name(db, receiver),
                     map.namespace_path(namespace)
                 ),
                 Declared::Extension(id).name_span(db),
                 Declared::Extension(first).name_span(db),
                 "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
-            ));
+            );
+            conflicts.insert(id, diagnostic);
         }
     }
-    out
+    for (&file, out) in &mut files {
+        for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
+            for (member, _) in (1u32..).zip(&decl.members) {
+                let id = ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                };
+                if let Some(diagnostic) = conflicts.remove(&id) {
+                    out.push(diagnostic);
+                }
+            }
+        }
+    }
+    files
 }
 
 /// The diagnostic for a path that does not resolve from `scope`. A type

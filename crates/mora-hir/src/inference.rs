@@ -744,19 +744,45 @@ pub fn same(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-/// Whether two functions with one name take the same parameter types, so
-/// that they are not overloads but one name declared twice, whose symbols
-/// would be one (§6.9, §13.7): the types in order, the names of tuple
-/// elements aside. Modes, defaults, the return type and `static` do not
-/// tell overloads apart, and a generic function waits for generics (§8.1).
-pub(crate) fn same_parameter_types(a: &FnSignature, b: &FnSignature) -> bool {
-    !a.is_generic
-        && !b.is_generic
-        && a.params.len() == b.params.len()
-        && a.params
+/// The key for type equality under [`same`]. Only a tuple's elements
+/// recurse. Names under a different type constructor remain significant.
+pub(crate) fn unnamed(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Tuple(elements) => Ty::Tuple(
+            elements
+                .iter()
+                .map(|element| TupleElem {
+                    name: None,
+                    ty: unnamed(&element.ty),
+                })
+                .collect(),
+        ),
+        Ty::Primitive(_)
+        | Ty::String
+        | Ty::Struct(_)
+        | Ty::Unsupported(_)
+        | Ty::Error
+        | Ty::Never => ty.clone(),
+    }
+}
+
+/// The parameter types in declaration order (§6.9, §13.7). Modes,
+/// defaults, the return type and `static` do not distinguish overloads.
+/// A generic function waits for generics (§8.1).
+pub(crate) fn parameter_key(function: &FnSignature) -> Option<Vec<Ty>> {
+    (!function.is_generic).then(|| {
+        function
+            .params
             .iter()
-            .zip(&b.params)
-            .all(|(a, b)| same(&a.ty, &b.ty))
+            .map(|param| unnamed(&param.ty))
+            .collect()
+    })
+}
+
+/// Two generic functions without keys do not conflict.
+#[cfg(test)]
+pub(crate) fn same_parameter_types(a: Option<&[Ty]>, b: Option<&[Ty]>) -> bool {
+    a.is_some() && a == b
 }
 
 /// Whether a value of `from` converts implicitly to `to` (§5.10): the same

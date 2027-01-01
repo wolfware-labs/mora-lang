@@ -2,13 +2,13 @@ use mora_span::{Db, Project, SourceFile};
 
 use crate::defs::{ItemId, NamespaceRef, def_map};
 use crate::extensions::{
-    ExtensionMemberId, declares_again, extension_members, extension_visibility,
-    generic_extension_names,
+    ExtensionMemberId, extension_members, extension_visibility, generic_extension_names,
 };
-use crate::inference::same;
+use crate::inference::{same, unnamed};
 use crate::items::{Item, ItemIdx, ItemKind, ItemTree, ValueMember, Visibility, item_tree};
 use crate::library::LibraryRowId;
 use crate::report::full_name;
+use crate::report::names::{NameEntry, NameSet};
 use crate::ty::Ty;
 
 /// The name of the standard library's root namespace (§4.4).
@@ -744,6 +744,7 @@ pub fn file_scope(db: &dyn Db, item: ItemId) -> Option<SourceFile> {
 /// file: unless both are visible in one file only and the files differ.
 /// Two declarations that are never visible together never share a name
 /// (§6.9), and the file in their symbols tells them apart (§13.7).
+#[cfg(test)]
 pub(crate) fn visible_together(a: Option<SourceFile>, b: Option<SourceFile>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a == b,
@@ -831,7 +832,7 @@ pub(crate) fn extension_visible(db: &dyn Db, member: ExtensionMemberId, from: Sc
 /// has one (§6.9): each enclosing namespace from the innermost out, then
 /// the namespaces the `using` directives open, then `Std`. The members of
 /// one namespace are overloads, without those that declare a name again
-/// ([`declares_again`], reported at the declaration); members of more
+/// (reported at the declaration); members of more
 /// than one namespace are ambiguous.
 pub(crate) fn extension_candidates(
     db: &dyn Db,
@@ -873,15 +874,16 @@ pub(crate) fn extension_candidates(
         {
             return ExtensionLookup::Ambiguous(found);
         }
-        let mut overloads: Vec<ExtensionMemberId> = Vec::with_capacity(found.len());
-        for member in found {
-            if !overloads
-                .iter()
-                .any(|&earlier| declares_again(db, earlier, member))
-            {
-                overloads.push(member);
-            }
-        }
+        let key = unnamed(receiver);
+        let mut names = NameSet::default();
+        let overloads = found
+            .into_iter()
+            .filter(|&member| {
+                names
+                    .insert_if_unique(&key, NameEntry::extension(db, member), member)
+                    .is_none()
+            })
+            .collect();
         return ExtensionLookup::Found(overloads);
     }
     hidden.map_or(ExtensionLookup::Missing, ExtensionLookup::Hidden)
