@@ -52,7 +52,7 @@ cat > expected-caller <<'YAML'
 # ci.yml with the cap below: GitHub never lets a called workflow raise these
 # permissions or read a secret the caller does not pass. Do not add a secrets
 # key or widen this. ci-ok passes only when the called workflow succeeds.
-# If the Codecov upload job fails, rerun the dispatched workflow.
+# If the Codecov upload job fails, choose Re-run all jobs on the dispatched run.
 name: dependabot-ci
 
 on:
