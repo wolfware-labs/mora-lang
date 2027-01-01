@@ -1071,8 +1071,14 @@ mod tests {
 
     #[test]
     fn an_unresolved_parameter_type_gives_no_overload_key() {
-        let functions = diagnostics_of("F(a: Nope) {}\nF(b: Nada) {}\n");
-        assert_eq!(codes(&functions), ["MR0127", "MR0127"]);
+        for text in [
+            "F(a: Nope) {}\nF(b: Nada) {}\n",
+            "F(a: int, b: Nope) {}\nF(c: int, d: Nada) {}\n",
+            "F(a: (int, Nope)) {}\nF(b: (int, Nada)) {}\n",
+            "F(a: int, b: (int, Nope)) {}\nF(c: int, d: (int, Nada)) {}\n",
+        ] {
+            assert_eq!(codes(&diagnostics_of(text)), ["MR0127", "MR0127"], "{text}");
+        }
 
         for (text, expected) in [
             ("struct S { F(a: Nope) {} F(b: Nada) {} }\n", 0),

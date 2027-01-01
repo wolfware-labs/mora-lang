@@ -231,7 +231,7 @@ mod tests {
     use super::*;
     use crate::inference::{same, unnamed};
     use crate::test_db::{TestDb, app};
-    use crate::ty::{Construct, TupleElem, Unsupported};
+    use crate::ty::{Construct, FnSignature, Param, ParamMode, TupleElem, Unsupported};
 
     #[test]
     fn declarations_are_visible_together_unless_each_is_in_another_file_alone() {
@@ -267,18 +267,7 @@ mod tests {
             for i in 0..40 {
                 let name = random.below(3);
                 let file = files.get(random.below(6)).copied();
-                let overload = match random.below(6) {
-                    0 => Overload::Plain,
-                    n => Overload::Function {
-                        key: match n {
-                            1 => None,
-                            2 => Some(vec![]),
-                            3 => Some(vec![Ty::Error]),
-                            _ => Some(vec![Ty::String]),
-                        },
-                        candidate: random.below(2) == 0,
-                    },
-                };
+                let overload = generated_overload(&mut random);
                 let entry = NameEntry { file, overload };
                 let earlier = |entries: &[(usize, NameEntry, usize)]| {
                     entries
@@ -306,23 +295,69 @@ mod tests {
         }
     }
 
-    fn generated_type(random: &mut Xorshift, depth: usize) -> Ty {
+    fn generated_overload(random: &mut Xorshift) -> Overload {
+        if random.below(6) == 0 {
+            return Overload::Plain;
+        }
+        let mut unresolved = false;
+        let params = (0..random.below(5))
+            .map(|i| {
+                let (ty, error) = generated_type(random, 3);
+                unresolved |= error;
+                Param {
+                    name: format!("p{i}"),
+                    mode: ParamMode::In,
+                    is_params: false,
+                    has_default: false,
+                    ty,
+                }
+            })
+            .collect();
+        let function = FnSignature {
+            params,
+            ret: Ty::UNIT,
+            is_async: false,
+            is_generic: random.below(5) == 0,
+            receiver: None,
+            no_return: false,
+        };
+        let key = parameter_key(&function);
+        assert_eq!(
+            key.is_some(),
+            !function.is_generic && !unresolved,
+            "{function:?}"
+        );
+        Overload::Function {
+            key,
+            candidate: random.below(2) == 0,
+        }
+    }
+
+    fn generated_type(random: &mut Xorshift, depth: usize) -> (Ty, bool) {
         match random.below(if depth == 0 { 2 } else { 5 }) {
-            0 => Ty::String,
-            1 => Ty::Error,
-            2 => Ty::Unsupported(Unsupported {
-                construct: Construct::Array,
-                item: None,
-                parts: vec![generated_type(random, depth - 1)],
-            }),
-            _ => Ty::Tuple(
-                (0..random.below(4))
-                    .map(|_| TupleElem {
-                        name: (random.below(2) == 0).then(|| "Part".into()),
-                        ty: generated_type(random, depth - 1),
+            0 => (Ty::String, false),
+            1 => (Ty::Error, true),
+            2 => {
+                let (part, error) = generated_type(random, depth - 1);
+                let ty = Ty::Unsupported(Unsupported {
+                    construct: Construct::Array,
+                    item: None,
+                    parts: vec![part],
+                });
+                (ty, error)
+            }
+            _ => {
+                let mut unresolved = false;
+                let elements = (0..random.below(4))
+                    .map(|_| {
+                        let name = (random.below(2) == 0).then(|| "Part".into());
+                        let (ty, error) = generated_type(random, depth - 1);
+                        unresolved |= error;
+                        TupleElem { name, ty }
                     })
-                    .collect(),
-            ),
+                    .collect();
+                (Ty::Tuple(elements), unresolved)
+            }
         }
     }
 
@@ -330,8 +365,8 @@ mod tests {
     fn parameter_keys_ignore_exactly_the_names_that_same_ignores() {
         let mut random = Xorshift::new(0x9317_4786_d3b4_7182);
         for _ in 0..5000 {
-            let a = generated_type(&mut random, 4);
-            let b = generated_type(&mut random, 4);
+            let (a, _) = generated_type(&mut random, 4);
+            let (b, _) = generated_type(&mut random, 4);
             let key = unnamed(&a);
             assert!(same(&a, &key), "{a:?} became {key:?}");
             assert_eq!(same(&a, &b), key == unnamed(&b), "{a:?}, {b:?}");
