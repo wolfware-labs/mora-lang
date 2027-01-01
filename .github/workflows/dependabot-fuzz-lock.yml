@@ -107,4 +107,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
+        run: gh workflow run dependabot-ci.yml --repo "$REPO" --ref "$BRANCH"

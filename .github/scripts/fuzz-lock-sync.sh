@@ -20,7 +20,7 @@ changed() {
 refuse() {
   echo "fuzz-lock: refused by the $1 check;" \
     "run cargo xtask fuzz-lock and push it with [dependabot skip] in the message," \
-    "then start CI with gh workflow run ci.yml --ref <branch>" >&2
+    "then start CI with gh workflow run dependabot-ci.yml --ref <branch>" >&2
   exit 1
 }
 
@@ -81,7 +81,7 @@ commit_lock() {
     if ! oid=$(read_back "$lock" 2>/dev/null); then
       echo "fuzz-lock: no rebuild commit on $BRANCH after $HEAD_SHA;" \
         "run cargo xtask fuzz-lock and push it with [dependabot skip] in the message," \
-        "then start CI with gh workflow run ci.yml --ref $BRANCH" >&2
+        "then start CI with gh workflow run dependabot-ci.yml --ref $BRANCH" >&2
       exit 1
     fi
   fi

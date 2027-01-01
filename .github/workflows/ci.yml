@@ -4,11 +4,12 @@ on:
   pull_request:
   push:
     branches: [main, "ci/**"]
-  # A dispatch runs Dependabot branch code without the read-only token and
-  # secret restrictions of Dependabot runs. No step may reference a secret.
-  # Only coverage-upload may hold a write scope (id-token: write).
-  # The Test CI scripts step runs .github/scripts/ci-dispatch-safe.sh.
+  # dependabot-ci.yml calls this workflow for dispatched Dependabot runs and caps their permissions.
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      ok:
+        value: ${{ jobs.ci-ok.outputs.ok }}
 
 permissions:
   contents: read
@@ -436,8 +437,8 @@ jobs:
   # It runs no code from the repository, only the pinned upload action, so
   # the OIDC permission never meets pull request code. Pull requests from
   # forks cannot mint a token, so their upload is best effort.
-  # Dispatches from dependabot-fuzz-lock.yml reach this job on Dependabot
-  # branches too, so it must never run repository code.
+  # Dispatched Dependabot runs reach this job through dependabot-ci.yml's
+  # id-token: write grant, so it must never run repository code.
   coverage-upload:
     needs: coverage
     runs-on: ubuntu-latest
@@ -498,6 +499,8 @@ jobs:
   # or was skipped by the change filter. `coverage-upload` is left out: its
   # failure only means Codecov missed a report.
   ci-ok:
+    outputs:
+      ok: ${{ steps.results.outputs.ok }}
     needs: [changes, linux, riscv64, platforms, thumbv7em, runtime, coverage, benchmarks]
     if: always()
     runs-on: ubuntu-latest
@@ -507,7 +510,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Check job results
+        id: results
         env:
           CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: bash .github/scripts/ci-ok.sh
+        run: |
+          bash .github/scripts/ci-ok.sh
+          echo ok=true >> "$GITHUB_OUTPUT"
