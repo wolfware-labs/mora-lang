@@ -65,6 +65,37 @@ fn a_type_or_a_namespace_is_no_value() {
 }
 
 #[test]
+fn the_places_of_an_assignment_come_depth_first_in_the_order_of_the_text() {
+    let db = TestDb::new();
+    let text = "var a = 1;\nvar b = 2;\nvar p = new P { X = 1 };\n\
+                ((a, _), p.X, (b)) = ((1, 2), 3, 4);\na = 5;\n\
+                struct P { public mut X: int; }\n";
+    let project = app(&db, &[("src/Program.mr", text)]);
+    let file = file_named(&db, project, "src/Program.mr");
+    let body = body(&db, file, BodyOwner::TopLevel);
+    let map = body_source_map(&db, file, BodyOwner::TopLevel);
+    let source = |expr| &text[map.expr(expr)];
+    let places = |written: &str| {
+        let lhs = body
+            .exprs
+            .iter()
+            .find_map(|(expr, node)| match node {
+                Expr::Assign { lhs, op: None, .. } if source(expr) == written => Some(*lhs),
+                _ => None,
+            })
+            .expect("a plain assignment");
+        let mut found = Vec::new();
+        body.for_each_place(lhs, |place| found.push(source(place)));
+        found
+    };
+    assert_eq!(
+        places("((a, _), p.X, (b)) = ((1, 2), 3, 4)"),
+        ["a", "_", "p.X", "b"]
+    );
+    assert_eq!(places("a = 5"), ["a"]);
+}
+
+#[test]
 fn only_a_place_takes_an_assignment() {
     let head = "public struct P {\n    public X: int;\n    public mut M: int;\n    \
                 public G: int => X;\n    public Inst(): int => X;\n    \

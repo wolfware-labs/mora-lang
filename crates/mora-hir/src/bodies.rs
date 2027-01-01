@@ -226,6 +226,25 @@ impl Body {
             .chain(self.root.map(Root::Body))
     }
 
+    /// Calls `f` on the places on the left of a plain `=`, depth first in
+    /// text order. A tuple is a place only for `=` (§7.11). Nested tuples
+    /// give their elements, including `_` ([`Expr::Discard`]), and any
+    /// other place gives itself. Lowering has removed the parentheses
+    /// around each place.
+    pub fn for_each_place(&self, place: ExprId, mut f: impl FnMut(ExprId)) {
+        fn visit(body: &Body, place: ExprId, f: &mut impl FnMut(ExprId)) {
+            if let Expr::Tuple(places) = &body.exprs[place] {
+                for &(_, elem) in places {
+                    visit(body, elem, f);
+                }
+            } else {
+                f(place);
+            }
+        }
+
+        visit(self, place, &mut f);
+    }
+
     /// The local function `stmt` declares; `None` for another statement.
     pub fn local_function(&self, stmt: StmtId) -> Option<&LocalFunction> {
         match &self.stmts[stmt] {

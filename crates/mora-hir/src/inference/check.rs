@@ -1596,7 +1596,8 @@ impl Check<'_> {
         match op {
             None => {
                 let places = self.place_type(lhs);
-                self.require_place(lhs, true);
+                let body = self.body;
+                body.for_each_place(lhs, |place| self.require_place(place, true));
                 self.deconstruct(lhs, &places, rhs);
             }
             // `??=` waits for options (M3.5) whatever its left side is.
