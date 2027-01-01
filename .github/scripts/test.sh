@@ -51,7 +51,8 @@ cat > expected-caller <<'YAML'
 # would run ci.yml without this cap; this dispatched run is the CI. It calls
 # ci.yml with the cap below: GitHub never lets a called workflow raise these
 # permissions or read a secret the caller does not pass. Do not add a secrets
-# key or widen this. ci-ok passes only on ci.yml's own ci-ok verdict.
+# key or widen this. ci-ok passes only when the called workflow succeeds.
+# If the Codecov upload job fails, rerun the dispatched workflow.
 name: dependabot-ci
 
 on:
@@ -75,31 +76,10 @@ jobs:
     steps:
       - name: Check ci.yml's verdict
         env:
-          OK: ${{ needs.ci.outputs.ok }}
-        run: test "$OK" = true
+          RESULT: ${{ needs.ci.result }}
+        run: test "$RESULT" = success
 YAML
 expect 'dependabot-ci.yml is pinned' 0 cmp -s expected-caller "$caller"
-
-# ci.yml sets ok to true only after ci-ok.sh passes. The caller trusts
-# only this verdict.
-ci="$scripts/../workflows/ci.yml"
-expect 'ci.yml exports the ci-ok verdict' 0 grep -Fxq \
-  $'        value: ${{ jobs.ci-ok.outputs.ok }}' "$ci"
-expect 'ci-ok job publishes its step output' 0 grep -Fxq \
-  $'      ok: ${{ steps.results.outputs.ok }}' "$ci"
-expect 'ci-ok step has the results id' 0 grep -Fxq '        id: results' "$ci"
-expect 'read the ci-ok run block' 0 awk '
-  in_run && /^          / { print; next }
-  in_run { exit }
-  /^        id: results$/ { results = 1 }
-  results && /^        run: \|$/ { in_run = 1 }
-' "$ci"
-cp case.out actual-results
-cat > expected-results <<'YAML'
-          bash .github/scripts/ci-ok.sh && echo ok=true >> "$GITHUB_OUTPUT"
-YAML
-expect 'ci-ok publishes true only after ci-ok.sh passes' 0 \
-  cmp -s expected-results actual-results
 
 version=1:8.2.2+ds-0ubuntu1
 index=http://archive.ubuntu.com/ubuntu

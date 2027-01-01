@@ -3,7 +3,8 @@
 # would run ci.yml without this cap; this dispatched run is the CI. It calls
 # ci.yml with the cap below: GitHub never lets a called workflow raise these
 # permissions or read a secret the caller does not pass. Do not add a secrets
-# key or widen this. ci-ok passes only on ci.yml's own ci-ok verdict.
+# key or widen this. ci-ok passes only when the called workflow succeeds.
+# If the Codecov upload job fails, rerun the dispatched workflow.
 name: dependabot-ci
 
 on:
@@ -27,5 +28,5 @@ jobs:
     steps:
       - name: Check ci.yml's verdict
         env:
-          OK: ${{ needs.ci.outputs.ok }}
-        run: test "$OK" = true
+          RESULT: ${{ needs.ci.result }}
+        run: test "$RESULT" = success

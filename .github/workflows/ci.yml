@@ -8,9 +8,6 @@ on:
   # and caps their permissions.
   workflow_dispatch:
   workflow_call:
-    outputs:
-      ok:
-        value: ${{ jobs.ci-ok.outputs.ok }}
 
 permissions:
   contents: read
@@ -500,8 +497,6 @@ jobs:
   # or was skipped by the change filter. `coverage-upload` is left out: its
   # failure only means Codecov missed a report.
   ci-ok:
-    outputs:
-      ok: ${{ steps.results.outputs.ok }}
     needs: [changes, linux, riscv64, platforms, thumbv7em, runtime, coverage, benchmarks]
     if: always()
     runs-on: ubuntu-latest
@@ -511,9 +506,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check job results
-        id: results
         env:
           CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          bash .github/scripts/ci-ok.sh && echo ok=true >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/ci-ok.sh
