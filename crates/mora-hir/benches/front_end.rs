@@ -72,6 +72,10 @@ use salsa::Setter;
 const FOLDERS: usize = 10;
 /// Files in each folder.
 const FILES: usize = 10;
+/// Overloads per function and method in `cold/overloads`.
+const OVERLOADS: usize = 2_000;
+/// Files that each extend a different receiver in `cold/overloads`.
+const EXTENSION_FILES: usize = 200;
 
 #[salsa::db]
 #[derive(Clone, Default)]
@@ -336,7 +340,6 @@ fn declared_again_text(folder: usize, file: usize) -> String {
 
 /// Distinct parameter types keep every function and method in its overload set.
 fn overloads_text() -> String {
-    const OVERLOADS: usize = 2_000;
     let mut text = String::new();
     for i in 0..OVERLOADS {
         writeln!(text, "public struct S{i} {{}}\npublic Over(a: S{i}) {{}}").unwrap();
@@ -470,7 +473,7 @@ fn generate_with_declared_again() -> Generated {
 /// All the extensions have the same method name on distinct receivers.
 fn generate_with_overloads() -> Generated {
     let overloads = ("src/Overloads.mr".to_owned(), overloads_text());
-    let extensions = (0..200).map(|i| {
+    let extensions = (0..EXTENSION_FILES).map(|i| {
         (
             format!("src/Extensions/File{i}.mr"),
             format!(
@@ -994,6 +997,36 @@ fn check_declared_again(_: &mut Criterion) {
 fn check_overloads(_: &mut Criterion) {
     let g = generate_with_overloads();
     check_syntax(&g);
+    let map = def_map(&g.db, g.project);
+    let root = map.namespace(map.root());
+    assert_eq!(root.items["Over"].len(), OVERLOADS);
+
+    let [members] = root.items["Members"].as_slice() else {
+        panic!("expected one Members struct");
+    };
+    assert_eq!(members.file.path(&g.db), "src/Overloads.mr");
+    let item = item_tree(&g.db, members.file).item(members.item);
+    assert_eq!(item.members.len(), OVERLOADS);
+    assert_eq!(item.values.len(), OVERLOADS);
+
+    let [_, overloads, extensions @ ..] = g.files.as_slice() else {
+        panic!("expected the entry file and the overloads file");
+    };
+    assert_eq!(*overloads, members.file);
+    assert_eq!(extensions.len(), EXTENSION_FILES);
+    for (i, &file) in extensions.iter().enumerate() {
+        let path = file.path(&g.db);
+        assert_eq!(path, &format!("src/Extensions/File{i}.mr"));
+        let [block] = item_tree(&g.db, file).extensions() else {
+            panic!("{path}: expected one extension block");
+        };
+        let [method] = block.members.as_slice() else {
+            panic!("{path}: expected one extension member");
+        };
+        assert!(method.is_method, "{path}");
+        assert_eq!(method.name, "Describe", "{path}");
+    }
+
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
 }
