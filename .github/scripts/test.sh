@@ -42,6 +42,44 @@ results 'blank results' 1 false $' \t '
 results 'unknown result' 1 false 'success unknown'
 results 'newline failure' 1 true $'success\nfailure'
 
+caller="$scripts/../workflows/dependabot-ci.yml"
+# The caller's permissions and missing secrets key are the cap on dispatched
+# Dependabot runs: an edit to the caller must edit this copy too.
+cat > expected-caller <<'YAML'
+# Dispatched by dependabot-fuzz-lock.yml after its commit. A commit made with
+# the built-in token only starts pull_request runs that wait for approval and
+# would run ci.yml without this cap; this dispatched run is the CI. It calls
+# ci.yml with the cap below: GitHub never lets a called workflow raise these
+# permissions or read a secret the caller does not pass. Do not add a secrets
+# key or widen this. ci-ok passes only on ci.yml's own ci-ok verdict.
+name: dependabot-ci
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  ci-ok:
+    needs: ci
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check ci.yml's verdict
+        env:
+          OK: ${{ needs.ci.outputs.ok }}
+        run: test "$OK" = true
+YAML
+expect 'dependabot-ci.yml is pinned' 0 cmp -s expected-caller "$caller"
+
 guard="$scripts/ci-dispatch-safe.sh"
 expect 'ci.yml is safe to dispatch' 0 bash "$guard" "$scripts/../workflows/ci.yml"
 expect 'missing workflow' 1 bash "$guard" missing.yml
@@ -335,7 +373,7 @@ refuse_lock() {
   commit_lock "$name" 1 "$@"
   echo "fuzz-lock: refused by the $check check;" \
     "run cargo xtask fuzz-lock and push it with [dependabot skip] in the message," \
-    "then start CI with gh workflow run ci.yml --ref <branch>" > expected-error
+    "then start CI with gh workflow run dependabot-ci.yml --ref <branch>" > expected-error
   cp case.err refusal
   expect "$name reports the check and repair on stderr" 0 cmp -s expected-error refusal
   expect "$name never echoes the input" 0 cmp -s expected-error output
@@ -386,10 +424,10 @@ expect 'invalid oid requires read-back' 0 grep -F '/commits/' gh.log
 
 repair_lock() {
   commit_lock "$1" 1 lock "${@:2}"
-  expect "$1 names dispatch recovery" 0 grep -F "gh workflow run ci.yml --ref $BRANCH" output
+  expect "$1 names dispatch recovery" 0 grep -F "gh workflow run dependabot-ci.yml --ref $BRANCH" output
   echo "fuzz-lock: no rebuild commit on $BRANCH after $HEAD_SHA;" \
     "run cargo xtask fuzz-lock and push it with [dependabot skip] in the message," \
-    "then start CI with gh workflow run ci.yml --ref $BRANCH" > expected-error
+    "then start CI with gh workflow run dependabot-ci.yml --ref $BRANCH" > expected-error
   expect "$1 prints only the repair line" 0 cmp -s expected-error output
   expect "$1 makes no dispatch" 1 grep 'workflow run' gh.log
 }
