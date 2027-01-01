@@ -6,7 +6,7 @@ error[MR0128]: `Billing` is ambiguous
   |
  ::: src/Billing.mr:2:16
   |
-2 | internal class Billing {
+2 | internal class Billing { //~ ERROR MR0146
   |                ------- declared here
   |
   = note: it could be the namespace `UsersApi.Billing` or the class `UsersApi.Billing`; rename one of them
@@ -24,7 +24,7 @@ error[MR0128]: `Item` is ambiguous
   |
  ::: src/Store/Item.mr:1:16
   |
-1 | internal class Item {
+1 | internal class Item { //~ ERROR MR0146
   |                ---- declared here
   |
   = note: it could be the struct `UsersApi.Store.Item` or the class `UsersApi.Store.Item`; rename one of them
@@ -42,7 +42,33 @@ error[MR0128]: `Item` is ambiguous
   |
  ::: src/Store/Item.mr:1:16
   |
-1 | internal class Item {
+1 | internal class Item { //~ ERROR MR0146
   |                ---- declared here
   |
   = note: it could be the struct `UsersApi.Store.Item` or the class `UsersApi.Store.Item`; rename one of them
+
+error[MR0146]: `Billing` is already declared in `UsersApi`
+ --> src/Billing.mr:2:16
+  |
+2 | internal class Billing { //~ ERROR MR0146
+  |                ^^^^^^^ declared again here
+  |
+ ::: src/Billing/Address.mr:1:1
+  |
+1 | internal class Address {
+  | - this file is in `src/Billing`
+  |
+  = note: the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads
+
+error[MR0146]: `Item` is already declared in `UsersApi.Store`
+ --> src/Store/Item.mr:1:16
+  |
+1 | internal class Item { //~ ERROR MR0146
+  |                ^^^^ declared again here
+  |
+ ::: src/Store/Duplicate.mr:1:17
+  |
+1 | internal struct Item {
+  |                 ---- first declared here
+  |
+  = note: the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads

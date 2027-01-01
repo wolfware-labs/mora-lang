@@ -7,14 +7,14 @@ using static UsersApi.Store.Item; //~ ERROR MR0128
 
 Console.WriteLine("ok");
 //@ file src/Store/Item.mr
-internal class Item {
+internal class Item { //~ ERROR MR0146
 }
 //@ file src/Store/Duplicate.mr
 internal struct Item {
 }
 //@ file src/Billing.mr
 // A class with the name of a folder beside it.
-internal class Billing {
+internal class Billing { //~ ERROR MR0146
 }
 //@ file src/Billing/Address.mr
 internal class Address {
