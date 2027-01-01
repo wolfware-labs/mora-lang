@@ -96,8 +96,7 @@ expect 'read the ci-ok run block' 0 awk '
 ' "$ci"
 cp case.out actual-results
 cat > expected-results <<'YAML'
-          bash .github/scripts/ci-ok.sh
-          echo ok=true >> "$GITHUB_OUTPUT"
+          bash .github/scripts/ci-ok.sh && echo ok=true >> "$GITHUB_OUTPUT"
 YAML
 expect 'ci-ok publishes true only after ci-ok.sh passes' 0 \
   cmp -s expected-results actual-results

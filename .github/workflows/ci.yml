@@ -516,5 +516,4 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          bash .github/scripts/ci-ok.sh
-          echo ok=true >> "$GITHUB_OUTPUT"
+          bash .github/scripts/ci-ok.sh && echo ok=true >> "$GITHUB_OUTPUT"
