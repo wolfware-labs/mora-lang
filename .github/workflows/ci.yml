@@ -4,7 +4,8 @@ on:
   pull_request:
   push:
     branches: [main, "ci/**"]
-  # dependabot-ci.yml calls this workflow for dispatched Dependabot runs and caps their permissions.
+  # dependabot-ci.yml calls this workflow for dispatched Dependabot runs
+  # and caps their permissions.
   workflow_dispatch:
   workflow_call:
     outputs:
