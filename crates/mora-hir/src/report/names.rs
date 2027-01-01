@@ -18,7 +18,10 @@ pub(crate) struct NameEntry {
     pub(super) overload: Overload,
 }
 
-/// A generic function has no key until generics (§8.1).
+/// How a declaration overloads (§6.9). A plain declaration cannot
+/// overload. A function carries its parameter key and whether it is
+/// an entry point candidate (§4.6). A generic function (§8.1) or a
+/// function with an unresolved parameter type has no key.
 #[derive(Clone, Debug)]
 pub(super) enum Overload {
     Plain,
@@ -95,7 +98,9 @@ impl<K, T> Default for NameSet<K, T> {
 }
 
 impl<K: Eq + Hash, T: Copy> NameSet<K, T> {
-    /// Reports consider every earlier declaration, including duplicates.
+    /// Return the value of the first earlier declaration that `entry`
+    /// conflicts with (§6.9), or `None` if there is none. Always record
+    /// `entry` so reports also consider duplicates.
     pub(super) fn feed(&mut self, name: K, entry: NameEntry, value: T) -> Option<T> {
         let slots = self.groups.entry(name).or_default().search(entry);
         let first = slots.first.map(|i| self.values[i]);
@@ -103,8 +108,9 @@ impl<K: Eq + Hash, T: Copy> NameSet<K, T> {
         first
     }
 
-    /// Lookup compares only with overloads it kept. A rejected getter,
-    /// for example, must not hide a later method.
+    /// Return the value of the first earlier declaration that `entry`
+    /// conflicts with (§6.9), or `None` if there is none. Record `entry`
+    /// only on `None` so a rejected getter cannot hide a later method.
     pub(crate) fn insert_if_unique(&mut self, name: K, entry: NameEntry, value: T) -> Option<T> {
         let slots = self.groups.entry(name).or_default().search(entry);
         if let Some(i) = slots.first {

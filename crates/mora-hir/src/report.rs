@@ -394,6 +394,8 @@ fn main_candidates(db: &dyn Db, project: Project) -> FxHashSet<ItemId> {
 
 /// `MR0146`: nested types, methods and value members share one set of
 /// names (§6.9). Constructors, operators and indexers have no name.
+/// Two entry point candidates never conflict here. Their diagnostic
+/// is `MR0124` (§4.6).
 fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<Diagnostic>) {
     let tree = item_tree(db, file);
     let map = item_source_map(db, file);
@@ -461,6 +463,11 @@ fn declared_again(message: String, again: Span, first: Label, note: &str) -> Dia
 
 /// Subfolders and declarations of a namespace share a set of names (§6.9).
 /// Only functions can overload. Two entry point candidates get `MR0124`.
+/// A `file` declaration is visible only in its file (§4.5). Two such
+/// declarations in different files never meet, but a `file` declaration
+/// and a wider one do. A subfolder gets a secondary label at its first
+/// file, as in `MR0121` (§4.2). A namespace whose declarations did not
+/// change keeps its result.
 #[salsa::tracked(returns(ref))]
 fn namespace_name_diagnostics(
     db: &dyn Db,
@@ -521,7 +528,9 @@ fn namespace_name_diagnostics(
     out
 }
 
-/// The extension diagnostics of one file, in source order.
+/// This file's share of the namespace's extension diagnostics (§6.9),
+/// in text order. The file keeps its result while its extension blocks
+/// and the namespace's index do not change.
 #[salsa::tracked(returns(ref))]
 fn extension_name_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
     if item_tree(db, file).extensions().is_empty() {
@@ -536,9 +545,11 @@ fn extension_name_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -
         .unwrap_or_default()
 }
 
-/// Check each extension name once for the whole namespace (§6.9).
-/// The index groups by name, so collect the conflicts in text order
-/// from the files that have any.
+/// Extension blocks of one receiver type in one namespace share names
+/// across files (§6.9). A `file` declaration is visible only in its file
+/// (§4.5). Two such declarations in different files never meet, but a
+/// `file` declaration and a wider one do. Check each name once for the
+/// namespace and group the diagnostics by file in text order.
 #[salsa::tracked(returns(ref))]
 fn namespace_extension_diagnostics(
     db: &dyn Db,

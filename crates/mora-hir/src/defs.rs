@@ -70,7 +70,8 @@ pub struct Namespace {
     pub items: BTreeMap<String, Vec<ItemId>>,
 }
 
-/// The folder a declaration shares a name with (§6.9).
+/// The first folder that made a namespace (§4.2), with the path
+/// `MR0121` prints and the folder's first file in path order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NamespaceFolder {
     pub(crate) path: String,
