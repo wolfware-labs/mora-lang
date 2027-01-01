@@ -1060,6 +1060,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolved_parameter_type_gives_no_overload_key() {
+        let functions = diagnostics_of("F(a: Nope) {}\nF(b: Nada) {}\n");
+        assert_eq!(codes(&functions), ["MR0127", "MR0127"]);
+
+        for (text, expected) in [
+            ("struct S { F(a: Nope) {} F(b: Nada) {} }\n", 0),
+            ("struct F {}\nF(a: Nope) {}\n", 1),
+        ] {
+            let reported = codes(&diagnostics_of(text));
+            let duplicates = reported.iter().filter(|code| *code == "MR0146").count();
+            assert_eq!(duplicates, expected, "{text}: {reported:?}");
+        }
+    }
+
+    #[test]
     fn two_overloads_with_the_same_parameter_types_declare_one_name_twice() {
         // Each case with the text the error points at: the name of the
         // second declaration, whose first is a secondary label.

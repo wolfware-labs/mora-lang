@@ -768,15 +768,20 @@ pub(crate) fn unnamed(ty: &Ty) -> Ty {
 
 /// The parameter types in declaration order (§6.9, §13.7). Modes,
 /// defaults, the return type and `static` do not distinguish overloads.
-/// A generic function waits for generics (§8.1).
+/// A generic function (§8.1) or one with an unresolved parameter type
+/// has no key. It conflicts with no other function, but still conflicts
+/// with any other kind of declaration of the same name.
 pub(crate) fn parameter_key(function: &FnSignature) -> Option<Vec<Ty>> {
-    (!function.is_generic).then(|| {
+    if function.is_generic || function.params.iter().any(|param| param.ty.has_error()) {
+        return None;
+    }
+    Some(
         function
             .params
             .iter()
             .map(|param| unnamed(&param.ty))
-            .collect()
-    })
+            .collect(),
+    )
 }
 
 /// Two generic functions without keys do not conflict.
