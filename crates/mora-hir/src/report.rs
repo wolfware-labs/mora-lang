@@ -12,7 +12,7 @@ use crate::bodies::{
     body_source_map,
 };
 use crate::defs::{FolderProblem, ItemId, NamespaceId, def_map};
-use crate::entry::entry_diagnostics;
+use crate::entry::{candidates, entry_diagnostics};
 use crate::extensions::{
     ExtensionMemberId, IndexedMember, declares_again, extension_block, extension_member,
     extension_members, extension_receiver, extension_visibility,
@@ -383,7 +383,8 @@ enum Lookup {
 }
 
 /// `MR0146`: two members of one type with one name, unless both are
-/// methods with different parameter types ([`same_parameter_types`]).
+/// methods with different parameter types ([`same_parameter_types`]) or
+/// both are entry point [`candidates`] (`MR0124`).
 /// The members are the nested types, the methods and the value members
 /// (§14.5); constructors, operators and indexers have no name.
 fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<Diagnostic>) {
@@ -391,6 +392,7 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
     let map = item_source_map(db, file);
     let id = file.id(db);
     let scope = Scope::file(project, file);
+    let mains = candidates(db, project).mains;
     // Whether the methods `a` and `b` take the same parameter types.
     let same_types = |a: ItemIdx, b: ItemIdx| {
         let (a, b) = (signature(db, scope.item(a)), signature(db, scope.item(b)));
@@ -398,14 +400,15 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
         functions.is_some_and(|(a, b)| same_parameter_types(a, b))
     };
     for (idx, item) in tree.items() {
-        // Each member's name, where it is, and the method it is, if any.
-        let mut members: Vec<(&str, TextRange, Option<ItemIdx>)> = item
+        // Each member's name and range, and for a method, its index and candidacy.
+        let mut members: Vec<_> = item
             .members
             .iter()
             .map(|&member| {
                 let data = tree.item(member);
                 let range = map.item(member).name;
-                let method = (data.kind == ItemKind::Function).then_some(member);
+                let method = (data.kind == ItemKind::Function)
+                    .then(|| (member, mains.contains(&scope.item(member))));
                 (data.name.as_str(), range, method)
             })
             .collect();
@@ -420,7 +423,8 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
             let first = members[..index].iter().find(|&&(other, _, other_method)| {
                 other == name
                     && match (method, other_method) {
-                        (Some(a), Some(b)) => same_types(a, b),
+                        (Some((_, true)), Some((_, true))) => false,
+                        (Some((a, _)), Some((b, _))) => same_types(a, b),
                         _ => true,
                     }
             });
@@ -455,10 +459,11 @@ fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diag
 /// somewhere ([`visible_together`]): they would share a symbol (§13.7),
 /// and a call that sees both could not choose. Two `file` functions of two
 /// files are never visible together, and the file in their symbols tells
-/// them apart. Two `Main` functions are `MR0124` instead, and declarations
-/// of other kinds that share a name are ambiguous where a path names them
-/// (`MR0128`). A namespace whose functions did not change keeps its
-/// result.
+/// them apart. Two `Main` functions that §4.6 counts as an app's entry point
+/// are `MR0124` instead ([`candidates`]). In a library a `Main` is an ordinary
+/// function. Declarations of other kinds that share a name are ambiguous where
+/// a path names them (`MR0128`). A namespace whose functions did not
+/// change keeps its result.
 #[salsa::tracked(returns(ref))]
 fn function_name_diagnostics(
     db: &dyn Db,
@@ -466,11 +471,12 @@ fn function_name_diagnostics(
     namespace: NamespaceId,
 ) -> Vec<Diagnostic> {
     let map = def_map(db, project);
+    let mains = candidates(db, project).mains;
     let mut out = Vec::new();
     for (name, items) in &map.namespace(namespace).items {
         let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
             .iter()
-            .filter(|item| !map.mains().contains(item))
+            .filter(|item| !mains.contains(item))
             .filter_map(|&item| {
                 let function = signature(db, item).as_function()?;
                 Some((item, function, file_scope(db, item)))

@@ -295,8 +295,6 @@ const RETURN_THREE: &str = "let x = 4;\nreturn x - 1;\n";
 
 #[test]
 fn builders_require_an_entry_point_for_an_error_free_app() {
-    use mora_codegen::CodegenError;
-
     let target = Target::host().unwrap();
     mora_driver::on_compiler_stack(|| {
         let mut db = Database::shared();
@@ -311,12 +309,10 @@ fn builders_require_an_entry_point_for_an_error_free_app() {
             ),
         ] {
             assert!(
-                matches!(
-                    error,
-                    Some(BuildError::Internal(CodegenError::NoEntryPoint))
-                ),
+                matches!(&error, Some(BuildError::NoEntryPoint)),
                 "{builder}: {error:?}"
             );
+            assert_eq!(error.unwrap().to_string(), "the project has no entry point");
         }
     })
     .unwrap();

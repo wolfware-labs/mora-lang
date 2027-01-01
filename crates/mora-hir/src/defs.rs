@@ -143,8 +143,9 @@ impl DefMap {
     }
 
     /// Every `Main` function: one at namespace level, or a `static` one in a
-    /// type that is not an interface.
-    pub fn mains(&self) -> &[ItemId] {
+    /// type that is not an interface. This list ignores the project kind.
+    /// Ask [`crate::entry::candidates`] which ones count as entry points.
+    pub(crate) fn mains(&self) -> &[ItemId] {
         &self.mains
     }
 

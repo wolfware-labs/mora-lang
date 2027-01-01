@@ -1,0 +1,13 @@
+// In a library, `Main` is an ordinary function (§4.6): two with the same
+// parameter types are declared again, and overloads are allowed.
+//@ manifest project = { kind = 'lib', name = 'users-api' }
+//@ file src/A.mr
+public Main(): int => 0;
+
+public class Tools {
+    public static Main() { }
+    public static Main() { } //~ ERROR MR0146
+}
+//@ file src/B.mr
+public Main(): int => 1; //~ ERROR MR0146
+public Main(args: string[]): int => 2;

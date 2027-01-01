@@ -15,6 +15,7 @@ use mora_codegen::{
     Program,
 };
 use mora_diag::{Code, Diagnostic, Label, codes};
+use mora_hir::EntryPoint;
 use mora_link::{LinkError, LinkJob, Toolchain};
 use mora_mir::Waiting;
 use mora_pkg::{Manifest, is_project_name};
@@ -49,21 +50,31 @@ use crate::{Artifact, Loaded, Profile};
 ///
 /// The passes recurse as deep as the source nests: run it on the compiler's
 /// stack ([`crate::on_compiler_stack`]).
+///
+/// # Panics
+///
+/// If the compiler finds no program and reports no error despite an
+/// entry point other than [`EntryPoint::None`].
 pub fn check(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     analyze(db, project, &MirSource).0
 }
 
 /// Reports loading diagnostics followed by those of [`check`]. With a
 /// manifest, also checks that an app has an entry point.
+///
+/// # Panics
+///
+/// If the compiler finds no program and reports no error despite an
+/// entry point other than [`EntryPoint::None`].
 pub fn check_loaded(db: &dyn Db, loaded: &Loaded, manifest: Option<&Manifest>) -> Vec<Diagnostic> {
     analyze_loaded(db, loaded, manifest, &MirSource).0
 }
 
 /// Reports loading diagnostics first, then diagnostics from the passes
 /// in the order [`check`] reports them, even after a loading error.
-/// Appends `MR0511` when the manifest describes an application, no
-/// program was found and no earlier diagnostic is an error. Returns a
-/// program only when the full list contains no errors.
+/// Appends `MR0511` when the manifest describes an application whose
+/// entry point is [`EntryPoint::None`] and no earlier diagnostic is an
+/// error. Returns a program only when the full list contains no errors.
 pub(crate) fn analyze_loaded<'db>(
     db: &'db dyn Db,
     loaded: &Loaded,
@@ -76,8 +87,8 @@ pub(crate) fn analyze_loaded<'db>(
         return (diagnostics, None);
     }
     if let Some(manifest) = manifest
-        && program.is_none()
         && manifest.kind == ProjectKind::App
+        && mora_hir::entry_point(db, loaded.project()) == EntryPoint::None
     {
         diagnostics.push(
             Diagnostic::error(
@@ -113,12 +124,31 @@ fn analyze<'db>(
     }
     match Program::collect(db, project, source) {
         Ok(program) => (diagnostics, Some(program)),
-        Err(CollectError::NoEntryPoint) => (diagnostics, None),
+        Err(CollectError::NoEntryPoint) => {
+            assert_no_entry_point(db, project);
+            (diagnostics, None)
+        }
         Err(CollectError::Waiting(waiting)) => {
             diagnostics.extend(waiting.iter().map(waiting_diagnostic));
             (diagnostics, None)
         }
     }
+}
+
+/// Only a missing entry point can leave [`analyze`] without a program or
+/// an error. The front end reports every invalid or conflicting entry
+/// point, and [`analyze`] returns before collection on any error.
+///
+/// # Panics
+///
+/// With an internal error if [`mora_hir::entry_point()`] returns anything
+/// other than [`EntryPoint::None`], which indicates a front-end bug.
+fn assert_no_entry_point(db: &dyn Db, project: Project) {
+    let entry = mora_hir::entry_point(db, project);
+    assert!(
+        entry == EntryPoint::None,
+        "internal error: no program and no error, for the entry point {entry:?}"
+    );
 }
 
 /// The diagnostics of each project in turn, without the ones an earlier
@@ -211,7 +241,13 @@ pub(crate) fn bound_as_std(std: Project) -> Dependency {
 /// of [`check`] when any is an error. A code generation error caused by
 /// the program, such as a function whose frame is too large, follows
 /// those diagnostics. Other code generation failures return
-/// [`BuildError::Internal`].
+/// [`BuildError::Internal`]. An error-free project without an entry
+/// point returns [`BuildError::NoEntryPoint`].
+///
+/// # Panics
+///
+/// If the compiler finds no program and reports no error despite an
+/// entry point other than [`EntryPoint::None`].
 pub fn jit(db: &dyn Db, loaded: &Loaded, profile: &Profile) -> Result<JitProgram, BuildError> {
     let (diagnostics, program) = collect(db, loaded)?;
     Cranelift
@@ -225,7 +261,13 @@ pub fn jit(db: &dyn Db, loaded: &Loaded, profile: &Profile) -> Result<JitProgram
 /// # Errors
 ///
 /// As [`jit`], including loading diagnostics before those of [`check`]
-/// and any code generation error for `target`.
+/// and any code generation error for `target`. An error-free project
+/// without an entry point returns [`BuildError::NoEntryPoint`].
+///
+/// # Panics
+///
+/// If the compiler finds no program and reports no error despite an
+/// entry point other than [`EntryPoint::None`].
 pub fn object(
     db: &dyn Db,
     loaded: &Loaded,
@@ -251,8 +293,14 @@ pub fn object(
 /// Before anything else, an invalid project name ([`is_project_name`],
 /// §17.2) returns [`BuildError::ProjectName`] so the files stay in
 /// `out_dir`. Errors from [`object`] include loading diagnostics before
-/// those of [`check`]. Writing the object file can fail with
+/// those of [`check`]. An error-free project without an entry point
+/// returns [`BuildError::NoEntryPoint`]. Writing the object file can fail with
 /// [`BuildError::Write`] and linking with [`BuildError::Link`].
+///
+/// # Panics
+///
+/// If the compiler finds no program and reports no error despite an
+/// entry point other than [`EntryPoint::None`].
 pub fn build(
     db: &dyn Db,
     loaded: &Loaded,
@@ -334,7 +382,7 @@ fn collect<'db>(
         None if diagnostics.iter().any(Diagnostic::is_error) => {
             Err(BuildError::Program(diagnostics))
         }
-        None => Err(BuildError::Internal(CodegenError::NoEntryPoint)),
+        None => Err(BuildError::NoEntryPoint),
     }
 }
 
@@ -356,6 +404,9 @@ pub enum BuildError {
     /// The program's own errors, which the front end or code generation
     /// reported, with the other diagnostics of the project.
     Program(Vec<Diagnostic>),
+    /// The project has no entry point (§4.6). It is a library or an app
+    /// with neither top-level statements in its entry file nor `Main`.
+    NoEntryPoint,
     /// A failure of the compiler.
     Internal(CodegenError),
     /// The backend does not support the selected target.
@@ -390,6 +441,7 @@ impl std::fmt::Display for BuildError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Program(_) => f.write_str("the project reported diagnostics"),
+            Self::NoEntryPoint => f.write_str("the project has no entry point"),
             Self::Internal(error) | Self::UnsupportedTarget(error) => error.fmt(f),
             Self::Write { path, source } => write!(f, "cannot write {}: {source}", path.display()),
             Self::Restore {
@@ -529,6 +581,33 @@ mod tests {
     /// `text` as `src/Program.mr`, alone in an app.
     fn program(db: &TestDb, text: &str) -> mora_span::Project {
         app(db, &[("src/Program.mr", text)])
+    }
+
+    #[test]
+    fn no_entry_point_in_a_library_or_an_app_without_main_or_statements() {
+        let db = TestDb::new();
+        let library = db.project(
+            "lib",
+            ProjectKind::Lib,
+            &[("src/Lib.mr", "public Main() {}")],
+            Vec::new(),
+        );
+        assert_no_entry_point(&db, library);
+        assert_no_entry_point(&db, program(&db, "struct P {}"));
+    }
+
+    #[test]
+    #[should_panic(expected = "internal error: no program and no error")]
+    fn no_entry_point_does_not_cover_a_conflict() {
+        let db = TestDb::new();
+        assert_no_entry_point(&db, program(&db, "Main() {}\nMain() {}"));
+    }
+
+    #[test]
+    #[should_panic(expected = "internal error: no program and no error")]
+    fn no_entry_point_does_not_cover_an_invalid_main() {
+        let db = TestDb::new();
+        assert_no_entry_point(&db, program(&db, "Main(x: int) {}"));
     }
 
     /// An app named `name` whose root namespace is `namespace`, with `text`
@@ -1150,9 +1229,13 @@ mod tests {
 
     #[test]
     fn a_failure_of_code_generation_without_a_diagnostic_is_internal() {
-        let error = BuildError::from_codegen(Vec::new(), CodegenError::NoEntryPoint);
+        let error =
+            BuildError::from_codegen(Vec::new(), CodegenError::Cranelift("backend fault".into()));
         assert!(
-            matches!(error, BuildError::Internal(CodegenError::NoEntryPoint)),
+            matches!(
+                &error,
+                BuildError::Internal(CodegenError::Cranelift(message)) if message == "backend fault"
+            ),
             "{error:?}"
         );
     }

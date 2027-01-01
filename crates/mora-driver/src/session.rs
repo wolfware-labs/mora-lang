@@ -151,6 +151,11 @@ impl Session {
     }
 
     /// Checks the project without preparing an output folder.
+    ///
+    /// # Panics
+    ///
+    /// If the compiler finds no program and reports no error despite an
+    /// entry point other than [`mora_hir::EntryPoint::None`].
     pub fn check(&self) -> Vec<Diagnostic> {
         self.analysis().0
     }
@@ -159,6 +164,11 @@ impl Session {
     /// compiling the standard library from source and touching no cache.
     /// The request keeps a copy of the executable for the run that follows
     /// when `keep_for_run` is set (§17.3).
+    ///
+    /// # Panics
+    ///
+    /// If the compiler finds no program and reports no error despite an
+    /// entry point other than [`mora_hir::EntryPoint::None`].
     pub fn build(&self, request: DiskBuild<'_>) -> BuildReport {
         self.build_as(request, None).0
     }
@@ -167,6 +177,11 @@ impl Session {
     /// library in the user's cache folder (§14.15), and returns what the cache
     /// did. Each executable has its own entry. When the cache cannot be
     /// used, the build goes on from source and the report says why.
+    ///
+    /// # Panics
+    ///
+    /// If the compiler finds no program and reports no error despite an
+    /// entry point other than [`mora_hir::EntryPoint::None`].
     pub fn build_with_std_cache(&self, request: DiskBuild<'_>) -> (BuildReport, CacheReport) {
         if self.loaded.is_none() {
             return self.build_as(request, None);
@@ -182,6 +197,11 @@ impl Session {
     }
 
     /// Builds using an explicit development fixture and returns its cache counters.
+    ///
+    /// # Panics
+    ///
+    /// If the compiler finds no program and reports no error despite an
+    /// entry point other than [`mora_hir::EntryPoint::None`].
     #[cfg(all(unix, feature = "test-support"))]
     #[doc(hidden)]
     pub fn build_with_fixture(
@@ -281,9 +301,7 @@ impl Session {
             ));
             return Err(BuildError::Program(diagnostics));
         }
-        let program = program.ok_or(BuildError::Internal(
-            mora_codegen::CodegenError::NoEntryPoint,
-        ))?;
+        let program = program.ok_or(BuildError::NoEntryPoint)?;
         let profile = profile.defaults().with_manifest(&loaded.manifest);
         let made = if artifact == Some(Artifact::Clif) {
             Cranelift.object_with_clif(&program, target, &profile.settings)

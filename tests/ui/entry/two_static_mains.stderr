@@ -1,0 +1,9 @@
+error[MR0124]: more than one `Main` function
+ --> tests/ui/entry/two_static_mains.mr:4:12
+  |
+3 |     static Main() { }
+  |            ---- the first `Main` is here
+4 |     static Main() { } //~ ERROR MR0124
+  |            ^^^^ a second entry point
+  |
+  = note: an app has exactly one entry point: top-level statements in the entry file, or one `Main`

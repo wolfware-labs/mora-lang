@@ -30,7 +30,8 @@
 //!   `MR0455`. The generated project holds no `@Export`, since every valid
 //!   one is an error until M5.19.
 //! - `cold/entry-mains` runs `diagnostics` with one more type per file
-//!   whose static `Main` competes with the top-level statements (§4.6).
+//!   whose static `Main` competes with the top-level statements (§4.6),
+//!   including a type with two such methods.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
 //!   and `cold/diagnostics` do, on the project with one more part per file
@@ -363,9 +364,10 @@ fn generate_with_exports() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &exports_text(folder, file))
 }
 
-/// The part after each struct name and the signature error it adds, if any.
+/// The part after each struct name and the extra error it adds, if any.
 const ENTRY_MAINS: &[(&str, Option<&str>)] = &[
     (" { static Main(args: string[]) {} }", None),
+    (" { static Main() {} static Main() {} }", Some("MR0124")),
     (" { static Main<T>() {} }", Some("MR0119")),
     ("<T> { static Main() {} }", Some("MR0119")),
     ("<T> { struct Inner { static Main() {} } }", Some("MR0119")),

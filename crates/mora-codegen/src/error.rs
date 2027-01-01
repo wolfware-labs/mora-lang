@@ -11,9 +11,6 @@ use crate::size::MAX_FRAME_SLOTS;
 /// An error from code generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodegenError {
-    /// The project has no entry point: it is a library, or an app with neither
-    /// top-level statements nor `Main`.
-    NoEntryPoint,
     /// The target cannot be generated for.
     UnsupportedTarget {
         /// The target's name.
@@ -65,9 +62,7 @@ impl CodegenError {
                      values in a class or a collection"
                 ),
             ),
-            CodegenError::NoEntryPoint
-            | CodegenError::UnsupportedTarget { .. }
-            | CodegenError::Cranelift(_) => return None,
+            CodegenError::UnsupportedTarget { .. } | CodegenError::Cranelift(_) => return None,
         };
         Some(
             Diagnostic::error(codes::MR0156, self.to_string(), Label::new(*span, label))
@@ -79,7 +74,6 @@ impl CodegenError {
 impl fmt::Display for CodegenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoEntryPoint => f.write_str("the project has no entry point"),
             Self::UnsupportedTarget { target, reason } => {
                 write!(f, "the target `{target}` is not supported: {reason}")
             }
@@ -106,10 +100,6 @@ mod tests {
 
     #[test]
     fn errors_display_their_cause() {
-        assert_eq!(
-            CodegenError::NoEntryPoint.to_string(),
-            "the project has no entry point"
-        );
         let unsupported = CodegenError::UnsupportedTarget {
             target: "t".into(),
             reason: "r".into(),
