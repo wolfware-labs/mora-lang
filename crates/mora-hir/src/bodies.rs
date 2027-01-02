@@ -226,6 +226,25 @@ impl Body {
             .chain(self.root.map(Root::Body))
     }
 
+    /// Calls `f` on the places on the left of a plain `=`, depth first in
+    /// text order. A tuple is a place only for `=` (§7.11). Nested tuples
+    /// give their elements, including `_` ([`Expr::Discard`]), and any
+    /// other place gives itself. Lowering has removed the parentheses
+    /// around each place.
+    pub fn for_each_place(&self, place: ExprId, mut f: impl FnMut(ExprId)) {
+        fn visit(body: &Body, place: ExprId, f: &mut impl FnMut(ExprId)) {
+            if let Expr::Tuple(places) = &body.exprs[place] {
+                for &(_, elem) in places {
+                    visit(body, elem, f);
+                }
+            } else {
+                f(place);
+            }
+        }
+
+        visit(self, place, &mut f);
+    }
+
     /// The local function `stmt` declares; `None` for another statement.
     pub fn local_function(&self, stmt: StmtId) -> Option<&LocalFunction> {
         match &self.stmts[stmt] {
@@ -2606,5 +2625,36 @@ get UsersApi.extension(T[]).Empty(items#0) => items#0[0];
             node.for_each_child(|child| found.push(source(child)));
             assert_eq!(found, children, "{written}");
         }
+    }
+
+    #[test]
+    fn the_places_of_an_assignment_come_depth_first_in_the_order_of_the_text() {
+        let db = TestDb::new();
+        let text = "var a = 1;\nvar b = 2;\nvar p = new P { X = 1 };\n\
+                    ((a, _), p.X, (b)) = ((1, 2), 3, 4);\na = 5;\n\
+                    struct P { public mut X: int; }\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        let file = file_named(&db, project, "src/Program.mr");
+        let body = body(&db, file, BodyOwner::TopLevel);
+        let map = body_source_map(&db, file, BodyOwner::TopLevel);
+        let source = |expr| &text[map.expr(expr)];
+        let places = |written: &str| {
+            let lhs = body
+                .exprs
+                .iter()
+                .find_map(|(expr, node)| match node {
+                    Expr::Assign { lhs, op: None, .. } if source(expr) == written => Some(*lhs),
+                    _ => None,
+                })
+                .expect("a plain assignment");
+            let mut found = Vec::new();
+            body.for_each_place(lhs, |place| found.push(source(place)));
+            found
+        };
+        assert_eq!(
+            places("((a, _), p.X, (b)) = ((1, 2), 3, 4)"),
+            ["a", "_", "p.X", "b"]
+        );
+        assert_eq!(places("a = 5"), ["a"]);
     }
 }

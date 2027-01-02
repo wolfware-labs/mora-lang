@@ -65,6 +65,19 @@ fn a_type_or_a_namespace_is_no_value() {
 }
 
 #[test]
+fn a_tuple_is_a_place_only_for_plain_assignment() {
+    for (line, expected) in [
+        ("(a, b)++;", &["MR0186", "MR0204"][..]),
+        ("--(a, b);", &["MR0204", "MR0186"]),
+        ("((a, b))--;", &["MR0204", "MR0186"]),
+        ("(a, b) = (b, a);", &[]),
+    ] {
+        let text = format!("F() {{\n    var a = 1;\n    var b = 2;\n    {line}\n}}\n");
+        assert_eq!(codes(&diagnostics_of(&text)), expected, "{line}");
+    }
+}
+
+#[test]
 fn only_a_place_takes_an_assignment() {
     let head = "public struct P {\n    public X: int;\n    public mut M: int;\n    \
                 public G: int => X;\n    public Inst(): int => X;\n    \

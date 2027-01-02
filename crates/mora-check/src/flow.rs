@@ -915,29 +915,18 @@ impl Flow<'_> {
     /// and indexes in it, but not a local or a discarded element.
     fn place(&mut self, place: ExprId) {
         let body = self.body;
-        match &body.exprs[place] {
-            Expr::Local(_) | Expr::Discard => {}
-            Expr::Tuple(places) => {
-                for &(_, place) in places {
-                    self.place(place);
-                }
+        body.for_each_place(place, |place| {
+            if !matches!(body.exprs[place], Expr::Local(_) | Expr::Discard) {
+                self.expr(place);
             }
-            _ => self.expr(place),
-        }
+        });
     }
 
     /// What `=` stores in the place `place`: a deconstruction stores in each
     /// of its places.
     fn store(&mut self, place: ExprId) {
         let body = self.body;
-        match &body.exprs[place] {
-            Expr::Tuple(places) => {
-                for &(_, place) in places {
-                    self.store(place);
-                }
-            }
-            _ => self.assign(place),
-        }
+        body.for_each_place(place, |place| self.assign(place));
     }
 
     /// An assignment to the place `place`: it assigns a local, which may

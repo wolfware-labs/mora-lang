@@ -2,6 +2,8 @@
 //!
 //! - `cold/check` runs [`mora_driver::check`] on a fresh database: every
 //!   pass up to the sizes of the types, constant evaluation included.
+//! - `cold/check-tuple-places` checks assignments to tuples of locals
+//!   and fields in local functions on a fresh database.
 //! - `cold/check-reassignments` checks the fixes for a captured local and
 //!   a local declared inside a closure on a fresh database.
 //! - `cold/check-unparsed-reassignment` checks a reassignment in a body
@@ -118,6 +120,42 @@ use mora_target::Target;
 
 /// The program of §2.1.
 const HELLO: &str = "Console.WriteLine(\"Hello, world!\");\n";
+
+/// Each call from the entry point reaches one body that waits for
+/// deconstruction. A waiting body would hide calls nested inside it.
+const TUPLE_PLACES: &str = "var pair = new Pair { X = 1, Y = 2 };
+pair.Flip();
+let r = Locals() + Nested() + pair.X;
+
+Locals(): int {
+    var x = 1;
+    var y = 2;
+    var z = 3;
+    Rotate() { (x, y, z) = (y, z, x); }
+    Rotate();
+    return x;
+}
+
+Nested(): int {
+    var x = 1;
+    var y = 2;
+    var z = 3;
+    var p = new Pair { X = 1, Y = 2 };
+    Set() { ((x, _), p.X) = ((z, y), x); }
+    Set();
+    return x + p.X;
+}
+
+struct Pair {
+    public mut X: int;
+    public mut Y: int;
+
+    public mut Flip() {
+        SwapFields() { (X, this.Y) = (Y, X); }
+        SwapFields();
+    }
+}
+";
 
 /// The input for an app whose only file is `src/Program.mr` holding `text`.
 fn single_file_input(text: &str) -> ProjectInput {
@@ -392,6 +430,16 @@ fn cold(c: &mut Criterion) {
             );
         });
     }
+    group.bench_function("check-tuple-places", |b| {
+        b.iter_batched(
+            || single_file(TUPLE_PLACES),
+            |(db, project)| {
+                black_box(mora_driver::check(&db, black_box(project)).len());
+                (db, project)
+            },
+            BatchSize::SmallInput,
+        );
+    });
     group.bench_function("jit-debug", |b| {
         b.iter_batched(
             || generate(Extra::Nothing, None),
@@ -811,6 +859,9 @@ fn check_generated(_: &mut Criterion) {
     }
     let found = mora_driver::check(&db, project);
     assert_eq!(codes(&found), ["MR0460"], "{found:#?}");
+    let (db, project) = single_file(TUPLE_PLACES);
+    let found = mora_driver::check(&db, project);
+    assert_eq!(codes(&found), ["MR0508", "MR0508", "MR0508"], "{found:#?}");
     let (db, loaded) = loaded_file(HELLO);
     let found = mora_driver::check(&db, loaded.project());
     assert!(found.is_empty(), "{found:#?}");
