@@ -76,17 +76,10 @@ impl Check<'_> {
             .map(|(member, _)| Resolved::Item(member))
     }
 
-    /// Reports `place`, the left side of an assignment or the operand of a
-    /// step, when it is not a place (`MR0186`, D-155). `discard` says that
-    /// `_` may stand there, as on the left of a plain `=`. A tuple of places
-    /// is a place for `=`, each element checked.
+    /// Reports `MR0186` when one assignment target or step operand is not
+    /// a place (D-155). Only plain `=` allows a discard and passes each
+    /// place of a tuple separately.
     pub(super) fn require_place(&mut self, place: ExprId, discard: bool) {
-        if let Expr::Tuple(elems) = &self.body.exprs[place] {
-            for &(_, elem) in elems {
-                self.require_place(elem, discard);
-            }
-            return;
-        }
         if let Some(problem) = self.place_problem(place, discard) {
             self.errors.push(TypeError::NotAPlace {
                 expr: place,
