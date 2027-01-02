@@ -403,30 +403,12 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
     let scope = Scope::file(project, file);
     let mains = main_candidates(db, project);
     for (idx, item) in tree.items() {
-        let mut names = NameSet::default();
-        let mut declare = |name, range, overload| {
-            let entry = NameEntry {
-                file: None,
-                overload,
-            };
-            let Some(first) = names.feed(name, entry, range) else {
-                return;
-            };
-            out.push(declared_again(
-                format!("`{name}` is already declared in `{}`", item.name),
-                Span::new(id, range),
-                first_declared(Span::new(id, first)),
-                "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads",
-            ));
-        };
-        let mut values = item.values.iter().zip(&map.item(idx).values).peekable();
-        for &member in &item.members {
-            let range = map.item(member).name;
-            while let Some((value, source)) =
-                values.next_if(|(_, source)| source.name.start() < range.start())
-            {
-                declare(value.name.as_str(), source.name, Overload::Plain);
-            }
+        let values = item
+            .values
+            .iter()
+            .zip(&map.item(idx).values)
+            .map(|(value, source)| (source.name, value.name.as_str(), Overload::Plain));
+        let members = item.members.iter().map(|&member| {
             let data = tree.item(member);
             let overload = if data.kind == ItemKind::Function {
                 let method = scope.item(member);
@@ -437,10 +419,25 @@ fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<D
             } else {
                 Overload::Plain
             };
-            declare(data.name.as_str(), range, overload);
-        }
-        for (value, source) in values {
-            declare(value.name.as_str(), source.name, Overload::Plain);
+            (map.item(member).name, data.name.as_str(), overload)
+        });
+        let mut declarations: Vec<_> = values.chain(members).collect();
+        declarations.sort_by_key(|(range, _, _)| range.start());
+        let mut names = NameSet::default();
+        for (range, name, overload) in declarations {
+            let entry = NameEntry {
+                file: None,
+                overload,
+            };
+            let Some(first) = names.feed(name, entry, range) else {
+                continue;
+            };
+            out.push(declared_again(
+                format!("`{name}` is already declared in `{}`", item.name),
+                Span::new(id, range),
+                first_declared(Span::new(id, first)),
+                "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads",
+            ));
         }
     }
 }
@@ -1146,6 +1143,27 @@ mod tests {
             "interface I {\n    F(a: int): int;\n    F(a: int, b: int): int;\n}\n",
         ] {
             assert_eq!(codes(&diagnostics_of(text)), [""; 0], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_and_a_method_share_a_name_in_source_order() {
+        for text in [
+            "struct S { F: int; F() {} }\n",
+            "struct S { F() {} F: int; }\n",
+        ] {
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0146"], "{text}");
+            let d = &reported[0];
+            assert_eq!(d.secondary.len(), 1);
+            assert_eq!(
+                usize::from(d.primary.span.range.start()),
+                text.rfind('F').unwrap()
+            );
+            assert_eq!(
+                usize::from(d.secondary[0].span.range.start()),
+                text.find('F').unwrap()
+            );
         }
     }
 
