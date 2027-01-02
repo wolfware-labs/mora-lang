@@ -3,9 +3,10 @@
 //! A local function is not a value and cannot outlive the body it is
 //! declared in, so what it uses of the bodies around it can be passed to
 //! it: each local it reads, and `this` in a method, with an `in` borrow,
-//! each it assigns with a `ref` borrow. A local function also takes what
-//! the local functions it calls take, unless it declares it itself. A
-//! local is inside a local function when the function's code declares it:
+//! each it assigns, a place of a tuple of places on the left of `=` too,
+//! with a `ref` borrow. A local function also takes what the local functions
+//! it calls take, unless it declares it itself. A local is inside a local
+//! function when the function's code declares it:
 //! its parameters, its locals and those of the code nested in it.
 //! A default gives its local function nothing to capture, but closures
 //! inside it still capture locals (§17.6). Lambda defaults count too.
@@ -609,9 +610,13 @@ impl Walk<'_> {
                 self.expr(*operand);
                 self.assigned(*operand);
             }
-            Expr::Assign { lhs, rhs, .. } => {
+            Expr::Assign { op, lhs, rhs } => {
                 self.exprs([*lhs, *rhs]);
-                self.assigned(*lhs);
+                if op.is_none() {
+                    hir.for_each_place(*lhs, |place| self.assigned(place));
+                } else {
+                    self.assigned(*lhs);
+                }
             }
             Expr::Match { scrutinee, arms } => self.r#match(*scrutinee, arms),
             Expr::Is { expr: value, pat } => {
@@ -1187,6 +1192,64 @@ mod tests {
                 entry("M", None, &["this:in"])
             ]
         );
+    }
+
+    #[test]
+    fn a_capture_takes_ref_through_a_tuple_of_places() {
+        let text = "struct P {\n    public mut X: int;\n}\nF() {\n    \
+                    var a = 1;\n    var b = 2;\n    \
+                    var p = new P { X = 1 };\n    var q = new P { X = 1 };\n    \
+                    Swap() { (a, b) = (b, a); }\n    \
+                    Nested() { ((a, _), b) = ((5, 6), 7); }\n    \
+                    Grouped() { ((a), b) = (1, 2); }\n    \
+                    N() { (x: a, y: b) = (x: 1, y: 2); }\n    \
+                    Only() { (_, _) = (a, b); }\n    \
+                    G() { (p.X, _) = (2, 3); }\n    \
+                    H() { let (u, _) = (q.X, 1); }\n    \
+                    A() { a = 5; }\n}\n";
+        assert_eq!(
+            summary(text, "F"),
+            [
+                entry("Swap", None, &["a:ref", "b:ref"]),
+                entry("Nested", None, &["a:ref", "b:ref"]),
+                entry("Grouped", None, &["a:ref", "b:ref"]),
+                entry("N", None, &["a:ref", "b:ref"]),
+                entry("Only", None, &["a:in", "b:in"]),
+                entry("G", None, &["p:ref"]),
+                entry("H", None, &["q:in"]),
+                entry("A", None, &["a:ref"]),
+            ]
+        );
+
+        let db = TestDb::new();
+        let text = "F() {\n    var a = 1;\n    var b = 2;\n    C() { (a, b) += (1, 2); }\n}\n";
+        let project = app(&db, &[("src/Program.mr", text)]);
+        assert_eq!(codes(diagnostics(&db, project)), ["MR0204"]);
+        assert_eq!(
+            summary_in(&db, project, "F"),
+            [entry("C", None, &["a:in", "b:in"])]
+        );
+    }
+
+    #[test]
+    fn a_local_function_of_a_method_takes_this_ref_through_a_tuple_of_places() {
+        let text = "struct P {\n    public mut X: int;\n    public mut Y: int;\n    \
+                    mut Set() { H() { (X, _) = (5, 6); } }\n    \
+                    mut SetThis() { K() { (this.X, _) = (5, 6); } }\n    \
+                    mut Both() { M() { (X, Y) = (Y, X); } }\n    \
+                    Plain() { L() { (X, _) = (5, 6); } }\n}\n";
+        for (owner, name) in [
+            ("Set", "H"),
+            ("SetThis", "K"),
+            ("Both", "M"),
+            ("Plain", "L"),
+        ] {
+            assert_eq!(
+                summary(text, owner),
+                [entry(name, None, &["this:ref"])],
+                "{owner}"
+            );
+        }
     }
 
     #[test]

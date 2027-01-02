@@ -96,6 +96,31 @@ fn the_places_of_an_assignment_come_depth_first_in_the_order_of_the_text() {
 }
 
 #[test]
+fn a_local_swap_takes_both_locals_by_ref() {
+    let text = "F(): int {\n    var a = 1;\n    var b = 2;\n    \
+                Swap() { (a, b) = (b, a); }\n    Swap();\n    return a;\n}\n";
+    let db = TestDb::new();
+    let project = app(&db, &[("src/Program.mr", text)]);
+    assert!(diagnostics(&db, project).is_empty());
+    let file = file_named(&db, project, "src/Program.mr");
+    let tree = item_tree(&db, file);
+    let (f, _) = tree.items().find(|(_, item)| item.name == "F").expect("F");
+    let owner = BodyOwner::Item(f);
+    let body = body(&db, file, owner);
+    let [swap] = local_functions(&db, project, file, owner).as_slice() else {
+        panic!("expected one local function");
+    };
+    assert_eq!(body.locals[swap.local].name, "Swap");
+    let [(Captured::Local(a), first), (Captured::Local(b), second)] = swap.captures.as_slice()
+    else {
+        panic!("expected two captured locals");
+    };
+    assert_eq!(body.locals[*a].name, "a");
+    assert_eq!(body.locals[*b].name, "b");
+    assert_eq!((*first, *second), (ParamMode::Ref, ParamMode::Ref));
+}
+
+#[test]
 fn a_tuple_is_a_place_only_for_plain_assignment() {
     for (line, expected) in [
         ("(a, b)++;", &["MR0186", "MR0204"][..]),
