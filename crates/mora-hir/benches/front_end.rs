@@ -17,6 +17,8 @@
 //!   `bodies-empty-statements` adds one function per file to `bodies`,
 //!   with empty statements in its block, both branches of an `if`, a
 //!   loop body and a local function.
+//! - `cold/captures-tuple-places` computes local function captures after
+//!   inference, with assignments to tuples of locals and fields in each file.
 //! - `cold/struct-graph` runs `diagnostics` on valid chains of structs that
 //!   hold the next struct directly and in a tuple, and on pairs of fields
 //!   that share a struct type.
@@ -59,7 +61,7 @@ use std::time::Duration;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mora_hir::{
     FolderProblem, ItemId, body, body_owners, body_resolution, body_source_map, def_map,
-    diagnostics, infer, item_tree, parse, signature,
+    diagnostics, infer, item_tree, local_functions, parse, signature,
 };
 use mora_span::{Dependency, FileId, Project, ProjectKind, SourceFile, SourceText};
 use salsa::Setter;
@@ -173,6 +175,31 @@ fn features_text(folder: usize, file: usize) -> String {
          }}\n\
          public Show{n}(i: int, l: long, d: double, c: char, f: bool, s: string): string =>\n\
          \x20   $\"{{i}} {{l}} {{d}} {{c}} {{f}} {{s}}\";\n"
+    )
+}
+
+/// Each file adds local functions that assign through tuples of places.
+fn tuple_places_text(folder: usize, file: usize) -> String {
+    let n = format!("{folder}_{file}");
+    format!(
+        "public struct Pair{n} {{\n\
+         \x20   public mut X: int;\n\
+         \x20   public mut Y: int;\n\
+         \x20   public mut Flip() {{\n\
+         \x20       SwapFields() {{ (X, this.Y) = (Y, X); }}\n\
+         \x20       SwapFields();\n\
+         \x20   }}\n\
+         }}\n\
+         public Move{n}() {{\n\
+         \x20   var x = 1;\n\
+         \x20   var y = 2;\n\
+         \x20   var z = 3;\n\
+         \x20   var p = new Pair{n} {{ X = 1, Y = 2 }};\n\
+         \x20   Rotate() {{ (x, y, z) = (y, z, x); }}\n\
+         \x20   Nested() {{ ((x, _), p.X) = ((z, y), x); }}\n\
+         \x20   Rotate();\n\
+         \x20   Nested();\n\
+         }}\n"
     )
 }
 
@@ -327,6 +354,11 @@ fn generate() -> Generated {
 /// The generated project with [`features_text`] added to each file.
 fn generate_with_features() -> Generated {
     generate_with(|folder, file| file_text(folder, file, 1) + &features_text(folder, file))
+}
+
+/// The generated project with [`tuple_places_text`] added to each file.
+fn generate_with_tuple_places() -> Generated {
+    generate_with(|folder, file| file_text(folder, file, 1) + &tuple_places_text(folder, file))
 }
 
 /// The generated project with [`mistakes_text`] added to each file.
@@ -541,6 +573,16 @@ fn resolve_bodies(g: Generated) -> Generated {
     g
 }
 
+/// Runs inference on every body of the generated project.
+fn infer_bodies(g: Generated) -> Generated {
+    for &file in &g.files {
+        for owner in body_owners(&g.db, file) {
+            black_box(infer(&g.db, g.project, file, owner));
+        }
+    }
+    g
+}
+
 /// Every item of every file, for the signature benchmark.
 fn items(g: &Generated) -> Vec<ItemId> {
     g.files
@@ -670,26 +712,25 @@ fn cold(c: &mut Criterion) {
         );
     });
     group.bench_function("infer", |b| {
-        b.iter_batched(
-            bodies_resolved,
-            |g| {
-                for &file in &g.files {
-                    for owner in body_owners(&g.db, file) {
-                        black_box(infer(&g.db, g.project, file, owner));
-                    }
-                }
-                g
-            },
-            BatchSize::LargeInput,
-        );
+        b.iter_batched(bodies_resolved, infer_bodies, BatchSize::LargeInput);
     });
     group.bench_function("infer-recovery", |b| {
         b.iter_batched(
             bodies_resolved_with_mistakes,
+            infer_bodies,
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("captures-tuple-places", |b| {
+        b.iter_batched(
+            || {
+                let g = lower_bodies(lower(generate_with_tuple_places()));
+                infer_bodies(resolve_bodies(g))
+            },
             |g| {
                 for &file in &g.files {
                     for owner in body_owners(&g.db, file) {
-                        black_box(infer(&g.db, g.project, file, owner));
+                        black_box(local_functions(&g.db, g.project, file, owner));
                     }
                 }
                 g
@@ -726,14 +767,7 @@ fn std_features(c: &mut Criterion) {
     group.bench_function("infer", |b| {
         b.iter_batched(
             || resolve_bodies(lower_bodies(lower(generate_with_features()))),
-            |g| {
-                for &file in &g.files {
-                    for owner in body_owners(&g.db, file) {
-                        black_box(infer(&g.db, g.project, file, owner));
-                    }
-                }
-                g
-            },
+            infer_bodies,
             BatchSize::LargeInput,
         );
     });
@@ -795,6 +829,9 @@ fn check_generated(_: &mut Criterion) {
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
     let g = generate_with_features();
+    let found = diagnostics(&g.db, g.project);
+    assert!(found.is_empty(), "{found:#?}");
+    let g = generate_with_tuple_places();
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
     let g = generate_with_empty_statements();
