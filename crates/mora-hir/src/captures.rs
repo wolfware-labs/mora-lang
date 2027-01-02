@@ -612,6 +612,8 @@ impl Walk<'_> {
             }
             Expr::Assign { op, lhs, rhs } => {
                 self.exprs([*lhs, *rhs]);
+                // Only `=` deconstructs a tuple of places (§7.11); a compound
+                // assignment takes its place whole.
                 if op.is_none() {
                     hir.for_each_place(*lhs, |place| self.assigned(place));
                 } else {
