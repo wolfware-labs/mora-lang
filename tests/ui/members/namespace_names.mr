@@ -1,0 +1,11 @@
+// A duplicate is an error even when nothing uses the name.
+//@ file src/A.mr
+struct P { public X: int; }
+F(a: int): int => a;
+//@ file src/Program.mr
+struct P { public Y: string; } //~ ERROR MR0146
+F(a: int): int => a + 1; //~ ERROR MR0146
+class Billing {} //~ ERROR MR0146
+Console.WriteLine(1);
+//@ file src/Billing/X.mr
+struct X {}

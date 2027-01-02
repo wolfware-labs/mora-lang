@@ -1,0 +1,38 @@
+error[MR0146]: `Billing` is already declared in `App`
+ --> src/Program.mr:3:7
+  |
+3 | class Billing {} //~ ERROR MR0146
+  |       ^^^^^^^ declared again here
+  |
+ ::: src/Billing/X.mr:1:1
+  |
+1 | struct X {}
+  | - this file is in `src/Billing`
+  |
+  = note: the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads
+
+error[MR0146]: `F` is already declared in `App`
+ --> src/Program.mr:2:1
+  |
+2 | F(a: int): int => a + 1; //~ ERROR MR0146
+  | ^ declared again here
+  |
+ ::: src/A.mr:2:1
+  |
+2 | F(a: int): int => a;
+  | - first declared here
+  |
+  = note: the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads
+
+error[MR0146]: `P` is already declared in `App`
+ --> src/Program.mr:1:8
+  |
+1 | struct P { public Y: string; } //~ ERROR MR0146
+  |        ^ declared again here
+  |
+ ::: src/A.mr:1:8
+  |
+1 | struct P { public X: int; }
+  |        - first declared here
+  |
+  = note: the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads

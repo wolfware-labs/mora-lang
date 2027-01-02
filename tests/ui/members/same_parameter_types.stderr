@@ -26,4 +26,4 @@ error[MR0146]: `Scale` is already declared in `App`
 17 | Scale(y: (int, int)): int => 2; //~ ERROR MR0146
    | ^^^^^ declared again here
    |
-   = note: the functions of a namespace may share a name only with different parameter types, as overloads
+   = note: the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads

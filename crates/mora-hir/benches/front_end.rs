@@ -34,6 +34,10 @@
 //! - `cold/entry-mains` runs `diagnostics` with one more type per file
 //!   whose static `Main` competes with the top-level statements (§4.6),
 //!   including a type with two such methods.
+//! - `cold/declared-again` checks duplicate declarations across files and
+//!   collisions with types, macros and subfolder names.
+//! - `cold/overloads` checks 2,000 overloads of one function and one method,
+//!   2,000 fields and 200 files with one extension name on distinct types.
 //! - `edit/*` change one file of a checked project and check it again.
 //! - `std-features/*` run `infer` and the whole front end, as `cold/infer`
 //!   and `cold/diagnostics` do, on the project with one more part per file
@@ -70,6 +74,10 @@ use salsa::Setter;
 const FOLDERS: usize = 10;
 /// Files in each folder.
 const FILES: usize = 10;
+/// Overloads per function and method in `cold/overloads`.
+const OVERLOADS: usize = 2_000;
+/// Files that each extend a different receiver in `cold/overloads`.
+const EXTENSION_FILES: usize = 200;
 
 #[salsa::db]
 #[derive(Clone, Default)]
@@ -339,6 +347,42 @@ fn empty_statements_text(folder: usize, file: usize) -> String {
     )
 }
 
+/// Repeat the preceding file's first struct, wrapping at the start of
+/// each folder. Keep the repeated names out of the ordinary function bodies.
+fn declared_again_text(folder: usize, file: usize) -> String {
+    let previous = (file + FILES - 1) % FILES;
+    let mut text = format!(
+        "struct Shared{file} {{}}\n\
+         struct Shared{previous} {{}}\n\
+         struct Action{file} {{}}\n\
+         Action{file}() {{}}\n\
+         macro Limit{file}(x: Expr) {{}}\n\
+         const Limit{file}: int = 1;\n\
+         file struct Local {{}}\n\
+         struct Billing {{}}\n"
+    );
+    text.push_str(&file_text(folder, file, 1));
+    text
+}
+
+/// Distinct parameter types keep every function and method in its overload set.
+fn overloads_text() -> String {
+    let mut text = String::new();
+    for i in 0..OVERLOADS {
+        writeln!(text, "public struct S{i} {{}}\npublic Over(a: S{i}) {{}}").unwrap();
+    }
+    text.push_str("public struct Members {\n");
+    for i in 0..OVERLOADS {
+        writeln!(
+            text,
+            "    public Field{i}: int;\n    public M(a: S{i}) {{}}"
+        )
+        .unwrap();
+    }
+    text.push_str("}\n");
+    text
+}
+
 /// A generated project and its source files.
 struct Generated {
     db: Database,
@@ -438,14 +482,41 @@ fn generate_with_empty_statements() -> Generated {
 }
 
 fn generate_with(text: fn(usize, usize) -> String) -> Generated {
-    generate_project((0..FOLDERS).flat_map(|folder| {
+    generate_project(feature_files(text))
+}
+
+fn feature_files(text: fn(usize, usize) -> String) -> impl Iterator<Item = (String, String)> {
+    (0..FOLDERS).flat_map(move |folder| {
         (0..FILES).map(move |file| {
             (
                 format!("src/Feature{folder}/File{file}.mr"),
                 text(folder, file),
             )
         })
-    }))
+    })
+}
+
+fn generate_with_declared_again() -> Generated {
+    let subfolders =
+        (0..FOLDERS).map(|folder| (format!("src/Feature{folder}/Billing/X.mr"), String::new()));
+    generate_project(feature_files(declared_again_text).chain(subfolders))
+}
+
+/// All the extensions have the same method name on distinct receivers.
+fn generate_with_overloads() -> Generated {
+    let overloads = ("src/Overloads.mr".to_owned(), overloads_text());
+    let extensions = (0..EXTENSION_FILES).map(|i| {
+        (
+            format!("src/Extensions/File{i}.mr"),
+            format!(
+                "public struct T{i} {{}}\n\
+                 public extension (v: T{i}) {{\n\
+                 \x20   public Describe(): int => {i};\n\
+                 }}\n"
+            ),
+        )
+    });
+    generate_project(std::iter::once(overloads).chain(extensions))
 }
 
 /// The folders per [`generate_with_sibling_clashes`]: `2^12` names, each of
@@ -756,6 +827,8 @@ fn cold(c: &mut Criterion) {
     bench_diagnostics("diagnostics", generate);
     bench_diagnostics("export-names", generate_with_exports);
     bench_diagnostics("entry-mains", cold_entry_mains);
+    bench_diagnostics("declared-again", generate_with_declared_again);
+    bench_diagnostics("overloads", generate_with_overloads);
     group.finish();
 }
 
@@ -818,14 +891,18 @@ fn incremental(c: &mut Criterion) {
     group.finish();
 }
 
-/// The generated project must be valid, or the benchmarks measure error
-/// recovery instead of the common path.
-fn check_generated(_: &mut Criterion) {
-    let g = generate();
+fn check_syntax(g: &Generated) {
     for &file in &g.files {
         let errors = parse(&g.db, file).errors();
         assert!(errors.is_empty(), "{}: {errors:?}", file.path(&g.db));
     }
+}
+
+/// The generated project must be valid, or the benchmarks measure error
+/// recovery instead of the common path.
+fn check_generated(_: &mut Criterion) {
+    let g = generate();
+    check_syntax(&g);
     let found = diagnostics(&g.db, g.project);
     assert!(found.is_empty(), "{found:#?}");
     let g = generate_with_features();
@@ -934,6 +1011,63 @@ fn check_exports(_: &mut Criterion) {
     assert_eq!(found, expected);
 }
 
+fn check_declared_again(_: &mut Criterion) {
+    let g = generate_with_declared_again();
+    let mut counts = BTreeMap::<FileId, usize>::new();
+    for diagnostic in diagnostics(&g.db, g.project) {
+        assert_eq!(diagnostic.code, mora_diag::codes::MR0146, "{diagnostic:?}");
+        *counts.entry(diagnostic.primary.span.file).or_default() += 1;
+    }
+    check_syntax(&g);
+    for folder in g.files[1..=FOLDERS * FILES].as_chunks::<FILES>().0 {
+        for (index, file) in folder.iter().enumerate() {
+            // Action, Limit and Billing in every file. Shared repeats once
+            // after the first file and once more in the last for the wrap.
+            let expected = 3 + usize::from(index > 0) + usize::from(index == FILES - 1);
+            let found = counts.remove(&file.id(&g.db)).unwrap_or_default();
+            assert_eq!(found, expected, "{}", file.path(&g.db));
+        }
+    }
+    assert!(counts.is_empty(), "{counts:?}");
+}
+
+fn check_overloads(_: &mut Criterion) {
+    let g = generate_with_overloads();
+    check_syntax(&g);
+    let map = def_map(&g.db, g.project);
+    let root = map.namespace(map.root());
+    assert_eq!(root.items["Over"].len(), OVERLOADS);
+
+    let [members] = root.items["Members"].as_slice() else {
+        panic!("expected one Members struct");
+    };
+    assert_eq!(members.file.path(&g.db), "src/Overloads.mr");
+    let item = item_tree(&g.db, members.file).item(members.item);
+    assert_eq!(item.members.len(), OVERLOADS);
+    assert_eq!(item.values.len(), OVERLOADS);
+
+    let [_, overloads, extensions @ ..] = g.files.as_slice() else {
+        panic!("expected the entry file and the overloads file");
+    };
+    assert_eq!(*overloads, members.file);
+    assert_eq!(extensions.len(), EXTENSION_FILES);
+    for (i, &file) in extensions.iter().enumerate() {
+        let path = file.path(&g.db);
+        assert_eq!(path, &format!("src/Extensions/File{i}.mr"));
+        let [block] = item_tree(&g.db, file).extensions() else {
+            panic!("{path}: expected one extension block");
+        };
+        let [method] = block.members.as_slice() else {
+            panic!("{path}: expected one extension member");
+        };
+        assert!(method.is_method, "{path}");
+        assert_eq!(method.name, "Describe", "{path}");
+    }
+
+    let found = diagnostics(&g.db, g.project);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// Every candidate conflicts with the statements, even an invalid one.
 fn check_entry_mains(_: &mut Criterion) {
     let generated = FOLDERS * FILES;
@@ -973,6 +1107,8 @@ criterion_group!(
     check_struct_cycles,
     check_exports,
     check_entry_mains,
+    check_declared_again,
+    check_overloads,
     check_waits,
     cold,
     std_features,
