@@ -10,9 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bodies::{BodyOwner, body, body_resolution};
 use crate::defs::{NamespaceId, def_map};
-use crate::inference::{same, same_parameter_types};
 use crate::items::{ExtensionDecl, ExtensionMember, Visibility, item_tree};
-use crate::resolve::visible_together;
 use crate::ty::{FnSignature, Param, ParamMode, Ty};
 
 /// A method or a getter of an extension block: the body owner
@@ -191,45 +189,6 @@ pub(crate) fn extension_members(
         }
     }
     index
-}
-
-/// Whether `later`, an extension member of the same name declared after
-/// `earlier` in the same namespace, declares that name again (§6.9): the
-/// non-generic blocks of one receiver type in one namespace share one set
-/// of names, as the members of one type do, so only two methods whose
-/// parameter types differ, or one of them generic, may share it, as
-/// overloads. Two such bodies would otherwise share a symbol (§13.7). Two
-/// members that are never visible together ([`visible_together`]), each
-/// visible only in its own file, do not share the set.
-pub(crate) fn declares_again(
-    db: &dyn Db,
-    earlier: ExtensionMemberId,
-    later: ExtensionMemberId,
-) -> bool {
-    let scopes = (
-        extension_file_scope(db, earlier),
-        extension_file_scope(db, later),
-    );
-    if !visible_together(scopes.0, scopes.1) {
-        return false;
-    }
-    let (Some(first), Some(second)) = (
-        extension_receiver(db, earlier),
-        extension_receiver(db, later),
-    ) else {
-        return false;
-    };
-    if !same(&first, &second) {
-        return false;
-    }
-    let (first_data, second_data) = (extension_member(db, earlier), extension_member(db, later));
-    if !(first_data.is_method && second_data.is_method) {
-        return true;
-    }
-    same_parameter_types(
-        extension_signature(db, earlier),
-        extension_signature(db, later),
-    )
 }
 
 /// The names of the members of the generic extension blocks that the
@@ -516,6 +475,57 @@ mod tests {
         );
         assert_eq!(overloads.codes, Vec::<String>::new());
         assert_eq!(overloads.locals, ["a: string", "b: int"]);
+    }
+
+    #[test]
+    fn extension_names_meet_in_file_order_across_visible_blocks() {
+        let db = TestDb::new();
+        let block = "public extension (v: int) { public F(): int => v; }\n";
+        let project = app(
+            &db,
+            &[
+                ("src/C.mr", block),
+                ("src/B.mr", block),
+                ("src/A.mr", block),
+            ],
+        );
+        let reported = diagnostics(&db, project);
+        assert_eq!(codes(reported), ["MR0146", "MR0146"]);
+        let file = |path| file_named(&db, project, path).id(&db);
+        for (d, path) in reported.iter().zip(["src/B.mr", "src/C.mr"]) {
+            assert_eq!(d.primary.span.file, file(path));
+            assert_eq!(d.secondary[0].span.file, file("src/A.mr"));
+        }
+        let local = "file extension (v: int) { public F(): int => v; }\n";
+        let project = app(&db, &[("src/A.mr", local), ("src/B.mr", local)]);
+        assert!(diagnostics(&db, project).is_empty());
+    }
+
+    #[test]
+    fn extension_lookup_compares_only_with_overloads_it_kept() {
+        use crate::resolve::{ExtensionLookup, Scope, extension_candidates};
+        use crate::ty::Primitive;
+
+        for (members, expected) in [
+            ("public F(a: int) {} public F(b: int) {}", vec![1]),
+            ("public F(a: int) {} public F(b: string) {}", vec![1, 2]),
+            (
+                "public F(a: int) {} public F: int => 1; public F(b: string) {}",
+                vec![1, 3],
+            ),
+        ] {
+            let db = TestDb::new();
+            let text = format!("extension (v: int) {{ {members} }}\n");
+            let project = app(&db, &[("src/Program.mr", &text)]);
+            let file = file_named(&db, project, "src/Program.mr");
+            let scope = Scope::file(project, file);
+            let found = extension_candidates(&db, scope, "F", &Ty::Primitive(Primitive::Int));
+            let ExtensionLookup::Found(overloads) = found else {
+                panic!("{text}: {found:?}");
+            };
+            let kept: Vec<_> = overloads.iter().map(|id| id.member).collect();
+            assert_eq!(kept, expected, "{text}");
+        }
     }
 
     #[test]

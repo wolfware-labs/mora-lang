@@ -60,12 +60,22 @@ pub struct Namespace {
     pub name: String,
     /// The namespace it is in; `None` for the first segment of the root namespace.
     pub parent: Option<NamespaceId>,
+    /// The first folder that made this namespace, absent for root segments.
+    pub(crate) folder: Option<NamespaceFolder>,
     /// The namespaces of its subfolders, by name. A subfolder that gives no
     /// name has a namespace that is not here, so nothing finds it (§4.2).
     pub children: BTreeMap<String, NamespaceId>,
     /// The items its files declare at namespace level, by name. Several
     /// items with one name are overloads or a conflict.
     pub items: BTreeMap<String, Vec<ItemId>>,
+}
+
+/// The first folder that made a namespace (§4.2), with the path
+/// `MR0121` prints and the folder's first file in path order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NamespaceFolder {
+    pub(crate) path: String,
+    pub(crate) file: SourceFile,
 }
 
 /// A folder `MR0121` reports (§4.2).
@@ -393,6 +403,12 @@ fn place_folders(
                 namespaces.alloc(Namespace::new(folder.name.to_owned(), Some(inside)))
             }
         };
+        namespaces[id]
+            .folder
+            .get_or_insert_with(|| NamespaceFolder {
+                path: folder_path(path),
+                file: folder.file,
+            });
         placed.insert(path, id);
     }
     // Every folder of a file is placed, and the empty one is the root.
@@ -416,6 +432,7 @@ impl Namespace {
         Self {
             name,
             parent,
+            folder: None,
             children: BTreeMap::new(),
             items: BTreeMap::new(),
         }
@@ -526,6 +543,45 @@ mod tests {
             "UsersApi.HttpClient.Auth"
         );
         assert_eq!(map.folder_problems(), &[]);
+    }
+
+    #[test]
+    fn a_namespace_keeps_the_first_folder_and_its_first_file() {
+        let db = TestDb::new();
+        let project = app(
+            &db,
+            &[
+                ("src/http-client/A.mr", ""),
+                ("src/HttpClient/Z.mr", ""),
+                ("src/HttpClient/A.mr", ""),
+                ("src/HttpClient/Auth/X.mr", ""),
+                ("src/2d/Shape.mr", ""),
+            ],
+        );
+        let map = def_map(&db, project);
+        for (path, expected, first) in [
+            (
+                "src/http-client/A.mr",
+                "src/HttpClient",
+                "src/HttpClient/A.mr",
+            ),
+            (
+                "src/HttpClient/Z.mr",
+                "src/HttpClient",
+                "src/HttpClient/A.mr",
+            ),
+            (
+                "src/HttpClient/Auth/X.mr",
+                "src/HttpClient/Auth",
+                "src/HttpClient/Auth/X.mr",
+            ),
+            ("src/2d/Shape.mr", "src/2d", "src/2d/Shape.mr"),
+        ] {
+            let namespace = map.file_namespace(file_named(&db, project, path)).unwrap();
+            let folder = map.namespace(namespace).folder.as_ref().unwrap();
+            assert_eq!(folder.path, expected);
+            assert_eq!(folder.file, file_named(&db, project, first));
+        }
     }
 
     #[test]
@@ -946,6 +1002,9 @@ mod tests {
         let map = def_map(&db, project);
         assert_eq!(map.namespace(map.outermost()).name, "Acme");
         assert_eq!(map.namespace_path(map.root()), "Acme.Users");
+        assert!(map.namespace(map.outermost()).folder.is_none());
+        assert!(map.namespace(map.root()).folder.is_none());
+        assert!(diagnostics(&db, project).is_empty());
         assert_eq!(
             resolve(&db, project, "src/Store/A.mr", "Acme.Users.Store.A"),
             Ok("Acme.Users.Store.A".into())

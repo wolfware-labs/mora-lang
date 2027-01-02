@@ -744,19 +744,44 @@ pub fn same(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-/// Whether two functions with one name take the same parameter types, so
-/// that they are not overloads but one name declared twice, whose symbols
-/// would be one (§6.9, §13.7): the types in order, the names of tuple
-/// elements aside. Modes, defaults, the return type and `static` do not
-/// tell overloads apart, and a generic function waits for generics (§8.1).
-pub(crate) fn same_parameter_types(a: &FnSignature, b: &FnSignature) -> bool {
-    !a.is_generic
-        && !b.is_generic
-        && a.params.len() == b.params.len()
-        && a.params
+/// The key for type equality under [`same`]. Only a tuple's elements
+/// recurse. Names under a different type constructor remain significant.
+pub(crate) fn unnamed(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Tuple(elements) => Ty::Tuple(
+            elements
+                .iter()
+                .map(|element| TupleElem {
+                    name: None,
+                    ty: unnamed(&element.ty),
+                })
+                .collect(),
+        ),
+        Ty::Primitive(_)
+        | Ty::String
+        | Ty::Struct(_)
+        | Ty::Unsupported(_)
+        | Ty::Error
+        | Ty::Never => ty.clone(),
+    }
+}
+
+/// The parameter types in declaration order (§6.9, §13.7). Modes,
+/// defaults, the return type and `static` do not distinguish overloads.
+/// A generic function (§8.1) or one with an unresolved parameter type
+/// has no key. It conflicts with no other function, but still conflicts
+/// with any other kind of declaration of the same name.
+pub(crate) fn parameter_key(function: &FnSignature) -> Option<Vec<Ty>> {
+    if function.is_generic || function.params.iter().any(|param| param.ty.has_error()) {
+        return None;
+    }
+    Some(
+        function
+            .params
             .iter()
-            .zip(&b.params)
-            .all(|(a, b)| same(&a.ty, &b.ty))
+            .map(|param| unnamed(&param.ty))
+            .collect(),
+    )
 }
 
 /// Whether a value of `from` converts implicitly to `to` (§5.10): the same

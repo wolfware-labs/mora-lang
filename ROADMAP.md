@@ -959,6 +959,7 @@ Done when:
 - UI tests: `@Allow("MR0310")`, `@Warn("MR0300")` and a `[lints]` entry naming a code outside `MR2000` to `MR2999` change nothing: the error is still reported and the build fails, and the attribute or key itself is reported with the code the spec assigns. The same holds for `MR0107` and `MR0613`.
 - Code under a `@Cfg` that does not hold is still parsed, and what the others compile is checked in full: a UI test puts a move error in a function compiled only for the current target.
 - `@Layout(C)` changes field order and alignment only; a `@Layout(C)` struct with a counted or move-only field is dropped and counted like any other (run test under the debug runtime).
+- Two `@Cfg` versions of one name in one namespace, or in one type, pass the name checks (`MR0146`) when at most one of them is compiled (§6.11).
 
 ### M3.16 Platform capabilities and standard library layers
 

@@ -2,42 +2,44 @@ mod containment;
 mod exports;
 mod externs;
 mod modifiers;
+pub(crate) mod names;
 
 use mora_diag::{Applicability, Diagnostic, Fix, Label, TextEdit, codes};
 use mora_span::{Db, Project, SourceFile, Span, TextRange, TextSize};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::arena::arena_index;
 use crate::bodies::{
     BodyError, LocalKind, RefDefaultRanges, body, body_owners, body_resolution, body_scope,
     body_source_map,
 };
-use crate::defs::{FolderProblem, ItemId, NamespaceId, def_map};
+use crate::defs::{FolderProblem, ItemId, NamespaceFolder, NamespaceId, def_map};
 use crate::entry::{candidates, entry_diagnostics};
 use crate::extensions::{
-    ExtensionMemberId, IndexedMember, declares_again, extension_block, extension_member,
-    extension_members, extension_receiver, extension_visibility,
+    ExtensionMemberId, extension_block, extension_member, extension_members, extension_visibility,
 };
-use crate::inference::{Source, same, same_parameter_types, ty_name, type_error, type_errors};
-use crate::items::{ItemIdx, ItemKind, Visibility, item_source_map, item_tree, signature_sources};
+use crate::inference::{Source, parameter_key, ty_name, type_error, type_errors, unnamed};
+use crate::items::{ItemKind, Visibility, item_source_map, item_tree, signature_sources};
 use crate::resolve::{
     ResolveErrorKind, Resolved, STD, Scope, effective_visibility, enclosing_types, file_scope,
-    item_data, resolve_using, value_visible, visible_names, visible_together,
+    item_data, resolve_using, value_visible, visible_names,
 };
 use crate::signature::{SignatureError, SignatureErrorKind, signature, signature_errors};
 use crate::suggest::closest;
-use crate::ty::{FnSignature, Signature};
+use crate::ty::Signature;
 use crate::type_ref::type_keywords;
 use containment::containment_diagnostics;
 use exports::export_diagnostics;
 use externs::extern_diagnostics;
 use modifiers::{modifier_diagnostics, std_only};
+use names::{NameEntry, NameSet, Overload};
 
 pub(crate) use modifiers::remove_keyword;
 
 /// The diagnostics of a project's folders (`MR0121`), the paths in its
 /// `using` directives, signatures and bodies (`MR0127`, `MR0128`, `MR0129`,
-/// `MR0123`), the member names of its types and of its extension blocks
-/// (`MR0146`), the modifiers
+/// `MR0123`), the names of members of types and extension blocks and of
+/// the declarations and subfolders of each namespace (`MR0146`), the modifiers
 /// written twice, that conflict or that do not apply (`MR0111`, `MR0112`,
 /// `MR0113`), its constants without a value (`MR0114`), the members its
 /// declarations cannot have (`MR0115`), outside the standard library its
@@ -92,7 +94,7 @@ pub fn diagnostics(db: &dyn Db, project: Project) -> Vec<Diagnostic> {
     }
     for namespace in namespaces {
         out.extend(
-            function_name_diagnostics(db, project, namespace)
+            namespace_name_diagnostics(db, project, namespace)
                 .iter()
                 .cloned(),
         );
@@ -107,6 +109,11 @@ fn file_start(db: &dyn Db, file: SourceFile) -> Span {
     Span::file_start(file.id(db))
 }
 
+/// The label at the first file of a folder (§4.2).
+fn in_folder(db: &dyn Db, file: SourceFile, folder: &str) -> Label {
+    Label::new(file_start(db, file), format!("this file is in `{folder}`"))
+}
+
 fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
     match problem {
         FolderProblem::Invalid { folder, file } => {
@@ -114,7 +121,7 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
             Diagnostic::error(
                 codes::MR0121,
                 format!("the folder `{folder}` does not give a namespace name"),
-                Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
+                in_folder(db, *file, folder),
             )
             .with_note(format!(
                 "a folder's name in PascalCase names its namespace, and `{name}` does not give an identifier"
@@ -133,12 +140,9 @@ fn folder(db: &dyn Db, problem: &FolderProblem) -> Diagnostic {
                 format!(
                     "the folders `{other}` and `{folder}` both give the namespace `{namespace}`"
                 ),
-                Label::new(file_start(db, *file), format!("this file is in `{folder}`")),
+                in_folder(db, *file, folder),
             )
-            .with_secondary(Label::new(
-                file_start(db, *other_file),
-                format!("this file is in `{other}`"),
-            ));
+            .with_secondary(in_folder(db, *other_file, other));
             match same_in_nfc {
                 Some(same) => diagnostic.with_note(format!(
                     "`{same}` and `{folder}` differ only in Unicode normalization. Rename one of them."
@@ -382,188 +386,217 @@ enum Lookup {
     Expr(Vec<String>),
 }
 
-/// `MR0146`: two members of one type with one name, unless both are
-/// methods with different parameter types ([`same_parameter_types`]) or
-/// both are entry point [`candidates`] (`MR0124`).
-/// The members are the nested types, the methods and the value members
-/// (§14.5); constructors, operators and indexers have no name.
+/// Membership in the app's entry point candidates, shared by the name checks.
+#[salsa::tracked(returns(ref))]
+fn main_candidates(db: &dyn Db, project: Project) -> FxHashSet<ItemId> {
+    candidates(db, project).mains.iter().copied().collect()
+}
+
+/// `MR0146`: nested types, methods and value members share one set of
+/// names (§6.9). Constructors, operators and indexers have no name.
+/// Two entry point candidates never conflict here. Their diagnostic
+/// is `MR0124` (§4.6).
 fn member_names(db: &dyn Db, project: Project, file: SourceFile, out: &mut Vec<Diagnostic>) {
     let tree = item_tree(db, file);
     let map = item_source_map(db, file);
     let id = file.id(db);
     let scope = Scope::file(project, file);
-    let mains = candidates(db, project).mains;
-    // Whether the methods `a` and `b` take the same parameter types.
-    let same_types = |a: ItemIdx, b: ItemIdx| {
-        let (a, b) = (signature(db, scope.item(a)), signature(db, scope.item(b)));
-        let functions = a.as_function().zip(b.as_function());
-        functions.is_some_and(|(a, b)| same_parameter_types(a, b))
-    };
+    let mains = main_candidates(db, project);
     for (idx, item) in tree.items() {
-        // Each member's name and range, and for a method, its index and candidacy.
-        let mut members: Vec<_> = item
-            .members
+        let values = item
+            .values
             .iter()
-            .map(|&member| {
-                let data = tree.item(member);
-                let range = map.item(member).name;
-                let method = (data.kind == ItemKind::Function)
-                    .then(|| (member, mains.contains(&scope.item(member))));
-                (data.name.as_str(), range, method)
-            })
-            .collect();
-        members.extend(
-            item.values
-                .iter()
-                .zip(&map.item(idx).values)
-                .map(|(value, source)| (value.name.as_str(), source.name, None)),
-        );
-        members.sort_by_key(|&(_, range, _)| range.start());
-        for (index, &(name, range, method)) in members.iter().enumerate() {
-            let first = members[..index].iter().find(|&&(other, _, other_method)| {
-                other == name
-                    && match (method, other_method) {
-                        (Some((_, true)), Some((_, true))) => false,
-                        (Some((a, _)), Some((b, _))) => same_types(a, b),
-                        _ => true,
-                    }
-            });
-            let Some(&(_, first, _)) = first else {
+            .zip(&map.item(idx).values)
+            .map(|(value, source)| (source.name, value.name.as_str(), Overload::Plain));
+        let members = item.members.iter().map(|&member| {
+            let data = tree.item(member);
+            let overload = if data.kind == ItemKind::Function {
+                let method = scope.item(member);
+                Overload::Function {
+                    key: signature(db, method).as_function().and_then(parameter_key),
+                    candidate: mains.contains(&method),
+                }
+            } else {
+                Overload::Plain
+            };
+            (map.item(member).name, data.name.as_str(), overload)
+        });
+        let mut declarations: Vec<_> = values.chain(members).collect();
+        declarations.sort_by_key(|(range, _, _)| range.start());
+        let mut names = NameSet::default();
+        for (range, name, overload) in declarations {
+            let entry = NameEntry {
+                file: None,
+                overload,
+            };
+            let Some(first) = names.feed(name, entry, range) else {
                 continue;
             };
             out.push(declared_again(
                 format!("`{name}` is already declared in `{}`", item.name),
                 Span::new(id, range),
-                Span::new(id, first),
+                first_declared(Span::new(id, first)),
                 "the members of a type share one set of names; only methods with different parameter types may share a name, as overloads",
             ));
         }
     }
 }
 
+fn first_declared(span: Span) -> Label {
+    Label::new(span, "first declared here")
+}
+
 /// `MR0146` with `message`: a name declared again at `again`, first
 /// declared at `first`, with `note`, the rule of the names it shares.
-fn declared_again(message: String, again: Span, first: Span, note: &str) -> Diagnostic {
+fn declared_again(message: String, again: Span, first: Label, note: &str) -> Diagnostic {
     Diagnostic::error(
         codes::MR0146,
         message,
         Label::new(again, "declared again here"),
     )
-    .with_secondary(Label::new(first, "first declared here"))
+    .with_secondary(first)
     .with_note(note)
 }
 
-/// `MR0146`: a function at namespace level that takes the same parameter
-/// types as an earlier one of its name in `namespace`, in any of its files
-/// ([`same_parameter_types`], §6.9), when the two are visible together
-/// somewhere ([`visible_together`]): they would share a symbol (§13.7),
-/// and a call that sees both could not choose. Two `file` functions of two
-/// files are never visible together, and the file in their symbols tells
-/// them apart. Two `Main` functions that §4.6 counts as an app's entry point
-/// are `MR0124` instead ([`candidates`]). In a library a `Main` is an ordinary
-/// function. Declarations of other kinds that share a name are ambiguous where
-/// a path names them (`MR0128`). A namespace whose functions did not
+/// Subfolders and declarations of a namespace share a set of names (§6.9).
+/// Only functions can overload. Two entry point candidates get `MR0124`.
+/// A `file` declaration is visible only in its file (§4.5). Two such
+/// declarations in different files never meet, but a `file` declaration
+/// and a wider one do. A subfolder gets a secondary label at its first
+/// file, as in `MR0121` (§4.2). A namespace whose declarations did not
 /// change keeps its result.
 #[salsa::tracked(returns(ref))]
-fn function_name_diagnostics(
+fn namespace_name_diagnostics(
     db: &dyn Db,
     project: Project,
     namespace: NamespaceId,
 ) -> Vec<Diagnostic> {
+    #[derive(Clone, Copy)]
+    enum First<'a> {
+        Folder(&'a NamespaceFolder),
+        Item(ItemId),
+    }
+
     let map = def_map(db, project);
-    let mains = candidates(db, project).mains;
+    let scope = map.namespace(namespace);
+    let mains = main_candidates(db, project);
     let mut out = Vec::new();
-    for (name, items) in &map.namespace(namespace).items {
-        let functions: Vec<(ItemId, &FnSignature, Option<SourceFile>)> = items
-            .iter()
-            .filter(|item| !mains.contains(item))
-            .filter_map(|&item| {
-                let function = signature(db, item).as_function()?;
-                Some((item, function, file_scope(db, item)))
-            })
-            .collect();
-        for (index, &(item, function, scope)) in functions.iter().enumerate() {
-            let Some(&(first, ..)) = functions[..index].iter().find(|&&(_, other, other_scope)| {
-                same_parameter_types(other, function) && visible_together(other_scope, scope)
-            }) else {
+    let mut names = NameSet::default();
+    for (name, &child) in &scope.children {
+        if let Some(folder) = map.namespace(child).folder.as_ref() {
+            let entry = NameEntry {
+                file: None,
+                overload: Overload::Plain,
+            };
+            names.feed(name, entry, First::Folder(folder));
+        }
+    }
+    for (name, items) in &scope.items {
+        for &item in items {
+            let overload = match signature(db, item).as_function() {
+                Some(function) => Overload::Function {
+                    key: parameter_key(function),
+                    candidate: mains.contains(&item),
+                },
+                None => Overload::Plain,
+            };
+            let entry = NameEntry {
+                file: file_scope(db, item),
+                overload,
+            };
+            let Some(first) = names.feed(name, entry, First::Item(item)) else {
                 continue;
             };
-            let name_span = |item: ItemId| {
-                Span::new(
-                    item.file.id(db),
-                    item_source_map(db, item.file).item(item.item).name,
-                )
+            let label = match first {
+                First::Item(first) => first_declared(item_name_span(db, first)),
+                First::Folder(folder) => in_folder(db, folder.file, &folder.path),
             };
             out.push(declared_again(
                 format!(
                     "`{name}` is already declared in `{}`",
                     map.namespace_path(namespace)
                 ),
-                name_span(item),
-                name_span(first),
-                "the functions of a namespace may share a name only with different parameter types, as overloads",
+                item_name_span(db, item),
+                label,
+                "the declarations of a namespace and its subfolders share one set of names; only functions with different parameter types may share a name, as overloads",
             ));
         }
     }
     out
 }
 
-/// `MR0146`: an extension member of `file` that declares a name again,
-/// after a member of a block of the same receiver type in the same
-/// namespace, possibly in another file ([`declares_again`], §6.9), at the
-/// second declaration with the first as a secondary label. Only an earlier
-/// member of that receiver type can be the first, so the others are not
-/// compared. A file keeps its result while its blocks and the index of its
-/// namespace do not change.
+/// This file's share of the namespace's extension diagnostics (§6.9),
+/// in text order. The file keeps its result while its extension blocks
+/// and the namespace's index do not change.
 #[salsa::tracked(returns(ref))]
 fn extension_name_diagnostics(db: &dyn Db, project: Project, file: SourceFile) -> Vec<Diagnostic> {
-    let map = def_map(db, project);
-    let mut out = Vec::new();
-    let Some(namespace) = map.file_namespace(file) else {
-        return out;
+    if item_tree(db, file).extensions().is_empty() {
+        return Vec::new();
+    }
+    let Some(namespace) = def_map(db, project).file_namespace(file) else {
+        return Vec::new();
     };
-    let index = extension_members(db, project, namespace);
-    for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
-        for (member, data) in (1u32..).zip(&decl.members) {
-            let id = ExtensionMemberId {
-                project,
-                file,
-                block,
-                member,
-            };
-            let Some(same_name) = index.get(&data.name) else {
+    namespace_extension_diagnostics(db, project, namespace)
+        .get(&file)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Extension blocks of one receiver type in one namespace share names
+/// across files (§6.9). A `file` declaration is visible only in its file
+/// (§4.5). Two such declarations in different files never meet, but a
+/// `file` declaration and a wider one do. Check each name once for the
+/// namespace and group the diagnostics by file in text order.
+#[salsa::tracked(returns(ref))]
+fn namespace_extension_diagnostics(
+    db: &dyn Db,
+    project: Project,
+    namespace: NamespaceId,
+) -> FxHashMap<SourceFile, Vec<Diagnostic>> {
+    let map = def_map(db, project);
+    let mut files = FxHashMap::default();
+    let mut conflicts = FxHashMap::default();
+    for (name, members) in extension_members(db, project, namespace) {
+        let mut names = NameSet::default();
+        for indexed in members {
+            let Some(receiver) = &indexed.receiver else {
                 continue;
             };
-            let receiver = extension_receiver(db, id);
-            let same_receiver = |other: &IndexedMember| {
-                receiver
-                    .as_ref()
-                    .zip(other.receiver.as_ref())
-                    .is_some_and(|(ty, other)| same(ty, other))
-            };
-            let Some(first) = same_name
-                .iter()
-                .take_while(|other| other.member != id)
-                .filter(|other| same_receiver(other))
-                .map(|other| other.member)
-                .find(|&other| declares_again(db, other, id))
+            let id = indexed.member;
+            let Some(first) = names.feed(unnamed(receiver), NameEntry::extension(db, id), id)
             else {
                 continue;
             };
-            let receiver = receiver.map_or_else(String::new, |ty| ty_name(db, &ty));
-            out.push(declared_again(
+            files.entry(id.file).or_insert_with(Vec::new);
+            let diagnostic = declared_again(
                 format!(
-                    "`{}` is already declared for `{receiver}` in `{}`",
-                    data.name,
+                    "`{name}` is already declared for `{}` in `{}`",
+                    ty_name(db, receiver),
                     map.namespace_path(namespace)
                 ),
                 Declared::Extension(id).name_span(db),
-                Declared::Extension(first).name_span(db),
+                first_declared(Declared::Extension(first).name_span(db)),
                 "the extension blocks of one type in one namespace share one set of names; only methods with different parameter types may share a name, as overloads",
-            ));
+            );
+            conflicts.insert(id, diagnostic);
         }
     }
-    out
+    for (&file, out) in &mut files {
+        for (block, decl) in (0u32..).zip(item_tree(db, file).extensions()) {
+            for (member, _) in (1u32..).zip(&decl.members) {
+                let id = ExtensionMemberId {
+                    project,
+                    file,
+                    block,
+                    member,
+                };
+                if let Some(diagnostic) = conflicts.remove(&id) {
+                    out.push(diagnostic);
+                }
+            }
+        }
+    }
+    files
 }
 
 /// The diagnostic for a path that does not resolve from `scope`. A type
@@ -982,7 +1015,7 @@ mod tests {
                 .count()
         };
         assert_eq!(ran("extension_name_diagnostics"), 1, "{executed:?}");
-        assert_eq!(ran("function_name_diagnostics"), 1, "{executed:?}");
+        assert_eq!(ran("namespace_name_diagnostics"), 1, "{executed:?}");
     }
 
     /// The text a diagnostic's primary span covers.
@@ -1031,6 +1064,27 @@ mod tests {
         let reported = diagnostics(&db, project);
         assert_eq!(codes(reported), ["MR0125"]);
         assert_eq!(primary_text(&db, project, &reported[0]), "Setup();");
+    }
+
+    #[test]
+    fn an_unresolved_parameter_type_gives_no_overload_key() {
+        for text in [
+            "F(a: Nope) {}\nF(b: Nada) {}\n",
+            "F(a: int, b: Nope) {}\nF(c: int, d: Nada) {}\n",
+            "F(a: (int, Nope)) {}\nF(b: (int, Nada)) {}\n",
+            "F(a: int, b: (int, Nope)) {}\nF(c: int, d: (int, Nada)) {}\n",
+        ] {
+            assert_eq!(codes(&diagnostics_of(text)), ["MR0127", "MR0127"], "{text}");
+        }
+
+        for (text, expected) in [
+            ("struct S { F(a: Nope) {} F(b: Nada) {} }\n", 0),
+            ("struct F {}\nF(a: Nope) {}\n", 1),
+        ] {
+            let reported = codes(&diagnostics_of(text));
+            let duplicates = reported.iter().filter(|code| *code == "MR0146").count();
+            assert_eq!(duplicates, expected, "{text}: {reported:?}");
+        }
     }
 
     #[test]
@@ -1093,14 +1147,176 @@ mod tests {
     }
 
     #[test]
+    fn a_field_and_a_method_share_a_name_in_source_order() {
+        for text in [
+            "struct S { F: int; F() {} }\n",
+            "struct S { F() {} F: int; }\n",
+        ] {
+            let reported = diagnostics_of(text);
+            assert_eq!(codes(&reported), ["MR0146"], "{text}");
+            let d = &reported[0];
+            assert_eq!(d.secondary.len(), 1);
+            assert_eq!(
+                usize::from(d.primary.span.range.start()),
+                text.rfind('F').unwrap()
+            );
+            assert_eq!(
+                usize::from(d.secondary[0].span.range.start()),
+                text.find('F').unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_names_point_to_the_first_declaration() {
+        for text in [
+            "struct S { F: int; F: int; F: int; }\n",
+            "F(a: int) {}\nF(b: int) {}\nF(c: int) {}\n",
+        ] {
+            assert_repeated_names(text, 'F');
+        }
+    }
+
+    fn assert_repeated_names(text: &str, name: char) {
+        let reported = diagnostics_of(text);
+        assert_eq!(codes(&reported), ["MR0146", "MR0146"], "{text}");
+        let mut positions = text.match_indices(name).map(|(offset, _)| offset);
+        let first = positions.next().unwrap();
+        for (d, offset) in reported.iter().zip(positions) {
+            assert_eq!(usize::from(d.primary.span.range.start()), offset);
+            assert_eq!(usize::from(d.secondary[0].span.range.start()), first);
+        }
+    }
+
+    #[test]
+    fn only_two_entry_candidates_are_exempt_from_the_method_check() {
+        for (members, expected) in [
+            ("F<T>(n: int) {} F(n: int) {}", vec![]),
+            ("static Main() {} static Main() {}", vec!["MR0124"]),
+            ("static Main() {} Main() {}", vec!["MR0146"]),
+        ] {
+            let text = format!("class Program {{ {members} }}\n");
+            assert_eq!(codes(&diagnostics_of(&text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_function_meets_a_wide_function_in_either_order() {
+        let db = TestDb::new();
+        let local = "file F() {}\n";
+        let wide = "public F() {}\n";
+        for (a, b) in [(local, wide), (wide, local)] {
+            let project = app(&db, &[("src/B.mr", b), ("src/A.mr", a)]);
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0146"], "{a}{b}");
+            assert_eq!(
+                reported[0].primary.span.file,
+                file_named(&db, project, "src/B.mr").id(&db)
+            );
+            assert_eq!(
+                reported[0].secondary[0].span.file,
+                file_named(&db, project, "src/A.mr").id(&db)
+            );
+        }
+    }
+
+    #[test]
+    fn the_declarations_of_a_namespace_share_one_set_of_names() {
+        use ProjectKind::{App, Lib};
+
+        let db = TestDb::new();
+        let wide = "struct P {}";
+        let local = "file struct P {}";
+        for (kind, a, b, first, again) in [
+            (
+                App,
+                "struct P { public X: int; } struct P { public Y: string; }",
+                "",
+                "P { public X",
+                "P { public Y",
+            ),
+            (App, "P() {} struct P {}", "", "P()", "P {"),
+            (App, "struct P {} P() {}", "", "P {", "P()"),
+            (App, "const P: int = 1; struct P {}", "", "P:", "P {"),
+            (App, "macro P(x: Expr) {} struct P {}", "", "P(", "P {"),
+            (App, wide, wide, "P {", "P {"),
+            (App, local, wide, "P {", "P {"),
+            (App, wide, local, "P {", "P {"),
+            (App, local, "P() {}", "P {", "P()"),
+            (App, "struct Main {} Main() {}", "", "Main {", "Main()"),
+            (Lib, "struct Main {} Main() {}", "", "Main {", "Main()"),
+        ] {
+            let project = db.project("app", kind, &[("src/B.mr", b), ("src/A.mr", a)], Vec::new());
+            let reported = diagnostics(&db, project);
+            assert_eq!(codes(reported), ["MR0146"], "{a} {b}");
+            let d = &reported[0];
+            let name = primary_text(&db, project, d);
+            assert_eq!(d.message, format!("`{name}` is already declared in `App`"));
+            assert_eq!(d.secondary.len(), 1);
+            assert_eq!(
+                d.secondary[0].message.as_deref(),
+                Some("first declared here")
+            );
+            let later = if b.is_empty() { "src/A.mr" } else { "src/B.mr" };
+            for (span, path, prefix) in [
+                (d.primary.span, later, again),
+                (d.secondary[0].span, "src/A.mr", first),
+            ] {
+                let file = file_named(&db, project, path);
+                assert_eq!(span.file, file.id(&db));
+                let text = file.text(&db).as_str();
+                assert_eq!(usize::from(span.range.start()), text.find(prefix).unwrap());
+                assert_eq!(&text[span.range], name);
+            }
+        }
+
+        assert_repeated_names("struct P {} struct P {} struct P {}", 'P');
+
+        let project = app(
+            &db,
+            &[("src/A.mr", "class Billing {}"), ("src/Billing/X.mr", "")],
+        );
+        let reported = diagnostics(&db, project);
+        assert_eq!(codes(reported), ["MR0146"]);
+        assert_eq!(primary_text(&db, project, &reported[0]), "Billing");
+        let folder = &reported[0].secondary[0];
+        assert_eq!(
+            folder.message.as_deref(),
+            Some("this file is in `src/Billing`")
+        );
+        assert_eq!(
+            folder.span,
+            mora_span::Span::file_start(file_named(&db, project, "src/Billing/X.mr").id(&db))
+        );
+
+        for files in [
+            [("src/A.mr", local), ("src/B.mr", local)],
+            [("src/A.mr", wide), ("src/Other/B.mr", wide)],
+            [
+                ("src/A.mr", "P(n: int) {}"),
+                ("src/B.mr", "P(s: string) {}"),
+            ],
+        ] {
+            assert_eq!(
+                codes(diagnostics(&db, app(&db, &files))),
+                [""; 0],
+                "{files:?}"
+            );
+        }
+    }
+
+    #[test]
     fn duplicate_declarations_are_named_with_their_kind() {
         let db = TestDb::new();
         let project = app(
             &db,
             &[
-                ("src/Program.mr", "using UsersApi.Store.Item;\n"),
+                (
+                    "src/Program.mr",
+                    "using UsersApi.Store;\nusing UsersApi.Shop;\nTake(x: Item) {}\n",
+                ),
                 ("src/Store/A.mr", "internal struct Item {}\n"),
-                ("src/Store/B.mr", "internal class Item {}\n"),
+                ("src/Shop/B.mr", "internal class Item {}\n"),
             ],
         );
         let reported = diagnostics(&db, project);
@@ -1109,8 +1325,8 @@ mod tests {
         assert_eq!(
             reported[0].note.as_deref(),
             Some(
-                "it could be the struct `UsersApi.Store.Item` or the class `UsersApi.Store.Item`; \
-             rename one of them"
+                "it could be the struct `UsersApi.Store.Item` or the class `UsersApi.Shop.Item`; \
+             write more of the path to choose one"
             )
         );
         assert_eq!(reported[0].secondary.len(), 2);
@@ -1289,15 +1505,15 @@ mod tests {
             &[
                 (
                     "src/Program.mr",
-                    "using UsersApi.K.U;\nusing UsersApi.K.I;\nusing UsersApi.K.C;\nusing UsersApi.K.F;\n",
+                    "using UsersApi.Left;\nusing UsersApi.Right;\nTake(u: U, i: I, c: C, f: F) {}\n",
                 ),
                 (
-                    "src/K/A.mr",
+                    "src/Left/A.mr",
                     "internal union U { A }\ninternal interface I {}\ninternal const C: int = 1;\n\
                  internal class F {}\n",
                 ),
                 (
-                    "src/K/B.mr",
+                    "src/Right/B.mr",
                     "internal enum U { A }\ninternal macro I(x: Expr) {\n}\ninternal class C {}\n\
                  internal F() {}\n",
                 ),
@@ -1311,10 +1527,10 @@ mod tests {
         assert_eq!(
             notes.iter().map(|note| prefix(note)).collect::<Vec<_>>(),
             [
-                "it could be the union `UsersApi.K.U` or the enum `UsersApi.K.U`",
-                "it could be the interface `UsersApi.K.I` or the macro `UsersApi.K.I`",
-                "it could be the value `UsersApi.K.C` or the class `UsersApi.K.C`",
-                "it could be the class `UsersApi.K.F` or the function `UsersApi.K.F`",
+                "it could be the union `UsersApi.Left.U` or the enum `UsersApi.Right.U`",
+                "it could be the interface `UsersApi.Left.I` or the macro `UsersApi.Right.I`",
+                "it could be the value `UsersApi.Left.C` or the class `UsersApi.Right.C`",
+                "it could be the class `UsersApi.Left.F` or the function `UsersApi.Right.F`",
             ]
         );
     }
@@ -1325,9 +1541,12 @@ mod tests {
         let project = app(
             &db,
             &[
-                ("src/Program.mr", "using UsersApi.K.F;\n"),
-                ("src/K/A.mr", "internal class F {}\n"),
-                ("src/K/B.mr", "internal F() {}\ninternal F(x: int) {}\n"),
+                (
+                    "src/Program.mr",
+                    "using UsersApi.Left;\nusing UsersApi.Right;\nTake(x: F) {}\n",
+                ),
+                ("src/Left/A.mr", "internal class F {}\n"),
+                ("src/Right/B.mr", "internal F() {}\ninternal F(x: int) {}\n"),
             ],
         );
         let diagnostics = diagnostics(&db, project);
@@ -1408,7 +1627,7 @@ mod tests {
         );
         assert_eq!(
             codes(diagnostics(&db, project)),
-            ["MR0128", "MR0129", "MR0127", "MR0127", "MR0127"]
+            ["MR0128", "MR0129", "MR0127", "MR0127", "MR0127", "MR0146"]
         );
     }
 
